@@ -26,10 +26,12 @@
 """
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Iterable, NamedTuple
 
@@ -44,6 +46,7 @@ class CheckResult(NamedTuple):
     name: str
     passed: bool
     detail: str = ""
+    test_ids: tuple[str, ...] = ()
 
     def render(self) -> str:
         marker = "OK  " if self.passed else "FAIL"
@@ -53,7 +56,7 @@ class CheckResult(NamedTuple):
 
 # 1. py_compile 文件清单(以 `ACCEPTANCE_BASELINE.md §0` + 当前 `src/` / `line_check_assistant/`
 #    下全部 .py 为准;新增 .py 后必须手工补到本列表)。
-PY_COMPILE_SCRIPT_FILES: tuple[str, ...] = ('scripts/run_remote_gateway.py', 'scripts/restart_source_after_exit.py', 'scripts/source_environment_guard.py', 'scripts/run_tests.py', 'scripts/run_gui_child.py', 'scripts/gui_test_process.py', 'scripts/verify_gui_test_coverage.py', 'scripts/qt_test_guard.py', 'scripts/verify_qt_migration.py', 'run_dutpilot_qt.py')
+PY_COMPILE_SCRIPT_FILES: tuple[str, ...] = ('scripts/run_remote_gateway.py', 'scripts/restart_source_after_exit.py', 'scripts/source_environment_guard.py', 'scripts/baseline_receipt.py', 'scripts/compare_baseline_parallel.py', 'scripts/verify_baseline.py', 'scripts/verify_capability_coverage.py', 'scripts/run_tests.py', 'scripts/run_gui_child.py', 'scripts/gui_test_process.py', 'scripts/verify_gui_test_coverage.py', 'scripts/qt_test_guard.py', 'scripts/verify_qt_migration.py', 'run_dutpilot_qt.py')
 PY_COMPILE_FILES: tuple[str, ...] = (
     'src/models/project_profile.py',
     'src/services/project_profile_store.py',
@@ -871,15 +874,15 @@ def check_py_compile_inventory(project_root: Path) -> CheckResult:
     return CheckResult("compile_inventory", True, f"{len(discovered)} source files covered")
 
 
+def parse_executed_test_ids(unittest_output: str) -> tuple[str, ...]:
+    """Actual verbose test IDs, including documented skips, in execution order."""
+    return tuple(qualified if qualified.endswith(f".{name}") else f"{qualified}.{name}"
+                 for name, qualified in re.findall(r"(?m)^(test_\w+) \(([\w.]+)\)", unittest_output))
+
+
 def missing_required_baseline_tests(unittest_output: str) -> list[str]:
     """从 verbose unittest 输出中找出未执行的关键回归用例。"""
-    executed_test_ids = set()
-    for test_name, qualified_name in re.findall(
-        r"(?m)^(test_\w+) \(([\w.]+)\)", unittest_output
-    ):
-        # Python 3.12 在括号内显示 module.Class.method；旧版只显示 module.Class。
-        test_id = qualified_name if qualified_name.endswith(f".{test_name}") else f"{qualified_name}.{test_name}"
-        executed_test_ids.add(test_id)
+    executed_test_ids = set(parse_executed_test_ids(unittest_output))
     return [
         test_id
         for test_id in REQUIRED_BASELINE_TEST_IDS
@@ -905,20 +908,29 @@ def check_required_baseline_tests(unittest_output: str) -> CheckResult:
 
 def run_unittest(project_root: Path) -> tuple[CheckResult, str]:
     """运行全量单测，并返回 verbose 输出供关键测试执行检查复用。"""
-    proc = subprocess.run(
-        [sys.executable, "scripts/run_tests.py", "discover", "-s", "tests", "-v"],
-        capture_output=True,
-        encoding="utf-8",
-        env=dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8"),
-        cwd=str(project_root),
-    )
-    output = proc.stdout + proc.stderr
-    match = re.search(r"Ran (\d+) tests?", output)
-    if proc.returncode != 0:
+    command = [sys.executable, "scripts/run_tests.py", "discover", "-s", "tests", "-v"]
+    lines = []
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          encoding="utf-8", errors="replace", bufsize=1,
+                          env=dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8"),
+                          cwd=str(project_root)) as proc:
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                lines.append(line)
+                print(line, end='', flush=True)
+        except BaseException:
+            proc.terminate()
+            proc.wait()
+            raise
+        returncode = proc.wait()
+    output = ''.join(lines)
+    matches = re.findall(r"(?m)^Ran (\d+) tests?(?: in [0-9.]+s)?[ \t]*$", output)
+    if returncode != 0:
         # Preserve assertion/traceback evidence, rather than only FAILED totals.
         tail = output[-16000:].strip()
         return CheckResult("unittest", False, f"non-zero exit; tail: {tail}"), output
-    if match is None:
+    if not matches or int(matches[-1]) == 0:
         return (
             CheckResult(
                 "unittest",
@@ -927,7 +939,10 @@ def run_unittest(project_root: Path) -> tuple[CheckResult, str]:
             ),
             output,
         )
-    return CheckResult("unittest", True, f"Ran {match.group(1)} tests"), output
+    ids = parse_executed_test_ids(output)
+    if len(ids) != int(matches[-1]) or len(set(ids)) != len(ids):
+        return CheckResult("unittest", False, "verbose test IDs differ from executed count"), output
+    return CheckResult("unittest", True, f"Ran {matches[-1]} tests", ids), output
 
 
 def check_must_exist(project_root: Path) -> list[CheckResult]:
@@ -1001,49 +1016,143 @@ def check_must_not_exist(project_root: Path) -> list[CheckResult]:
     return results
 
 
+def check_runner_preflight(output: str) -> CheckResult:
+    first = next((line for line in output.splitlines() if line.strip()), '')
+    if re.fullmatch(r'GUI_TEST_COVERAGE_OK \([0-9.]+s\)', first):
+        return CheckResult('gui_test_coverage', True, first)
+    return CheckResult('gui_test_coverage', False,
+                       'missing or failed child GUI preflight: ' + output[:1000])
+
+
 def collect_results(project_root: Path) -> list[CheckResult]:
-    """串联所有基线检查,返回完整结果列表。"""
+    """Run static gates first, retaining each check and reporting its duration."""
     results: list[CheckResult] = []
-    results.append(run_py_compile(project_root))
-    results.append(check_py_compile_inventory(project_root))
+
+    def timed(label, check):
+        started = time.perf_counter()
+        print(f"START: {label}", flush=True)
+        value = check()
+        print(f"DONE: {label} ({time.perf_counter() - started:.2f}s)", flush=True)
+        return value
+
+    results.append(timed('py_compile', lambda: run_py_compile(project_root)))
+    results.append(timed('compile_inventory', lambda: check_py_compile_inventory(project_root)))
     from verify_capability_coverage import check as check_capability_coverage
-    coverage_errors = check_capability_coverage(project_root)
+    coverage_errors = timed('capability_coverage', lambda: check_capability_coverage(project_root))
     results.append(CheckResult("capability_coverage", not coverage_errors,
                                "; ".join(coverage_errors) if coverage_errors else "GUI actions and business inventory reviewed"))
-    from verify_gui_test_coverage import check as check_gui_test_coverage
-    gui_errors = check_gui_test_coverage(project_root)
-    results.append(CheckResult('gui_test_coverage', not gui_errors,
-                               '; '.join(gui_errors) if gui_errors else 'GUI test ownership preflight passed'))
-    if gui_errors:
-        results.append(CheckResult('unittest', False, 'not run: GUI test coverage preflight failed'))
-        results.extend(check_must_exist(project_root))
-        results.extend(check_must_not_exist(project_root))
-        return results
-    unittest_result, unittest_output = run_unittest(project_root)
-    results.append(unittest_result)
-    if unittest_result.passed:
-        results.append(check_required_baseline_tests(unittest_output))
-    results.extend(check_must_exist(project_root))
-    results.extend(check_must_not_exist(project_root))
+    static_results = timed('must_exist', lambda: check_must_exist(project_root))
+    static_results.extend(timed('must_not_exist', lambda: check_must_not_exist(project_root)))
+    if any(not result.passed for result in results + static_results):
+        results.append(CheckResult('gui_test_coverage', False, 'not run: earlier static gate failed'))
+        results.append(CheckResult('unittest', False, 'not run: static gate failed'))
+    else:
+        # The supported child entry performs GUI coverage BEFORE importing any
+        # tests. Read its initial receipt rather than scanning the same sources
+        # again in the parent. Direct test invocations perform the same preflight.
+        unittest_result, unittest_output = timed('unittest (includes GUI preflight)', lambda: run_unittest(project_root))
+        preflight = check_runner_preflight(unittest_output)
+        results.append(preflight)
+        results.append(unittest_result)
+        if preflight.passed and unittest_result.passed:
+            results.append(timed('required_baseline_tests', lambda: check_required_baseline_tests(unittest_output)))
+    results.extend(static_results)
     return results
 
 
-def main() -> int:
-    project_root = Path(__file__).resolve().parent.parent
-    print(f"Project root: {project_root}")
-    print()
-
+def _run_full(project_root):
     results = collect_results(project_root)
-    for r in results:
-        print(r.render())
-
-    print()
-    failed = [r for r in results if not r.passed]
+    for result in results:
+        print(result.render(), flush=True)
+    failed = [result for result in results if not result.passed]
     if failed:
-        print(f"FAILED: {len(failed)} check(s) failed")
+        print(f"FAILED: {len(failed)} check(s) failed", flush=True)
+    return results
+
+
+def _checked_inputs(root):
+    from baseline_receipt import fingerprint, Unavailable
+    try:
+        return fingerprint(root)
+    except (Unavailable, OSError, ValueError, TypeError, KeyError) as exc:
+        reason = str(exc) if isinstance(exc, Unavailable) else type(exc).__name__
+        print(f"Baseline receipt unavailable: {reason}", flush=True)
+        return None
+
+
+def _validate_with_receipt(project_root, path, reuse):
+    from baseline_receipt import read_receipt, write_receipt
+    root = project_root.parent
+    # Remove the live credential before checking inputs so an interrupted
+    # attempt cannot leave an old success available. A hit restores the
+    # original receipt without extending its expiry.
+    claimed = path.with_suffix('.checking')
+    claimed.unlink(missing_ok=True)
+    if reuse and path.exists():
+        os.replace(path, claimed)
+    else:
+        path.unlink(missing_ok=True)
+    before = _checked_inputs(root)
+    expected_checks = ['py_compile', 'compile_inventory', 'capability_coverage', 'gui_test_coverage',
+                       'unittest', 'required_baseline_tests',
+                       *[f'must_exist: {pattern}' for pattern, _ in MUST_EXIST],
+                       *[f'must_not_exist: {pattern}' for pattern, _ in MUST_NOT_EXIST]]
+    try:
+        if reuse and before is not None and read_receipt(claimed, before, expected_checks):
+            os.replace(claimed, path)
+            print("BASELINE RECEIPT HIT (all eight checks, unchanged inputs, within 30 minutes)")
+            print("ALL CHECKS PASSED (reused)")
+            return 0
+    finally:
+        claimed.unlink(missing_ok=True)
+    print("Running full baseline (no reusable receipt)", flush=True)
+    results = _run_full(project_root)
+    if not results or any(not result.passed for result in results):
         return 1
+    if before is not None:
+        after = _checked_inputs(root)
+        if after == before:
+            try:
+                write_receipt(path, before, [result._asdict() for result in results])
+                print("Baseline receipt saved (30 minutes)")
+            except OSError:
+                print("Baseline receipt could not be saved; full checks passed")
+        else:
+            print("Baseline inputs changed during execution; no receipt issued")
+            if after is not None:
+                print("Changed fingerprint components: " + ", ".join(
+                    key for key in before if before[key] != after.get(key)))
+            return 1
     print("ALL CHECKS PASSED")
     return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--reuse', action='store_true', help='Only for the Git submission gate')
+    args = parser.parse_args(argv)
+    from baseline_receipt import receipt_path, locked, Unavailable
+    project_root = Path(__file__).resolve().parent.parent
+    print(f"Project root: {project_root}", flush=True)
+    started = time.perf_counter()
+    try:
+        try:
+            path = receipt_path(project_root.parent)
+        except (Unavailable, OSError):
+            # Source archives have no local Git metadata. Full checks still run.
+            results = _run_full(project_root)
+            if results and all(result.passed for result in results):
+                print("ALL CHECKS PASSED")
+                return 0
+            return 1
+        try:
+            with locked(path):
+                return _validate_with_receipt(project_root, path, args.reuse)
+        except (Unavailable, OSError) as exc:
+            print(f"Baseline gate unavailable: {type(exc).__name__}", file=sys.stderr)
+            return 1
+    finally:
+        print(f"Baseline elapsed: {time.perf_counter() - started:.2f}s", flush=True)
 
 
 if __name__ == "__main__":

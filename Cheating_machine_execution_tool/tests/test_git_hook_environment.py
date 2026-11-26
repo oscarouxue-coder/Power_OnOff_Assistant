@@ -249,6 +249,18 @@ public class FakePython {
         self.assertIn(b"No usable CPython 3.9.10 x64", result.stderr)
         self.assertIn(b"-PythonExecutable", result.stderr)
 
+    def test_default_allows_receipt_and_force_runs_full(self):
+        python = self.fake(self.bin_dir / "python.exe")
+        self.assert_selected(python)
+        calls_path = Path(str(python) + ".calls")
+        self.assertIn("--reuse", calls_path.read_text(encoding="utf-8-sig"))
+        calls_path.unlink()
+        result = self.powershell("run_git_pre_commit.ps1", "-Force")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = calls_path.read_text(encoding="utf-8-sig")
+        self.assertNotIn("--reuse", calls)
+        self.assertIn("scripts/verify_baseline.py", calls)
+
     def test_baseline_failure_propagates_without_retrying_other_python(self):
         python = self.fake(self.root / ".venv/Scripts/python.exe")
         Path(str(python) + ".exit").write_text("37")

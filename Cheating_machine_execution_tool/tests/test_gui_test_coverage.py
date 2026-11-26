@@ -26,6 +26,18 @@ class GuiCoverageTests(unittest.TestCase):
                 path.write_text(content, encoding='utf-8')
             return check(root)
 
+    def test_shared_ast_scan_preserves_independent_framework_checks(self):
+        from verify_gui_test_coverage import Coverage, QtCoverage
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'tests').mkdir()
+            (root / 'tests/test_example.py').write_text(
+                'import tkinter as ui\nfrom PySide6.QtWidgets import QDialog\n'
+                'def test_example():\n    ui.Tk()\n    QDialog()\n', encoding='utf-8')
+            independent = sorted(set(Coverage(root).check() + QtCoverage(root).check()))
+            self.assertTrue(independent)
+            self.assertEqual(check(root), independent)
+
     def test_missing_fixture_and_import_only_fail(self):
         for setup in ('', 'from tk_test_windows import install_offscreen_windows\n'):
             with self.subTest(setup=setup):

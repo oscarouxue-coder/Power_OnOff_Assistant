@@ -116,11 +116,16 @@ def render_matrix(catalog, actions):
 def check(root):
     manifest = root / "scripts/capability_gui_actions.json"
     errors = []
-    if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")) != gui_actions(root):
+    actions = gui_actions(root)
+    if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")) != actions:
         errors.append("GUI动作发生变化，须审查业务覆盖并更新capability_gui_actions.json")
+    original_path = sys.path[:]
     sys.path.insert(0, str(root))
-    from src.services.capability_catalog import business_catalog
-    catalog = business_catalog()
+    try:
+        from src.services.capability_catalog import business_catalog
+        catalog = business_catalog()
+    finally:
+        sys.path[:] = original_path
     ids = [r["feature_id"] for r in catalog]
     if len(set(ids)) != len(ids):
         errors.append("业务功能ID重复")
@@ -134,7 +139,7 @@ def check(root):
         if row['gui_entry'] not in functions[filename]:
             errors.append('业务入口不存在：' + filename + ':' + row['gui_entry'])
     errors.extend('专项测试入口不存在：' + name for r in catalog for name in r['tests'] if not (root / 'tests' / name).is_file())
-    expected = render_matrix(catalog, gui_actions(root))
+    expected = render_matrix(catalog, actions)
     matrix = root.parent / "CAPABILITY_COVERAGE.md"
     if not matrix.is_file() or matrix.read_text(encoding="utf-8") != expected:
         errors.append("可读覆盖矩阵与机器清单不一致")

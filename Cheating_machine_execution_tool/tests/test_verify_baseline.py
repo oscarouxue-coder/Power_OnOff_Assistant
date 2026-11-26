@@ -294,11 +294,22 @@ class CheckMustNotExistTests(unittest.TestCase):
 
 
 class GuiTestGateIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        redirect = redirect_stdout(StringIO())
+        redirect.__enter__()
+        self.addCleanup(redirect.__exit__, None, None, None)
+
     def test_unittest_uses_guarded_runner_and_preserves_count(self):
         import verify_baseline as baseline
-        from types import SimpleNamespace
-        with patch.object(baseline.subprocess, 'run', return_value=SimpleNamespace(
-                returncode=0, stdout='Ran 3 tests in 0.1s\nOK\n', stderr='')) as run:
+        from io import StringIO
+        from unittest.mock import MagicMock
+        process = MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = StringIO('test_a (mod.Case) ... ok\ntest_b (mod.Case) ... ok\ntest_c (mod.Case) ... ok\nRan 3 tests in 0.1s\nOK\n')
+        process.wait.return_value = 0
+        with patch.object(baseline.subprocess, 'Popen', return_value=process) as run:
             result, output = baseline.run_unittest(Path.cwd())
         self.assertTrue(result.passed)
         self.assertIn('Ran 3 tests', result.detail)
@@ -310,35 +321,74 @@ class GuiTestGateIntegrationTests(unittest.TestCase):
             root = Path(directory)
             (root / 'scripts').mkdir()
             (root / 'scripts/run_tests.py').write_text(
-                'import sys\nprint("通道核对")\nprint("Ran 3 tests", file=sys.stderr)\n', encoding='utf-8')
+                'import sys\nprint("通道核对")\nprint("test_a (mod.Case) ... ok\\ntest_b (mod.Case) ... ok\\ntest_c (mod.Case) ... ok")\nprint("Ran 3 tests", file=sys.stderr)\n', encoding='utf-8')
             with patch.dict(os.environ, PYTHONIOENCODING='cp936', PYTHONUTF8='0'):
                 result, output = baseline.run_unittest(root)
             self.assertTrue(result.passed, result.detail)
             self.assertIn('通道核对', output)
 
+    def test_unittest_rejects_count_or_id_mismatch(self):
+        import verify_baseline as baseline
+        from io import StringIO
+        from unittest.mock import MagicMock
+        for output in ('Ran 2 tests\nOK\n',
+                       'test_a (mod.Case) ... ok\ntest_a (mod.Case) ... ok\nRan 2 tests\nOK\n'):
+            process = MagicMock()
+            process.__enter__.return_value = process
+            process.stdout = StringIO(output)
+            process.wait.return_value = 0
+            with patch.object(baseline.subprocess, 'Popen', return_value=process):
+                result, _ = baseline.run_unittest(Path.cwd())
+            self.assertFalse(result.passed)
+
     def test_runtime_failure_is_not_overridden_by_unittest_ok(self):
         import verify_baseline as baseline
-        from types import SimpleNamespace
-        with patch.object(baseline.subprocess, 'run', return_value=SimpleNamespace(
-                returncode=1, stdout='Ran 3 tests\nOK\nGUI runtime failure', stderr='')):
+        from io import StringIO
+        from unittest.mock import MagicMock
+        process = MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = StringIO('Ran 3 tests\nOK\nGUI runtime failure')
+        process.wait.return_value = 1
+        with patch.object(baseline.subprocess, 'Popen', return_value=process):
             result, output = baseline.run_unittest(Path.cwd())
         self.assertFalse(result.passed)
 
     def test_coverage_failure_prevents_test_start(self):
         import verify_baseline as baseline
+        import run_tests
+        with patch('verify_gui_test_coverage.check', return_value=['unowned GUI entry']), \
+                patch('unittest.main') as unittest_start:
+            self.assertEqual(run_tests.main(['discover', '-s', 'tests', '-v']), 1)
+        unittest_start.assert_not_called()
         passed = baseline.CheckResult('fixture', True, 'ok')
         with patch.object(baseline, 'run_py_compile', return_value=passed), \
                 patch.object(baseline, 'check_py_compile_inventory', return_value=passed), \
                 patch('verify_capability_coverage.check', return_value=[]), \
-                patch('verify_gui_test_coverage.check', return_value=['unowned GUI entry']), \
+                patch.object(baseline, 'run_unittest', return_value=(
+                    baseline.CheckResult('unittest', False, 'preflight failed'),
+                    'GUI_TEST_COVERAGE_FAILED\nunowned GUI entry')) as run, \
+                patch.object(baseline, 'check_must_exist', return_value=[]), \
+                patch.object(baseline, 'check_must_not_exist', return_value=[]):
+            results = baseline.collect_results(Path.cwd())
+        run.assert_called_once()
+        self.assertFalse(next(r for r in results if r.name == 'gui_test_coverage').passed)
+        self.assertFalse(next(r for r in results if r.name == 'unittest').passed)
+        self.assertTrue(next(r for r in results if r.name == 'capability_coverage').passed)
+        self.assertFalse(baseline.check_runner_preflight('unrelated output\nGUI_TEST_COVERAGE_OK (2.00s)').passed)
+        self.assertTrue(baseline.check_runner_preflight('GUI_TEST_COVERAGE_OK (2.00s)\nRan 3 tests').passed)
+
+    def test_other_static_failure_never_launches_test_runner(self):
+        import verify_baseline as baseline
+        passed = baseline.CheckResult('fixture', True, 'ok')
+        with patch.object(baseline, 'run_py_compile', return_value=passed), \
+                patch.object(baseline, 'check_py_compile_inventory', return_value=passed), \
+                patch('verify_capability_coverage.check', return_value=['drift']), \
                 patch.object(baseline, 'run_unittest') as run, \
                 patch.object(baseline, 'check_must_exist', return_value=[]), \
                 patch.object(baseline, 'check_must_not_exist', return_value=[]):
             results = baseline.collect_results(Path.cwd())
         run.assert_not_called()
-        self.assertFalse(next(r for r in results if r.name == 'gui_test_coverage').passed)
-        self.assertIn('not run', next(r for r in results if r.name == 'unittest').detail)
-        self.assertTrue(next(r for r in results if r.name == 'capability_coverage').passed)
+        self.assertFalse(next(r for r in results if r.name == 'unittest').passed)
 
 
 if __name__ == "__main__":

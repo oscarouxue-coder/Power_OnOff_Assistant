@@ -1,6 +1,6 @@
-# Run the unchanged baseline with one validated interpreter, without retries.
+# Validate using one resolved interpreter; reuse only an exact local full-baseline receipt.
 [CmdletBinding()]
-param()
+param([switch]$Force)
 
 $ErrorActionPreference = 'Stop'
 $sourceRoot = Split-Path -Parent $PSScriptRoot
@@ -23,7 +23,9 @@ try {
                 [Environment]::SetEnvironmentVariable($name, (Get-Item -LiteralPath $directory).FullName, 'Process')
             }
         }
-        & $profile.executable -X utf8 scripts/verify_baseline.py
+        $baselineArgs = @('scripts/verify_baseline.py')
+        if (-not $Force) { $baselineArgs += '--reuse' }
+        & $profile.executable -X utf8 @baselineArgs
         $baselineExit = $LASTEXITCODE
     }
     finally { Pop-Location }

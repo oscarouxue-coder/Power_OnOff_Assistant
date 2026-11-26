@@ -20,6 +20,8 @@ cd .\Cheating_machine_execution_tool
 python scripts\verify_baseline.py
 ```
 
+上述入口始终实际执行检查。仅 Git 提交门禁允许复用验证输入完全一致且成功后 30 分钟内的本地完整凭证；未暂存差异、未追踪文件、变化、失败、中断、过期或损坏不命中，标准打包及明确完整回归不复用。提前验证在暂存拟提交文件后从根目录执行 `git hook run pre-commit -- -Force`。
+
 预期 `ALL CHECKS PASSED`，其中包括编译、源码编译清单完整性、全量单元测试、已验收关键行为测试实际执行、GUI动作/业务覆盖清单、GUI测试离屏覆盖，以及 §1.3 / §1.4 不变量检查。测试数量会随测试增加变化，不在本文件固化；最近一次已记录结果见 `PROJECT_STATUS.md`，历史增量见 `DEVELOPMENT_LOG.md`。
 
 ## 1. 全局不可破坏规则
@@ -42,7 +44,7 @@ python scripts\verify_baseline.py
 
 ### 1.2 测试与目录基线
 
-- 日常执行与改动直接相关的检查；完整基线按 §0 四类条件触发，统一执行 `python scripts\verify_baseline.py`（包含全量 unittest，不以专项测试代替触发时的完整基线）。
+- 日常执行与改动直接相关的检查；完整基线按 §0 四类条件触发，统一执行 `python scripts\verify_baseline.py`（包含全量 unittest，不以专项测试代替触发时的完整基线；仅提交门禁可按 §0 复用同一完整结果）。
 - 自动化测试统一通过`python scripts/run_tests.py ...`或VS Code带“离屏预检”的任务执行；完整基线第八类`gui_test_coverage`先检查GUI测试隔离覆盖，失败不启动测试。运行时阻止未受管Tk创建，保留违规和非零退出码；GUI子进程必须返回独立证据。原生像素专项允许系统核验的非输入私有桌面，保留原GetDC/GetPixel断言、不切换用户桌面，失败不得回退用户桌面或跳过。仅为测试设施约束，不改变§2/§3的产品与现场验收状态。
 - `scripts/verify_baseline.py` 中的 `REQUIRED_BASELINE_TEST_IDS` 是已验收关键行为的最小回归集合。重构若需删除或改名其中任一测试，必须先补等价或更强的测试、同步该清单与本文件的对应验收项，并在 `DEVELOPMENT_LOG.md` 说明。
 - `src/` 或 `line_check_assistant/` 新增 Python 源文件时，必须同步加入 `PY_COMPILE_FILES`；基线脚本会拒绝遗漏编译清单的新增源码。

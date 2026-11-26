@@ -1,5 +1,20 @@
 # 开发记录
 
+## 2026-11-26 - 加速完整基线与本地提交门禁
+
+- 类型：优化 / 测试 / 文档。
+- 背景：负责人确认完整门禁提速和验证凭证复用方案；保留八类检查、287 项指定关键回归及全部 GUI 隔离保护，不改业务，不使用真实设备，不打包。
+- 完成内容：① `git hook run pre-commit -- -Force` 统一实际提前验证；仅提交入口允许 30 分钟内命中本地成功凭证，核对 Git index、工作区内容、实际测试 ID、Python/依赖文件及环境指纹、规则和检查结果；未暂存/未追踪、输入变更、过期、损坏、失败或中断自动失效，验证前后输入变化不签发。使用原子写入、本地锁和校验和，不将凭证提交到 Git。② 静态检查先行，GUI 正式测试入口预检只执行一次，Tk/Qt 共用解析树但独立检查，原 GC/运行时守卫完整保留；实时输出阶段、进度、模块及 GC 时间，要求实际测试 ID 数量与全量计数一致。③ 四进程候选组试验工具只用于明确审查的纯业务模块，不替代完整基线。
+- 修改文件：`.githooks/pre-commit`；主源码 `scripts/baseline_receipt.py`、`scripts/verify_baseline.py`、`scripts/run_git_pre_commit.ps1`、`scripts/run_tests.py`、`scripts/verify_gui_test_coverage.py`、`scripts/compare_baseline_parallel.py`；`tests/test_baseline_receipt.py`、`tests/test_compare_baseline_parallel.py`、`tests/test_verify_baseline.py`、`tests/test_git_hook_environment.py`、`tests/test_gui_test_coverage.py`；根 AGENTS、README、开发工作流、验收规则及项目状态、本记录。
+- 验证方法：`python scripts/run_tests.py test_baseline_receipt test_verify_baseline test_compare_baseline_parallel test_git_hook_environment test_gui_test_coverage -q`；`python -X utf8 scripts/verify_baseline.py`；`python scripts/compare_baseline_parallel.py`；`git hook run pre-commit -- -Force` 后同一 Git 提交钩子核对凭证。
+- 阶段验证结果：初轮统计实现因测试实例临时覆盖 `id` 属性而中止，修正为按测试类模块统计后串行完整基线 `ALL CHECKS PASSED`，3510 项（9 项既有跳过）、287 项指定关键回归，430 个文件编译、418 个源码文件登记、627 个受管窗口/0 违规，598.16 秒；GC 3511 次共 118.853 秒，未减少回收。优化后相关专项 88/88 通过；最终暂存版本仍需实际通过完整提交门禁，不以阶段记录或专项替代。过程 PNG 0。
+- 四进程候选对比（18 个模块，204 个测试 ID、结果及跳过完全相同，0 跳过）：第 1 轮串行 12.013 秒/四进程 13.212 秒；第 2 轮 12.023/13.143 秒；第 3 轮 11.857/13.073 秒。每个进程均实际经过预检和运行时防护；没有达到提速条件，未启用全量并行。上述三轮是明确候选组比较，不是全量并行等价证明。
+- 最终门禁首次实际验证 3518 项中，既有 `test_workspace_instance.WorkspaceInstanceTests.test_simultaneous_process_start_and_abnormal_owner_exit` 在子进程终止后系统互斥资源仍短时不可取得而报错（9 跳过，GUI 守卫 0 违规），未签发凭证；同一用例独立复跑 1/1 通过。保留首次失败证据，继续按原门禁全量复验，不改变业务或测试断言。
+- 同一钩子第二次全量复验仍在上述用例报错；隔离复现定位到自动选用的旧 `build-env-py39` 环境，与阶段通过的 CPython 3.9.10 x64 环境不同。原钩子启动方式下，旧环境同模块 7 项复现失败；使用项目现有安装脚本明确配置本地 Git 的已验证解释器后，同钩子环境下 7/7 通过。只修改本仓库本地 Python 选择，不改变代码/断言、系统 Python 或锁定打包环境；接续完整门禁实际复验。
+- 统一解释器后 3518 项全量单测通过（9 跳过），但指定关键测试 ID 检查拒绝了本轮误改的原 GUI 预检失败回归方法名。恢复原 `test_coverage_failure_prevents_test_start` ID，同时直接验证正式测试入口拒绝启动单测及父门禁拒绝失败回执；保留原 287 项清单，不签发失败凭证，重新实际全量验证。
+- 恢复 ID 后 3518 项、287 项指定关键回归及八类门禁全部通过；凭证前后环境指纹不同，未签发。定位 `verify_capability_coverage.check` 永久插入项目路径；恢复临时 `sys.path` 并复用同一次 GUI 动作扫描；涉及 `scripts/verify_capability_coverage.py`、`tests/test_capability_coverage.py`。40 项相关专项通过，实际能力覆盖检查 1.55 秒，检查前后全仓及 Python/依赖两类指纹完全一致。不修改能力目录或已验收断言。
+- 后续：首次完整验证 3～5 分钟目标尚未达到，保留串行入口；不为了提速减少 GUI/共享资源测试或取消主线程 GC，最终完整门禁及提交复用结果由本地凭证与实际 Git 钩子输出记录。
+
 ## 2026-11-26 - 完成同项目多程控电源组合配置与软件验证
 
 - 类型：功能（接续独立电源映射与调度基础阶段）。

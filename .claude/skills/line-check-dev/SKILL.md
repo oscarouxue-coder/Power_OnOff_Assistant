@@ -115,12 +115,14 @@ line_check_assistant/  Tk 主程序、配置 store、UI 窗口、网络/页面�
 
 **完整基线仅在以下四类情况执行**：① 用户明确要求执行完整基线或全量回归；② 提交代码前；③ 标准打包时，包括现有构建入口的 `-CheckOnly`；④ 对已验收功能进行搬迁、拆分、重写等结构调整时。仅修改已验收功能的局部行为或显示，不因“涉及已验收功能”自动触发完整基线；仍做相关检查并遵守原复验要求。用户只说“检查一下”或“验证修改”时默认相关检查。
 
-触发完整基线时，执行 `ACCEPTANCE_BASELINE.md` §0 + §1.3 + §1.4 对应的统一入口 `scripts/verify_baseline.py`（以下从仓库根目录执行）：
+触发完整基线时，执行 `ACCEPTANCE_BASELINE.md` §0 + §1.3 + §1.4 对应的统一入口 `scripts/verify_baseline.py`（以下从仓库根目录执行；始终实际运行全部检查）：
 
 ```powershell
 cd .\Cheating_machine_execution_tool
 python scripts\verify_baseline.py
 ```
+
+仅 Git 提交门禁可复用本地完整基线凭证。先核对并暂存拟提交文件，从仓库根目录执行 `git hook run pre-commit -- -Force` 实际提前验证；随后 `git commit` 自动复核是否是同一 index、工作区内容、测试清单、Python/依赖环境、八类门禁全部通过且完成时间不超过 30 分钟。输入不一致（包括未暂存差异或未追踪文件）、过期、损坏、失败或中断不能复用；验证过程中输入变化不签发凭证。凭证放在本地 Git 元数据目录。用户明确要求完整回归、标准打包、结构调整仍实际执行全量。默认保持串行，GUI 预检和运行时隔离、每项测试前主线程 GC 不变；单独 `scripts/compare_baseline_parallel.py` 试验不能替代完整门禁。
 
 - 预期：`ALL CHECKS PASSED`，exit 0
 - 任何一条 `FAIL` 都必须先修复再提交（`AGENTS.md` 规则 13）

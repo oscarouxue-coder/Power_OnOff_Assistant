@@ -21,7 +21,8 @@ class Coverage:
     qt_mode = False
     scope_decorator = 'tk_test_windows.requires_offscreen'
 
-    def __init__(self, root):
+    def __init__(self, root, parsed=None):
+        self.parsed = {} if parsed is None else parsed
         self.root = Path(root)
         self.modules = {}
         self.functions = {}
@@ -50,7 +51,9 @@ class Coverage:
             if '__pycache__' in path.parts:
                 continue
             try:
-                tree = ast.parse(path.read_text(encoding='utf-8-sig'), filename=relative)
+                if relative not in self.parsed:
+                    self.parsed[relative] = ast.parse(path.read_text(encoding='utf-8-sig'), filename=relative)
+                tree = self.parsed[relative]
             except (SyntaxError, UnicodeError) as exc:
                 self.errors.append(f'{relative}: cannot parse source: {exc}')
                 continue
@@ -380,8 +383,8 @@ class QtCoverage(Coverage):
     qt_mode = True
     scope_decorator = 'qt_test_guard.requires_qt_scope'
 
-    def __init__(self, root):
-        super().__init__(root)
+    def __init__(self, root, parsed=None):
+        super().__init__(root, parsed)
         self.gui_classes = {'PySide6.QtWidgets.' + name for name in (
             'QApplication', 'QWidget', 'QMainWindow', 'QDialog', 'QFrame',
             'QScrollArea', 'QTableView', 'QListView', 'QTreeView')}
@@ -398,12 +401,14 @@ class QtCoverage(Coverage):
 
 
 def check(root):
-    return sorted(set(Coverage(root).check() + QtCoverage(root).check()))
+    parsed = {}
+    return sorted(set(Coverage(root, parsed).check() + QtCoverage(root, parsed).check()))
 
 
 def main():
-    coverage = Coverage(Path(__file__).resolve().parents[1])
-    qt_coverage = QtCoverage(Path(__file__).resolve().parents[1])
+    parsed = {}
+    coverage = Coverage(Path(__file__).resolve().parents[1], parsed)
+    qt_coverage = QtCoverage(Path(__file__).resolve().parents[1], parsed)
     errors = sorted(set(coverage.check() + qt_coverage.check()))
     for error in errors:
         print(error)

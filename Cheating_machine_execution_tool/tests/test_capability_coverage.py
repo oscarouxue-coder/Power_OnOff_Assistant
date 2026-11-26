@@ -1,7 +1,9 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import importlib.util
+import sys
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/verify_capability_coverage.py"
 spec = importlib.util.spec_from_file_location("capability_coverage_check", SCRIPT)
@@ -11,7 +13,11 @@ spec.loader.exec_module(coverage)
 
 class CapabilityCoverageTests(unittest.TestCase):
     def test_current_manifest_and_business_entries_are_consistent(self):
-        self.assertEqual([], coverage.check(SCRIPT.parents[1]))
+        before = sys.path[:]
+        with patch.object(coverage, 'gui_actions', wraps=coverage.gui_actions) as scan:
+            self.assertEqual([], coverage.check(SCRIPT.parents[1]))
+            scan.assert_called_once_with(SCRIPT.parents[1])
+        self.assertEqual(before, sys.path)
 
     def test_new_widget_and_changed_callback_are_detected(self):
         with TemporaryDirectory() as directory:
