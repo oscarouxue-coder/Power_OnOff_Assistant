@@ -66,12 +66,11 @@ class ProjectStore:
 
     def _power_keys(self, directory):
         from line_check_assistant.config_store import ChannelConfigStore
-        from src.services.workspace_resources import power_channel_keys, power_registration_enabled
+        from src.services.workspace_resources import power_binding_keys, power_registration_enabled
         if not power_registration_enabled(directory):
             return ()
         store = ChannelConfigStore(directory / 'network_card_ip.ini')
-        return power_channel_keys(store.load_power_serial_port(),
-            (int(row.section.rsplit('_', 1)[1]) for row in store.load() if row.enabled))
+        return power_binding_keys(store.load_power_bindings())
 
     def _power_registrations(self, context):
         if self.power_resources is None:
@@ -206,8 +205,8 @@ class ProjectStore:
                 self._set_name(context.config_dir, name)
                 if environment is not None:
                     from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
-                    ChannelConfigStore(context.config_dir / 'network_card_ip.ini').save(
-                        [ChannelConfig(**row) for row in environment['channels'] if row['enabled']],
+                    ChannelConfigStore(context.config_dir / 'network_card_ip.ini').save_selected_environment(
+                        [ChannelConfig(**row) for row in environment['channels']],
                         environment['power_serial_port'])
                 write_project_profile(context.config_dir, profile)
                 self._commit(context, initial=True)

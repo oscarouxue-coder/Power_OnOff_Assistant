@@ -133,7 +133,9 @@ class QtDeviceDiagnostics:
 
     def power_port_conflict(self, target):
         store = ChannelConfigStore(self.execution.context.config_dir / 'network_card_ip.ini')
-        return normalize_com_port(target.port) == normalize_com_port(store.load_power_serial_port())
+        if not store.has_independent_power_mapping():
+            return normalize_com_port(target.port) == normalize_com_port(store.load_power_serial_port())
+        return normalize_com_port(target.port) in {binding.port for binding in store.load_power_bindings()}
 
     def acquire_serial(self, target, stop):
         port = normalize_com_port(target.port)

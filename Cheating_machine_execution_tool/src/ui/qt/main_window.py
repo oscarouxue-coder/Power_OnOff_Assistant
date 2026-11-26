@@ -151,7 +151,7 @@ class MainWindow(QMainWindow):
         self.navigation.clicked.connect(self._navigation_selected)
         self.navigation.activated.connect(self._navigation_selected)
         side_layout.addWidget(self.navigation, 1)
-        self.templates_button = button('测试模板', self.show_templates)
+        self.templates_button = button('测试模板', self.toggle_templates)
         self.templates_button.setCheckable(True)
         self.history_button = button('历史记录')
         self.sidebar_settings_button = button('全局设置')
@@ -409,6 +409,12 @@ class MainWindow(QMainWindow):
     def show_all_projects(self):
         self.show_dashboard()
         self.dashboard.clear_project_filter()
+
+    def toggle_templates(self):
+        if self.pages.currentWidget() is self.templates_page:
+            self.show_all_projects()
+        else:
+            self.show_templates()
 
     def show_templates(self):
         assert_gui_thread()

@@ -26,6 +26,7 @@ from typing import Callable, Iterable, Sequence
 from line_check_assistant.legacy_ui_defaults_store import LegacyUiDefaultsStore
 from src.core.power_supply import channel_power_frame
 from src.models.project_review import ReviewRequired
+from src.models.power_channel_mapping import PowerChannelBinding, index_power_bindings
 from src.services.power_test_wifi_service import PowerTestWifiScheduler
 from src.services.power_test_wifi_history_service import PowerTestWifiHistory
 from src.services.power_test_wifi_log_service import WifiResultLogQueue, WifiResultLogWriter
@@ -133,6 +134,7 @@ class LegacyPowerTestRequest:
     wireless_ping_enable: bool = False
     wireless_ping_target: str = ""
     shared_power: bool = False
+    power_bindings: tuple[PowerChannelBinding, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -315,6 +317,7 @@ def _legacy_channel_history_error_from_log(text: str) -> tuple[int, str, str] | 
 def prepare_legacy_power_test_request(
     tool_root: Path,
     channels: Iterable[LegacyPowerChannel],
+    *, allow_independent_power: bool = False,
 ) -> LegacyPowerTestRequest:
     """读取旧工具现用配置并形成无 GUI ``Start All`` 请求。"""
     resolved_root = Path(tool_root).resolve()
@@ -353,10 +356,27 @@ def prepare_legacy_power_test_request(
 
     profile_parser = configparser.RawConfigParser()
     profile_parser.read(profile_path, encoding="utf-8")
-    power_parser = configparser.RawConfigParser()
-    power_parser.read(config_dir / "network_card_ip.ini", encoding="utf-8")
-    serial_port = power_parser.get("power_supply", "serial_port", fallback="").strip().upper()
-    if not serial_port:
+    from line_check_assistant.config_store import ChannelConfigStore
+    power_store = ChannelConfigStore(config_dir / 'network_card_ip.ini')
+    power_bindings = ()
+    serial_port = ''
+    if power_store.has_independent_power_mapping():
+        if not allow_independent_power:
+            raise ReviewRequired('configuration_incomplete', '独立电源映射须由已适配的受保护入口执行', 'channels', 'power')
+        try:
+            indexed = index_power_bindings(power_store.load_power_bindings())
+            numbers = tuple(item.number for item in selected_channels)
+            if len(set(numbers)) != len(numbers) or any(number not in indexed for number in numbers):
+                raise ValueError('所选项目通道缺少完整电源映射或通道重复')
+            power_bindings = tuple(indexed[number] for number in numbers)
+        except ValueError as error:
+            raise ReviewRequired('configuration_incomplete', str(error), 'channels', 'power') from error
+    else:
+        # Retain the historical parser's case-insensitive legacy option lookup.
+        power_parser = configparser.RawConfigParser()
+        power_parser.read(config_dir / 'network_card_ip.ini', encoding='utf-8')
+        serial_port = power_parser.get('power_supply', 'serial_port', fallback='').strip().upper()
+    if not serial_port and not power_bindings:
         raise ReviewRequired('configuration_incomplete', "执行开关机测试需要配置程控电源 COM 口", 'channels', 'power')
     telnet_default_on = profile_parser.get(
         "telnet", "telnet_default_on", fallback="1"
@@ -434,6 +454,8 @@ def prepare_legacy_power_test_request(
         wifi_security_source=wifi_options.security_source,
         wireless_ping_enable=wifi_options.wireless_ping_enable,
         wireless_ping_target=wifi_options.wireless_ping_target,
+        shared_power=bool(power_bindings),
+        power_bindings=power_bindings,
     )
 
 
@@ -512,7 +534,9 @@ def _run_legacy_power_test(
     )
     emit(
         "[执行开关机测试] 启动旧 Start All 无GUI业务："
-        f"通信={request.communication_method}，COM={request.serial_port}，"
+        f"通信={request.communication_method}，"
+        + ("电源映射=" + '、'.join(f'CH{b.project_channel:02d}→{b.port}/CH{b.physical_channel}' for b in request.power_bindings) + '，'
+            if request.power_bindings else f"COM={request.serial_port}，") +
         f"通道={[item.number for item in request.channels]}，循环={request.number_of_tests}次"
     )
     if request.connect_wifi_enable:
@@ -1067,6 +1091,10 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
     restore_result_log_open = None
     wifi_logs = None
     try:
+        if request.power_bindings:
+            mapped = index_power_bindings(request.power_bindings)
+            if not request.shared_power or set(mapped) != {item.number for item in request.channels}:
+                raise ValueError('独立电源映射必须取得共享电源保护，且与本次全部项目通道一致')
         tool_root = Path(request.tool_root).resolve()
         os.chdir(tool_root)
         from src.services.power_worker_lifetime import publish_power_worker
@@ -1121,7 +1149,8 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
             {
                 "type": "stage",
                 "message": (
-                    f"程控电源串口 {request.serial_port}/{request.baud_rate}；"
+                    (f"程控电源映射 {', '.join(f'CH{b.project_channel:02d}→{b.port}/CH{b.physical_channel}' for b in request.power_bindings)}；"
+                     if request.power_bindings else f"程控电源串口 {request.serial_port}/{request.baud_rate}；")
                     + ("按指令打开、发送、关闭；" if request.shared_power else "打开串口；")
                     + ("初始化仅断电已勾选通道。"
                        if initialize_power else "单通道恢复：跳过初始化断电。")
@@ -1129,7 +1158,7 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
             }
         )
         if request.shared_power:
-            from src.core.power_supply import ProgrammablePowerSupply, PowerSupplyError
+            from src.core.power_supply import ProgrammablePowerSupply, PowerSupplyError, ProjectPowerRouter
 
             def forward_shared_power_output(message):
                 if not message.startswith(('已打开程控电源串口：', '已关闭程控电源串口：')):
@@ -1139,9 +1168,10 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
                 def __init__(self):
                     self.frames = {channel_power_frame(item.number, enabled)
                         for item in request.channels for enabled in (False, True)}
-                    self.supply = ProgrammablePowerSupply(request.serial_port, baudrate=int(request.baud_rate),
-                        on_output=forward_shared_power_output,
-                        stopped=stop_event.is_set)
+                    options = dict(baudrate=int(request.baud_rate), on_output=forward_shared_power_output,
+                                   stopped=stop_event.is_set)
+                    self.supply = (ProjectPowerRouter(request.power_bindings, **options) if request.power_bindings
+                                   else ProgrammablePowerSupply(request.serial_port, **options))
 
                 def write(self, payload):
                     frame = bytes(payload)
@@ -1150,14 +1180,19 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
                             raise PowerSupplyError('拒绝未登记通道或全通道程控电源指令')
                         self.supply.write_channel(frame[4], frame[2] == 0xA0)
                     except Exception as exc:
+                        target = _format_power_frame(request.serial_port, frame)
+                        if request.power_bindings and frame in self.frames:
+                            binding = self.supply.target(frame[4])
+                            target = f'项目 CH{binding.project_channel:02d}：{binding.port}，CH{binding.physical_channel}，' + ('上电' if frame[2] == 0xA0 else '下电')
                         message_queue.put({
                             'type': 'log', 'level': 'error',
-                            'message': f'程控电源操作异常：{_format_power_frame(request.serial_port, frame)}，{exc}',
+                            'message': f'程控电源操作异常：{target}，{exc}',
                         })
                         raise
 
                 def serial_close(self):
-                    self.supply.close()
+                    if not request.power_bindings:
+                        self.supply.close()
 
                 close = serial_close
 

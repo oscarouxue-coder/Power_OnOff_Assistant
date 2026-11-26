@@ -1,0 +1,25 @@
+{
+  "scale": "1.25",
+  "passed": true,
+  "tests": 164,
+  "missing": [],
+  "evidence": {
+    "passed": true,
+    "managed_windows": 764,
+    "violations": [],
+    "isolation": "private_desktop",
+    "desktop": "DUTPilot_render_fffe07c45bcc4f42a2f035d1118b3086",
+    "framework": "qt",
+    "platform": "windows",
+    "qt": {
+      "passed": true,
+      "managed_windows": 764,
+      "violations": [],
+      "isolation": "private_desktop",
+      "desktop": "DUTPilot_render_fffe07c45bcc4f42a2f035d1118b3086",
+      "framework": "qt",
+      "platform": "windows"
+    }
+  },
+  "returncode": 0
+}

@@ -154,8 +154,8 @@ class QtProjectWizardService:
                 with TemporaryDirectory(prefix='.qt-wizard-', dir=context.root) as temporary:
                     stage = Path(temporary)
                     if request is not None:
-                        ChannelConfigStore(stage / channel_path.name).save(
-                            [ChannelConfig(**row) for row in after['channels'] if row['enabled']], after['power_serial_port'])
+                        ChannelConfigStore(stage / channel_path.name).save_selected_environment(
+                            [ChannelConfig(**row) for row in after['channels']], after['power_serial_port'])
                     value = write_project_profile(stage, profile)
                     previous = {path: path.read_bytes() if path.exists() else None for path in paths}
                     written = {path: (stage / path.name).read_bytes() for path in paths}

@@ -6,8 +6,10 @@ from src.core.serial_inventory import normalize_com_port
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
 from src.models.project_review import ReviewRequired
 from src.models.channel_resource_options import POWER_SERIAL_OPTIONS
-from src.services.power_on_service import turn_off_selected_channels, turn_on_selected_channels
-from src.services.workspace_resources import power_channel_keys, power_registration_enabled
+from line_check_assistant.config_store import ChannelConfig
+from src.models.power_channel_mapping import resolve_power_bindings
+from src.services.power_on_service import turn_off_selected_channels, turn_on_selected_channels, set_mapped_channels_power
+from src.services.workspace_resources import power_channel_keys, power_binding_keys, power_registration_enabled
 
 
 CAPABILITY = 'power.qt_single'
@@ -20,6 +22,8 @@ class SinglePowerSelection:
     configured_port: str
     numbers: tuple
     detected_ports: tuple
+    power_bindings: tuple = ()
+    independent: bool = False
 
 
 @dataclass(frozen=True)
@@ -52,20 +56,24 @@ class QtSinglePower:
         if not numbers or len(set(numbers)) != len(numbers) or any(not 1 <= number <= 16 for number in numbers):
             raise ReviewRequired('invalid_target', '请先勾选并保存有效通道，再执行单次上/下电', 'channels', 'enabled')
         configured = normalize_com_port(data['power_serial_port'])
-        return SinglePowerSelection(binding, configured, numbers, tuple(detected_ports))
+        rows = [ChannelConfig(**row) for row in data['channels']]
+        independent = any(row.power_com is not None or row.power_channel is not None for row in rows)
+        mappings = resolve_power_bindings(rows, configured)
+        return SinglePowerSelection(binding, configured, numbers, tuple(detected_ports), mappings, independent)
 
     def preview(self, target, detected_ports):
         selected = self.selection(detected_ports)
         if selected.binding != target.binding:
             raise ReviewRequired('configuration_changed', '项目或通道配置已变化，请重新打开单次上/下电', 'single_power', 'port')
-        if target.action not in POWER_ACTIONS or target.port not in (*POWER_SERIAL_OPTIONS, selected.configured_port, *selected.detected_ports):
-            raise ReviewRequired('invalid_target', '电源动作或串口候选已变化，请重新选择', 'single_power', 'port')
+        if target.action not in POWER_ACTIONS or target.port != selected.configured_port:
+            raise ReviewRequired('invalid_target', '只能使用项目已保存的电源映射，请重新打开并核对', 'single_power', 'port')
         action = POWER_ACTIONS[target.action]
         targets = '、'.join(f'CH{number:02d}' for number in selected.numbers)
         summary = f'项目：{self.execution.context.identity.name}\n通道：{targets}\n操作：{action}\n'
-        if target.port:
+        if selected.power_bindings:
             verb = '开启' if target.action == 'up' else '关闭'
-            summary += f'程控电源：{target.port}\n仅{verb}所列通道，按所列顺序执行，相邻命令间隔 1 秒。'
+            summary += '程控电源：\n' + '\n'.join(f'CH{b.project_channel:02d} → {b.port}/CH{b.physical_channel}' for b in selected.power_bindings)
+            summary += f'\n仅{verb}所列通道，按所列顺序执行，相邻命令间隔 1 秒。'
         else:
             summary += '程控电源：未选择\n请手动重启上述样机。确认后只记录人工操作，无串口指令。'
         return selected, summary
@@ -85,6 +93,11 @@ class QtSinglePower:
         execution = self.execution
         numbers = confirmation.channel_ids
         data = execution._snapshot()
+        rows = [ChannelConfig(**row) for row in data['channels']]
+        independent = any(row.power_com is not None or row.power_channel is not None for row in rows)
+        mappings = resolve_power_bindings(rows, data['power_serial_port'])
+        if target.port != normalize_com_port(data['power_serial_port']):
+            raise CapabilityError('configuration_changed', '确认目标与保存的电源映射不一致')
         aliases = {int(c['section'].rsplit('_', 1)[1]): adapter_alias_from_display(c['adapter_alias'] or c['vlan_name'])
                    for c in data['channels'] if c['enabled']}
 
@@ -95,7 +108,7 @@ class QtSinglePower:
 
         resources = ['device-business', *(f'channel:{number}' for number in numbers)]
         adapters = {}
-        if target.port:
+        if mappings:
             named = tuple(number for number in numbers if aliases.get(number))
             if named:
                 adapters = execution._verify_nics(named, target.binding)
@@ -103,17 +116,15 @@ class QtSinglePower:
             configured = normalize_com_port(data['power_serial_port'])
             if (execution.workspace.projects.power_resources is not None and configured == target.port
                     and power_registration_enabled(execution.context.saved_root / 'Auto_power_on_off_tool/config')):
-                resources.extend(power_channel_keys(target.port, numbers))
+                resources.extend(power_binding_keys(mappings))
             else:
-                # Preserve the explicit alternate-port selection on unregistered
-                # COMs; host admission rejects any registered power port.
-                resources.append('serial:' + target.port)
+                resources.extend('power:' + b.port for b in mappings)
 
         def run(context):
             context.stop.checkpoint()
             if execution.workspace_close_requested():
                 return dict(ok=False, state='stopped', message='工作区正在关闭，未执行单次上/下电')
-            if not target.port:
+            if not mappings:
                 message = '操作员已确认手动重启，未向串口发送指令'
                 context.event('power_manual', message)
                 return dict(ok=True, state='succeeded', message=message, manual=True)
@@ -121,10 +132,15 @@ class QtSinglePower:
                 if not context.dispatched:
                     context.event('power', '开始写入程控电源指令', dispatched=True)
 
-            context.event('power', f'调用原单次{POWER_ACTIONS[target.action]}服务：{target.port}，通道 {numbers}')
-            engine = turn_on_selected_channels if target.action == 'up' else turn_off_selected_channels
-            result = engine(target.port, numbers, on_output=lambda line: context.event('power', line),
-                            on_write_attempt=mark_write_attempt, stopped=context.stop.is_set)
+            context.event('power', f'调用单次{POWER_ACTIONS[target.action]}服务：' + '、'.join(
+                f'CH{b.project_channel:02d}→{b.port}/CH{b.physical_channel}' for b in mappings))
+            options = dict(on_output=lambda line: context.event('power', line),
+                           on_write_attempt=mark_write_attempt, stopped=context.stop.is_set)
+            if independent:
+                result = set_mapped_channels_power(mappings, powered_on=target.action == 'up', **options)
+            else:
+                engine = turn_on_selected_channels if target.action == 'up' else turn_off_selected_channels
+                result = engine(target.port, numbers, **options)
             state, message = 'succeeded', result.message
             if not result.ok:
                 state = 'unknown' if context.dispatched else 'stopped' if context.stop.is_set() else 'failed'

@@ -89,13 +89,14 @@ class FirmwareUpgradeValidation:
         args = normalized_upgrade_arguments(arguments)
         authority.check(args["channel_ids"])
         snapshot = self.snapshot()
-        manual_required = args["upgrade_type"] == "全包升级" and not snapshot.get("power_serial_port")
+        requests = build_upgrade_requests(args, snapshot)
+        manual_required = args["upgrade_type"] == "全包升级" and not any(
+            getattr(request, 'power_serial_port', '') for request in requests)
         if local_manual_restart:
             if authority.source != "gui":
                 raise CapabilityError("source_forbidden", "人工重启续接只供本机升级窗口")
             if not manual_required:
                 raise CapabilityError("target_changed", "程控电源或升级模式已变化，请重新预检")
-        requests = build_upgrade_requests(args, snapshot)
         info = file_information(args["firmware_path"])
         binding = self.binding(args, snapshot, info)
         for request in requests:

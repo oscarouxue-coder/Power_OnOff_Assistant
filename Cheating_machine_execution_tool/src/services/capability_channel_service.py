@@ -91,6 +91,8 @@ class ChannelCapabilities:
                     unchanged=unchanged, revision=arguments['revision'])
 
     def rename(self, arguments, authority):
+        if self.store.has_independent_power_mapping():
+            raise CapabilityError('configuration_incomplete', '独立电源映射须通过已适配的 Qt 环境配置入口处理')
         prepared = self.prepare_rename(arguments)
         self.service.scopes.require(authority, prepared['scope'])
         if prepared['unchanged']:
@@ -209,12 +211,14 @@ class ChannelCapabilities:
             return dict(ok=True, changed=not prepared['unchanged'], device_authority_changed=False,
                         notice='绑定变化会使旧目标资格失效；新增目标仍须经可信入口明确选择')
 
-    def commit(self, prepared, current_snapshot, reflect):
+    def commit(self, prepared, current_snapshot, reflect, *, independent_power=False):
         """Host data adapter calls this atomically on its owning thread; reflect only renders data."""
         with self.store.transaction():
-            return self._commit(prepared, current_snapshot, reflect)
+            return self._commit(prepared, current_snapshot, reflect, independent_power=independent_power)
 
-    def _commit(self, prepared, current_snapshot, reflect):
+    def _commit(self, prepared, current_snapshot, reflect, *, independent_power=False):
+        if self.store.has_independent_power_mapping() and not independent_power:
+            raise CapabilityError('configuration_incomplete', '旧通道提交入口禁止覆盖独立电源映射')
         if fingerprint(self.state(current_snapshot)) != prepared['revision']:
             raise CapabilityError('channel_configuration_changed', '实际提交前通道数据/文件再次变化，未覆盖')
         before, after = prepared['before'], prepared['after']
@@ -222,7 +226,17 @@ class ChannelCapabilities:
         try:
             # Reuse the GUI store serializer. Publish only the selected rows, exactly
             # as the original _persist_config, with an atomic file replacement.
-            ChannelConfigStore(temporary).save([ChannelConfig(**c) for c in after['channels'] if c['enabled']], after['power_serial_port'])
+            rows = [ChannelConfig(**c) for c in after['channels'] if c['enabled']]
+            writer = ChannelConfigStore(temporary)
+            explicit = any(c.get('power_com') is not None or c.get('power_channel') is not None for c in after['channels'])
+            if explicit:
+                if not independent_power or after['power_serial_port']:
+                    raise CapabilityError('configuration_incomplete', '旧通道提交入口禁止保存独立电源映射')
+                writer.save_power_mapping(rows)
+            else:
+                if self.store.has_independent_power_mapping():
+                    raise CapabilityError('configuration_incomplete', '不能覆盖独立电源映射')
+                writer.save(rows, after['power_serial_port'])
             try:
                 reflect(after)
                 if self._file_hash() != before['file_sha256']:

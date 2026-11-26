@@ -166,13 +166,13 @@ class QtExecutionAdapter:
         if self._admission_binding is not None and self._binding() != self._admission_binding:
             raise CapabilityError('configuration_changed', '任务准入期间配置变化，未执行')
         store = ChannelConfigStore(self.context.config_dir / 'network_card_ip.ini')
-        from src.services.qt_channel_configuration import channel_slots
-        data = self.channel_editor.snapshot() if self.channel_editor is not None else None
-        channels = [ChannelConfig(**c) for c in data['channels']] if data else channel_slots(store.load())
+        from src.services.qt_channel_configuration import channel_environment
+        data = self.channel_editor.snapshot() if self.channel_editor is not None else channel_environment(store.config_path.parent)
+        channels = [ChannelConfig(**c) for c in data['channels']]
         return dict(channels=[asdict(c) for c in channels],
             upgrade_settings=asdict(SampleUpgradeSettingsStore(self.context.config_dir / 'sample_upgrade_settings.ini').load()),
-            power_serial_port=data['power_serial_port'] if data else store.load_power_serial_port(),
-            device_ip=data['device_ip'] if data else next((c.device_manage_ip for c in channels if c.device_manage_ip), ''),
+            power_serial_port=data['power_serial_port'],
+            device_ip=data['device_ip'],
             serial_log_dir=str(self.terminal.log_directory() if self.terminal else self.context.root / 'logs/serial'),
             configuration_editor_open=self.editor_open,
             upgrade_editor_open=False, onu_editor_open=False)
@@ -181,6 +181,12 @@ class QtExecutionAdapter:
         if self.closing or self.workspace.maintenance.active:
             return False
         self.workspace.guard_project_workers(self.context)
+        if any(key.startswith(('power:', 'power-channel:')) for key in keys):
+            draft = ChannelConfigStore(self.context.config_dir / 'network_card_ip.ini')
+            saved = ChannelConfigStore(self.context.saved_root / 'Auto_power_on_off_tool/config/network_card_ip.ini')
+            if (draft.has_independent_power_mapping() or saved.has_independent_power_mapping()) and (
+                    self.workspace.projects.dirty(self.context) or draft.load_power_bindings() != saved.load_power_bindings()):
+                raise ReviewRequired('unsaved_configuration', '请先保存并核对项目的程控电源映射，再启动供电任务', 'project', 'save')
         return True
 
     def _ensure_runtime(self):
@@ -438,7 +444,9 @@ class QtExecutionAdapter:
             selection, summary = self.single_power.preview(tasks, detected_ports)
             confirmation = ExecutionConfirmation(uuid.uuid4().hex, self.context.identity.project_id, operation,
                 selection.numbers, summary, power_target=tasks)
-            parameters = (('动作', POWER_ACTIONS[tasks.action]), ('本次电源口', tasks.port or '手动重启'))
+            power_text = ('、'.join(f'CH{b.project_channel:02d}→{b.port}/CH{b.physical_channel}' for b in selection.power_bindings)
+                          if selection.independent and selection.power_bindings else tasks.port or '手动重启')
+            parameters = (('动作', POWER_ACTIONS[tasks.action]), ('本次电源口', power_text))
             self.pending = (confirmation, selection.binding, time.monotonic(), parameters)
             self._log('[Qt电源] 等待本机确认单次' + POWER_ACTIONS[tasks.action])
             return confirmation
@@ -486,7 +494,7 @@ class QtExecutionAdapter:
         return PipelineContext(None, [ChannelConfig(**c) for c in channels],
             SampleUpgradeSettings(**data['upgrade_settings']), OnuRegistrationConfig(),
             serial_log_dir=Path(data['serial_log_dir']),
-            legacy_tool_root=self.context.working_root / 'Auto_power_on_off_tool')
+            legacy_tool_root=self.context.working_root / 'Auto_power_on_off_tool', allow_independent_power=True)
 
     def pipeline_status(self):
         from src.services.pipeline_orchestrator import compute_all_subtask_statuses
@@ -514,7 +522,8 @@ class QtExecutionAdapter:
         if 'legacy_power_test' in codes:
             from src.services.legacy_power_test_service import LegacyPowerChannel, prepare_legacy_power_test_request
             request = prepare_legacy_power_test_request(config.legacy_tool_root,
-                [LegacyPowerChannel(int(c['section'].rsplit('_', 1)[1]), c['network_card_ip']) for c in channels])
+                [LegacyPowerChannel(int(c['section'].rsplit('_', 1)[1]), c['network_card_ip']) for c in channels],
+                allow_independent_power=True)
             from src.services.project_power_plan import check_project_power_plan
             check_project_power_plan(self.context, [ChannelConfig(**row) for row in channels],
                                      cycles=request.number_of_tests, enabled_only=operation == 'aging.start')
@@ -536,6 +545,11 @@ class QtExecutionAdapter:
         target_lines = ['CH%02d · %s · %s → %s · %s' % (n, c['vlan_name'],
             c['network_card_ip'], c['device_manage_ip'], c['serial_port'] or '按原VLAN映射')
             for n, c in zip(ids, channels)]
+        from src.models.power_channel_mapping import resolve_power_bindings
+        mappings = {b.project_channel: b for b in resolve_power_bindings(
+            [ChannelConfig(**c) for c in data['channels']], data['power_serial_port'])}
+        target_lines = [line + (f' · {mappings[n].port}/CH{mappings[n].physical_channel}' if n in mappings else '')
+                        for n, line in zip(ids, target_lines)]
         lines = [self.context.identity.name, title]
         if operation == 'pipeline.start':
             order = execution_order_for(set(codes))

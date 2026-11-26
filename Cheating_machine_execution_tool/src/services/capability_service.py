@@ -153,6 +153,11 @@ class CapabilityService:
         def runner(context):
             context.stop.checkpoint()
             requests = self.upgrades.pin(prepared)
+            mappings = [(n, r) for n, r in zip(prepared['arguments']['channel_ids'], requests)
+                        if getattr(r, 'power_serial_port', '')]
+            if mappings:
+                context.event('preparing', '升级电源映射：' + '、'.join(
+                    f'项目 CH{n:02d} → {r.power_serial_port}/CH{r.power_channel}' for n, r in mappings))
             if local_manual_restart:
                 context.event("preparing", "本机已确认所选样机手动重启，按空程控电源口进入原升级引擎")
             # Existing engines own all Boot/transfer/write/retry/timing decisions.

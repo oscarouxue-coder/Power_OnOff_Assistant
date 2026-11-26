@@ -1,5 +1,43 @@
 # 开发记录
 
+## 2026-11-26 - 完成同项目多程控电源组合配置与软件验证
+
+- 类型：功能（接续独立电源映射与调度基础阶段）。
+- 完成内容：Qt 环境配置取消统一电源选择，每行独立配置程控电源 COM 和物理 CH1–CH16；按行筛选 VLAN/样机 COM，并提示占用及重复输出。旧项目按同号只读回填，确认保存后转换为独立映射。保存验证拦截部分映射、重复物理输出、样机 COM（含原 VLAN 派生串口）冲突。单次上下电仅显示并使用已保存映射；正式挂测、全流程、续跑、全包升级和既有受控能力使用实际绑定及资源租约，阻止未保存的映射交换，保留原判据、串口锁、逐帧释放、停止和版本机制。同步项目概览、升级确认日志、旧向导及网卡改名读取、串口诊断和旧 Tk 防覆盖边界；全业务老化维持持续供电。
+- 修改文件：主源码 `line_check_assistant/config_store.py`、`src/models/power_channel_mapping.py`；`src/services/` 下 `capability_channel_service.py`、`capability_device_services.py`、`capability_service.py`、`pipeline_orchestrator.py`、`project_execution.py`、`project_power_plan.py`、`project_store.py`、`qt_adapter_rename.py`、`qt_channel_configuration.py`、`qt_device_diagnostics.py`、`qt_execution_adapter.py`、`qt_firmware_upgrade.py`、`qt_power_resume.py`、`qt_project_wizard_service.py`、`qt_serial_terminal.py`、`qt_single_power.py`、`qt_workspace_adapter.py`；`src/ui/qt/` 下 `channel_configuration_dialog.py`、`single_power_dialog.py`、`firmware_upgrade_dialog.py`；`tests/` 下 `test_power_channel_mapping.py`、`test_qt_channel_configuration.py`、`test_qt_execution_adapter.py`、`qt_workbench_probe.py`、`qt_project_wizard_probe.py`；`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json`，及能力覆盖、操作员说明、项目状态、验收基线和实施记录。此前映射基础及其他未提交工作保留。
+- 验证：相关专项 53 项通过；能力覆盖生成与复核通过；冻结源码 `python scripts/verify_baseline.py` 完整退出 0（3502 项测试、287 项指定关键回归、428 文件编译、418 源码覆盖及全部不变量）。`python scripts/verify_qt_migration.py --output validation/multi_power_combination_20261126/native-frozen` 中 100%、150% 各 164 项通过；125% 原轮既有停止回执用例波动，单项复验及相同私有桌面、五个模块、必跑 ID、数量门禁的完整 125% 重跑全部通过，原失败回执保留。三档通过证据共 492 项，均缺失 0、违规 0，冻结源码/测试 SHA256 前后一致。见[验证报告](Cheating_machine_execution_tool/validation/multi_power_combination_20261126/REPORT.md)。
+- 截图清理：核对验证目录、Git 状态和引用后，把 1188 张生成过程 PNG 移入回收站，保留 7 张宽/窄窗与单次操作截图和所有测试回执。未修改实际项目配置、操作真实电源或样机、打包、发布或提交。真实组合电源及长期挂测由负责人现场复验，旧验收结论不扩大。
+
+## 2026-11-26 - 统一 Qt 全局标签页交互样式
+
+- 类型：优化
+- 背景：负责人要求测试项配置、DUT 配置等子标签页参照主界面，统一悬停高亮及选中态，并确认全局应用。
+- 完成内容：①在全局 Qt 主题中复用 V1.3 配色，为可用未选标签增加浅青色悬停高亮，选中态统一较深浅青底色、深青加粗文字及品牌色下划线；禁用标签不高亮。②限制背景绘制范围以保留底部分割线、选中标记；保留标签布局、滚动、点击切换及业务逻辑。③同步 GUI 设计规范，后续 Qt 标签直接继承全局样式。
+- 修改文件：`Cheating_machine_execution_tool/src/ui/qt/theme.py`、`Cheating_machine_execution_tool/tests/qt_function_icons_probe.py`、`GUI_DESIGN_GUIDELINES.md`、`DEVELOPMENT_LOG.md`。
+- 验证方法：主源码目录使用锁定 Qt 解释器执行 `python -m py_compile src/ui/qt/theme.py tests/qt_function_icons_probe.py`；经 `run_gui_child(..., framework='qt', native_render=True, timeout=90)` 在 100%、125%、150% 三档运行 `scripts/run_tests.py` 中 `qt_function_icons_probe.FunctionIconTests` 的 `test_global_subtabs_share_hover_and_selection`、`test_global_subtabs_keep_narrow_scroll_navigation`、`test_project_module_tab_hover_preserves_bottom_border`；检查本轮差异格式。
+- 验证结果：局部编译通过，原生私有桌面三档各 3 项通过（共 9 项），每档受管窗口 11、违规 0；真实配置窗口的悬停、选中、禁用、移出、底边及点击切换和窄窗滚动通过。未生成过程 PNG（清理 0 张），未修改业务、历史 Tk 界面或打包产物。
+- 后续待办：重启源码版体验；本轮未运行完整基线、完整 Qt 迁移专项、人工 Windows 目视或真实样机验收，保留既有验收状态。
+
+## 2026-11-26 - 修复测试模板重复点击退出
+
+- 类型：BUG 修复
+- 背景：侧栏测试模板进入后始终保持选中，再次点击仍停留在模板页面；负责人确认希望再次点击返回总览，并确认原界面并非实际卡死。
+- 完成内容：①按钮通过当前中央页面判断打开或退出，退出复用总览工作台入口，选中状态与页面一致；保留直接打开模板的方法、源项目导航、保存版本及权限语义。②扩展既有 Qt 导航原生回归，覆盖空模板、有保存版本、连续点击及进入源项目；同步操作员说明和 GUI 动作机器清单，业务能力无新增或扩大。
+- 修改文件：`Cheating_machine_execution_tool/src/ui/qt/main_window.py`、`Cheating_machine_execution_tool/tests/qt_workbench_probe.py`、`Cheating_machine_execution_tool/scripts/capability_gui_actions.json`、`Cheating_machine_execution_tool/line_check_assistant_README.md`、`DEVELOPMENT_LOG.md`。
+- 验证方法：主源码目录使用锁定 Qt 解释器执行 `python -m py_compile src/ui/qt/main_window.py tests/qt_workbench_probe.py`、`python scripts/verify_capability_coverage.py --update`、`python scripts/run_tests.py test_capability_coverage -v`；经 `run_gui_child(..., framework='qt', native_render=True, timeout=90)` 在 100%、125%、150% 三档运行 `scripts/run_tests.py` 的 `qt_workbench_probe.QtProjectWorkspaceTests.test_qt_navigation_opens_saved_template_sources_and_cached_devices`、`qt_workbench_probe.QtWorkbenchTests.test_global_log_filter_pins_project_identity_across_navigation_and_close`、`qt_workbench_probe.QtWorkbenchTests.test_cards_table_search_and_navigation_share_identity`，并检查本轮差异格式。
+- 验证结果：局部编译、CAPABILITY_COVERAGE_OK、能力覆盖 3 项通过；原生私有桌面三档各 3 项通过（共 9 项），每档受管窗口 12、违规 0，未生成过程 PNG。未改设备业务、配置或打包产物。
+- 后续待办：当前运行实例需重启源码版后体验；本轮局部导航修改未运行完整基线、完整 Qt 迁移专项或真实样机验收，保留既有验收状态。
+
+## 2026-11-26 - 实施独立电源通道映射与调度基础
+
+- 类型：功能（分阶段，未交付完整功能）。
+- 背景：负责人确认同一项目组合使用多个程控电源；核对 Git 基准 `4cf8892f`，此前跨项目同 COM 按通道共享、逐帧释放及资源保护已经提交且保留，本次不重复实现。
+- 完成内容：① 新增不可变项目 CH → 实际 COM/物理 CH 绑定模型，旧统一 COM 按同号只读解析；独立格式原子保存，拦截重复输出、无效/混合绑定及样机串口冲突，旧统一 COM 入口拒绝读写新格式。补充旧受控通道提交（间接临时文件覆盖）和网卡改名入口拦截。② 项目登记键按物理输出生成，冲突可定位项目通道。③ 复用原逐帧保护实现映射写入路由，正式 Telnet/SSH 子进程初始化及循环保留项目 CH，失败续跑仅携带所选原映射；新增单次动作共享函数和升级请求实际物理映射转换，主执行日志区分项目和物理通道。当前新格式未在生产界面开放，旧业务不迁移、不改变判据。
+- 修改文件：主源码 `line_check_assistant/config_store.py`、`src/models/power_channel_mapping.py`、`src/core/power_supply.py`；`src/services/` 下 `workspace_resources.py`、`project_store.py`、`capability_channel_service.py`、`legacy_power_test_service.py`、`power_test_resume_service.py`、`power_on_service.py`、`firmware_upgrade_service.py`、`firmware_upgrade_validation_service.py`、`qt_firmware_upgrade.py`；`scripts/verify_baseline.py`、`tests/test_power_channel_mapping.py`、`tests/test_legacy_power_initialization.py`、`tests/test_power_test_resume.py`；根项目状态、验收待办与 `docs/MULTI_POWER_COMBINATION_PLAN.md`。
+- 验证方法：按阶段通过 `python scripts/run_tests.py` 运行映射、配置、项目资源、初始化、电源、旧引擎、续跑、Qt 执行适配、能力、升级、升级停止、全业务老化相关模块；`python scripts/verify_capability_coverage.py --update`；局部编译与差异检查。
+- 阶段验证：首批 47 项、第二批 88 项、第三批 193 项、升级等组合 167 项通过（范围有重叠，不相加统计）；能力覆盖通过。完整基线退出 1：编译 428 文件、源码清单 418 文件、能力覆盖、GUI 隔离预检及协议不变量通过；3499 项运行，1 失败、9 跳过，唯一失败为既有 Tk `test_status_hover_does_not_open_popup_schedule_jobs_or_change_focus`（Clam 焦点 `None != tkinter.Text`）。工作区存在并行源码改动，不能视为冻结版本验收。随后补充旧入口防覆盖及相关测试，99 项组合复核（包含上述焦点用例）通过，隔离违规 0。Qt 三档各 164 项、共 492 项单测通过，每档受管窗口 765、隔离违规 0，原验收脚本因必跑数量 162 不一致退出 1；Git 核实遗漏的两个用例已存在于 HEAD，补 `scripts/verify_qt_migration.py` 指定 ID，修正后对三档原始日志及 JSON 复核一致（不等同重跑成功）。并行源码更新后能力快照重新更新及复查通过，最新局部编译和差异检查通过。失败批次 433 张过程 PNG 保留，清理 0 张。真实电源未操作，未构建或发布，完整验收未确认。[阶段验证报告](Cheating_machine_execution_tool/validation/multi_power_combination_20261126/REPORT.md)
+- 后续待办：Qt 每行电源字段和候选联动、保存/冲突复核、各生产准入及单次上下电实际映射确认、全流程/受控能力/旧入口联动后再开放独立配置，完成三档 Windows Qt 和完整集成验收；保留以前的验收结论。[阶段计划](docs/MULTI_POWER_COMBINATION_PLAN.md)
+
 ## 2026-11-26 - 明确 Qt 聊天目标核对失败提示
 
 - 类型：优化

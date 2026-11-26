@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QHoverEvent, QIcon, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLabel, QStyle, QStyleOptionToolButton, QToolBar, QToolButton, QWidget
+from PySide6.QtWidgets import QLabel, QStyle, QStyleOptionToolButton, QTabWidget, QToolBar, QToolButton, QWidget
 from qt_test_guard import install_qt_test_scope
 
 from src.ui.qt.main_window import MainWindow
@@ -472,3 +472,92 @@ class FunctionIconTests(unittest.TestCase):
                     self.assertEqual(hovered.pixelColor(sample_x, y), idle.pixelColor(divider_x, y),
                                      'hover should leave the bottom border continuous')
                 self.assertEqual([hovered.pixelColor(selected_x, y).name() for y in divider_rows], selected_underline)
+
+    def test_global_subtabs_share_hover_and_selection(self):
+        from src.ui.qt.configuration_dialog import ConfigurationDialog
+        from src.ui.qt.dut_configuration_dialog import DutConfigurationDialog
+        from src.ui.qt.visual_preview_data import module_preview_snapshots
+
+        _, _, dut_snapshot, draft, _ = module_preview_snapshots()
+        configuration = ConfigurationDialog(draft, self.window)
+        dut = DutConfigurationDialog(dut_snapshot, self.window)
+        dut._allow_close = True
+        self.addCleanup(configuration.close)
+        self.addCleanup(dut.close)
+        self.window.show()
+        for dialog, tabs in ((configuration, configuration.tabs.tabBar()), (dut, dut.tabs)):
+            with self.subTest(dialog=type(dialog).__name__):
+                dialog.show()
+                self.scope.app.processEvents()
+                self.assertEqual(tabs.count(), 6)
+                tabs.setCurrentIndex(0)
+                tabs.setTabEnabled(2, False)
+                outside = QPoint(-5, -5)
+                previous = outside
+
+                def hover(index):
+                    nonlocal previous
+                    point = tabs.tabRect(index).center() if index is not None else outside
+                    self.scope.app.sendEvent(tabs, QHoverEvent(QEvent.HoverMove, point,
+                                                             tabs.mapToGlobal(point), previous))
+                    previous = point
+                    return tabs.grab().toImage()
+
+                def column(image, index):
+                    rect = tabs.tabRect(index)
+                    scale = image.devicePixelRatio()
+                    x = round((rect.left() + 5) * scale)
+                    return [image.pixelColor(x, y).name() for y in range(image.height())]
+
+                def fill(image, index):
+                    return column(image, index)[round(tabs.tabRect(index).center().y() * image.devicePixelRatio())]
+
+                idle = hover(None)
+                self.assertEqual(fill(idle, 0), V13_PALETTE.selected_background.lower())
+                self.assertIn(V13_PALETTE.brand.lower(), column(idle, 0))
+                self.assertNotEqual(fill(idle, 1), V13_PALETTE.hover_background.lower())
+                hovered = hover(1)
+                self.assertEqual(fill(hovered, 1), V13_PALETTE.hover_background.lower())
+                self.assertEqual(column(hovered, 0), column(idle, 0))
+                bottom = max(1, round(2 * idle.devicePixelRatio()))
+                self.assertEqual(column(hovered, 1)[-bottom:], column(idle, 1)[-bottom:])
+                self.assertEqual(tabs.currentIndex(), 0)
+
+                disabled = hover(2)
+                self.assertEqual(column(disabled, 2), column(idle, 2))
+                self.assertEqual(column(disabled, 1), column(idle, 1))
+                self.assertEqual(column(hover(0), 0), column(idle, 0))
+                self.assertEqual(column(hover(None), 1), column(idle, 1))
+                QTest.mouseClick(tabs, Qt.MouseButton.LeftButton, pos=tabs.tabRect(2).center())
+                self.assertEqual(tabs.currentIndex(), 0)
+                QTest.mouseClick(tabs, Qt.MouseButton.LeftButton, pos=tabs.tabRect(1).center())
+                self.assertEqual(tabs.currentIndex(), 1)
+                selected = hover(None)
+                self.assertEqual(fill(selected, 1), V13_PALETTE.selected_background.lower())
+                self.assertIn(V13_PALETTE.brand.lower(), column(selected, 1))
+                self.assertNotEqual(fill(selected, 0), V13_PALETTE.selected_background.lower())
+                dialog.hide()
+
+    def test_global_subtabs_keep_narrow_scroll_navigation(self):
+        widget = QTabWidget()
+        self.addCleanup(widget.close)
+        widget.setUsesScrollButtons(True)
+        for title in ('Telnet', '测试项', 'WiFi', '项目信息', '开关机运行参数', '消息推送'):
+            widget.addTab(QWidget(), title)
+        widget.resize(230, 180)
+        widget.show()
+        self.scope.app.processEvents()
+        tabs = widget.tabBar()
+        buttons = [control for control in tabs.findChildren(QToolButton) if control.isVisible()]
+        self.assertEqual(len(buttons), 2)
+        right = next(control for control in buttons if control.arrowType() == Qt.ArrowType.RightArrow)
+        before = tabs.tabRect(5).x()
+        for _ in range(tabs.count()):
+            if not right.isEnabled():
+                break
+            QTest.mouseClick(right, Qt.MouseButton.LeftButton)
+        self.assertLess(tabs.tabRect(5).x(), before)
+        point = tabs.tabRect(5).center()
+        self.assertTrue(tabs.rect().contains(point))
+        QTest.mouseClick(tabs, Qt.MouseButton.LeftButton, pos=point)
+        self.assertEqual(widget.currentIndex(), 5)

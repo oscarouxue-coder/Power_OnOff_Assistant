@@ -624,7 +624,7 @@ class ProjectWizardTests(unittest.TestCase):
         active = [row for row in dialog.rows if row.enabled.isChecked()]
         self.assertEqual([(r.number, r.vlan.currentText(), r.port.currentText()) for r in active],
                          [(1, 'VLAN116', 'COM16'), (2, 'VLAN115', 'COM15'), (7, 'VLAN114', 'COM14')])
-        self.assertTrue(dialog.power_port.isHidden())
+        self.assertTrue(all(row.groups[3].isHidden() and row.groups[4].isHidden() for row in dialog.rows))
         from PySide6.QtCore import QPoint
         from PySide6.QtWidgets import QInputDialog, QMenu
         with patch.object(QInputDialog, 'getText', return_value=('Legacy-ADB', True)):

@@ -9,6 +9,7 @@ import threading
 import uuid
 from weakref import WeakValueDictionary
 from src.core.host_resource_lock import HostResourceLock
+from src.models.power_channel_mapping import resolve_power_bindings
 
 _CONFIG_LOCKS = WeakValueDictionary()
 _CONFIG_LOCK_GUARD = threading.RLock()
@@ -35,6 +36,9 @@ class ChannelConfig:
     factory_device_host: str = ""
     factory_bind_ip: str = ""
     enabled: bool = True
+    # None denotes an old-format row; explicit empty strings mean no binding.
+    power_com: str | None = None
+    power_channel: str | None = None
 
     @property
     def label(self) -> str:
@@ -49,10 +53,26 @@ class ChannelConfigStore:
     def __init__(self, config_path: Path):
         self.config_path = config_path
 
-    def load(self) -> List[ChannelConfig]:
+    def _read_parser(self):
         parser = configparser.ConfigParser()
         parser.optionxform = str
         parser.read(self.config_path, encoding="utf-8")
+        return parser
+
+    @staticmethod
+    def _explicit_mapping(parser):
+        version = parser.get(POWER_SUPPLY_SECTION, 'mapping_version', fallback='')
+        if version and version != '2':
+            raise ValueError('无法识别的程控电源映射版本')
+        return bool(version) or any(
+            parser.has_option(section, 'power_com') or parser.has_option(section, 'power_channel')
+            for section in parser.sections() if section.lower().startswith('channel_'))
+
+    def load(self) -> List[ChannelConfig]:
+        return self._load_channels(self._read_parser())
+
+    @staticmethod
+    def _load_channels(parser) -> List[ChannelConfig]:
 
         channels: List[ChannelConfig] = []
         for section in parser.sections():
@@ -70,21 +90,55 @@ class ChannelConfigStore:
                     factory_device_host=parser.get(section, "factory_device_host", fallback=""),
                     factory_bind_ip=parser.get(section, "factory_bind_ip", fallback=""),
                     enabled=parser.getboolean(section, "enabled", fallback=True),
+                    power_com=parser.get(section, 'power_com', fallback=None),
+                    power_channel=parser.get(section, 'power_channel', fallback=None),
                 )
             )
 
         return sorted(channels, key=_channel_sort_key)
 
     def load_power_serial_port(self) -> str:
-        parser = configparser.ConfigParser()
-        parser.optionxform = str
-        parser.read(self.config_path, encoding="utf-8")
+        parser = self._read_parser()
+        if self._explicit_mapping(parser):
+            raise ValueError('此项目使用独立电源映射，禁止通过旧统一 COM 入口读取或执行')
         # 空值表示“不使用程控电源”，必须原样保留，不能在读取时又回填默认 COM101。
         return parser.get(POWER_SUPPLY_SECTION, "serial_port", fallback=DEFAULT_POWER_SERIAL_PORT).strip()
 
+    def load_power_bindings(self):
+        """Resolve legacy COM/same-number or explicit bindings without mutating INI."""
+        parser = self._read_parser()
+        return resolve_power_bindings(self._load_channels(parser),
+            parser.get(POWER_SUPPLY_SECTION, 'serial_port', fallback=''),
+            explicit=self._explicit_mapping(parser))
+
+    def has_independent_power_mapping(self) -> bool:
+        return self._explicit_mapping(self._read_parser())
+
     def save(self, channels: List[ChannelConfig], power_serial_port: str = DEFAULT_POWER_SERIAL_PORT) -> None:
         with self.transaction():
+            if self._explicit_mapping(self._read_parser()) or any(
+                    row.power_com is not None or row.power_channel is not None for row in channels):
+                raise ValueError('独立电源映射不能通过旧统一 COM 保存入口覆盖')
             self._save_values(channels, power_serial_port)
+
+    def save_power_mapping(self, channels: List[ChannelConfig]) -> None:
+        """Explicit-format writer; validate entire project before atomic publication."""
+        with self.transaction():
+            self._explicit_mapping(self._read_parser())
+            resolve_power_bindings(channels, explicit=True)
+            self._save_values(channels, '', explicit=True)
+
+    def save_selected_environment(self, channels: List[ChannelConfig], legacy_port: str) -> None:
+        """Mapping-aware editor only; preserve format even when all channels are cleared."""
+        explicit = self.has_independent_power_mapping() or any(
+            row.power_com is not None or row.power_channel is not None for row in channels)
+        selected = [row for row in channels if row.enabled]
+        if explicit:
+            if legacy_port:
+                raise ValueError('独立电源映射不能混用统一 COM')
+            self.save_power_mapping(selected)
+        else:
+            self.save(selected, legacy_port)
 
     @contextmanager
     def transaction(self):
@@ -94,13 +148,15 @@ class ChannelConfigStore:
         with lock, HostResourceLock(['configuration:' + identity]):
             yield
 
-    def _save_values(self, channels: List[ChannelConfig], power_serial_port: str) -> None:
+    def _save_values(self, channels: List[ChannelConfig], power_serial_port: str, *, explicit=False) -> None:
         parser = configparser.ConfigParser()
         parser.optionxform = str
         parser[POWER_SUPPLY_SECTION] = {
             # 空值是有效配置：后续业务跳过程控电源操作。
             "serial_port": (power_serial_port or "").strip().upper(),
         }
+        if explicit:
+            parser[POWER_SUPPLY_SECTION]['mapping_version'] = '2'
 
         for channel in sorted(channels, key=lambda item: _channel_sort_key(item.section)):
             parser[channel.section] = {
@@ -114,6 +170,9 @@ class ChannelConfigStore:
                 "factory_bind_ip": channel.factory_bind_ip,
                 "enabled": "1" if channel.enabled else "0",
             }
+            if explicit:
+                parser[channel.section]['power_com'] = (channel.power_com or '').strip().upper()
+                parser[channel.section]['power_channel'] = str(channel.power_channel or '').strip()
 
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.config_path.with_name(self.config_path.name + '.' + uuid.uuid4().hex + '.tmp')

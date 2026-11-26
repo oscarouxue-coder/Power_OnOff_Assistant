@@ -15,6 +15,7 @@ from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
 from src.models.capabilities import CapabilityError, CapabilitySpec, fingerprint, object_schema
 from src.models.project_review import ReviewRequired
 from src.models.qt_configuration import ConfigurationDraft
+from src.models.power_channel_mapping import resolve_power_bindings
 from src.models.project_profile import normalize_project_profile
 from src.services.project_profile_store import PROFILE_FILE, read_project_profile, write_project_profile
 from src.services.capability_channel_service import ChannelCapabilities
@@ -40,7 +41,13 @@ def channel_environment(directory=None):
         return dict(channels=[asdict(c) for c in channel_slots([])], power_serial_port='', device_ip='')
     store = ChannelConfigStore(directory / 'network_card_ip.ini')
     slots = channel_slots(store.load())
-    return dict(channels=[asdict(c) for c in slots], power_serial_port=store.load_power_serial_port(),
+    independent = store.has_independent_power_mapping()
+    if independent:
+        for channel in slots:
+            if not channel.enabled:
+                channel.power_com = channel.power_com or ''
+                channel.power_channel = channel.power_channel or ''
+    return dict(channels=[asdict(c) for c in slots], power_serial_port='' if independent else store.load_power_serial_port(),
                 device_ip=next((c.device_manage_ip for c in slots if c.device_manage_ip), ''))
 
 
@@ -54,6 +61,12 @@ def prepare_channel_environment(before, arguments, working_root, *, preserve=Fal
     if set(indexed) != set(range(1, 17)):
         raise CapabilityError('invalid_target', '原通道编号不在1至16完整范围内，请先核对原项目')
     proposed = deepcopy(before)
+    independent = any('power_com' in row or 'power_channel' in row for row in rows)
+    existing_mapping = any(c.get('power_com') is not None or c.get('power_channel') is not None for c in before['channels'])
+    if existing_mapping and not independent:
+        raise CapabilityError('invalid_parameters', '独立电源映射必须使用逐通道配置，不能由旧入口覆盖')
+    if independent and (arguments['power_serial_port'] or any('power_com' not in r or 'power_channel' not in r for r in rows)):
+        raise CapabilityError('invalid_parameters', '须提交完整的独立电源映射，不可混用统一 COM')
     projection = SimpleNamespace(snapshot=lambda: deepcopy(proposed), registry=CapabilityRegistry())
     validator = ChannelCapabilities(projection, working_root)
     try:
@@ -62,8 +75,16 @@ def prepare_channel_environment(before, arguments, working_root, *, preserve=Fal
                 values={k: row[k] for k in ('enabled', 'vlan_name', 'serial_port')},
                 device_ip=arguments['device_ip'], power_serial_port=arguments['power_serial_port']))
             proposed.update(prepared['after'])
+        if independent:
+            edits = {row['number']: row for row in rows}
+            for channel in proposed['channels']:
+                edit = edits[int(channel['section'].rsplit('_', 1)[1])]
+                channel['power_com'] = edit['power_com'].strip().upper()
+                channel['power_channel'] = edit['power_channel'].strip()
+            resolve_power_bindings([ChannelConfig(**c) for c in proposed['channels']], explicit=True)
     except (AttributeError, KeyError, TypeError, ValueError) as error:
-        message = '通道校验失败，请检查管理IPv4、COM编号、VLAN名称及样机/电源串口冲突；未保存'
+        message = (str(error) if independent and isinstance(error, ValueError) else
+                   '通道校验失败，请检查管理IPv4、COM编号、VLAN名称及样机/电源串口冲突；未保存')
         if isinstance(error, ReviewRequired):
             raise ReviewRequired('invalid_parameters', message, **asdict(error.review)) from None
         raise CapabilityError('invalid_parameters', message) from None
@@ -109,14 +130,17 @@ def profile_with_environment(profile, environment, assignments=None, *, before=N
                 'device_manage_ip', 'subnet_mask', 'factory_bind_ip', 'factory_device_host')
         original = {row['section']: row for row in before['channels']}
         proposed = {row['section']: row for row in environment['channels']}
-        changed_power = (profile['test_type'] == 'power_cycle'
-                         and before['power_serial_port'] != environment['power_serial_port'])
+        def power_identity(value):
+            return {b.project_channel: (b.port, b.physical_channel) for b in resolve_power_bindings(
+                [ChannelConfig(**row) for row in value['channels']], value['power_serial_port'])}
+        old_power, new_power = (power_identity(before), power_identity(environment)) if profile['test_type'] == 'power_cycle' else ({}, {})
         for dut in duts:
             section = f"channel_{dut.get('channel')}"
             if section not in original:
                 continue
             old, new = original[section], proposed[section]
-            if (old['enabled'] or new['enabled']) and (changed_power or any(old[k] != new[k] for k in keys)):
+            number = dut['channel']
+            if (old['enabled'] or new['enabled']) and (old_power.get(number) != new_power.get(number) or any(old[k] != new[k] for k in keys)):
                 dut['mapping_generation'] = uuid.uuid4().hex
     return normalize_project_profile(dict(profile, duts=duts, environment_channels=True))
 
@@ -137,7 +161,8 @@ class QtChannelConfiguration:
         token = dict(type='string', minLength=32, maxLength=32)
         row = object_schema({'number': dict(type='integer', minimum=1, maximum=16),
             'enabled': dict(type='boolean'), 'vlan_name': dict(type='string', maxLength=200),
-            'serial_port': dict(type='string', maxLength=32)}, ('number', 'enabled', 'vlan_name', 'serial_port'))
+            'serial_port': dict(type='string', maxLength=32), 'power_com': dict(type='string', maxLength=32),
+            'power_channel': dict(type='string', maxLength=2)}, ('number', 'enabled', 'vlan_name', 'serial_port'))
         assignment = object_schema({'dut_id': dict(type='string', minLength=36, maxLength=36),
             'number': dict(type='integer', minimum=0, maximum=16)}, ('dut_id', 'number'))
         details = object_schema(dict(number=dict(type='integer', minimum=1, maximum=16),
@@ -186,10 +211,7 @@ class QtChannelConfiguration:
         with self.lock:
             digest = self._file_hash()
             if self.cache is None or self.cache_hash != digest:
-                store = ChannelConfigStore(self.path)
-                channels = channel_slots(store.load())
-                self.cache = dict(channels=[asdict(c) for c in channels], power_serial_port=store.load_power_serial_port(),
-                    device_ip=next((c.device_manage_ip for c in channels if c.device_manage_ip), ''))
+                self.cache = channel_environment(self.path.parent)
                 self.cache_hash = digest
             return deepcopy(self.cache)
 
@@ -265,8 +287,8 @@ class QtChannelConfiguration:
         if aging:
             after['power_serial_port'] = before['power_serial_port']
         elif self.workspace.projects.power_resources is not None:
-            self.workspace.resources.check_power_selection(self.context.identity.project_id, after['power_serial_port'],
-                (int(row['section'].rsplit('_', 1)[1]) for row in after['channels'] if row['enabled']))
+            self.workspace.resources.check_power_bindings(self.context.identity.project_id, resolve_power_bindings(
+                [ChannelConfig(**c) for c in after['channels']], after['power_serial_port']))
         assignment_rows = arguments.get('assignments', ())
         assignments = {row['dut_id']: row['number'] for row in assignment_rows}
         unbound = set()
@@ -292,8 +314,9 @@ class QtChannelConfiguration:
         self.pending = dict(confirmation=confirmation, revision=arguments['revision'], created=time.monotonic(),
             profile=updated_profile, prepared=dict(before=before, after=after, revision=fingerprint(before)))
         selected = [c for c in after['channels'] if c['enabled']]
+        bindings = resolve_power_bindings([ChannelConfig(**c) for c in after['channels']], after['power_serial_port']) if not aging else ()
         summary = (self.context.identity.name + '\n管理IP：' + (after['device_ip'] or '未配置') +
-            '\n电源COM：' + (after['power_serial_port'] or '不使用程控电源') + '\n已选通道：' +
+            '\n电源映射：' + ('、'.join(f'CH{b.project_channel:02d} → {b.port}/CH{b.physical_channel}' for b in bindings) or '不使用程控电源') + '\n已选通道：' +
             ('、'.join(c['section'].replace('channel_', 'CH') for c in selected) or '无（清除选择）') + '\n' +
             '\n'.join(c['section'].replace('channel_', 'CH') + ' · ' + (c['vlan_name'] or '未配置VLAN') + ' / ' +
                 (c['serial_port'] or '按原VLAN映射') + ' / ' + (c['network_card_ip'] or '源IP待配置') for c in selected))
@@ -359,7 +382,10 @@ class QtChannelConfiguration:
                 published = False
                 written_hash = None
                 try:
-                    self.channels.commit(pending['prepared'], self.capabilities.snapshot(), self._reflect)
+                    explicit = any(c.get('power_com') is not None or c.get('power_channel') is not None
+                                   for c in pending['prepared']['after']['channels'])
+                    self.channels.commit(pending['prepared'], self.capabilities.snapshot(), self._reflect,
+                                         **({'independent_power': True} if explicit else {}))
                     published = True
                     written_hash = self.cache_hash = self._file_hash()
                     if pending['profile']:

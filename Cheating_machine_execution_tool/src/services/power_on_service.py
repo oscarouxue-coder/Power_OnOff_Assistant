@@ -7,11 +7,45 @@ from line_check_assistant.network_ops import CommandResult
 from src.core.power_supply import (
     POWER_CYCLE_OFF_DELAY_SECONDS,
     POWER_CYCLE_ON_DELAY_SECONDS,
+    POWER_ON_FRAME_INTERVAL_SECONDS,
     POWER_SUPPLY_BAUDRATE,
     ProgrammablePowerSupply,
+    ProjectPowerRouter,
     SerialFactory,
     channel_power_frame,
 )
+from src.models.power_channel_mapping import index_power_bindings
+
+
+def set_mapped_channels_power(bindings, *, powered_on, on_output=None,
+                              on_write_attempt=None, stopped=lambda: False,
+                              serial_factory=None, sleep_fn=time.sleep):
+    """Single action over saved physical bindings, preserving project order and spacing."""
+    emit = on_output or (lambda _: None)
+    action = '上电' if powered_on else '下电'
+    try:
+        indexed = index_power_bindings(bindings)
+        if not indexed or type(powered_on) is not bool:
+            raise ValueError('须明确选择已配置电源映射的项目通道及动作')
+        options = dict(stopped=stopped, on_write_attempt=on_write_attempt, sleep_fn=sleep_fn)
+        if serial_factory is not None:
+            options['serial_factory'] = serial_factory
+        router = ProjectPowerRouter(indexed.values(), on_output=emit, **options)
+        for index, channel in enumerate(indexed):
+            if stopped():
+                raise RuntimeError('已停止，未继续下发后续电源指令')
+            if index:
+                sleep_fn(POWER_ON_FRAME_INTERVAL_SECONDS)
+            if stopped():
+                raise RuntimeError('已停止，未继续下发后续电源指令')
+            router.write_channel(channel, powered_on)
+        return CommandResult(True, f'程控电源已{action}：' + '、'.join(
+            f'项目 CH{binding.project_channel:02d}→{binding.port}/CH{binding.physical_channel}'
+            for binding in indexed.values()))
+    except Exception as exc:
+        message = f'程控电源{action}失败或停止：{exc}'
+        emit(message)
+        return CommandResult(False, message)
 
 
 def _skip_when_power_serial_port_is_empty(

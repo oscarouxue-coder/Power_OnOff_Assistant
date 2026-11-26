@@ -10,6 +10,7 @@ from typing import Protocol
 
 import serial
 from src.core.host_resource_lock import HostResourceBusy, HostResourceLock
+from src.models.power_channel_mapping import index_power_bindings
 
 
 POWER_SUPPLY_BAUDRATE = 19200
@@ -267,3 +268,36 @@ def _normalize_channels(channels: Iterable[int]) -> list[int]:
     if not selected:
         raise ValueError("至少需要选择一个程控电源通道。")
     return selected
+
+
+class ProjectPowerRouter:
+    """Translate project channels at the final write boundary.
+
+    The existing supply owns per-frame locking and open/write/close. No
+    physical port is opened while building the routing table.
+    """
+
+    def __init__(self, bindings, *, on_output=None, **supply_options):
+        self._bindings = index_power_bindings(bindings)
+        self._emit = on_output or (lambda _: None)
+        self._options = supply_options
+
+    def target(self, project_channel):
+        if type(project_channel) is not int or project_channel not in self._bindings:
+            raise PowerSupplyError(f'拒绝未登记项目通道 CH{project_channel} 的电源指令')
+        return self._bindings[project_channel]
+
+    def write_channel(self, project_channel, powered_on):
+        binding = self.target(project_channel)
+        if type(powered_on) is not bool:
+            raise PowerSupplyError('电源动作必须明确为上电或下电')
+        prefix = f'项目 CH{project_channel:02d}：'
+
+        def output(message):
+            dispatch = '下发程控电源指令：'
+            if message.startswith(dispatch):
+                message = dispatch + prefix + message[len(dispatch):]
+            self._emit(message)
+
+        supply = ProgrammablePowerSupply(binding.port, on_output=output, **self._options)
+        supply.write_channel(binding.physical_channel, powered_on)

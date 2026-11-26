@@ -31,6 +31,8 @@ from src.services.dut_wan_query_service import run_dut_wan_query_batch
 from src.services.dut_status_query_service import run_dut_status_query_batch
 from src.services.dut_advanced_config_service import run_dut_advanced_config_batch, validate_dut_advanced_request
 from src.models.project_profile import dut_resource_keys
+from src.models.power_channel_mapping import index_power_bindings, resolve_power_bindings
+from src.services.power_on_service import set_mapped_channels_power
 from src.services.project_power_plan import check_project_power_plan, check_project_power_resume
 from src.services.project_profile_store import project_profile_digest, read_project_profile
 from src.services.project_store import configuration_digest
@@ -194,9 +196,19 @@ class DeviceCapabilities:
                 check_project_power_resume(project, parent, profile, current,
                                            current_snapshot.get('power_serial_port', ''), config_root=root,
                                            local_confirmation=local_confirmation)
+                if parent is not None:
+                    original = getattr(parent.power_test_resume_session.request, 'power_bindings', ())
+                    if original:
+                        requested = set(arguments['channel_ids'])
+                        actual = resolve_power_bindings([ChannelConfig(**row) for row in current_snapshot['channels']],
+                                                        current_snapshot.get('power_serial_port', ''))
+                        if {b for b in original if b.project_channel in requested} != {b for b in actual if b.project_channel in requested}:
+                            raise CapabilityError('target_changed', '续跑电源与原批次映射不一致')
         def identity(current_snapshot, current_channels):
             return fingerprint(dict(channels=[asdict(c) for c in current_channels],
                 power=current_snapshot.get('power_serial_port', ''),
+                power_rows=[(c['section'], c.get('enabled'), c.get('power_com'), c.get('power_channel'))
+                            for c in current_snapshot['channels']],
                 profile=current_snapshot.get('upgrade_settings', {})))
         binding = identity(snapshot, channels)
         def recheck():
@@ -218,14 +230,19 @@ class DeviceCapabilities:
                 port = ''
             if port:
                 resources.append("serial:" + port.upper())
-        if snapshot.get('power_serial_port') and identifier.startswith(('power.', 'aging.', 'pipeline.')):
+        if identifier.startswith(('power.', 'aging.', 'pipeline.')):
             coordinator = self.service.resources.coordinator
-            from src.services.workspace_resources import power_channel_keys, power_registration_enabled
+            from src.services.workspace_resources import power_binding_keys, power_registration_enabled
+            try:
+                mappings = tuple(b for b in resolve_power_bindings([ChannelConfig(**row) for row in snapshot['channels']],
+                    snapshot.get('power_serial_port', '')) if b.project_channel in arguments['channel_ids'])
+            except ValueError as error:
+                raise CapabilityError('invalid_target', str(error)) from error
             if (coordinator is not None and coordinator.automatic_recovery and project is not None
                     and power_registration_enabled(project.saved_root / 'Auto_power_on_off_tool/config')):
-                resources.extend(power_channel_keys(snapshot['power_serial_port'], arguments['channel_ids']))
+                resources.extend(power_binding_keys(mappings))
             else:
-                resources.append('power:' + snapshot['power_serial_port'].upper())
+                resources.extend('power:' + b.port for b in mappings)
         if identifier.startswith(('aging.', 'pipeline.')):
             if resume and parent is not None:
                 session = parent.power_test_resume_session
@@ -260,7 +277,10 @@ class DeviceCapabilities:
 
     def _power(self, arguments, authority, enabled):
         def run(context, snapshot, channels):
-            if not snapshot.get("power_serial_port"):
+            rows = [ChannelConfig(**row) for row in snapshot['channels']]
+            indexed = index_power_bindings(resolve_power_bindings(rows, snapshot.get('power_serial_port', '')))
+            mappings = tuple(indexed[number] for number in arguments['channel_ids'] if number in indexed)
+            if not mappings:
                 raise CapabilityError("missing_power_port", "未配置程控电源COM，不会自动选择")
             context.stop.checkpoint()
             context.event("power", "按现有电源业务执行明确目标")
@@ -268,10 +288,13 @@ class DeviceCapabilities:
                 if not context.dispatched:
                     context.event('power', '开始写入程控电源指令', dispatched=True)
             # Complete an admitted power sequence; do not kill a half-finished combination.
-            result = (turn_on_selected_channels if enabled else turn_off_selected_channels)(
-                snapshot["power_serial_port"], arguments["channel_ids"],
-                on_output=lambda line: context.event("power", line), on_write_attempt=mark_write_attempt,
-                stopped=context.stop.is_set)
+            options = dict(on_output=lambda line: context.event('power', line), on_write_attempt=mark_write_attempt,
+                           stopped=context.stop.is_set)
+            if any(row.power_com is not None or row.power_channel is not None for row in rows):
+                result = set_mapped_channels_power(mappings, powered_on=enabled, **options)
+            else:
+                result = (turn_on_selected_channels if enabled else turn_off_selected_channels)(
+                    snapshot['power_serial_port'], arguments['channel_ids'], **options)
             state = 'succeeded' if result.ok else 'unknown' if context.dispatched else 'stopped' if context.stop.is_set() else 'failed'
             return dict(ok=result.ok, state=state, message=result.message)
         return self._job("power.on" if enabled else "power.off", arguments, authority, run)
@@ -290,7 +313,8 @@ class DeviceCapabilities:
             if authority.source == "gui" and self.gui_diagnostic_observer is not None:
                 projection._observe_ai_power_event = self.gui_diagnostic_observer
             config = PipelineContext(projection, channels, SampleUpgradeSettings(**snapshot["upgrade_settings"]),
-                OnuRegistrationConfig(), legacy_tool_root=getattr(context, 'configuration_root', self.root) / "Auto_power_on_off_tool", stop_event=context.stop.event)
+                OnuRegistrationConfig(), legacy_tool_root=getattr(context, 'configuration_root', self.root) / "Auto_power_on_off_tool", stop_event=context.stop.event,
+                allow_independent_power=True)
             if 'legacy_power_test' in tasks:
                 leases = self.service.resources
                 from src.services.workspace_resources import power_registration_enabled

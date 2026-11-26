@@ -210,7 +210,9 @@ class PowerTestResumeSession:
                 self._validate(channel)
                 from src.services.legacy_power_test_service import run_legacy_power_test
                 request = replace(self.request, channels=tuple(
-                    c for c in self.request.channels if c.number == channel))
+                    c for c in self.request.channels if c.number == channel),
+                    power_bindings=tuple(binding for binding in self.request.power_bindings
+                                         if binding.project_channel == channel))
                 callbacks = dict(self.callbacks)
                 overall = callbacks.get('on_progress')
                 if overall is not None:

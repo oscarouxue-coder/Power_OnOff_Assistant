@@ -112,7 +112,9 @@ QLineEdit:focus, QComboBox:focus {{ border-color: {BRAND}; }}
 QProgressBar {{ border: none; background: #E2E7EC; border-radius: 4px; min-height: 8px; max-height: 8px; }}
 QProgressBar::chunk {{ background: {BRAND}; border-radius: 4px; }}
 QTabBar::tab {{ padding: 10px 14px; border-bottom: 2px solid transparent; background: transparent; }}
-QTabBar::tab:selected {{ color: {BRAND}; border-bottom: 2px solid {BRAND}; font-weight: 600; }}
+QTabBar::tab:selected {{ color: {V13_PALETTE.selected}; border-bottom: 2px solid {V13_PALETTE.brand}; font-weight: 600; }}
+QTabBar::tab:enabled:hover:!selected {{ background: {V13_PALETTE.hover_background}; background-clip: padding; }}
+QTabBar::tab:enabled:selected {{ background: {V13_PALETTE.selected_background}; background-clip: padding; }}
 QTabBar::tab:disabled {{ color: #9CA3AF; }}
 QTabWidget::pane {{ border: 1px solid {BORDER}; background: {BACKGROUND}; border-radius: 5px; }}
 QWidget#ConfigurationPage, QWidget#ConfigurationViewport {{ background: {BACKGROUND}; }}
@@ -190,7 +192,6 @@ QPushButton[kind="danger"]:hover {{ background: #F7D9D9; }}
 QPushButton[viewMode="true"]:checked {{ color: {V13_PALETTE.selected}; background: {V13_PALETTE.selected_background};
                                           border: 1px solid #B8DCD6; }}
 QTabBar::tab {{ padding: 8px 12px; }}
-QTabBar::tab:selected {{ color: {V13_PALETTE.brand}; border-bottom: 2px solid {V13_PALETTE.brand}; }}
 QTabBar#ProjectModuleTabs {{
     background: {V13_PALETTE.surface}; border: 1px solid {V13_PALETTE.border}; border-radius: 6px;
     font-size: 13px; font-weight: 600;

@@ -195,9 +195,12 @@ class QtSerialTerminal:
             raise CapabilityError('target_changed', '串口标签或端口已变化，请重新选择')
         self._log(f'读取诊断快照 {target} / {port}')
         state = self.manager.diagnostic_state(port)
-        power = self.service.snapshot().get('power_serial_port', '')
+        snapshot = self.service.snapshot()
+        power = snapshot.get('power_serial_port', '')
+        power_ports = {(row.get('power_com') or '').strip().upper() for row in snapshot['channels'] if row['enabled']}
+        power_ports.add((power or '').strip().upper())
         state.update(last_open_error=self.last_open_errors.get(port, ''),
-                     power_port_conflict=port == (power or '').strip().upper())
+                     power_port_conflict=port in power_ports)
         try:
             text = read_existing_serial(self.manager, port)
         except RuntimeError as error:

@@ -214,6 +214,19 @@ class ResumeTests(unittest.TestCase):
                 self.assertFalse(run.call_args.kwargs['initialize_power'])
                 self.assertIn('三项版本基准均为空，跳过开始前版本校验', '\n'.join(self.logs))
 
+    def test_independent_power_binding_is_restricted_to_failed_channel_on_resume(self):
+        from src.models.power_channel_mapping import PowerChannelBinding
+        bindings = (PowerChannelBinding(5, 'COM101', 2), PowerChannelBinding(6, 'COM102', 1))
+        self.session.request = replace(self.request, shared_power=True, power_bindings=bindings)
+        self.failed()
+        with patch.object(self.session, '_validate'), patch.object(legacy, 'run_legacy_power_test',
+                return_value=legacy.LegacyPowerTestResult(True, 'ok')) as run:
+            self.session._resume(5)
+        resumed = run.call_args.args[0]
+        self.assertEqual(resumed.power_bindings, (bindings[0],))
+        self.assertEqual([channel.number for channel in resumed.channels], [5])
+        self.assertFalse(run.call_args.kwargs['initialize_power'])
+
     def test_partial_versions_and_query_failure_prevent_resume(self):
         with patch('src.services.power_test_resume_service.TestItemConfigStore') as store, \
                 patch('src.services.power_test_resume_service.query_device_project_info') as query, \

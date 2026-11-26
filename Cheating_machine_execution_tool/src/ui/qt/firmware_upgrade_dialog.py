@@ -98,7 +98,8 @@ class FirmwareUpgradeDialog(QDialog):
         fields.addWidget(label('目标通道', 'section'))
         self.targets = {}
         for target in snapshot['targets']:
-            check = QCheckBox(f"CH{target['number']:02d} · {target['vlan'] or target['adapter']} · {target['host']} · {target['port'] or '按原VLAN映射'}")
+            power_mapping = ' · ' + target['power_mapping'] if target.get('power_mapping') else ''
+            check = QCheckBox(f"CH{target['number']:02d} · {target['vlan'] or target['adapter']} · {target['host']} · {target['port'] or '按原VLAN映射'}{power_mapping}")
             check.setChecked(True)
             check.toggled.connect(self._update_controls)
             self.targets[target['number']] = check

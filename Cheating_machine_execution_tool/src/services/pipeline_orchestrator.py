@@ -142,6 +142,7 @@ class PipelineContext:
     power_resource_owner: Optional[tuple] = None
     shared_power: bool = False
     standalone_power_run: Optional['StandalonePowerRun'] = None
+    allow_independent_power: bool = False
 
     @property
     def enabled_channels(self) -> List[ChannelConfig]:
@@ -371,6 +372,7 @@ def _summarize_legacy_power_test(ctx: PipelineContext) -> SubTaskStatus:
                 )
                 for channel in ctx.enabled_channels
             ),
+            **({'allow_independent_power': True} if ctx.allow_independent_power else {}),
         )
     except Exception as exc:  # noqa: BLE001 - 就绪状态必须展示具体缺项
         return SubTaskStatus(
@@ -758,6 +760,7 @@ class PipelineOrchestrator:
                 )
                 for channel in self.ctx.enabled_channels
             ),
+            **({'allow_independent_power': True} if self.ctx.allow_independent_power else {}),
         )
         diagnostic_options = {}
         if self.ctx.shared_power:

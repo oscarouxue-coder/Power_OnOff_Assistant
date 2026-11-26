@@ -102,7 +102,9 @@ def power_test_needs_wifi(config_dir, channels):
     selected = [LegacyPowerChannel(int(c.section.rsplit('_', 1)[1]), c.network_card_ip)
                 for c in channels if c.enabled]
     try:
-        return prepare_legacy_power_test_request(config_dir.parent, selected).connect_wifi_enable
+        explicit = any(getattr(c, 'power_com', None) is not None or getattr(c, 'power_channel', None) is not None for c in channels)
+        return prepare_legacy_power_test_request(config_dir.parent, selected,
+            **({'allow_independent_power': True} if explicit else {})).connect_wifi_enable
     except (ConfigError, OSError, ValueError):
         # An incomplete legacy profile still goes through its original preflight.
         # Reserve the shared radio until the selected profile can be resolved.

@@ -449,9 +449,11 @@ class QtExecutionAdapterTests(unittest.TestCase):
 
                 selection = self.adapter.single_power.selection(('COM29',))
                 self.assertEqual((selection.configured_port, selection.numbers), ('COM102', (1, 7)))
+                with self.assertRaisesRegex(CapabilityError, '已保存'):
+                    self.adapter.prepare(SINGLE_POWER, SinglePowerTarget('COM29', action, selection.binding), detected_ports=('COM29',))
                 confirmation = self.adapter.prepare(SINGLE_POWER,
-                    SinglePowerTarget('COM29', action, selection.binding), detected_ports=('COM29',))
-                self.assertIn('COM29', confirmation.summary)
+                    SinglePowerTarget('COM102', action, selection.binding), detected_ports=('COM29',))
+                self.assertIn('COM102', confirmation.summary)
                 self.assertIn('CH01、CH07', confirmation.summary)
                 with patch('src.services.qt_single_power.' + engine.__name__,
                            partial(engine, serial_factory=open_serial, sleep_fn=waits.append)):
@@ -459,11 +461,12 @@ class QtExecutionAdapterTests(unittest.TestCase):
                     self.wait_for(lambda: self.adapter.idle)
                 self.adapter.poll()
                 self.assertEqual(self.adapter.jobs[identifier]['status']['state'], 'succeeded')
-                self.assertEqual(calls, ['COM29', 'COM29'])
+                self.assertEqual(calls, ['COM102', 'COM102'])
                 self.assertEqual(fake.writes, [channel_power_frame(channel, action == 'up') for channel in (1, 7)])
                 self.assertEqual(waits, [1])
                 self.assertTrue(fake.closed)
-                self.assertIn('serial:com29', resources_during_io)
+                self.assertIn('power-channel:com102:1', resources_during_io)
+                self.assertIn('power-channel:com102:7', resources_during_io)
                 self.assertNotIn('serial:com102', resources_during_io)
                 self.assertEqual({key for _, keys in self.workspace.resources.registrations.values() for key in keys},
                                  {'power-channel:com102:1', 'power-channel:com102:7'})
@@ -472,6 +475,10 @@ class QtExecutionAdapterTests(unittest.TestCase):
                 self.assertFalse(self.engine.calls)
 
     def test_single_power_manual_acknowledgement_has_no_serial_or_nic_io(self):
+        from line_check_assistant.config_store import ChannelConfigStore
+        store = ChannelConfigStore(self.context.config_dir / 'network_card_ip.ini')
+        store.save(store.load(), '')
+        self.workspace.projects.save(self.context)
         selection = self.adapter.single_power.selection(())
         confirmation = self.adapter.prepare(SINGLE_POWER, SinglePowerTarget('', 'up', selection.binding))
         self.assertIn('无串口指令', confirmation.summary)
@@ -485,18 +492,76 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertTrue(status['result']['manual'])
         self.assertFalse(self.workspace.resources.owners)
 
+    def test_saved_independent_mapping_single_power_and_job_resources(self):
+        from line_check_assistant.config_store import ChannelConfigStore
+        from src.services.power_on_service import set_mapped_channels_power
+        store = ChannelConfigStore(self.context.config_dir / 'network_card_ip.ini')
+        rows = [replace(c, power_com='COM101' if c.section == 'channel_1' else 'COM102',
+                        power_channel='3' if c.section == 'channel_1' else '2') for c in store.load()]
+        store.save_power_mapping(rows)
+        self.workspace.projects.save(self.context)
+        swapped = [replace(c, power_com=rows[1-index].power_com, power_channel=rows[1-index].power_channel)
+                   for index, c in enumerate(rows)]
+        store.save_power_mapping(swapped)
+        try:
+            with self.assertRaisesRegex(CapabilityError, '先保存'):
+                self.adapter._admissible_job('fixture', ('power-channel:com101:3', 'power-channel:com102:2'))
+        finally:
+            store.save_power_mapping(rows)
+        selection = self.adapter.single_power.selection(())
+        self.assertTrue(selection.independent)
+        confirmation = self.adapter.prepare(SINGLE_POWER, SinglePowerTarget('', 'down', selection.binding))
+        self.assertIn('CH01 → COM101/CH3', confirmation.summary)
+        self.assertIn('CH07 → COM102/CH2', confirmation.summary)
+        opened, writes, keys = [], [], []
+
+        def open_serial(**options):
+            port = options['port']
+            opened.append(port)
+            keys.extend(key for _, leased in self.workspace.resources.owners.values() for key in leased)
+            fake = FakeSerial()
+            fake.writes = writes
+            return fake
+
+        with patch('src.services.qt_single_power.set_mapped_channels_power',
+                   partial(set_mapped_channels_power, serial_factory=open_serial, sleep_fn=lambda _: None)):
+            identifier = self.adapter.confirm(confirmation.token)
+            self.wait_for(lambda: self.adapter.idle)
+        self.adapter.poll()
+        self.assertEqual(self.adapter.jobs[identifier]['status']['state'], 'succeeded')
+        self.assertEqual(opened, ['COM101', 'COM102'])
+        self.assertEqual(writes, [channel_power_frame(3, False), channel_power_frame(2, False)])
+        self.assertIn('power-channel:com101:3', keys)
+        self.assertIn('power-channel:com102:2', keys)
+        self.assertFalse(self.workspace.resources.owners)
+        self.assertEqual([(b.port, b.physical_channel) for b in store.load_power_bindings()],
+                         [('COM101', 3), ('COM102', 2)])
+        batch = self.adapter.prepare('aging.start')
+        self.assertIn('COM101/CH3', batch.summary)
+        self.assertIn('COM102/CH2', batch.summary)
+        self.adapter.confirm(batch.token)
+        self.assertTrue(self.engine.started.wait(3))
+        pipeline_context = self.engine.calls[-1][0]
+        self.assertTrue(pipeline_context.allow_independent_power)
+        self.assertEqual([(c.power_com, c.power_channel) for c in pipeline_context.enabled_channels],
+                         [('COM101', '3'), ('COM102', '2')])
+        active = {key for _, leased in self.workspace.resources.owners.values() for key in leased}
+        self.assertTrue({'power-channel:com101:3', 'power-channel:com102:2'} <= active)
+        self.engine.finish.set()
+        self.wait_for(lambda: self.adapter.idle)
+
     def test_single_power_open_denial_fails_before_dispatch_and_releases_resources(self):
         from serial import SerialException
         from src.services.power_on_service import turn_off_selected_channels, turn_on_selected_channels
 
         def deny_open(**options):
-            self.assertEqual(options['port'], 'COM106')
-            raise SerialException("could not open port 'COM106': PermissionError(13, 'Access is denied')")
+            self.assertEqual(options['port'], 'COM102')
+            raise SerialException("could not open port 'COM102': PermissionError(13, 'Access is denied')")
 
         for action, engine in (('up', turn_on_selected_channels), ('down', turn_off_selected_channels)):
             with self.subTest(action=action):
                 selection = self.adapter.single_power.selection(())
-                confirmation = self.adapter.prepare(SINGLE_POWER, SinglePowerTarget('COM106', action, selection.binding))
+                confirmation = self.adapter.prepare(SINGLE_POWER, SinglePowerTarget('COM102', action, selection.binding))
                 with patch('src.services.qt_single_power.' + engine.__name__,
                            partial(engine, serial_factory=deny_open, sleep_fn=lambda _: None)):
                     identifier = self.adapter.confirm(confirmation.token)
@@ -522,7 +587,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
 
         fake = FailingSerial()
         selection = self.adapter.single_power.selection(())
-        confirmation = self.adapter.prepare(SINGLE_POWER, SinglePowerTarget('COM106', 'up', selection.binding))
+        confirmation = self.adapter.prepare(SINGLE_POWER, SinglePowerTarget('COM102', 'up', selection.binding))
         with patch('src.services.qt_single_power.turn_on_selected_channels',
                    partial(turn_on_selected_channels, serial_factory=lambda **_: fake, sleep_fn=lambda _: None)):
             identifier = self.adapter.confirm(confirmation.token)
@@ -546,7 +611,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
 
         fake = FailingSerial()
         selection = self.adapter.single_power.selection(())
-        confirmation = self.adapter.prepare(SINGLE_POWER, SinglePowerTarget('COM106', 'up', selection.binding))
+        confirmation = self.adapter.prepare(SINGLE_POWER, SinglePowerTarget('COM102', 'up', selection.binding))
         with patch('src.services.qt_single_power.turn_on_selected_channels',
                    partial(turn_on_selected_channels, serial_factory=lambda **_: fake, sleep_fn=lambda _: None)):
             identifier = self.adapter.confirm(confirmation.token)
@@ -566,7 +631,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         adapter = self.adapter
         adapter._ensure_runtime()
         selection = adapter.single_power.selection(())
-        target = SinglePowerTarget('COM106', 'down', selection.binding)
+        target = SinglePowerTarget('COM102', 'down', selection.binding)
         confirmation = adapter.prepare(SINGLE_POWER, target)
         authority = CapabilityAuthority('operator', adapter.session, confirmation.token, (1, 7), source='gui', approved=True)
         with self.assertRaisesRegex(CapabilityError, '界面确认'):
@@ -582,15 +647,12 @@ class QtExecutionAdapterTests(unittest.TestCase):
         finally:
             config.write_bytes(original)
         selection = adapter.single_power.selection(())
-        with self.assertRaisesRegex(CapabilityError, '候选已变化'):
+        with self.assertRaisesRegex(CapabilityError, '已保存'):
             adapter.prepare(SINGLE_POWER, SinglePowerTarget('COM29', 'down', selection.binding))
-        confirmation = adapter.prepare(SINGLE_POWER, SinglePowerTarget('COM106', 'down', selection.binding))
-        self.workspace.resources.acquire('other-owner', 'other-project', '另一个模拟项目', ('power:COM106',))
-        try:
-            with self.assertRaisesRegex(CapabilityError, '另一个模拟项目'):
-                adapter.confirm(confirmation.token)
-        finally:
-            self.workspace.resources.release('other-owner')
+        confirmation = adapter.prepare(SINGLE_POWER, SinglePowerTarget('COM102', 'down', selection.binding))
+        with self.assertRaisesRegex(CapabilityError, '已登记'):
+            self.workspace.resources.acquire('other-owner', 'other-project', '另一个模拟项目', ('serial:COM102',))
+        adapter.discard_confirmation(confirmation.token)
         self.assertFalse(adapter.jobs)
 
     def test_stop_waits_for_engine_and_keeps_resources(self):

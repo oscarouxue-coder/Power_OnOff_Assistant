@@ -46,6 +46,16 @@ def build_upgrade_requests(arguments, snapshot):
     args = normalized_upgrade_arguments(arguments)
     indexed = {int(c["section"].rsplit("_", 1)[1]): c for c in snapshot["channels"]}
     settings = snapshot["upgrade_settings"]
+    power_bindings = None
+    if args['upgrade_type'] == '全包升级' and any(
+            c.get('power_com') is not None or c.get('power_channel') is not None for c in snapshot['channels']):
+        from line_check_assistant.config_store import ChannelConfig
+        from src.models.power_channel_mapping import index_power_bindings, resolve_power_bindings
+        try:
+            power_bindings = index_power_bindings(resolve_power_bindings(
+                [ChannelConfig(**c) for c in snapshot['channels']], snapshot.get('power_serial_port', ''), explicit=True))
+        except ValueError as error:
+            raise CapabilityError('invalid_target', str(error)) from error
     requests = []
     for number in args["channel_ids"]:
         channel = indexed.get(number)
@@ -77,8 +87,11 @@ def build_upgrade_requests(arguments, snapshot):
             if not port:
                 from src.core.serial_transport import vlan_to_serial_port
                 port = vlan_to_serial_port(alias.lower())
-            power = snapshot.get("power_serial_port", "").upper()
-            if port == power:
+            binding = power_bindings.get(number) if power_bindings is not None else None
+            power = (binding.port if binding else '') if power_bindings is not None else snapshot.get("power_serial_port", "").upper()
+            physical_channel = binding.physical_channel if binding else number
+            supply_ports = ({b.port for b in power_bindings.values()} if power_bindings is not None else {power})
+            if port in supply_ports:
                 raise CapabilityError("port_conflict", "样机串口与程控电源串口冲突")
             web_device = snapshot.get('device_ip', '').strip() if is_web else ''
             web_source = channel.get('network_card_ip', '').strip() if is_web else ''
@@ -89,7 +102,7 @@ def build_upgrade_requests(arguments, snapshot):
                 tftp_server_ip='' if is_web else "192.168.1." + str(int(suffix[1])), firmware_path=common["firmware_path"],
                 power_serial_port=power, final_username=common["username"], final_password=common["password"],
                 restore_factory=common["restore_factory"], transfer_method=args["transfer_method"],
-                power_channel=number, serial_port=port, boot_entry_method=args["boot_entry_method"],
+                power_channel=physical_channel, serial_port=port, boot_entry_method=args["boot_entry_method"],
                 web_device_ip=web_device, web_source_ip=web_source,
                 web_subnet_mask=web_mask if is_web else "255.255.255.0"))
     return requests

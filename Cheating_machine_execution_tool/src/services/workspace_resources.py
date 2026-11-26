@@ -25,6 +25,12 @@ def power_channel_keys(port, numbers):
     return tuple(f'power-channel:{normalized}:{number}' for number in sorted(set(numbers)))
 
 
+def power_binding_keys(bindings):
+    """Registration and execution use physical identities, never project CH."""
+    return tuple(sorted({key for binding in bindings
+        for key in power_channel_keys(binding.port, (binding.physical_channel,))}))
+
+
 def power_registration_owner(project_id, key):
     return f'power-registration:{project_id}:{key}'
 
@@ -114,6 +120,18 @@ class WorkspaceResources:
                 name = entry.project_name or '其他项目或待核实任务'
                 raise ReviewRequired('resource_busy', f'{port.upper()} CH{number:02d} 已由“{name}”占用',
                                      'channels', 'enabled', channels=(number,), reference=entry.resource_key)
+
+    def check_power_bindings(self, project_id, bindings):
+        targets = {power_binding_keys((binding,))[0]: binding for binding in bindings}
+        if not targets:
+            return
+        for entry in self.lease_entries():
+            binding = targets.get(entry.resource_key)
+            if binding is not None and entry.project_id != project_id:
+                name = entry.project_name or '其他项目或待核实任务'
+                raise ReviewRequired('resource_busy',
+                    f'项目 CH{binding.project_channel:02d}：{binding.port} CH{binding.physical_channel:02d} 已由“{name}”占用',
+                    'channels', 'enabled', channels=(binding.project_channel,), reference=entry.resource_key)
 
     def rename_power_registrations(self, project_id, name):
         with self.lock:

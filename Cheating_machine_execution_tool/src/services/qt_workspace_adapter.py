@@ -1542,9 +1542,11 @@ class QtWorkspaceAdapter:
                                         'unknown' if c.section in configured_sections else 'disabled',
                                         vlan=c.vlan_name, port=c.serial_port, selected=c.section in configured_sections)
                             for c in channels)
+            power_display = (('、'.join(sorted({binding.port for binding in store.load_power_bindings()}))
+                              if store.has_independent_power_mapping() else store.load_power_serial_port()) or '未配置')
             config = (
                 ('项目版本', (('配置版本', context.identity.revision[:12]), ('历史任务', str(len(records))))),
-                ('基础参数', (('程控电源串口', store.load_power_serial_port() or '未配置'),
+                ('基础参数', (('程控电源串口', power_display),
                            ('样机管理IP', next((c.device_manage_ip for c in selected if c.device_manage_ip), '未配置')),
                            ('已选通道', str(len(selected))))),
                 ('VLAN / COM', tuple((c.label, (c.vlan_name or '未配置') + ' / ' + (c.serial_port or '未配置')) for c in selected)),

@@ -41,8 +41,21 @@ class ChannelRow(QWidget):
         self.source.setReadOnly(True)
         self.source.setMinimumWidth(0)
         self.source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.power_port = QComboBox()
+        self.power_port.setEditable(True)
+        self.power_port.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.power_port.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.power_port.setMinimumWidth(0)
+        self.power_port.addItem(channel.get('power_com') or '')
+        self.power_channel = QComboBox()
+        self.power_channel.addItem('未配置', '')
+        for number in range(1, 17):
+            self.power_channel.addItem(f'CH{number}', str(number))
+        physical = self.power_channel.findData(channel.get('power_channel') or '')
+        self.power_channel.setCurrentIndex(max(0, physical))
         self.groups = []
-        for title, field in (('VLAN / 网卡名称', self.vlan), ('样机 COM', self.port), ('PC 源 IP（推导）', self.source)):
+        for title, field in (('VLAN / 网卡名称', self.vlan), ('样机 COM', self.port), ('PC 源 IP（推导）', self.source),
+                             ('程控电源 COM', self.power_port), ('电源物理通道', self.power_channel)):
             group = QWidget()
             layout = QVBoxLayout(group)
             layout.setContentsMargins(0, 0, 0, 0)
@@ -53,14 +66,22 @@ class ChannelRow(QWidget):
         self.enabled.toggled.connect(lambda *_: self.changed.emit())
         self.vlan.currentTextChanged.connect(self._vlan_changed)
         self.port.currentTextChanged.connect(lambda *_: self.changed.emit())
+        self.power_port.currentTextChanged.connect(self._power_changed)
+        self.power_channel.currentIndexChanged.connect(lambda *_: self.changed.emit())
         self.reflow()
+
+    def _power_changed(self, value):
+        if not value.strip():
+            with QSignalBlocker(self.power_channel):
+                self.power_channel.setCurrentIndex(0)
+        self.changed.emit()
 
     def _vlan_changed(self, value):
         self.previous_vlan, self.current_vlan = self.current_vlan, value
         self.changed.emit()
 
     def reflow(self):
-        wide = self.width() >= 650
+        wide = self.width() >= 1020
         if wide == self._wide:
             return
         self._wide = wide
@@ -70,13 +91,15 @@ class ChannelRow(QWidget):
             self.grid.addWidget(self.enabled, 0, 0)
             for index, group in enumerate(self.groups, 1):
                 self.grid.addWidget(group, 0, index)
-            stretches = (0, 3, 2, 2)
+            stretches = (0, 3, 2, 2, 2, 2)
         else:
             self.grid.addWidget(self.enabled, 0, 0, 1, 2)
             self.grid.addWidget(self.groups[0], 1, 0, 1, 2)
             self.grid.addWidget(self.groups[1], 2, 0)
             self.grid.addWidget(self.groups[2], 2, 1)
-            stretches = (1, 1, 0, 0)
+            self.grid.addWidget(self.groups[3], 3, 0)
+            self.grid.addWidget(self.groups[4], 3, 1)
+            stretches = (1, 1, 0, 0, 0, 0)
         for index, stretch in enumerate(stretches):
             self.grid.setColumnStretch(index, stretch)
         self.updateGeometry()
@@ -123,20 +146,10 @@ class ChannelConfigurationDialog(QDialog):
         self.device_ip = QLineEdit()
         self.device_ip.setMaximumWidth(340)
         self.device_ip.setPlaceholderText('样机管理 IPv4')
-        self.power_port = QComboBox()
-        self.power_port.setEditable(True)
-        self.power_port.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.power_port.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.power_port.setMaximumWidth(340)
-        self.power_port.setMinimumWidth(0)
         self.show_all_resources = QCheckBox('显示所有网卡和串口')
-        power_row = QHBoxLayout()
-        power_row.setSpacing(12)
-        power_row.addWidget(self.power_port, 1)
-        power_row.addWidget(self.show_all_resources)
+        self.show_all_resources.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         form.addRow(label('样机管理 IP'), self.device_ip)
-        self.power_label = label('程控电源 COM')
-        form.addRow(self.power_label, power_row)
+        form.addRow('', self.show_all_resources)
         outer.addWidget(globals_card)
         tools = QHBoxLayout()
         self.all_button = button('全选', lambda: self.select_all(True))
@@ -177,8 +190,6 @@ class ChannelConfigurationDialog(QDialog):
             for control in (self.reload_button, self.close_button, self.save_button):
                 control.hide()
         self.device_ip.textChanged.connect(self._changed)
-        self.power_port.currentTextChanged.connect(self._changed)
-        self.power_port.currentTextChanged.connect(self._power_port_changed)
         self.show_all_resources.toggled.connect(self._resource_mode_changed)
         self.set_draft(draft)
         if not embedded:
@@ -190,6 +201,7 @@ class ChannelConfigurationDialog(QDialog):
             self.dirty = True
             self.feedback.setText('有未保存的通道修改')
             self._update_source_ips()
+            self._update_channel_options()
             self._update_power_claims()
 
     def _update_source_ips(self):
@@ -205,7 +217,6 @@ class ChannelConfigurationDialog(QDialog):
         self._loading = True
         self.draft = draft
         self.device_ip.setText(draft.values['device_ip'])
-        self.power_port.setEditText(draft.values['power_serial_port'])
         for row in self.rows:
             self.rows_layout.removeWidget(row)
             row.deleteLater()
@@ -224,6 +235,7 @@ class ChannelConfigurationDialog(QDialog):
             choice.currentIndexChanged.connect(self._changed)
             self.assignments[dut['dut_id']] = choice
         for channel in draft.values['channels']:
+            channel = self._display_channel(channel, draft.values['power_serial_port'])
             row = ChannelRow(channel, self.content)
             row.changed.connect(self._changed)
             if not self.embedded:
@@ -238,6 +250,13 @@ class ChannelConfigurationDialog(QDialog):
         self.dirty = False
         self.feedback.setText('')
 
+    @staticmethod
+    def _display_channel(channel, legacy_port):
+        if channel.get('power_com') is None and channel.get('power_channel') is None:
+            return dict(channel, power_com=legacy_port,
+                        power_channel=channel['section'].rsplit('_', 1)[1] if legacy_port else '')
+        return channel
+
     def focus_review(self, target):
         marked = [row for row in self.rows if row.number in target.channels]
         if target.channels and not marked:
@@ -247,8 +266,6 @@ class ChannelConfigurationDialog(QDialog):
             row.enabled.setAccessibleDescription('需要核对的通道' if row in marked else '')
         if target.field == 'device_ip':
             return focus_widget(self.device_ip)
-        if target.field == 'power':
-            return focus_widget(self.power_port)
         if target.field == 'assignments' or target.field == 'dut' and not marked and self.assignments:
             return focus_widget(self.assignments.get(target.reference) if target.reference else next(iter(self.assignments.values()), None))
         if target.field == 'reload':
@@ -260,7 +277,8 @@ class ChannelConfigurationDialog(QDialog):
         row = marked[0] if marked else next(iter(self.rows), None)
         if row is None:
             return False
-        return focus_widget({'vlan': row.vlan, 'binding': row.vlan, 'port': row.port}.get(target.field, row.enabled))
+        return focus_widget({'vlan': row.vlan, 'binding': row.vlan, 'port': row.port,
+                             'power': row.power_port, 'power_channel': row.power_channel}.get(target.field, row.enabled))
 
     def _dut_menu(self, row, point):
         if self.busy or not row.enabled.isChecked():
@@ -297,16 +315,30 @@ class ChannelConfigurationDialog(QDialog):
 
     def _update_power_claims(self):
         from src.core.host_resource_lock import physical_key
-        port = self.power_port.currentText().strip()
-        prefix = 'power-channel:' + physical_key('power:' + port).split(':', 1)[1] + ':' if port else ''
-        blocked = {}
-        if prefix and not self.service_aging:
-            for entry in self.power_claims:
-                if entry.resource_key.startswith(prefix) and entry.project_id != self.draft.project_id:
-                    blocked[int(entry.resource_key.rsplit(':', 1)[1])] = entry.project_name or '其他项目或待核实任务'
-        self.blocked_power_channels = set(blocked)
+        claims = {entry.resource_key: entry.project_name or '其他项目或待核实任务'
+                  for entry in self.power_claims if entry.project_id != self.draft.project_id}
+        self.blocked_power_channels = set()
         for row in self.rows:
-            name = blocked.get(row.number)
+            port = row.power_port.currentText().strip()
+            prefix = 'power-channel:' + physical_key('power:' + port).split(':', 1)[1] + ':' if port else ''
+            selected = row.power_channel.currentData()
+            name = ''
+            for index in range(1, row.power_channel.count()):
+                number = row.power_channel.itemData(index)
+                owner = claims.get(prefix + number, '') if prefix and not self.service_aging else ''
+                if not owner and port and not self.service_aging:
+                    peer = next((other for other in self.rows if other is not row and other.enabled.isChecked()
+                        and other.power_port.currentText().strip().upper() == port.upper()
+                        and other.power_channel.currentData() == number), None)
+                    if peer:
+                        owner = f'本项目 CH{peer.number:02d}'
+                item = row.power_channel.model().item(index)
+                item.setEnabled(not owner)
+                item.setToolTip(f'已由“{owner}”占用' if owner else '')
+                if selected == number:
+                    name = owner
+            if name:
+                self.blocked_power_channels.add(row.number)
             # Existing conflicting saved selections may be cleared, but never
             # newly selected while another project owns the channel.
             row.enabled.setEnabled(not name or row.enabled.isChecked())
@@ -315,14 +347,15 @@ class ChannelConfigurationDialog(QDialog):
 
     def set_service_aging(self, value):
         self.service_aging = value
-        self.power_label.setVisible(not value)
-        self.power_port.setVisible(not value)
+        for row in self.rows:
+            for group in row.groups[3:]:
+                group.setVisible(not value)
         self._update_options()
         self._update_power_claims()
 
     def set_busy(self, value):
         self.busy = value
-        for widget in (self.content, self.device_ip, self.power_port, self.all_button, self.none_button,
+        for widget in (self.content, self.device_ip, self.all_button, self.none_button,
             self.show_all_resources, self.reload_button, self.save_button, self.close_button):
             widget.setEnabled(not value)
         self.resources_button.setEnabled(not value and not self.resources_refreshing)
@@ -335,9 +368,12 @@ class ChannelConfigurationDialog(QDialog):
 
     def _input(self):
         values = dict(
-            device_ip=self.device_ip.text().strip(), power_serial_port=self.power_port.currentText().strip(),
+            device_ip=self.device_ip.text().strip(), power_serial_port='',
             rows=[dict(number=r.number, enabled=r.enabled.isChecked(), vlan_name=r.vlan.currentText().strip(),
                 serial_port=r.port.currentText().strip()) for r in self.rows])
+        if not self.service_aging:
+            for value, row in zip(values['rows'], self.rows):
+                value.update(power_com=row.power_port.currentText().strip(), power_channel=row.power_channel.currentData())
         if self.assignments:
             values['assignments'] = [dict(dut_id=dut_id, number=choice.currentData())
                                      for dut_id, choice in self.assignments.items() if choice.currentData() is not None]
@@ -348,9 +384,14 @@ class ChannelConfigurationDialog(QDialog):
 
     def _draft_input(self):
         values = self.draft.values
-        return dict(device_ip=values['device_ip'], power_serial_port=values['power_serial_port'],
+        result = dict(device_ip=values['device_ip'], power_serial_port='',
             rows=[dict(number=int(c['section'].rsplit('_', 1)[1]), enabled=c['enabled'],
                        vlan_name=c['vlan_name'], serial_port=c['serial_port']) for c in values['channels']])
+        if not self.service_aging:
+            for row, channel in zip(result['rows'], values['channels']):
+                channel = self._display_channel(channel, values['power_serial_port'])
+                row.update(power_com=channel.get('power_com') or '', power_channel=channel.get('power_channel') or '')
+        return result
 
     def _adapter_selected(self, row, display_name):
         alias = adapter_alias_from_display(display_name)
@@ -377,9 +418,12 @@ class ChannelConfigurationDialog(QDialog):
         self._loading = True
         if prior['device_ip'] != base['device_ip']:
             self.device_ip.setText(prior['device_ip'])
-        if prior['power_serial_port'] != base['power_serial_port']:
-            self.power_port.setEditText(prior['power_serial_port'])
         for row, entered, original in zip(self.rows, prior['rows'], base['rows']):
+            if not self.service_aging:
+                if entered['power_com'] != original['power_com']:
+                    row.power_port.setEditText(entered['power_com'])
+                if entered['power_channel'] != original['power_channel']:
+                    row.power_channel.setCurrentIndex(row.power_channel.findData(entered['power_channel']))
             if entered['enabled'] != original['enabled']:
                 row.enabled.setChecked(entered['enabled'])
             if entered['serial_port'] != original['serial_port']:
@@ -420,12 +464,6 @@ class ChannelConfigurationDialog(QDialog):
             if selection >= 0:
                 editor.setSelection(selection, selection_length)
 
-    def _power_port_changed(self, _value):
-        if not self._loading and not self.show_all_resources.isChecked():
-            self._update_channel_options()
-        if not self._loading:
-            self._update_power_claims()
-
     def _resource_mode_changed(self, show_all):
         self._update_options()
         if show_all:
@@ -433,15 +471,16 @@ class ChannelConfigurationDialog(QDialog):
 
     def _update_options(self):
         show_all = self.service_aging or self.show_all_resources.isChecked()
-        self._options(self.power_port, ('', *self.ports) if show_all else POWER_SERIAL_OPTIONS)
+        for row in self.rows:
+            self._options(row.power_port, ('', *self.ports) if show_all else POWER_SERIAL_OPTIONS)
         self._update_channel_options()
 
     def _update_channel_options(self):
         show_all = self.service_aging or self.show_all_resources.isChecked()
-        power = self.power_port.currentText()
-        adapters = vlan_options_for_power_serial_port(self.adapters, '' if show_all else power)
-        ports = self.ports if show_all else serial_options_for_power_serial_port(power)
         for row in self.rows:
+            power = row.power_port.currentText()
+            adapters = vlan_options_for_power_serial_port(self.adapters, '' if show_all else power)
+            ports = self.ports if show_all else serial_options_for_power_serial_port(power)
             self._options(row.vlan, adapters)
             self._options(row.port, ports)
 

@@ -1263,8 +1263,19 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         window, controller = self.window, self.controller
         self.assertEqual(window.navigation_model.item(0).text(), '活动项目（0）')
         self.assertIn('0 个项目', window.project_status.text())
-        window.templates_button.click()
+        QTest.mouseClick(window.templates_button, Qt.MouseButton.LeftButton)
         self.assertTrue(window.templates_page.empty.isVisible())
+        self.assertIs(window.pages.currentWidget(), window.templates_page)
+        self.assertTrue(window.templates_button.isChecked())
+        self.assertFalse(window.overview_button.isChecked())
+        QTest.mouseClick(window.templates_button, Qt.MouseButton.LeftButton)
+        self.assertIs(window.pages.currentWidget(), window.dashboard)
+        self.assertFalse(window.templates_button.isChecked())
+        self.assertTrue(window.overview_button.isChecked())
+        QTest.mouseClick(window.templates_button, Qt.MouseButton.LeftButton)
+        self.assertIs(window.pages.currentWidget(), window.templates_page)
+        self.assertTrue(window.templates_button.isChecked())
+        self.assertFalse(window.overview_button.isChecked())
         names = ('source-a', 'source-b')
         for count, folder in enumerate(names, 1):
             controller.submit('create', self.root / folder, '同名配置来源')
@@ -1287,6 +1298,15 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         expected = next(project for project in window.projects if project.project_id == first)
         self.assertTrue(expected.saved_revision)
         self.assertEqual(page.model.index(0, 1).data(Qt.ItemDataRole.ToolTipRole), expected.saved_revision)
+        QTest.mouseClick(window.templates_button, Qt.MouseButton.LeftButton)
+        self.assertIs(window.pages.currentWidget(), window.dashboard)
+        self.assertFalse(window.templates_button.isChecked())
+        self.assertTrue(window.overview_button.isChecked())
+        QTest.mouseClick(window.templates_button, Qt.MouseButton.LeftButton)
+        self.assertIs(window.pages.currentWidget(), page)
+        self.assertTrue(window.templates_button.isChecked())
+        self.assertFalse(window.overview_button.isChecked())
+        self.assertEqual(page.model.rowCount(), 2)
         directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         if directory:
             self.assertTrue(window.grab().save(str(Path(directory) / 'saved-project-template-index.png')))
@@ -1302,6 +1322,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         QTest.keyClick(page.table, Qt.Key.Key_Return)
         self.assertEqual(window.selected_project, first)
         self.assertIs(window.pages.currentWidget(), window.detail)
+        self.assertFalse(window.templates_button.isChecked())
+        self.assertFalse(window.overview_button.isChecked())
         self.assertEqual({folder: (self.root / folder / 'project.linecheck.json').read_bytes() for folder in names},
                          before)
         window.sidebar_search.clear()
@@ -3667,17 +3689,17 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 Path(output).mkdir(parents=True, exist_ok=True)
                 self.assertTrue(widget.grab().save(str(Path(output) / name)))
 
-        def review(port, expected, answer):
+        def review(expected, answer):
             self.wait_for(lambda: self.window.detail.tabs.isTabEnabled(1))
             self.window.detail.tabs.setCurrentIndex(1)
             self.wait_for(lambda: self.controller._single_power_dialog is not None)
             dialog = self.controller._single_power_dialog
             self.assertEqual(dialog.project_id, identifier)
-            self.assertEqual(dialog.port.currentData(), 'COM102')
-            dialog.port.setCurrentIndex(dialog.port.findData(port))
+            self.assertIn('CH01 → COM102/CH1', dialog.port.text())
+            self.assertIn('CH07 → COM102/CH7', dialog.port.text())
             dialog.action.setCurrentIndex(dialog.action.findData('down'))
             self.assertTrue(dialog.rect().contains(dialog.review_button.geometry()))
-            capture(dialog, 'single-power-selector.png' if port else 'single-power-manual.png')
+            capture(dialog, 'single-power-selector.png')
 
             def confirm(parent, title, summary, buttons, default):
                 self.assertEqual(title, '确认单次自动上/下电')
@@ -3700,22 +3722,19 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
         with patch('src.services.qt_single_power.turn_off_selected_channels',
                    partial(turn_off_selected_channels, serial_factory=open_serial, sleep_fn=waits.append)):
-            review('COM106', '程控电源：COM106', QMessageBox.StandardButton.No)
+            review('CH01 → COM102/CH1', QMessageBox.StandardButton.No)
             self.assertFalse(self.window.projects[0].run_id)
             self.assertFalse(ports)
-            review('COM106', '仅关闭所列通道', QMessageBox.StandardButton.Yes)
+            review('仅关闭所列通道', QMessageBox.StandardButton.Yes)
             self.wait_for(lambda: self.window.projects[0].state == 'completed' and self.window.projects[0].can_start)
             project = self.window.projects[0]
             self.assertEqual(project.test_type, '单次下电')
-            self.assertEqual(project.configuration[0], ('本次电源操作', (('动作', '下电'), ('本次电源口', 'COM106'))))
+            self.assertEqual(project.configuration[0], ('本次电源操作', (('动作', '下电'), ('本次电源口', 'COM102'))))
             self.assertIn(('程控电源串口', 'COM102'), dict(project.configuration)['基础参数'])
-            self.assertEqual(ports, ['COM106', 'COM106'])
+            self.assertEqual(ports, ['COM102', 'COM102'])
             self.assertEqual(fake.writes, [channel_power_frame(channel, False) for channel in (1, 7)])
             self.assertEqual(waits, [1])
             capture(self.window, 'single-power-completion.png')
-            review('', '无串口指令', QMessageBox.StandardButton.Yes)
-            self.wait_for(lambda: self.window.projects[0].state_text == '已确认手动重启')
-            self.assertEqual(ports, ['COM106', 'COM106'])
         self.assertFalse(pipeline.calls)
 
     def test_qt_parameter_window_real_preflight_cancel_and_safe_stop(self):
@@ -6360,12 +6379,13 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(len(dialog.rows), 16)
         dialog.select_all(False)
         dialog.device_ip.setText('192.168.1.1')
-        dialog.power_port.setCurrentText('COM102')
         for index, vlan, port in ((0, 'VLAN116', 'COM16'), (1, 'VLAN115', 'COM15'), (6, 'VLAN122', 'COM22')):
             row = dialog.rows[index]
             row.enabled.setChecked(True)
             row.vlan.setCurrentText(vlan)
             row.port.setCurrentText(port)
+            row.power_port.setCurrentText('COM101' if index == 0 else 'COM102')
+            row.power_channel.setCurrentIndex(row.power_channel.findData(str(index + 1)))
         dialog.rows[2].vlan.setCurrentText('VLAN140')
         dialog.rows[2].port.setCurrentText('COM40')
         context = self.controller.adapter._service.projects.opened[identifier]
@@ -6376,7 +6396,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             dialog.request_resources()
             self.wait_for(lambda: not dialog.resources_refreshing)
         self.assertEqual(dialog.rows[2].port.currentText(), 'COM40')
-        self.assertEqual(dialog.power_port.currentText(), 'COM102')
+        self.assertEqual(dialog.rows[0].power_port.currentText(), 'COM101')
+        self.assertEqual(dialog.rows[1].power_port.currentText(), 'COM102')
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.No):
             QTest.mouseClick(dialog.save_button, Qt.MouseButton.LeftButton)
             self.wait_for(lambda: not dialog.busy)
@@ -6389,6 +6410,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             dialog.request_save()
             self.wait_for(lambda: not dialog.busy and not dialog.dirty and context.identity.revision != revision)
         self.assertEqual([c.section for c in ChannelConfigStore(path).load()], ['channel_1', 'channel_2', 'channel_7'])
+        self.assertEqual([(b.port, b.physical_channel) for b in ChannelConfigStore(path).load_power_bindings()],
+                         [('COM101', 1), ('COM102', 2), ('COM102', 7)])
         self.wait_for(lambda: visible_numbers() == (1, 2, 7))
         self.assertEqual([tile.text().splitlines()[-1] for tile in matrix.tiles],
                          ['VLAN116 / COM16', 'VLAN115 / COM15', 'VLAN122 / COM22'])
@@ -7471,7 +7494,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.wait_for(lambda: self.window.detail.stop_button.isEnabled())
         _, editor = self._open_channel_editor()
         self.wait_for(lambda: not editor.resources_refreshing)
-        editor.power_port.setCurrentText('COM101')
+        editor.rows[0].power_port.setCurrentText('COM101')
         editor.rows[0].port.setCurrentText('COM777')
         detail = self.window.detail
         old_tiles = tuple(detail.channels.tiles)
@@ -7547,10 +7570,11 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.wait_for(lambda: not dialog.resources_refreshing)
             self.assertFalse(dialog.show_all_resources.isChecked())
             self.assertFalse(dialog.dirty)
-            self.assertEqual(choices(dialog.power_port), ['', *(f'COM{i}' for i in range(101, 107))])
-            dialog.device_ip.setText('192.168.1.1')
-            dialog.power_port.setCurrentIndex(dialog.power_port.findText('COM102'))
             row = dialog.rows[0]
+            self.assertEqual(choices(row.power_port), ['', *(f'COM{i}' for i in range(101, 107))])
+            dialog.device_ip.setText('192.168.1.1')
+            row.power_port.setCurrentIndex(row.power_port.findText('COM102'))
+            row.power_channel.setCurrentIndex(row.power_channel.findData('1'))
             from src.models.qt_device_inventory import ResourceLeaseEntry
             dialog.set_power_claims((ResourceLeaseEntry('power-channel:com102:1', 'other-project',
                                                         '占用项目', 'fixture', 'registered'),))
@@ -7581,7 +7605,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             QTest.mouseClick(dialog.show_all_resources, Qt.MouseButton.LeftButton)
             self.wait_for(lambda: not dialog.resources_refreshing)
             self.assertTrue(dialog.show_all_resources.isChecked())
-            self.assertEqual(choices(dialog.power_port), ['', 'COM2', 'COM102', 'COM1200'])
+            self.assertEqual(choices(row.power_port), ['', 'COM2', 'COM102', 'COM1200'])
             self.assertEqual(choices(row.vlan), ['VLAN101', 'VLAN109', 'VLAN116', 'VLAN122', 'Wi-Fi'])
             self.assertEqual(choices(row.port), ['COM2', 'COM102', 'COM1200'])
             self.assertTrue(all(choices(r.port) == choices(row.port) for r in dialog.rows))
@@ -7618,11 +7642,11 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(row.vlan.currentText(), 'VLAN122')
         self.assertEqual(row.port.currentText(), 'COM1600')
         QTest.mouseClick(dialog.show_all_resources, Qt.MouseButton.LeftButton)
-        dialog.power_port.setCurrentText('COM2')
+        row.power_port.setCurrentText('COM2')
         self.assertEqual(choices(row.port), [f'COM{i}' for i in range(9, 17)])
-        dialog.power_port.setCurrentText('COM1200')
+        row.power_port.setCurrentText('COM1200')
         self.assertEqual(len(choices(row.port)), 48)
-        self.assertEqual(dialog.power_port.currentText(), 'COM1200')
+        self.assertEqual(row.power_port.currentText(), 'COM1200')
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(context.identity.revision, revision)
 

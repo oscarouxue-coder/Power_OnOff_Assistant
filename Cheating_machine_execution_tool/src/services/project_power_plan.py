@@ -80,7 +80,8 @@ def check_project_power_plan(context, channels, *, cycles=None, config_root=None
         from src.services.legacy_power_test_service import LegacyPowerChannel, prepare_legacy_power_test_request
         root = config_root if config_root is not None else context.saved_root
         request = prepare_legacy_power_test_request(root / 'Auto_power_on_off_tool',
-            [LegacyPowerChannel(number, channel.network_card_ip) for number, channel in targets.items()])
+            [LegacyPowerChannel(number, channel.network_card_ip) for number, channel in targets.items()],
+            allow_independent_power=True)
         cycles = request.number_of_tests
     if type(cycles) is not int or target != cycles:
         raise ReviewRequired('configuration_changed', f'计划 {target} 轮与执行配置 {cycles} 轮不一致，请核对后保存',

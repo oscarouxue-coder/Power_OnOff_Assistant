@@ -99,6 +99,39 @@ class QtChannelConfigurationTests(unittest.TestCase):
         self.assertEqual(expected.config_path.read_bytes(), store.config_path.read_bytes())
         self.assertEqual(len(result.payload.values['channels']), 16)
 
+    def test_multi_power_preview_save_reopen_and_reject_invalid_mapping(self):
+        draft = self.open()
+        args = self.arguments(draft)
+        args['power_serial_port'] = ''
+        for row in args['rows']:
+            row.update(power_com='', power_channel='')
+        args['rows'][0].update(enabled=True, vlan_name='VLAN101', serial_port='COM1', power_com='COM101', power_channel='3')
+        args['rows'][1].update(enabled=True, vlan_name='VLAN110', serial_port='COM10', power_com='COM102', power_channel='2')
+        store = ChannelConfigStore(self.context.config_dir / 'network_card_ip.ini')
+        before = store.config_path.read_bytes()
+        for kind in ('duplicate', 'partial', 'conflict'):
+            invalid = deepcopy(args)
+            if kind == 'duplicate':
+                invalid['rows'][1].update(power_com='COM101', power_channel='3')
+            elif kind == 'partial':
+                invalid['rows'][1].update(power_com='', power_channel='')
+            else:
+                invalid['rows'][1]['serial_port'] = 'COM101'
+            self.preview(draft, invalid, expected_error=True)
+            self.assertEqual(store.config_path.read_bytes(), before)
+        preview = self.preview(draft, args)
+        self.assertIn('CH01 → COM101/CH3', preview.payload['summary'])
+        self.assertIn('CH02 → COM102/CH2', preview.payload['summary'])
+        self.commit(draft, preview)
+        self.assertTrue(store.has_independent_power_mapping())
+        self.assertEqual([(b.project_channel, b.port, b.physical_channel) for b in store.load_power_bindings()],
+                         [(1, 'COM101', 3), (2, 'COM102', 2)])
+        self.command('channels_editor_close', self.identifier, dict(token=draft.token))
+        reopened = self.open()
+        self.assertEqual(reopened.values['channels'][0]['power_channel'], '3')
+        self.assertEqual(reopened.values['channels'][1]['power_com'], 'COM102')
+        self.assertEqual(reopened.values['power_serial_port'], '')
+
     def test_unselected_bindings_remain_in_session_but_not_old_format_file(self):
         draft = self.open()
         args = self.arguments(draft)

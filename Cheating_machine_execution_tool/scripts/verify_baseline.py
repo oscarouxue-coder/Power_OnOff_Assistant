@@ -145,6 +145,7 @@ PY_COMPILE_FILES: tuple[str, ...] = (
     'src/models/qt_configuration.py',
     'src/models/qt_log_history.py',
     'src/models/channel_resource_options.py',
+    'src/models/power_channel_mapping.py',
     'src/ui/qt/configuration_dialog.py',
     'src/services/qt_channel_configuration.py',
     'src/services/qt_adapter_rename.py',

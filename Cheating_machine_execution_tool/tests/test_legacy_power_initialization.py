@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 from test_legacy_power_test_service import _write_config_tree
 from src.services import legacy_power_test_service as legacy
+from src.models.power_channel_mapping import PowerChannelBinding
 
 
 class ImmediateEvent(threading.Event):
@@ -28,7 +29,7 @@ class ImmediateEvent(threading.Event):
 class SelectedPowerInitializationTests(unittest.TestCase):
     def run_worker(self, numbers, communication="telnet", *, initialize_power=True,
                    stop_after=None, fail_at=None, initially_stopped=False, wifi_cancel=False, shared_power=False,
-                   serial_port="COM105", cycle_power=False):
+                   serial_port="COM105", cycle_power=False, power_bindings=()):
         event = ImmediateEvent()
         if initially_stopped:
             event.set()
@@ -38,7 +39,7 @@ class SelectedPowerInitializationTests(unittest.TestCase):
         class Serial:
             def __init__(self, *args, **kwargs):
                 if shared_power:
-                    timeline.append(('open',))
+                    timeline.append(('open', kwargs.get('port')) if power_bindings else ('open',))
 
             def is_open(self):
                 return True
@@ -95,7 +96,8 @@ class SelectedPowerInitializationTests(unittest.TestCase):
             request = replace(legacy.prepare_legacy_power_test_request(
                 _write_config_tree(Path(temporary), serial_port=serial_port),
                 tuple(legacy.LegacyPowerChannel(n, f"192.168.1.{100 + n}") for n in numbers),
-            ), communication_method=communication, connect_wifi_enable=False, shared_power=shared_power)
+            ), communication_method=communication, connect_wifi_enable=False, shared_power=shared_power,
+                power_bindings=power_bindings)
             from src.core.power_supply import ProgrammablePowerSupply
             with patch.dict(sys.modules, modules), patch.object(sys, "path", list(sys.path)), \
                     patch('src.core.power_supply.ProgrammablePowerSupply', partial(ProgrammablePowerSupply, serial_factory=Serial)), \
@@ -121,6 +123,41 @@ class SelectedPowerInitializationTests(unittest.TestCase):
                 self.assertEqual(timeline[:6], [('open',), ('write', frames[0]), ('close',),
                                                 ('open',), ('write', frames[1]), ('close',)])
                 self.assertTrue(messages[-1]['ok'])
+
+    def test_independent_mapping_routes_initialization_and_cycles_in_both_engines(self):
+        bindings = (PowerChannelBinding(5, 'COM99423', 2), PowerChannelBinding(6, 'COM99424', 4))
+        for communication in ('telnet', 'ssh'):
+            with self.subTest(communication=communication):
+                frames, timeline, messages, event = self.run_worker((5, 6), communication,
+                    shared_power=True, cycle_power=True, power_bindings=bindings)
+                self.assertEqual(timeline[:6], [
+                    ('open', 'COM99423'), ('write', legacy.channel_power_frame(2, False)), ('close',),
+                    ('open', 'COM99424'), ('write', legacy.channel_power_frame(4, False)), ('close',)])
+                self.assertCountEqual([item[1] for item in timeline if item[0] == 'run'], [5, 6])
+                self.assertCountEqual([item[1] for item in timeline if item[0] == 'open'],
+                                      ['COM99423'] * 3 + ['COM99424'] * 3)
+                self.assertCountEqual(frames, [legacy.channel_power_frame(2, False)] * 2 +
+                    [legacy.channel_power_frame(4, False)] * 2 +
+                    [legacy.channel_power_frame(2, True), legacy.channel_power_frame(4, True)])
+                self.assertEqual(event.waits.count(0.5), 2)
+                stages = [item['message'] for item in messages if item['type'] == 'stage']
+                self.assertIn('下发程控电源指令：项目 CH05：COM99423，CH2，上电', stages)
+                self.assertIn('下发程控电源指令：项目 CH06：COM99424，CH4，下电', stages)
+                self.assertTrue(messages[-1]['ok'])
+
+    def test_independent_mapping_stop_and_failure_do_not_dispatch_next_target(self):
+        bindings = (PowerChannelBinding(5, 'COM99423', 2), PowerChannelBinding(6, 'COM99424', 4))
+        for options in ({'stop_after': 1}, {'fail_at': 1}):
+            with self.subTest(options=options):
+                frames, timeline, messages, _ = self.run_worker((5, 6), shared_power=True,
+                    power_bindings=bindings, **options)
+                self.assertEqual([item for item in timeline if item[0] == 'open'], [('open', 'COM99423')])
+                self.assertFalse(any(item[0] == 'run' for item in timeline))
+                self.assertFalse(messages[-1]['ok'])
+                if 'fail_at' in options:
+                    self.assertEqual(frames, [])
+                    self.assertTrue(any('项目 CH05：COM99423，CH2，下电' in item.get('message', '')
+                                        for item in messages if item.get('level') == 'error'))
 
     def test_cycle_power_logs_actual_com_channel_and_action_in_both_serial_modes(self):
         for communication in ('telnet', 'ssh'):

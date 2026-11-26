@@ -3767,48 +3767,30 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
     "action": "028bba4f529ad0436ddc4fd65d78266adea93e7cc32461fe3956118023306635",
     "expression": "row.changed.connect(self._changed)",
     "callbacks": {
-      "_changed": "866c6cb25aee0002c1b0cc9bf6ff84a71e65c71fdf0c569984eb23dd3aaf38a0"
+      "_changed": "58ac690dc657b6922990e85c80867a700aa08a8a8de3903c0cba85afa42393b4"
     }
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
-    "action": "24b33883d6391e908a75f524a8013459dee3c0338c9cc45ef5f81b4ddfa5148e",
-    "expression": "self.power_port.currentTextChanged.connect(self._changed)",
-    "callbacks": {
-      "_changed": "866c6cb25aee0002c1b0cc9bf6ff84a71e65c71fdf0c569984eb23dd3aaf38a0"
-    }
-  },
-  {
-    "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
     "action": "2e7b3b5df9b69cdef8502d77e899468d24d793c1ab4682da665766320bc34379",
     "expression": "self.port.currentTextChanged.connect(lambda *_: self.changed.emit())",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
     "action": "38157e650d2ab84a67a21a73a110188d4c4fcc8e055b3234e0e4a5e2894e2c5d",
     "expression": "menu.aboutToHide.connect(menu.deleteLater)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
-    "action": "3b87866c96959657bc8ca066f29ef84afe5f47a57180238e6f44fcd07a5fdadf",
-    "expression": "self.power_port.currentTextChanged.connect(self._power_port_changed)",
-    "callbacks": {
-      "_power_port_changed": "ce8b2fcb3e80d7351d722b1c34c0f45c3c00c321a66482ca7a4909e1dbc689e6"
-    }
-  },
-  {
-    "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
     "action": "5f6be98c41b063b82ad50f1268122d637d2f61da378b0789c6fd06c6cd1accfe",
     "expression": "self.show_all_resources.toggled.connect(self._resource_mode_changed)",
     "callbacks": {
@@ -3817,23 +3799,30 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
     "action": "648921d4614427d1b0b7b142f4f2a6d83528b5e5d0e3fe8ce7468484e73c9d81",
     "expression": "self.device_ip.textChanged.connect(self._changed)",
     "callbacks": {
-      "_changed": "866c6cb25aee0002c1b0cc9bf6ff84a71e65c71fdf0c569984eb23dd3aaf38a0"
+      "_changed": "58ac690dc657b6922990e85c80867a700aa08a8a8de3903c0cba85afa42393b4"
     }
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
     "action": "8647df5285b1085fae28892797739adc2b556d11217545a23df9428982bb0fa1",
     "expression": "self.enabled.toggled.connect(lambda *_: self.changed.emit())",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
+    "action": "9c17ee9de06c058fc73c75428fe7700ea69873bc6df684c96df24bf4f7c7bf62",
+    "expression": "self.power_channel.currentIndexChanged.connect(lambda *_: self.changed.emit())",
+    "callbacks": {}
+  },
+  {
+    "file": "src/ui/qt/channel_configuration_dialog.py",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
     "action": "ab457193d54891b37041f71536b9738a8c9e67c44bee9ae2dde69626905eb17e",
     "expression": "row.vlan.textActivated.connect(lambda name, current=row: self._adapter_selected(current, name))",
     "callbacks": {
@@ -3842,7 +3831,16 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
+    "action": "d110615668baec074aec64e5ee2597979117369298f8e7e61a6895f714b65f43",
+    "expression": "self.power_port.currentTextChanged.connect(self._power_changed)",
+    "callbacks": {
+      "_power_changed": "83aecc875b730ee79e018dc9f41c7fcf30c48fe8256f07707344a621558a74b1"
+    }
+  },
+  {
+    "file": "src/ui/qt/channel_configuration_dialog.py",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
     "action": "d4054943391c327188bd6ceb4cb5c257b9f3d756ee273dcfcdc9128b592954f3",
     "expression": "row.customContextMenuRequested.connect(lambda point, current=row: self._dut_menu(current, point))",
     "callbacks": {
@@ -3851,7 +3849,7 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
     "action": "ddfcf0f79746ecc3f053a2e5b82c88d416144b0a5ea31a47250188575801beb3",
     "expression": "self.vlan.currentTextChanged.connect(self._vlan_changed)",
     "callbacks": {
@@ -3860,7 +3858,7 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
     "action": "f0c766c45c19fae316b91de5b0763e50b949077165e7475873724ca9e72c0753",
     "expression": "action.triggered.connect(lambda _checked, field=key, caption=title: self._edit_dut(row.number, field, caption))",
     "callbacks": {
@@ -3869,11 +3867,11 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "d5ccfdc9fa5944f17d5ba0352c9c3c92808ae42b5c0206bd7637191c4b53c683",
+    "file_code_sha256": "c3776bf75f76c604951dd1559387174839b1877cc93f82a3b924bd27d416ae5c",
     "action": "f2438d3ffcaca9a3581c380ce9adfa03690cd33f278b087c83e5f126798ae931",
     "expression": "choice.currentIndexChanged.connect(self._changed)",
     "callbacks": {
-      "_changed": "866c6cb25aee0002c1b0cc9bf6ff84a71e65c71fdf0c569984eb23dd3aaf38a0"
+      "_changed": "58ac690dc657b6922990e85c80867a700aa08a8a8de3903c0cba85afa42393b4"
     }
   },
   {
@@ -4391,7 +4389,7 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "f96fd81c694e0209210fd9a4c7f0fe10a07e8f624654e4bf467a81e1d17c0fe5",
+    "file_code_sha256": "7a7075727ecaf021879ec88e47949dbaa3b68a30e28df9c2df23c143d321c59a",
     "action": "07bd679eaa76e48ff6b124120bf2dbe40179943f32f6616c017e2df86dce0c08",
     "expression": "self.firmware.textChanged.connect(self._update_controls)",
     "callbacks": {
@@ -4400,7 +4398,7 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "f96fd81c694e0209210fd9a4c7f0fe10a07e8f624654e4bf467a81e1d17c0fe5",
+    "file_code_sha256": "7a7075727ecaf021879ec88e47949dbaa3b68a30e28df9c2df23c143d321c59a",
     "action": "15c15e514909f9ca857adcf2e48473f01d4b543efbcb8163424f7cb48a7c0049",
     "expression": "self.boot.currentTextChanged.connect(self._update_controls)",
     "callbacks": {
@@ -4409,14 +4407,14 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "f96fd81c694e0209210fd9a4c7f0fe10a07e8f624654e4bf467a81e1d17c0fe5",
+    "file_code_sha256": "7a7075727ecaf021879ec88e47949dbaa3b68a30e28df9c2df23c143d321c59a",
     "action": "5c7263cb850070a724c7af315cb717662aa0d09089b5050e7f128044f28ac1fc",
     "expression": "show_password.toggled.connect(lambda visible: self.password.setEchoMode(QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "f96fd81c694e0209210fd9a4c7f0fe10a07e8f624654e4bf467a81e1d17c0fe5",
+    "file_code_sha256": "7a7075727ecaf021879ec88e47949dbaa3b68a30e28df9c2df23c143d321c59a",
     "action": "5e637c49d216d59c12b9c37f7f40e5f95513603330e6f8d099417aa4cf3e7530",
     "expression": "self.transfer.currentTextChanged.connect(self._update_controls)",
     "callbacks": {
@@ -4425,7 +4423,7 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "f96fd81c694e0209210fd9a4c7f0fe10a07e8f624654e4bf467a81e1d17c0fe5",
+    "file_code_sha256": "7a7075727ecaf021879ec88e47949dbaa3b68a30e28df9c2df23c143d321c59a",
     "action": "5f2c495085eb1522dae0869234c9e79f3952d9c31c53a8a38263441add9d9b9d",
     "expression": "self.username.textChanged.connect(self._update_controls)",
     "callbacks": {
@@ -4434,7 +4432,7 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "f96fd81c694e0209210fd9a4c7f0fe10a07e8f624654e4bf467a81e1d17c0fe5",
+    "file_code_sha256": "7a7075727ecaf021879ec88e47949dbaa3b68a30e28df9c2df23c143d321c59a",
     "action": "6a7b74f3a08e2a6272b57067b0857a53062782c3378057d85fe48301fce73101",
     "expression": "self.password.textChanged.connect(self._update_controls)",
     "callbacks": {
@@ -4443,7 +4441,7 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "f96fd81c694e0209210fd9a4c7f0fe10a07e8f624654e4bf467a81e1d17c0fe5",
+    "file_code_sha256": "7a7075727ecaf021879ec88e47949dbaa3b68a30e28df9c2df23c143d321c59a",
     "action": "a3ebfbf385475f6fefb08554b9a9edb7e26cb8f85bb7c631f2ab2360b5699ad9",
     "expression": "check.toggled.connect(self._update_controls)",
     "callbacks": {
@@ -4452,14 +4450,14 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "f96fd81c694e0209210fd9a4c7f0fe10a07e8f624654e4bf467a81e1d17c0fe5",
+    "file_code_sha256": "7a7075727ecaf021879ec88e47949dbaa3b68a30e28df9c2df23c143d321c59a",
     "action": "bcd71ba2947a2c18e89c652ed72e5f28fb49ef88da636efd0d4fa29a520a0fcc",
     "expression": "actions.rejected.connect(dialog.reject)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "f96fd81c694e0209210fd9a4c7f0fe10a07e8f624654e4bf467a81e1d17c0fe5",
+    "file_code_sha256": "7a7075727ecaf021879ec88e47949dbaa3b68a30e28df9c2df23c143d321c59a",
     "action": "d17099792f496d0b6a9d79a7d33d8efa87f2531c8f31179f45dc43b6d620bfad",
     "expression": "self.mode.currentTextChanged.connect(self._mode_changed)",
     "callbacks": {
@@ -4974,7 +4972,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "3a4bbc8e89a5f69d82a4d0ac44521f540652d923a24dd23a604ea6e8871446ad",
     "expression": "self.sidebar_search.textChanged.connect(self._filter_navigation)",
     "callbacks": {
@@ -4983,7 +4981,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "4b25d94943a8714fa9c1b371aa701bb25f05dfc78c24073e9e52a594aac300cd",
     "expression": "collapse.clicked.connect(self.toggle_sidebar)",
     "callbacks": {
@@ -4992,14 +4990,14 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "68cce7ba0bf8f759bfa29a3a4734c7c257c1dec19851b83b3fc6272a52e96e60",
     "expression": "view_shortcut.activated.connect(open_view_menu)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "762bac1449c723a302d6d6e3eaf9083be59fab3616bec1e3134b532827072d82",
     "expression": "self.dashboard.project_requested.connect(self.select_project)",
     "callbacks": {
@@ -5008,14 +5006,14 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "7fd8c1d81a1c368ca31acbfc35e805860f6e6947bd440134be4c44f2e4e23d24",
     "expression": "self.dashboard.system_health.layout_changed.connect(lambda : self._layout_timer.start(0))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "8a1fe70f9bf00226866a969ce83ab02047887fcbf64f2f1d40d9ddb222d03d34",
     "expression": "self.templates_page.project_requested.connect(self.select_project)",
     "callbacks": {
@@ -5024,7 +5022,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "99c149f0382d6608748cdc4476eb468b250e3a3b8277b95a99f05ecf7fab6e88",
     "expression": "self.navigation.activated.connect(self._navigation_selected)",
     "callbacks": {
@@ -5033,14 +5031,14 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "99d3949bd730345688dca43fc87ba81c14a549df0868643a215fdb3d6042c4d0",
     "expression": "header.customContextMenuRequested.connect(lambda pos: view_menu.popup(header.mapToGlobal(pos)))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "a11161d95d8037a7a51a62dcffb8cf8de635e0aff570b60a1915cb5aa3fb2c54",
     "expression": "self.detail.back_requested.connect(self.show_dashboard)",
     "callbacks": {
@@ -5049,7 +5047,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "c077a3b23a772ab5c154ee15905360152e49997bc7f775d954b09c3abecec497",
     "expression": "self.navigation.clicked.connect(self._navigation_selected)",
     "callbacks": {
@@ -5058,7 +5056,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "c77f3e304f5ed6f23a3f2e89c342384fc4177af0f2b12e494ac43753c7200e0e",
     "expression": "self.detail.metric_detail_opened.connect(self._record_metric_detail_open)",
     "callbacks": {
@@ -5067,7 +5065,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "d550cb448e20f4f575aa9cccffacaa8beb47eda610e2d33e359eab27e19c330e",
     "expression": "self._layout_timer.timeout.connect(self._fit_log)",
     "callbacks": {
@@ -5076,7 +5074,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "e31d1fbe94d91210b58244090c750fe8069a733de1f6cb553eb7ab573dcfd038",
     "expression": "self.vertical.splitterMoved.connect(self._log_dragged)",
     "callbacks": {
@@ -5085,7 +5083,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "ee17d4a725dda3c5a4907f7dd22ff40b3925df51a65375671a22b7cb32303a12",
+    "file_code_sha256": "b09fae8e9e6e9d181669905ee9d654bc080547fed263879b296dbb7bbf8bf63a",
     "action": "eca524c69618e0a163b63ae07fe2cd48f9c0399a676fa70f4003eab60f7c784f",
     "expression": "self.logs.expanded_changed.connect(self._log_expanded)",
     "callbacks": {
@@ -5958,15 +5956,6 @@
     "callbacks": {}
   },
   {
-    "file": "src/ui/qt/single_power_dialog.py",
-    "file_code_sha256": "3d584fd8c8c2c994efe59d0116022311ee101aeb148e6c0f9a6c6d68fecbb8dc",
-    "action": "a1bfd76968edc18422c862fb2d084b2429221fb82962bb3753b78cd2d6d421fc",
-    "expression": "self.all_ports.toggled.connect(self._show_all)",
-    "callbacks": {
-      "_show_all": "7102234653d0aced9aa21403fab69fd968c2f92b33de073489fec9fde31ca5f9"
-    }
-  },
-  {
     "file": "src/ui/qt/test_type_panel.py",
     "file_code_sha256": "886a28d8e48eec762fcf3bc2e938cdd294184c95e54fc4ab82a3987b8801c03d",
     "action": "0518ebae3101b23f26010c3ec7ec5d6edd15090c5910b873dd43b62f28f30774",
@@ -6012,7 +6001,7 @@
   },
   {
     "file": "src/ui/qt/theme.py",
-    "file_code_sha256": "c21caa74143d0bae9c003517896f64903fbeed755aabc230a004c88d175eb656",
+    "file_code_sha256": "409f8f875e4e2be4ef59930c00f95dd826af0f6f9da40f905eedf72fbd96e78f",
     "action": "02247b48f27be9f52247f5051d0af3d79992ff81cebd34d50e3e0707a94e69a2",
     "expression": "widget.clicked.connect(callback)",
     "callbacks": {}

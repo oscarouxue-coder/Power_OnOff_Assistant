@@ -53,7 +53,7 @@ class QtAdapterRename:
             with store.transaction():
                 before = self._digest(store.config_path)
                 channels = channel_slots(store.load())
-                power = store.load_power_serial_port()
+                power = '' if store.has_independent_power_mapping() else store.load_power_serial_port()
                 if self._digest(store.config_path) != before:
                     raise CapabilityError('configuration_changed', '读取时通道配置变化，请重新审阅')
             selected = section if identifier == origin else ''
@@ -147,10 +147,10 @@ class QtAdapterRename:
                         self.workspace.projects._validate_paths(self.workspace.projects.opened[change.project_id])
                         if self._digest(change.store.config_path) != change.digest:
                             raise RuntimeError('配置内容变化')
-                        change.store.save([channel for channel in change.channels if channel.enabled], change.power)
+                        change.store.save_selected_environment(change.channels, change.power)
                         if change.project_id == origin:
-                            editor.cache = dict(channels=[asdict(c) for c in change.channels], power_serial_port=change.power,
-                                device_ip=next((c.device_manage_ip for c in change.channels if c.device_manage_ip), ''))
+                            from src.services.qt_channel_configuration import channel_environment
+                            editor.cache = channel_environment(change.store.config_path.parent)
                             editor.cache_hash = editor._file_hash()
                         emit(f'[网卡重命名] 已同步项目通道草稿：{change.name}')
                     except Exception as error:

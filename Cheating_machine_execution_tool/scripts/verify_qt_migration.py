@@ -67,6 +67,8 @@ REQUIRED = (
     'test_qt_model_settings_use_shared_store_and_original_client',
     'test_qt_history_shows_interrupted_job_without_a_review_action',
     'test_qt_reopens_after_stale_resource_without_reviewing_verdict',
+    'test_closed_workbench_releases_owner_refs_only_after_qt_disposal',
+    'test_closed_workbench_retains_owner_refs_when_final_archive_unconfirmed',
     'test_qt_system_health_shows_live_observations_and_collapses',
     'test_qt_archived_logs_pages_original_workspace_and_serial_text_with_local_export',
     'test_qt_imported_connection_uses_confirmed_local_choice_without_connecting',

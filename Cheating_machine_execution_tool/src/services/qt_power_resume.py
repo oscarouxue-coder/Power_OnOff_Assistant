@@ -124,8 +124,10 @@ class QtPowerResume:
             self.pending = pending
             waiting = not self.live and self._own_recovery(parent)
         self.execution._log(f'[Qt通道续跑] 等待本机确认 CH{number:02d} 第 {completed + 1}/{total} 轮', job_id=parent)
+        power = next((b for b in getattr(session.request, 'power_bindings', ()) if b.project_channel == number), None)
         summary = '\n'.join(filter(None, (self.execution.context.identity.name,
             f'仅对 CH{number:02d} 执行上下电测试。保留已完成的 {completed} 轮，从第 {completed + 1}/{total} 轮继续。',
+            f'原批次电源绑定：{power.port}/CH{power.physical_channel}' if power else '',
             '核对原配置。三项版本基准全空时跳过预检，部分填写时阻止启动，全部填写时须通过三项版本预检。',
             '确认后加入等待队列，前面的续跑收尾后再核对配置及资源。' if waiting else '',
             '前置全流程任务不会重跑。是否继续？')))

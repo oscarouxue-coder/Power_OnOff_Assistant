@@ -82,9 +82,18 @@ class QtFirmwareUpgrade:
         targets = [dict(number=int(row['section'].rsplit('_', 1)[1]), vlan=row['vlan_name'],
                         adapter=row['adapter_alias'], port=row['serial_port'], host=row['device_manage_ip'])
                    for row in data['channels'] if row.get('enabled', True)]
+        from line_check_assistant.config_store import ChannelConfig
+        from src.models.power_channel_mapping import resolve_power_bindings
+        mappings = {b.project_channel: b for b in resolve_power_bindings(
+            [ChannelConfig(**row) for row in data['channels']], data['power_serial_port'])}
+        for target in targets:
+            binding = mappings.get(target['number'])
+            if binding:
+                target['power_mapping'] = f'{binding.port}/CH{binding.physical_channel}'
         return dict(self.poll({'token': self.token}, authority), token=self.token,
                     project=self.execution.context.identity.name, defaults=defaults, targets=targets,
-                    power=data['power_serial_port'], username=settings['username'], password=settings['password'])
+                    power=data['power_serial_port'] or '、'.join(sorted({b.port for b in mappings.values()})),
+                    username=settings['username'], password=settings['password'])
 
     def save(self, arguments, authority):
         from src.services.qt_configuration_service import QtConfigurationService
@@ -158,7 +167,8 @@ class QtFirmwareUpgrade:
         if not settings['username'].strip() or not settings['password'].strip():
             raise ReviewRequired('configuration_incomplete', '请填写并保存超级用户名和密码', 'upgrade', 'username')
         requests = build_upgrade_requests(args, targets)
-        manual_restart = args['upgrade_type'] == '全包升级' and not targets['power_serial_port']
+        manual_restart = args['upgrade_type'] == '全包升级' and not any(
+            getattr(request, 'power_serial_port', '') for request in requests)
         vlans = {request.vlan.casefold() for request in requests}
         ports = [request.serial_port.casefold() for request in requests if getattr(request, 'serial_port', '')]
         if len(vlans) != len(requests) or len(set(ports)) != len(ports):
@@ -190,7 +200,8 @@ class QtFirmwareUpgrade:
                    f"最多并行 {min(args['parallel_count'], len(requests))} 台"]
         if args['upgrade_type'] == '全包升级':
             summary.extend((f"传输：{args['transfer_method']} · Boot：{args['boot_entry_method']}",
-                            '电源：手动重启' if manual_restart else f"程控电源：{targets['power_serial_port']}"))
+                            '电源：手动重启' if manual_restart else
+                            f"程控电源：{targets['power_serial_port']}" if targets['power_serial_port'] else '程控电源：按以下各通道映射'))
         summary += [self._target_line(number, request) for number, request in zip(args['channel_ids'], requests)]
         summary.append('恢复出厂：' + ('开启' if args['restore_factory'] else '关闭'))
         summary.append('请核对目标型号与固件适配。确认后可能刷写固件、重启样机及调整网卡。')
@@ -206,6 +217,9 @@ class QtFirmwareUpgrade:
             route = f'{request.web_source_ip} → {request.web_device_ip} · {request.serial_port}'
         else:
             route = f'{request.tftp_server_ip} ↔ 192.168.1.1 · {request.serial_port}'
+        power = getattr(request, 'power_serial_port', '')
+        if power:
+            route += f' · {power}/CH{request.power_channel}'
         return f'CH{number:02d} · {request.vlan} · {route}'
 
     def execute(self, arguments, authority):
