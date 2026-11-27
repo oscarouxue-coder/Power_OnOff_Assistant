@@ -1,5 +1,6 @@
 """Incremental read-only projection of original per-channel power run events."""
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime
 import json
 import re
@@ -26,6 +27,7 @@ def _track_channel_event(row, at, data, stage):
     status = data.get('status')
     if status not in ('failed', 'running', 'retry', 'resume', 'success', 'stopped', 'unknown'):
         return
+    row['last_receipt_at'] = at
     detail = data.get('detail')
     detail = detail if isinstance(detail, str) else ''
     cycle = data.get('cycle')
@@ -165,13 +167,34 @@ def _task_attention(context, record, project):
                          stage, related_events=related, reason_recorded=bool(reason))
 
 
-def power_attention_records(project, context=None, record=None, fallback_overview=None):
-    """Report current channel anomalies and exact-task failure evidence."""
+def _attention_overview(project, fallback_overview):
     overview = matching_power_overview(project)
     if not overview and fallback_overview and (project.run_id in (
             fallback_overview.get('job_id'), fallback_overview.get('run_id')) or
             project.resume_detail and fallback_overview.get('job_id') == project.power_history_job):
         overview = fallback_overview
+    return overview
+
+
+def _failed_channels_recovered(overview):
+    failed = [row for row in overview.get('rows', ()) if row.get('had_failure')]
+    return bool(overview.get('caught_up') and failed and all(
+        row.get('resumed_after_failure') and row.get('current_status') == 'success' for row in failed))
+
+
+def project_power_attention(project, context, record, fallback_overview=None):
+    """Project the count and its evidence together for this exact task."""
+    overview = _attention_overview(project, fallback_overview)
+    entries = power_attention_records(project, context, record, fallback_overview)
+    recovered = (not entries and _failed_channels_recovered(overview) and all(
+        row.get('current_status') in ('running', 'success', 'stopped')
+        for row in overview['rows']))
+    return replace(project, attention_records=entries, attention_count=len(entries), attention_recovered=recovered)
+
+
+def power_attention_records(project, context=None, record=None, fallback_overview=None):
+    """Report current channel anomalies and exact-task failure evidence."""
+    overview = _attention_overview(project, fallback_overview)
     by_number = {row['channel']: row for row in overview.get('rows', ())}
     live = {channel.number: channel for channel in project.channels}
     entries = []
@@ -212,11 +235,7 @@ def power_attention_records(project, context=None, record=None, fallback_overvie
         return ()
     # Once every previously failed channel has explicitly recovered, the old
     # batch verdict still belongs to history, but no current channel is failed.
-    previously_failed = [row for row in by_number.values() if row.get('had_failure')]
-    if (overview.get('caught_up') and previously_failed and project.state == 'failed' and
-            (aggregate_failure or task is None) and
-            all(row.get('resumed_after_failure') and row.get('current_status') == 'success'
-                for row in previously_failed)):
+    if project.state == 'failed' and (aggregate_failure or task is None) and _failed_channels_recovered(overview):
         return ()
     if task:
         return (task,)
@@ -397,7 +416,7 @@ class PowerRunOverview:
                                                              'retries', 'duration', 'last_failure', 'failure_reason',
                                                              'current_status', 'current_reason', 'current_failure_cycle',
                                                              'current_failure_time', 'current_failure_stage', 'recent_events',
-                                                             'had_failure', 'resumed_after_failure')}))
+                                                             'had_failure', 'resumed_after_failure', 'last_receipt_at')}))
         target = None
         if has_plan:
             try:

@@ -27,6 +27,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle('DUTPilot（演示）' if demo else 'DUTPilot')
         self.setMinimumSize(800, 440)
         self.projects = ()
+        self._navigation_structure = None
+        self._navigation_attributes = {}
         self.selected_project = ''
         self.demo = demo
         self._last_log_height = 180
@@ -47,6 +49,10 @@ class MainWindow(QMainWindow):
         collapse.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         collapse.clicked.connect(self.toggle_sidebar)
         row.addWidget(collapse)
+        if refreshed and not self.windowIcon().isNull():
+            logo = label('')
+            logo.setPixmap(self.windowIcon().pixmap(24, 24))
+            row.addWidget(logo)
         brand = label('DUTPilot')
         brand.setStyleSheet('QLabel { font-size: 19px; font-weight: 700; padding: 0 12px; }')
         row.addWidget(brand)
@@ -200,6 +206,7 @@ class MainWindow(QMainWindow):
         self.horizontal.setStretchFactor(1, 1)
         self.horizontal.setSizes((220, 1380))
         self.dashboard.project_requested.connect(self.select_project)
+        self.dashboard.attention_requested.connect(self._locate_attention)
         self.templates_page.project_requested.connect(self.select_project)
         self.detail.back_requested.connect(self.show_dashboard)
         self.detail.metric_detail_opened.connect(self._record_metric_detail_open)
@@ -207,7 +214,7 @@ class MainWindow(QMainWindow):
         self.dashboard.new_button.setEnabled(False)
         self.dashboard.open_button.setEnabled(False)
         self.dashboard.new_button.setToolTip('演示原型不创建或修改真实项目')
-        self.dashboard.open_button.setToolTip('项目管理在下一阶段接入原服务')
+        self.dashboard.open_button.setToolTip('在正式工作区打开已有项目' if demo else '打开已有项目')
         self.set_projects(projects)
         self.logs.append_batch(logs)
         self.show_dashboard()
@@ -299,14 +306,49 @@ class MainWindow(QMainWindow):
         self.logs.set_global_projects(projects)
         if self.pages.currentWidget() is self.templates_page:
             self.templates_page.set_projects(projects)
-        expanded = [self.navigation.isExpanded(self.navigation_model.index(row, 0))
-                    for row in range(self.navigation_model.rowCount())]
-        scroll = self.navigation.verticalScrollBar().value()
-        self.navigation_model.clear()
+        self._sync_navigation(projects)
+        self.project_status.setText(('演示快照 · ' if self.demo else '') + f'{len(projects)} 个项目 · ' +
+                                    ('未连接真实硬件' if self.demo else f'{sum(p.overview_task_count for p in projects)} 个活动任务'))
+        if self.selected_project:
+            project = next((p for p in projects if p.project_id == self.selected_project), None)
+            if project is None:
+                self.show_dashboard()
+            else:
+                self._show_project_context(project)
+        if hasattr(self, '_layout_timer'):
+            self._layout_timer.start(0)
+
+    def _sync_navigation(self, projects):
         running, other = [], []
         for project in projects:
             group = running if matches_project_filter(project, 'active') else other
             group.append(project)
+        groups = (running, other)
+        structure = tuple(tuple(p.project_id for p in group) for group in groups)
+        attributes = {p.project_id: (p.name, p.state, p.state_text, p.test_type) for p in projects}
+        if self._navigation_structure == structure:
+            if attributes != self._navigation_attributes:
+                for group_index, group in enumerate(groups):
+                    parent = self.navigation_model.item(group_index)
+                    for index, project in enumerate(group):
+                        previous = self._navigation_attributes[project.project_id]
+                        if previous == attributes[project.project_id]:
+                            continue
+                        item = parent.child(index)
+                        item.setText(project.name)
+                        if previous[1] != project.state:
+                            item.setIcon(project_status_icon(project.state))
+                        item.setToolTip(project.state_text + ' · ' + project.test_type)
+                        item.setAccessibleDescription(item.toolTip())
+                self._filter_navigation(self.sidebar_search.text())
+                self._navigation_attributes = attributes
+            return
+        self._navigation_structure = structure
+        self._navigation_attributes = attributes
+        expanded = [self.navigation.isExpanded(self.navigation_model.index(row, 0))
+                    for row in range(self.navigation_model.rowCount())]
+        scroll = self.navigation.verticalScrollBar().value()
+        self.navigation_model.clear()
         for title, entries, active_group in (('活动项目', running, True), ('其他项目', other, False)):
             group = QStandardItem(f'{title}（{len(entries)}）')
             group.setFlags(Qt.ItemFlag.ItemIsEnabled)
@@ -329,16 +371,11 @@ class MainWindow(QMainWindow):
                     self.navigation.setCurrentIndex(child.index())
         self.navigation.verticalScrollBar().setValue(scroll)
         self._filter_navigation(self.sidebar_search.text())
-        self.project_status.setText(('演示快照 · ' if self.demo else '') + f'{len(projects)} 个项目 · ' +
-                                    ('未连接真实硬件' if self.demo else f'{sum(p.overview_task_count for p in projects)} 个活动任务'))
-        if self.selected_project:
-            project = next((p for p in projects if p.project_id == self.selected_project), None)
-            if project is None:
-                self.show_dashboard()
-            else:
-                self._show_project_context(project)
-        if hasattr(self, '_layout_timer'):
-            self._layout_timer.start(0)
+
+    def _locate_attention(self, identifier):
+        self.select_project(identifier)
+        if self.selected_project == identifier:
+            self.detail.focus_attention()
 
     def closeEvent(self, event):
         coordinator = getattr(self, '_close_coordinator', None)

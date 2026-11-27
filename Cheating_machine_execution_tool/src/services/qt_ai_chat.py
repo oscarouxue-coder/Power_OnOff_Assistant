@@ -15,7 +15,7 @@ from src.models.ai_permissions import PERMISSION_LABELS
 from src.models.dependency_repair import maintenance_operation
 from src.models.project_review import ReviewRequired
 from src.models.ai_session_scope import session_scope, source_identity
-from src.models.qt_ai_chat import ChatActivityView, ChatMessageView, ChatSessionView, ChatWorkspaceView, is_model_identity_question
+from src.models.qt_ai_chat import ChatActivityView, ChatMessageView, ChatSessionView, ChatToolReceipt, ChatWorkspaceView, is_model_identity_question
 from src.models.qt_ai_cases import CASE_OPERATIONS
 from src.models.qt_ai_reports import REPORT_HANDOFF_OPERATIONS, REPORT_OPERATIONS
 from src.services.ai_conversation_service import AiConversationService
@@ -810,7 +810,9 @@ class QtAiChat:
             self._context_text(selected, running), running, bool(mode), next_page, history_analysis=mode in ('report', 'archived') or (mode == 'channel' and not passive and not self.conversation.collection_status(self.selected)['enabled']),
             deleted=deleted, latest_status=latest_status, pc_diagnosis=(mode == 'pc'), passive_serial=passive,
             routing=self._intent is not None, retry_input=self._route_errors.get(self.selected, ('', ''))[0],
-            monitor_status=self.diagnostic.monitor_status(), ordinary_chat=mode == 'general', snapshot_generation=generation, activity=activity)
+            monitor_status=self.diagnostic.monitor_status(), ordinary_chat=mode == 'general', snapshot_generation=generation,
+            activity=activity, source_run=selected.get('run_id') or '', source_report=selected.get('source_report_id') or '',
+            receipts=ChatToolReceipt.from_session(selected))
         return self._last_view
 
     def begin_close(self):

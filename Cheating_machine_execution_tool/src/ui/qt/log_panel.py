@@ -63,6 +63,8 @@ class LogPanel(QFrame):
         layout.setSpacing(5)
         header = QHBoxLayout()
         self.title = label('历史日志' if history else '实时日志（全局）', 'section')
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setToolTip('原批次历史记录 · 当前页' if history else '全局实时日志 · 当前显示缓冲')
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(self.title, 1)
         self.project_filter = None
@@ -97,7 +99,9 @@ class LogPanel(QFrame):
         self.auto_scroll.setChecked(True)
         header.addWidget(self.auto_scroll)
         if not history:
-            header.addWidget(button('清空显示', self.clear_display))
+            clear = button('清空显示', self.clear_display)
+            clear.setToolTip('清空此窗口的实时显示缓冲，原始日志和结果文件保留')
+            header.addWidget(clear)
         self.export_button = button('导出', self.request_export)
         self.export_button.setEnabled(False)
         self.export_button.setToolTip('将当前历史页的筛选日志保存到新的文本文件' if history
@@ -232,6 +236,21 @@ class LogPanel(QFrame):
 
     def render(self):
         assert_gui_thread()
+        if not self.history:
+            scope = self.scope.currentData()
+            if self.scope_id:
+                title = '通道实时日志' if type(scope) is int else '任务实时日志' if scope == 'run' else '项目实时日志'
+                context = self.scope_name
+                if type(scope) is int or scope == 'run':
+                    context = ' · '.join(filter(None, (context, self.run_id, self.scope.currentText())))
+            else:
+                pinned = self.project_filter is not None and self.project_filter.currentData() is not None
+                title = '筛选实时日志' if pinned else '实时日志（全局）'
+                context = self.project_filter.currentText() if pinned else ''
+            self.title.setText(title)
+            description = ' · '.join(filter(None, (title, context, '当前显示缓冲')))
+            self.title.setToolTip(description)
+            self.text.setAccessibleName(description)
         selected = deque(self._filtered(self.entries))
         if selected == self._selected:
             return

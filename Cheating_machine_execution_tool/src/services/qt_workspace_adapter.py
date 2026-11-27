@@ -4,15 +4,18 @@ This adapter supplies data and file-management commands, not a replacement
 project database, scheduler, capability authority or device execution engine.
 """
 from collections import deque
+from configparser import Error as IniError
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+import json
 import math
 import os
 import queue
+import re
 import sqlite3
 import threading
 import time
@@ -79,6 +82,53 @@ def _task_order(record):
     created = record.get('created_at')
     updated = record.get('updated_at', 0)
     return (created if type(created) in (int, float) and math.isfinite(created) else updated, updated)
+
+
+def _run_config_directory(context, record):
+    run_id = record.get('run_id')
+    if (record.get('project_id') != context.identity.project_id or not record.get('owner')
+            or not isinstance(run_id, str) or not re.fullmatch('[0-9a-f]{32}', run_id)):
+        return None
+    run = context.root / 'runs' / run_id
+    manifest = run / 'run.json'
+    directory = run / 'Auto_power_on_off_tool/config'
+    if (record.get('_path') == manifest and manifest.resolve() == manifest and manifest.is_file()
+            and directory.resolve() == directory and directory.is_dir()):
+        return directory
+    return None
+
+
+def _monitor_config_summary(store, selected, frozen_dir, revision, history_count):
+    from line_check_assistant.config_store import ChannelConfigStore
+    version = ('项目版本', (('配置版本', revision[:12] or '未记录'), ('历史任务', str(history_count))))
+    try:
+        if frozen_dir is not None:
+            original = frozen_dir / 'network_card_ip.ini'
+            if original.resolve() != original or not original.is_file():
+                raise ValueError('原批次通道配置缺失')
+            if store.config_path != original:
+                store = ChannelConfigStore(original)
+                selected = [c for c in store.load() if c.enabled]
+        if store.has_independent_power_mapping():
+            bindings = store.load_power_bindings()
+            outputs = {b.project_channel: f'{b.port}/CH{b.physical_channel}' for b in bindings}
+            ports = '、'.join(sorted({b.port for b in bindings}))
+        else:
+            outputs = {}
+            ports = store.load_power_serial_port()
+        summary = (version,
+                   ('基础参数', (('程控电源串口', ports or '未配置'),
+                                ('样机管理IP', next((c.device_manage_ip for c in selected if c.device_manage_ip), '未配置')),
+                                ('已选通道', str(len(selected))))),
+                   ('VLAN / COM', tuple((c.label, (c.vlan_name or '未配置') + ' / ' + (c.serial_port or '未配置'))
+                                        for c in selected)))
+        if outputs:
+            summary += (('程控电源物理输出', tuple((f'CH{n:02d}', out) for n, out in outputs.items())),)
+        return summary, outputs
+    except (OSError, ValueError, IniError):
+        if frozen_dir is None:
+            raise
+        return (version, ('批次通道配置', (('读取状态', '无法读取原批次通道配置'),))), {}
 
 
 @dataclass(frozen=True)
@@ -1233,11 +1283,23 @@ class QtWorkspaceAdapter:
             root = context.root
             if self._closing.is_set() or args[0] in self._project_closes or not root.is_dir() or root.resolve() != root:
                 raise ValueError('项目正在关闭或目录已变化，请重新核对项目位置')
+            title = '项目目录'
+            if len(args) > 1:
+                job, run, revision = args[1:]
+                record = self._history_result_record(job)
+                directory = _run_config_directory(context, record)
+                if directory is None or (record['run_id'], record.get('revision')) != (run, revision):
+                    raise ValueError('原批次身份或配置目录已变化')
+                manifest = json.loads(record['_path'].read_text(encoding='utf-8'))
+                if any(manifest.get(key) != record.get(key) for key in ('project_id', 'owner', 'run_id', 'revision')):
+                    raise ValueError('原批次身份或配置版本已变化')
+                root = directory
+                title = '原批次完整配置目录'
             try:
                 os.startfile(str(root), 'explore')
             except OSError as error:
                 raise ValueError('Windows 无法打开项目目录，请检查目录是否可访问') from error
-            message = f'已请求 Windows 打开项目目录：{root}'
+            message = f'已请求 Windows 打开{title}：{root}'
             self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', args[0], context.identity.name, message))
             return message
         if operation == 'open_power_log':
@@ -1538,24 +1600,25 @@ class QtWorkspaceAdapter:
                 # selection can already have changed through the channel editor.
                 configured_sections = {row['section'] for row in execution.channel_editor.snapshot()['channels']
                                        if row['enabled']}
+            run_record = latest
+            if execution is not None and execution.latest:
+                run_record = next((r for r in records if r.get('owner') == execution.latest), {})
+            frozen_dir = _run_config_directory(context, run_record)
+            config_identity = ((run_record['owner'], run_record['run_id'], run_record.get('revision', ''))
+                               if frozen_dir else ())
+            revision = config_identity[2] if config_identity else context.identity.revision
+            config, output_by_channel = _monitor_config_summary(store, selected, frozen_dir, revision, len(records))
             display = tuple(ChannelView(int(c.section.rsplit('_', 1)[1]),
                                         'unknown' if c.section in configured_sections else 'disabled',
-                                        vlan=c.vlan_name, port=c.serial_port, selected=c.section in configured_sections)
+                                        vlan=c.vlan_name, port=c.serial_port, selected=c.section in configured_sections,
+                                        power_output=(output_by_channel.get(int(c.section.rsplit('_', 1)[1]), '')
+                                                      if not latest or frozen_dir == config_dir else ''))
                             for c in channels)
-            power_display = (('、'.join(sorted({binding.port for binding in store.load_power_bindings()}))
-                              if store.has_independent_power_mapping() else store.load_power_serial_port()) or '未配置')
-            config = (
-                ('项目版本', (('配置版本', context.identity.revision[:12]), ('历史任务', str(len(records))))),
-                ('基础参数', (('程控电源串口', power_display),
-                           ('样机管理IP', next((c.device_manage_ip for c in selected if c.device_manage_ip), '未配置')),
-                           ('已选通道', str(len(selected))))),
-                ('VLAN / COM', tuple((c.label, (c.vlan_name or '未配置') + ' / ' + (c.serial_port or '未配置')) for c in selected)),
-            )
             project = ProjectView(context.identity.project_id, context.identity.name,
                 TASK_NAMES.get(latest.get('operation'), '尚无已知测试类型'), '—', state, state_text,
                 '结果未知' if state == 'unknown' else '—', '尚无实时轮次数据', None,
                 f'已选 {len(selected)} 通道 · 尚无执行快照', int(status.last_result == 'failed'),
-                run_id=latest.get('run_id', ''), channels=display, configuration=config,
+                run_id=latest.get('run_id', ''), channels=display, configuration=config, configuration_identity=config_identity,
                 active_task_count=0, dirty=self._service.projects.dirty(context), can_start=not notice and not status.active_task_count and state != 'stopping',
                 unresolved_tasks=bool(status.unknown_task_count or unowned_active), saved_revision=context.identity.revision)
             if execution is not None:
@@ -1576,7 +1639,7 @@ class QtWorkspaceAdapter:
                           if execution and project.run_id in execution.jobs else latest)
                 project = replace(project, started_text=_started_text(record))
                 if project.project_type != 'service_aging':
-                    from src.services.power_run_overview import PowerRunOverview, power_attention_records
+                    from src.services.power_run_overview import PowerRunOverview, project_power_attention
                     fallback = None
                     power_record = record
                     if record.get('operation') == 'aging.resume' and project.resume_detail:
@@ -1590,8 +1653,7 @@ class QtWorkspaceAdapter:
                             fallback = overview.snapshot(context, power_record, None, attention_only=True)
                         except (OSError, ValueError, sqlite3.DatabaseError):
                             pass  # The task-level detail still reports readable original receipts.
-                    attention = power_attention_records(project, context, record, fallback)
-                    project = replace(project, attention_records=attention, attention_count=len(attention))
+                    project = project_power_attention(project, context, record, fallback)
             active_jobs = sum(job['state'] in ('queued', 'running', 'stop_requested', 'stopping')
                               for job in runtime_jobs)
             project = replace(project, overview_state=self._overview_state(project, latest, runtime_jobs, execution),

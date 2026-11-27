@@ -1,0 +1,14 @@
+{
+  "ticks": 240,
+  "log_lines": 3848,
+  "display_blocks": 3848,
+  "wall_seconds": 2.5319274000000007,
+  "process_cpu_seconds": 2.453125,
+  "core_percent": 96.88765167595245,
+  "rss_before": 377622528,
+  "rss_after": 383029248,
+  "update_median_ms": 10.232399999999586,
+  "update_p95_ms": 13.386899999998647,
+  "navigation_resets": 240,
+  "scale": 1.0
+}

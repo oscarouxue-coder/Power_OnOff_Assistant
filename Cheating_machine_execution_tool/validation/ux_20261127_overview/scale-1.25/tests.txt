@@ -1,0 +1,11 @@
+GUI_TEST_COVERAGE_OK (9.90s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 13, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_56ce18bbeee44e6facf1daadbaa6bb9a', 'framework': 'qt', 'platform': 'windows'}
+test_overview_layout_sizes_and_panes (overview_probe.OverviewEvidence) ... ok
+test_attention_follows_project_id_current_observation_and_original_batch (qt_visual_preview_probe.DashboardPriorityTests) ... ok
+test_dashboard_default_priority_keeps_identity_filters_manual_sort_and_opening (qt_visual_preview_probe.DashboardPriorityTests) ... ok
+test_dashboard_shows_reported_run_fields_and_fits_compact_first_row (qt_visual_preview_probe.DashboardPriorityTests) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 2.183s
+
+OK

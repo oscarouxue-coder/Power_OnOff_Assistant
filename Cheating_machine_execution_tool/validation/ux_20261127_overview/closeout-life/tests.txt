@@ -1,0 +1,8 @@
+GUI_TEST_COVERAGE_OK (7.55s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 123, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_4e4f92e1da364d6c963ae7dfc0ca7bd8', 'framework': 'qt', 'platform': 'windows'}
+test_repeat_workspace_dialogs (lifecycle_probe.LifecycleEvidence) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 29.323s
+
+OK

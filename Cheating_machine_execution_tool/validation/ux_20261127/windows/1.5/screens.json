@@ -1,0 +1,46 @@
+{
+  "scale": 1.5,
+  "cases": [
+    {
+      "physical_request": [
+        2560,
+        1440
+      ],
+      "logical": [
+        1707,
+        960
+      ]
+    },
+    {
+      "physical_request": [
+        1920,
+        1080
+      ],
+      "logical": [
+        1280,
+        720
+      ]
+    },
+    {
+      "physical_request": [
+        1366,
+        768
+      ],
+      "logical": [
+        911,
+        512
+      ]
+    }
+  ],
+  "screen": [
+    0,
+    0,
+    1280,
+    720
+  ],
+  "maximized_client": [
+    1280,
+    678
+  ],
+  "layout_surface": "mapped child widget"
+}

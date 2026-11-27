@@ -1,0 +1,11 @@
+GUI_TEST_COVERAGE_OK (8.66s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 14, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_982b4486727047e08552c5943ddce26e', 'framework': 'qt', 'platform': 'windows'}
+test_component_showcase_progress_states_controls_and_native_layout (qt_workbench_probe.ComponentShowcaseTests) ... ok
+test_progress_animation_reuses_transitions_and_stops_when_hidden (qt_workbench_probe.ComponentShowcaseTests) ... ok
+test_geometry (validation.ux_20261127.probe.WorkbenchLoad) ... ok
+test_replay (validation.ux_20261127.probe.WorkbenchLoad) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 9.715s
+
+OK

@@ -21,6 +21,8 @@ class SystemHealthPanel(QWidget):
         header.addWidget(label('系统状态', 'section'))
         self.resource_summary = label('暂无占用采样', 'muted') if compact_summary else None
         if self.resource_summary is not None:
+            self.resource_summary.setAccessibleName('当前工作区资源占用与待处理操作')
+            self.resource_summary.setToolTip('串口与程控电源串口共用资源计数，待处理操作取自工作区命令队列')
             self.resource_summary.setWordWrap(True)
             header.addWidget(self.resource_summary, 1)
         header.addStretch()
@@ -144,7 +146,7 @@ class SystemHealthPanel(QWidget):
             elif resources.protection_unavailable:
                 occupation += '\n硬件准入保护不可用'
         if self.resource_summary is not None:
-            summary = occupation.replace('\n', ' · ')
+            summary = occupation.replace('\n', ' · ') + f'  |  待处理 {health.commands_pending} / {health.command_limit}'
             style = f'color: {WARNING}' if resource_warning else ''
             if self.resource_summary.text() != summary:
                 self.resource_summary.setText(summary)

@@ -1,0 +1,8 @@
+GUI_TEST_COVERAGE_OK (8.40s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 2, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_80349cc5e4074cfdaa0ff292e1787d9a', 'framework': 'qt', 'platform': 'windows'}
+test_windows_and_stream (dialog_probe.DialogProbe) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.772s
+
+OK

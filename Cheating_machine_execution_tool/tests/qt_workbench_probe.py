@@ -6363,7 +6363,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         return identifier, self.controller.configuration_editors[identifier]
 
     def test_qt_channel_editor_preview_cancel_save_and_small_layout(self):
-        from PySide6.QtWidgets import QMessageBox
+        from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QTableWidget
         from line_check_assistant.config_store import ChannelConfigStore
         from src.models.network_adapter import AdapterIdentity
         identifier, dialog = self._open_channel_editor()
@@ -6398,17 +6398,30 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(dialog.rows[2].port.currentText(), 'COM40')
         self.assertEqual(dialog.rows[0].power_port.currentText(), 'COM101')
         self.assertEqual(dialog.rows[1].power_port.currentText(), 'COM102')
-        with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.No):
-            QTest.mouseClick(dialog.save_button, Qt.MouseButton.LeftButton)
-            self.wait_for(lambda: not dialog.busy)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as prompt:
+            QTest.keyClick(dialog, Qt.Key_Escape)
+            self.assertTrue(dialog.isVisible())
+            self.assertTrue(dialog.dirty)
+            prompt.assert_called_once()
+        QTest.mouseClick(dialog.save_button, Qt.MouseButton.LeftButton)
+        self.wait_for(lambda: dialog.save_review is not None)
+        preview_table = dialog.save_review.findChild(QTableWidget)
+        self.assertEqual([preview_table.item(row, 0).text() for row in range(3)], ['CH01', 'CH02', 'CH07'])
+        self.assertEqual(preview_table.item(2, 4).text(), 'COM102 / CH7')
+        summary = ' '.join(item.text() for item in dialog.save_review.findChildren(QLabel) if item.isVisible())
+        for expected in ('CH01、CH02、CH07', 'COM101、COM102', '本次变更'):
+            self.assertIn(expected, summary)
+        back = next(b for b in dialog.save_review.findChildren(QPushButton) if b.text() == '返回修改')
+        self.assertTrue(back.isDefault())
+        QTest.mouseClick(back, Qt.LeftButton)
+        self.wait_for(lambda: not dialog.busy)
         self.assertEqual(path.read_bytes(), before)
         self.assertTrue(dialog.dirty)
         self.assertEqual(visible_numbers(), original_selection)
         self.assertEqual(tuple(tile.text() for tile in matrix.tiles), original_cards)
         revision = context.identity.revision
-        with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
-            dialog.request_save()
-            self.wait_for(lambda: not dialog.busy and not dialog.dirty and context.identity.revision != revision)
+        self._confirm_channel_save(dialog)
+        self.wait_for(lambda: not dialog.busy and not dialog.dirty and context.identity.revision != revision)
         self.assertEqual([c.section for c in ChannelConfigStore(path).load()], ['channel_1', 'channel_2', 'channel_7'])
         self.assertEqual([(b.port, b.physical_channel) for b in ChannelConfigStore(path).load_power_bindings()],
                          [('COM101', 1), ('COM102', 2), ('COM102', 7)])
@@ -6421,6 +6434,22 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         for width, height in ((1100, 740), (620, 500)):
             dialog.resize(width, height)
             self.app.processEvents()
+            if width == 1100:
+                for aging in (False, True):
+                    dialog.set_service_aging(aging)
+                    for policy in (Qt.ScrollBarAlwaysOff, Qt.ScrollBarAlwaysOn):
+                        dialog.scroll.setVerticalScrollBarPolicy(policy)
+                        QTest.qWait(25)
+                        for row in (dialog.rows[0], dialog.rows[-1]):
+                            fields = (row.enabled, row.vlan, row.port, row.source, row.power_port, row.power_channel)
+                            for caption, field in zip(dialog.header_labels, fields):
+                                self.assertEqual(caption.isVisible(), field.isVisible())
+                                if field.isVisible():
+                                    delta = caption.mapTo(dialog, QPoint()).x() - field.mapTo(dialog, QPoint()).x()
+                                    self.assertLessEqual(abs(delta), 1, (row.number, caption.text(), delta))
+                dialog.set_service_aging(False)
+                dialog.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+                self.app.processEvents()
             self.assertEqual(dialog.scroll.horizontalScrollBar().maximum(), 0)
             self.assertTrue(dialog.rect().contains(dialog.save_button.mapTo(dialog, QPoint(0, 0))))
             if output:
@@ -6432,9 +6461,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(len(ChannelConfigStore(path).load()), 3)
         dialog.rows[0].enabled.setChecked(True)
         dialog.rows[6].enabled.setChecked(True)
-        with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
-            dialog.request_save()
-            self.wait_for(lambda: not dialog.busy and not dialog.dirty and visible_numbers() == (1, 7))
+        self._confirm_channel_save(dialog)
+        self.wait_for(lambda: not dialog.busy and not dialog.dirty and visible_numbers() == (1, 7))
         self.assertEqual([tile.text().splitlines()[-1] for tile in matrix.tiles], ['VLAN116 / COM16', 'VLAN122 / COM22'])
         self.assertEqual(detail.channel_model.channels, matrix.channels)
         self.assertEqual(len(ChannelConfigStore(path).load()), 2)
@@ -7650,8 +7678,15 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(context.identity.revision, revision)
 
+    def _confirm_channel_save(self, dialog):
+        from PySide6.QtWidgets import QPushButton
+        dialog.request_save()
+        self.wait_for(lambda: dialog.save_review is not None)
+        save = next(b for b in dialog.save_review.findChildren(QPushButton) if b.text() == '确认保存')
+        self.assertFalse(save.isDefault())
+        QTest.mouseClick(save, Qt.LeftButton)
+
     def test_qt_channel_editor_stays_bound_across_project_switch_and_close(self):
-        from PySide6.QtWidgets import QMessageBox
         from line_check_assistant.config_store import ChannelConfigStore
         identifier, dialog = self._open_channel_editor()
         dialog.select_all(False)
@@ -7665,9 +7700,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         contexts = self.controller.adapter._service.projects.opened
         other_path = contexts[other].config_dir / 'network_card_ip.ini'
         original_other = other_path.read_bytes()
-        with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
-            dialog.request_save()
-            self.wait_for(lambda: not dialog.busy and not dialog.dirty)
+        self._confirm_channel_save(dialog)
+        self.wait_for(lambda: not dialog.busy and not dialog.dirty)
         self.assertEqual(other_path.read_bytes(), original_other)
         first = ChannelConfigStore(contexts[identifier].config_dir / 'network_card_ip.ini').load()
         self.assertEqual(first[0].network_card_ip, '192.168.3.118')
@@ -8023,7 +8057,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         dialog.select_all(False)
         dialog.rows[0].enabled.setChecked(True)
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
-            dialog.request_save()
+            self._confirm_channel_save(dialog)
             self.wait_for(lambda: not dialog.busy and not dialog.dirty)
             dialog.close()
             self.wait_for(lambda: self.window.detail.start_button.isEnabled())
@@ -8050,7 +8084,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             dialog.rows[6].enabled.setChecked(True)
             dialog.rows[6].vlan.setCurrentText('VLAN107')
             dialog.rows[6].port.setCurrentText('COM7')
-            dialog.request_save()
+            self._confirm_channel_save(dialog)
             self.wait_for(lambda: not dialog.busy and not dialog.dirty
                           and [channel.number for channel in matrix.channels] == [7])
             context = self.controller.adapter._service.projects.opened[identifier]

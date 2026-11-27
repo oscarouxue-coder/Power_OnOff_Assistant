@@ -1,0 +1,14 @@
+GUI_TEST_COVERAGE_OK (7.69s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 26, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_fdba1134108f4439b54959984b7bf9f2', 'framework': 'qt', 'platform': 'windows'}
+test_channel_matrix_and_list_share_the_same_snapshots (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_module_selection_remains_neutral_while_power_is_pending (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_qt_disjoint_project_power_starts_and_stop_is_project_scoped (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+test_qt_resume_matrix_list_confirmation_and_after_run_progress (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+test_qt_postrun_resume_shows_waiting_and_cancels_remaining_channels (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+test_qt_start_switch_stop_and_exit_wait_for_original_job (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+test_qt_toolbar_refresh_updates_another_projects_editor_without_delaying_stop (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 17.944s
+
+OK

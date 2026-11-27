@@ -1,0 +1,37 @@
+GUI_TEST_COVERAGE_OK (8.92s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 111, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_14682e2044cb4867a098abd1bbadec4d', 'framework': 'qt', 'platform': 'windows'}
+test_capture_and_replay (overview_probe.OverviewEvidence) ... ok
+test_overview_layout_sizes_and_panes (overview_probe.OverviewEvidence) ... ok
+test_background_thread_cannot_update_presentation (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_cards_table_search_and_navigation_share_identity (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_channel_matrix_and_list_share_the_same_snapshots (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_demo_metrics_keep_task_and_health_distinct (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_dut_form_construction_only_shows_the_owned_dialog (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_form_wheel_scrolls_without_editing_values (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_global_log_filter_pins_project_identity_across_navigation_and_close (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_hidden_toolbar_recovers_from_view_menu_and_window_shortcut (qt_workbench_probe.QtWorkbenchTests) ... F:\Aouxue\Power_OnOff_Assistant\Cheating_machine_execution_tool\tests\qt_workbench_probe.py:257: DeprecationWarning: Function: 'QApplication.setActiveWindow(QWidget *act)' is marked as deprecated, please check the documentation for more information.
+  self.app.setActiveWindow(window)
+ok
+test_live_logs_apply_batches_at_capacity_without_rebuilding_document (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_live_refresh_preserves_navigation_selection_and_config_controls (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_log_buffer_is_bounded_and_event_loop_stays_responsive (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_module_selection_remains_neutral_while_power_is_pending (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_overview_metrics_and_filter_follow_project_identity_and_latest_evidence (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_project_status_is_consistent_across_navigation_cards_table_and_detail (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_project_switch_keeps_snapshots_and_filters_logs (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_qt_chat_formats_markdown_preserves_selection_and_uses_original_shortcuts (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_qt_monitor_confirms_only_checked_project_channels (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_responsive_layout_and_native_captures (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_single_card_uses_available_width_and_logs_are_draggable (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_attention_follows_project_id_current_observation_and_original_batch (qt_visual_preview_probe.DashboardPriorityTests) ... ok
+test_dashboard_default_priority_keeps_identity_filters_manual_sort_and_opening (qt_visual_preview_probe.DashboardPriorityTests) ... ok
+test_dashboard_shows_reported_run_fields_and_fits_compact_first_row (qt_visual_preview_probe.DashboardPriorityTests) ... ok
+test_qt_archived_logs_pages_original_workspace_and_serial_text_with_local_export (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+test_qt_history_result_files_open_selected_snapshot_after_workspace_restart (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+test_qt_reopens_original_task_history_and_pages_with_project_isolation (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+
+----------------------------------------------------------------------
+Ran 27 tests in 22.099s
+
+OK
+gc:0: ResourceWarning: gc: 1 uncollectable objects at shutdown; use gc.set_debug(gc.DEBUG_UNCOLLECTABLE) to list them

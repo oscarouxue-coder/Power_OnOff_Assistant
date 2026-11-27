@@ -1,0 +1,86 @@
+{
+  "写样机参数 · 模拟设备验证项目": {
+    "size": [
+      900,
+      500
+    ],
+    "controls": {
+      "preflight_button": true,
+      "write_button": true,
+      "stop_button": true
+    }
+  },
+  "ONU 注册 · 模拟设备验证项目": {
+    "size": [
+      900,
+      500
+    ],
+    "controls": {
+      "save_button": true,
+      "stop_button": true,
+      "close_button": true
+    }
+  },
+  "模拟设备验证项目 · AI 模型连接": {
+    "size": [
+      900,
+      500
+    ],
+    "controls": {
+      "test_button": true,
+      "save_button": true,
+      "close_button": true
+    }
+  },
+  "模拟设备验证项目 · 任务历史": {
+    "size": [
+      900,
+      500
+    ],
+    "controls": {
+      "source": true,
+      "close_button": true
+    }
+  },
+  "单次自动上/下电 · 模拟设备验证项目": {
+    "size": [
+      900,
+      500
+    ],
+    "controls": {
+      "review_button": true
+    }
+  },
+  "DUTPilot · 设备管理": {
+    "size": [
+      900,
+      500
+    ],
+    "controls": {
+      "refresh_button": true,
+      "tabs": true
+    }
+  },
+  "飞书应用配置 · 模拟设备验证项目": {
+    "size": [
+      900,
+      500
+    ],
+    "controls": {
+      "save_button": true,
+      "more": true,
+      "close_button": true
+    }
+  },
+  "钉钉应用配置 · 模拟设备验证项目": {
+    "size": [
+      900,
+      500
+    ],
+    "controls": {
+      "save_button": true,
+      "more": true,
+      "close_button": true
+    }
+  }
+}

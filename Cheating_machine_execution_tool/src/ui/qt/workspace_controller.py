@@ -97,6 +97,7 @@ class WorkspaceController(QObject):
         self.window.detail.pipeline_button.clicked.connect(self.open_pipeline)
         self.window.detail.stop_button.clicked.connect(self.stop_test)
         self.window.detail.configuration_requested.connect(self.open_configuration)
+        self.window.detail.snapshot_directory_requested.connect(self.open_run_configuration)
         self.window.detail.channels_configuration_requested.connect(self.open_channels)
         self.window.detail.single_power_requested.connect(self.open_single_power)
         self.window.detail.serial_requested.connect(self.open_serial)
@@ -888,11 +889,15 @@ class WorkspaceController(QObject):
                 return
             if operation == 'channels_editor_preview':
                 preview = result.payload
-                answer = QMessageBox.question(dialog, '确认通道配置', preview['summary'],
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-                self._configuration_submit('channels_editor_save' if answer == QMessageBox.StandardButton.Yes else 'channels_editor_cancel',
-                    identifier, dict(token=dialog.draft.token, **({'confirmation': preview['confirmation']}
-                    if answer == QMessageBox.StandardButton.Yes else {})))
+                token = dialog.draft.token
+                def decided(approved):
+                    if self.configuration_editors.get(identifier) is dialog and dialog.draft.token == token and not self.closing:
+                        arguments = dict(token=token)
+                        if approved:
+                            arguments['confirmation'] = preview['confirmation']
+                        self._configuration_submit('channels_editor_save' if approved else 'channels_editor_cancel',
+                                                   identifier, arguments)
+                dialog.show_save_review(preview, decided)
                 return
             dialog.set_busy(False)
             if operation == 'configuration_defaults':
@@ -1236,6 +1241,12 @@ class WorkspaceController(QObject):
         project = self._current()
         if project is not None and self.ready and not self.closing:
             self.submit('open_project_directory', project.project_id)
+
+    def open_run_configuration(self, project_id, job_id, run_id, revision):
+        project = self._current()
+        if (self.ready and not self.closing and project and project.project_id == project_id
+                and project.configuration_identity == (job_id, run_id, revision)):
+            self.submit('open_project_directory', project_id, job_id, run_id, revision)
 
     def save_project(self):
         project = self._current()

@@ -332,7 +332,35 @@ class QtChannelConfiguration:
                 for row in details)
         summary += '\n保存本项目当前草稿并提交版本；只写已选通道，不改网络或上下电。是否继续？'
         self.capabilities.emit('[Qt通道] 原校验已生成保存预览，等待本机确认')
-        return dict(confirmation=confirmation, summary=summary)
+        # Only expose fields already used by the confirmation. The pending
+        # service-side snapshot and its token remain the source of the write.
+        by_channel = {b.project_channel: f'{b.port} / CH{b.physical_channel}' for b in bindings}
+        mappings = []
+        differences = []
+        def difference(subject, name, old, new):
+            if old != new:
+                differences.append(f'{subject} · {name}：{old or "未配置"} → {new or "未配置"}')
+        difference(self.context.identity.name, '管理 IP', before['device_ip'], after['device_ip'])
+        originals = {row['section']: row for row in before['channels']}
+        for channel in after['channels']:
+            old = originals[channel['section']]
+            number = int(channel['section'].rsplit('_', 1)[1])
+            subject = f'CH{number:02d}'
+            difference(subject, '通道', '已选' if old['enabled'] else '未选', '已选' if channel['enabled'] else '未选')
+            if channel['enabled']:
+                mappings.append((subject, channel['vlan_name'], channel['serial_port'],
+                                 channel['network_card_ip'], by_channel.get(number, '')))
+                for key, title in (('vlan_name', 'VLAN / 网卡'), ('serial_port', '样机 COM'), ('network_card_ip', 'PC 源 IP')):
+                    difference(subject, title, old[key], channel[key])
+                if not aging:
+                    old_port, old_physical = old.get('power_com'), old.get('power_channel')
+                    if old_port is None and old_physical is None:
+                        old_port, old_physical = before['power_serial_port'], number
+                    prior_binding = f'{old_port} / CH{old_physical}' if old['enabled'] and old_port and old_physical else ''
+                    difference(subject, '电源映射', prior_binding, by_channel.get(number, ''))
+        return dict(confirmation=confirmation, summary=summary, device_ip=after['device_ip'], differences=tuple(differences),
+                    mappings=tuple(mappings), power_ports=tuple(dict.fromkeys(b.port for b in bindings)),
+                    uses_power=not aging, has_dut_edits=bool(assignments or details))
 
     def cancel_preview(self, arguments, authority):
         self._guard(arguments['token'])

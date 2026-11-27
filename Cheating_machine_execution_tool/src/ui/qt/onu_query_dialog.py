@@ -4,7 +4,7 @@ from copy import deepcopy
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLineEdit,
-    QMessageBox, QPlainTextEdit, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from src.models.onu_registration_models import OLT_FAMILIES, OnuTemplate
@@ -33,6 +33,15 @@ class OnuQueryDialog(QDialog):
         self.resize(840, 620)
         layout = QVBoxLayout(self)
         layout.addWidget(label(self.windowTitle(), 'title'))
+        scroll = QScrollArea()
+        scroll.setObjectName('OnuConfigurationScroll')
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        body = QVBoxLayout(content)
+        body.setContentsMargins(0, 0, 0, 0)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
         self.profile = QWidget()
         fields = QFormLayout(self.profile)
         fields.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -73,7 +82,7 @@ class OnuQueryDialog(QDialog):
         scope.addStretch()
         fields.addRow('发现范围', scope)
         self.profile.setToolTip('机框、槽位和 PON 同时为 0 时，可查询整台 OLT 的未注册 ONU')
-        layout.addWidget(self.profile)
+        body.addWidget(self.profile)
 
         self.buttons = {}
         row = QHBoxLayout()
@@ -82,7 +91,7 @@ class OnuQueryDialog(QDialog):
         self.save_button.setAutoDefault(False)
         row.addWidget(self.save_button)
         row.addStretch()
-        layout.addLayout(row)
+        body.addLayout(row)
 
         self.tabs = QTabWidget()
         self.tables = {}
@@ -110,7 +119,7 @@ class OnuQueryDialog(QDialog):
         row.addWidget(self.register_button)
         confirm_layout.addLayout(row)
         self.tabs.addTab(confirmation, '确认执行')
-        layout.addWidget(self.tabs, 1)
+        body.addWidget(self.tabs, 1)
 
         self.feedback = ReviewFeedback(role='muted')
         self.feedback.setWordWrap(True)

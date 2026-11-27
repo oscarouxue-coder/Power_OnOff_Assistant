@@ -1,0 +1,9 @@
+GUI_TEST_COVERAGE_OK (7.85s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 18, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_24bc7caae133436ea90a5f41069850f0', 'framework': 'qt', 'platform': 'windows'}
+test_secondary_windows (validation.ux_20261127.window_review.WindowReview) ... ok
+test_real_controls_and_fixture_match_in_both_layouts (qt_module_visual_preview_probe.ModuleVisualPreviewTests) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 5.533s
+
+OK

@@ -1,0 +1,18 @@
+{
+  "passed": true,
+  "managed_windows": 3,
+  "violations": [],
+  "isolation": "private_desktop",
+  "desktop": "DUTPilot_render_eeced1e673ed44e8baea3a9f33f224f1",
+  "framework": "qt",
+  "platform": "windows",
+  "qt": {
+    "passed": true,
+    "managed_windows": 3,
+    "violations": [],
+    "isolation": "private_desktop",
+    "desktop": "DUTPilot_render_eeced1e673ed44e8baea3a9f33f224f1",
+    "framework": "qt",
+    "platform": "windows"
+  }
+}

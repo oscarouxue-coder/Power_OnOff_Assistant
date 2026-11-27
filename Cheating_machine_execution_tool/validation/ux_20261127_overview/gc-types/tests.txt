@@ -1,0 +1,29 @@
+GUI_TEST_COVERAGE_OK (8.01s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 72, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_ea0a6daddc114f83816f23541d213287', 'framework': 'qt', 'platform': 'windows'}
+test_background_thread_cannot_update_presentation (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_cards_table_search_and_navigation_share_identity (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_channel_matrix_and_list_share_the_same_snapshots (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_demo_metrics_keep_task_and_health_distinct (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_dut_form_construction_only_shows_the_owned_dialog (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_form_wheel_scrolls_without_editing_values (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_global_log_filter_pins_project_identity_across_navigation_and_close (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_hidden_toolbar_recovers_from_view_menu_and_window_shortcut (qt_workbench_probe.QtWorkbenchTests) ... F:\Aouxue\Power_OnOff_Assistant\Cheating_machine_execution_tool\tests\qt_workbench_probe.py:257: DeprecationWarning: Function: 'QApplication.setActiveWindow(QWidget *act)' is marked as deprecated, please check the documentation for more information.
+  self.app.setActiveWindow(window)
+ok
+test_live_logs_apply_batches_at_capacity_without_rebuilding_document (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_live_refresh_preserves_navigation_selection_and_config_controls (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_log_buffer_is_bounded_and_event_loop_stays_responsive (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_module_selection_remains_neutral_while_power_is_pending (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_overview_metrics_and_filter_follow_project_identity_and_latest_evidence (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_project_status_is_consistent_across_navigation_cards_table_and_detail (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_project_switch_keeps_snapshots_and_filters_logs (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_qt_chat_formats_markdown_preserves_selection_and_uses_original_shortcuts (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_qt_monitor_confirms_only_checked_project_channels (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_responsive_layout_and_native_captures (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_single_card_uses_available_width_and_logs_are_draggable (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_gc_observer (lifecycle_probe.ExitAudit) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 8.610s
+
+OK

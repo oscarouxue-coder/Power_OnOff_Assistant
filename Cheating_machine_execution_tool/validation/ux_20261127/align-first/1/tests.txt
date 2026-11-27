@@ -1,0 +1,8 @@
+GUI_TEST_COVERAGE_OK (7.31s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 7, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_134d1f361c2f481c9f101c9aa8a794d3', 'framework': 'qt', 'platform': 'windows'}
+test_qt_channel_editor_preview_cancel_save_and_small_layout (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 2.997s
+
+OK

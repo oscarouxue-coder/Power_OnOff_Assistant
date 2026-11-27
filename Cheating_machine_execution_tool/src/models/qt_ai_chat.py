@@ -49,16 +49,40 @@ class ChatActivityView:
     state: str
     detail: str = ''
 
-    def status_message(self):
-        source = {'local_evidence': '本地证据查询', 'model_reply': '模型回复', 'conversation': '会话请求'}[self.source]
-        state = {'accepted': '已受理', 'running': '运行中', 'completed': '已完成',
+    @property
+    def source_label(self):
+        return {'local_evidence': '本地证据查询', 'model_reply': '模型回复', 'conversation': '会话请求'}[self.source]
+
+    @property
+    def state_label(self):
+        return {'accepted': '已受理', 'running': '运行中', 'completed': '已完成',
                  'cancelling': '正在取消', 'cancelled': '已取消', 'failed': '未完成',
                  'rejected': '未受理', 'not_started': '未开始'}[self.state]
+
+    def status_message(self):
         request = ('查询编号 #' if self.source == 'local_evidence' else '请求编号 ') + self.request_id if self.request_id else ''
-        detail = ' · '.join(part for part in (source, state, request, self.detail) if part)
+        detail = ' · '.join(part for part in (self.source_label, self.state_label, request, self.detail) if part)
         if self.session_id:
             detail += '\n会话 ' + self.session_id
         return ChatMessageView('system', detail, '', 'error' if self.state in ('failed', 'rejected', 'not_started') else 'progress')
+
+
+@dataclass(frozen=True)
+class ChatToolReceipt:
+    tool: str
+    evidence_id: str
+    failed: bool
+
+    @classmethod
+    def from_session(cls, session):
+        memory = session.get('diagnostic_task')
+        checks = memory.get('checks') if isinstance(memory, dict) else None
+        if not isinstance(checks, list):
+            return ()
+        return tuple(cls(row['tool'], row['evidence_id'], row['failed']) for row in checks[-12:]
+                     if isinstance(row, dict) and isinstance(row.get('tool'), str) and row['tool']
+                     and isinstance(row.get('evidence_id'), str) and row['evidence_id']
+                     and type(row.get('failed')) is bool)
 
 
 @dataclass(frozen=True)
@@ -82,3 +106,6 @@ class ChatWorkspaceView:
     ordinary_chat: bool = False
     snapshot_generation: int = 0
     activity: Optional[ChatActivityView] = None
+    source_run: str = ''
+    source_report: str = ''
+    receipts: Tuple[ChatToolReceipt, ...] = ()

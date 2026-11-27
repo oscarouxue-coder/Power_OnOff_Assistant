@@ -1,0 +1,68 @@
+[
+  {
+    "requested_px": [
+      1366,
+      768
+    ],
+    "requested_logical": [
+      911,
+      512
+    ],
+    "actual_logical": [
+      911,
+      512
+    ],
+    "scale": 1.5,
+    "screen_logical": [
+      1280,
+      720
+    ],
+    "rows": 6,
+    "log_expanded": false,
+    "sidebar_visible": false
+  },
+  {
+    "requested_px": [
+      1920,
+      1080
+    ],
+    "requested_logical": [
+      1280,
+      720
+    ],
+    "actual_logical": [
+      1280,
+      707
+    ],
+    "scale": 1.5,
+    "screen_logical": [
+      1280,
+      720
+    ],
+    "rows": 6,
+    "log_expanded": true,
+    "sidebar_visible": true
+  },
+  {
+    "requested_px": [
+      2560,
+      1440
+    ],
+    "requested_logical": [
+      1707,
+      960
+    ],
+    "actual_logical": [
+      1283,
+      707
+    ],
+    "scale": 1.5,
+    "screen_logical": [
+      1280,
+      720
+    ],
+    "rows": 6,
+    "log_expanded": true,
+    "sidebar_visible": true
+  }
+]

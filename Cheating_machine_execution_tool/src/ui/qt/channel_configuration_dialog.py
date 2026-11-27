@@ -1,7 +1,9 @@
 """Responsive local channel form. Validation and publication stay in services."""
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout,
-    QHBoxLayout, QInputDialog, QLineEdit, QMenu, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+from html import escape
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout,
+    QHBoxLayout, QHeaderView, QInputDialog, QLineEdit, QMenu, QPlainTextEdit, QScrollArea, QSizePolicy,
+    QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 from line_check_assistant.network_ops import adapter_alias_from_display, static_ip_for_vlan
 from src.models.channel_resource_options import (
     POWER_SERIAL_OPTIONS, serial_options_for_power_serial_port, vlan_options_for_power_serial_port,
@@ -9,7 +11,12 @@ from src.models.channel_resource_options import (
 from src.services.adapter_rename_service import ADAPTER_NAME_HINT, adapter_has_numeric_suffix
 from src.services.qt_channel_configuration import DUT_CHANNEL_DETAILS
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
-from src.ui.qt.theme import BACKGROUND, DANGER, MUTED, assert_gui_thread, button, card, label
+from src.ui.qt.theme import BACKGROUND, BORDER, DANGER, MUTED, SURFACE, V13_PALETTE, assert_gui_thread, button, card, label
+
+
+CHANNEL_COLUMNS = ('VLAN / 网卡名称', '样机 COM', 'PC 源 IP（推导）', '程控电源 COM', '电源物理通道')
+WIDE_COLUMNS = (0, 3, 2, 2, 2, 2)
+WIDE_MINIMUM = 855
 
 
 class ChannelRow(QWidget):
@@ -19,6 +26,9 @@ class ChannelRow(QWidget):
         super().__init__(parent)
         self.number = int(channel['section'].rsplit('_', 1)[1])
         self._wide = None
+        self.uses_power = True
+        self.setObjectName('ChannelMappingRow')
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(6, 6, 6, 6)
         self.grid.setSpacing(8)
@@ -53,14 +63,16 @@ class ChannelRow(QWidget):
             self.power_channel.addItem(f'CH{number}', str(number))
         physical = self.power_channel.findData(channel.get('power_channel') or '')
         self.power_channel.setCurrentIndex(max(0, physical))
-        self.groups = []
-        for title, field in (('VLAN / 网卡名称', self.vlan), ('样机 COM', self.port), ('PC 源 IP（推导）', self.source),
-                             ('程控电源 COM', self.power_port), ('电源物理通道', self.power_channel)):
+        self.groups, self.captions = [], []
+        for title, field in zip(CHANNEL_COLUMNS, (self.vlan, self.port, self.source, self.power_port, self.power_channel)):
             group = QWidget()
             layout = QVBoxLayout(group)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(3)
-            layout.addWidget(label(title, 'muted'))
+            caption = label(title, 'muted')
+            self.captions.append(caption)
+            field.setAccessibleName(f'CH{self.number:02d} · {title}')
+            layout.addWidget(caption)
             layout.addWidget(field)
             self.groups.append(group)
         self.enabled.toggled.connect(lambda *_: self.changed.emit())
@@ -68,7 +80,7 @@ class ChannelRow(QWidget):
         self.port.currentTextChanged.connect(lambda *_: self.changed.emit())
         self.power_port.currentTextChanged.connect(self._power_changed)
         self.power_channel.currentIndexChanged.connect(lambda *_: self.changed.emit())
-        self.reflow()
+        self.reflow(False)
 
     def _power_changed(self, value):
         if not value.strip():
@@ -80,18 +92,19 @@ class ChannelRow(QWidget):
         self.previous_vlan, self.current_vlan = self.current_vlan, value
         self.changed.emit()
 
-    def reflow(self):
-        wide = self.width() >= 1020
+    def reflow(self, wide):
         if wide == self._wide:
             return
         self._wide = wide
+        for caption in self.captions:
+            caption.setVisible(not wide)
         for widget in (self.enabled, *self.groups):
             self.grid.removeWidget(widget)
         if wide:
             self.grid.addWidget(self.enabled, 0, 0)
             for index, group in enumerate(self.groups, 1):
                 self.grid.addWidget(group, 0, index)
-            stretches = (0, 3, 2, 2, 2, 2)
+            stretches = WIDE_COLUMNS
         else:
             self.grid.addWidget(self.enabled, 0, 0, 1, 2)
             self.grid.addWidget(self.groups[0], 1, 0, 1, 2)
@@ -101,13 +114,8 @@ class ChannelRow(QWidget):
             self.grid.addWidget(self.groups[4], 3, 1)
             stretches = (1, 1, 0, 0, 0, 0)
         for index, stretch in enumerate(stretches):
-            self.grid.setColumnStretch(index, stretch)
+            self.grid.setColumnStretch(index, 0 if wide and index >= 4 and not self.uses_power else stretch)
         self.updateGeometry()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.reflow()
-
 
 class ChannelConfigurationDialog(QDialog):
     save_requested = Signal(object)
@@ -126,11 +134,18 @@ class ChannelConfigurationDialog(QDialog):
         self.setWindowTitle(draft.project_name + ' · 通道配置')
         if not embedded:
             self.setMinimumSize(520, 360)
-        self.setStyleSheet(f'QDialog {{ background: {BACKGROUND}; }}')
+        self.setStyleSheet(f'''
+            QDialog {{ background: {BACKGROUND}; }}
+            QWidget#ChannelMappingRow {{ background: {SURFACE}; border-bottom: 1px solid {BORDER}; }}
+            QWidget#ChannelMappingHeader {{ background: {V13_PALETTE.neutral.background}; }}
+            QWidget#ChannelMappingHeader QLabel {{ color: {V13_PALETTE.neutral.text}; font-weight: 600; }}
+            QWidget#ChannelMappingHeader QLabel[powerColumn="true"] {{ color: {V13_PALETTE.brand}; }}
+        ''')
         self.busy, self.dirty, self._loading = False, False, False
         self.resources_refreshing = False
         self.adapters, self.ports = [], []
         self.rows = []
+        self.save_review = None
         self.power_claims = ()
         self.blocked_power_channels = set()
         self.dut_edits = {}
@@ -152,12 +167,15 @@ class ChannelConfigurationDialog(QDialog):
         form.addRow('', self.show_all_resources)
         outer.addWidget(globals_card)
         tools = QHBoxLayout()
+        tools.addWidget(label('通道映射', 'section'))
+        self.selection_count = label('', 'muted')
+        tools.addWidget(self.selection_count)
+        tools.addStretch()
         self.all_button = button('全选', lambda: self.select_all(True))
         self.none_button = button('清除选择', lambda: self.select_all(False))
         self.resources_button = button('刷新串口/网卡', self.request_resources)
         tools.addWidget(self.all_button)
         tools.addWidget(self.none_button)
-        tools.addStretch()
         tools.addWidget(self.resources_button)
         outer.addLayout(tools)
         self.scroll = QScrollArea()
@@ -169,10 +187,25 @@ class ChannelConfigurationDialog(QDialog):
         self.content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.rows_layout = QVBoxLayout(self.content)
         self.rows_layout.setContentsMargins(0, 0, 4, 0)
-        self.rows_layout.setSpacing(4)
+        self.rows_layout.setSpacing(2)
         self.scroll.setWidget(self.content)
         self.assignment_form = QFormLayout()
         self.rows_layout.addLayout(self.assignment_form)
+        self.column_header = QWidget()
+        self.column_header.setObjectName('ChannelMappingHeader')
+        self.column_header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.header_grid = QGridLayout(self.column_header)
+        self.header_grid.setHorizontalSpacing(8)
+        self.header_labels = []
+        for column, title in enumerate(('通道', *CHANNEL_COLUMNS)):
+            caption = label(title)
+            caption.setProperty('powerColumn', column >= 4)
+            self.header_grid.addWidget(caption, 0, column)
+            self.header_labels.append(caption)
+            self.header_grid.setColumnStretch(column, WIDE_COLUMNS[column])
+        self.column_header.hide()
+        self.scroll.viewport().installEventFilter(self)
+        outer.addWidget(self.column_header)
         outer.addWidget(self.scroll, 1)
         self.feedback = ReviewFeedback(role='muted')
         self.feedback.setWordWrap(True)
@@ -203,6 +236,27 @@ class ChannelConfigurationDialog(QDialog):
             self._update_source_ips()
             self._update_channel_options()
             self._update_power_claims()
+            self._show_selected()
+
+    def _show_selected(self):
+        selected = sum(row.enabled.isChecked() for row in self.rows)
+        self.selection_count.setText(f'已选 {selected} / {len(self.rows)}')
+
+    def eventFilter(self, watched, event):
+        if watched is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
+            self._layout_columns()
+        return super().eventFilter(watched, event)
+
+    def _layout_columns(self):
+        width = self.scroll.viewport().width()
+        wide = width >= WIDE_MINIMUM
+        self.column_header.setVisible(wide)
+        for row in self.rows:
+            row.reflow(wide)
+        if wide and self.rows:
+            self.header_grid.setColumnMinimumWidth(0, self.rows[0].enabled.sizeHint().width())
+            scroll_gap = self.scroll.width() - width
+            self.header_grid.setContentsMargins(6, 5, 10 + max(0, scroll_gap), 5)
 
     def _update_source_ips(self):
         for row in self.rows:
@@ -246,9 +300,11 @@ class ChannelConfigurationDialog(QDialog):
             self.rows_layout.addWidget(row)
             self.rows.append(row)
         self.set_service_aging(draft.values.get('service_aging', False))
+        self._show_selected()
+        self._layout_columns()
         self._loading = False
         self.dirty = False
-        self.feedback.setText('')
+        self.feedback.setText('' if self.embedded else '已载入项目配置')
 
     @staticmethod
     def _display_channel(channel, legacy_port):
@@ -347,9 +403,17 @@ class ChannelConfigurationDialog(QDialog):
 
     def set_service_aging(self, value):
         self.service_aging = value
+        for caption in self.header_labels[4:]:
+            caption.setVisible(not value)
+        for index in (4, 5):
+            self.header_grid.setColumnStretch(index, 0 if value else WIDE_COLUMNS[index])
         for row in self.rows:
+            row.uses_power = not value
             for group in row.groups[3:]:
                 group.setVisible(not value)
+            if row._wide:
+                for index in (4, 5):
+                    row.grid.setColumnStretch(index, 0 if value else WIDE_COLUMNS[index])
         self._update_options()
         self._update_power_claims()
 
@@ -364,7 +428,87 @@ class ChannelConfigurationDialog(QDialog):
         if self.busy:
             return
         self.set_busy(True)
+        self.feedback.setText('正在生成保存预览')
         self.save_requested.emit(dict(token=self.draft.token, revision=self.draft.revision, **self._input()))
+
+    def show_save_review(self, preview, decided):
+        review = QDialog(self)
+        self.save_review = review
+        review.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        review.setWindowTitle('保存前核对 · ' + self.draft.project_name)
+        layout = QVBoxLayout(review)
+        layout.addWidget(label('确认通道配置', 'title'))
+        scope = card()
+        scope_layout = QVBoxLayout(scope)
+        project = label(self.draft.project_name, 'section')
+        project.setTextFormat(Qt.TextFormat.PlainText)
+        project.setWordWrap(True)
+        scope_layout.addWidget(project)
+        mappings = preview['mappings']
+        selected = '、'.join(mapping[0] for mapping in mappings) or '无'
+        lines = [f'管理 IP · {preview["device_ip"] or "未配置"}', f'已选通道（{len(mappings)}） · {selected}']
+        if preview['uses_power'] and 'power_ports' in preview:
+            lines.append('程控电源 COM · ' + ('、'.join(preview['power_ports']) or '无'))
+        context = label('\n'.join(lines), 'muted')
+        context.setTextFormat(Qt.TextFormat.PlainText)
+        context.setWordWrap(True)
+        scope_layout.addWidget(context)
+        changes = preview['differences']
+        if changes:
+            first_change = label('本次变更 · ' + changes[0], 'section')
+            first_change.setWordWrap(True)
+            first_change.setMaximumHeight(first_change.fontMetrics().lineSpacing() * 2 + 6)
+            scope_layout.addWidget(first_change)
+        layout.addWidget(scope)
+        tabs = QTabWidget()
+        headers = ['通道', 'VLAN / 网卡', '样机 COM', 'PC 源 IP']
+        if preview['uses_power']:
+            headers.append('电源 COM / 物理通道')
+        table = QTableWidget(len(mappings), len(headers))
+        table.setAccessibleName('所选通道映射预览')
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setHorizontalHeaderLabels(headers)
+        table.verticalHeader().hide()
+        for index, mapping in enumerate(mappings):
+            fallback = ('', '未配置 VLAN', '按原 VLAN 映射', '源 IP 待配置', '未配置')
+            for column, value in enumerate(mapping[:len(headers)]):
+                item = QTableWidgetItem(value or fallback[column])
+                item.setToolTip('<qt>' + escape(item.text()) + '</qt>')
+                table.setItem(index, column, item)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        table.horizontalHeader().setStretchLastSection(True)
+        tabs.addTab(table, '逐通道映射')
+        details = QPlainTextEdit()
+        details.setReadOnly(True)
+        changes_text = '\n'.join(changes)
+        details.setPlainText((f'映射变更\n{changes_text}\n\n' if changes else '') + preview['summary'])
+        tabs.addTab(details, '完整预览')
+        if preview['has_dut_edits']:
+            tabs.setCurrentWidget(details)
+        layout.addWidget(tabs, 1)
+        impact = label('本次仅保存项目配置。启动任务时将再次核对资源可用性。' if mappings
+                       else '本次将清除所有已选通道并更新项目配置版本。', 'muted')
+        impact.setWordWrap(True)
+        layout.addWidget(impact)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        back = button('返回修改', review.reject)
+        confirm = button('确认保存', review.accept, 'primary')
+        for control in (back, confirm):
+            control.setAutoDefault(False)
+            actions.addWidget(control)
+        back.setDefault(True)
+        back.setFocus()
+        layout.addLayout(actions)
+        def finished(result):
+            self.save_review = None
+            approved = result == QDialog.DialogCode.Accepted
+            self.feedback.setText('正在保存项目配置' if approved else '正在取消本次预览')
+            decided(approved)
+        review.finished.connect(finished)
+        available = self.screen().availableGeometry()
+        review.resize(min(680, int(available.width() * .90)), min(540, int(available.height() * .85)))
+        review.open()
 
     def _input(self):
         values = dict(
@@ -505,16 +649,16 @@ class ChannelConfigurationDialog(QDialog):
             self.reload_requested.emit(dict(token=self.draft.token))
 
     def reject(self):
-        if not self.embedded:
+        if self.embedded:
+            return
+        if self.busy:
+            self.feedback.setText('通道操作尚未完成，请等待结果后关闭')
+        elif self._discard('关闭通道配置'):
             super().reject()
 
     def closeEvent(self, event):
         if self.embedded:
             event.accept()
-        elif self.busy:
-            self.feedback.setText('通道操作尚未完成，请等待结果后关闭')
-            event.ignore()
-        elif not self._discard('关闭通道配置'):
-            event.ignore()
         else:
+            # QDialog routes both window close and Escape through reject().
             super().closeEvent(event)

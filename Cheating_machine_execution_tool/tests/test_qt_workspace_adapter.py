@@ -2295,6 +2295,34 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.assertIn('项目未打开', result.error)
             self.assertEqual(explorer.call_count, 1)
 
+    def test_reopened_monitor_snapshot_uses_original_mapping_revision_and_directory(self):
+        from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
+        path = self.root / 'snapshot-project'
+        identifier = self.command('create', path, '原批次').project_id
+        self.command('close', identifier)
+        run_id = 'ad' * 16
+        directory = path / 'runs' / run_id / 'Auto_power_on_off_tool/config'
+        directory.mkdir(parents=True)
+        store = ChannelConfigStore(directory / 'network_card_ip.ini')
+        store.save_power_mapping([ChannelConfig('channel_1', enabled=True, serial_port='COM3',
+                                                power_com='COM101', power_channel='4')])
+        identity = ('original-job', run_id, 'old-revision')
+        manifest = directory.parents[1] / 'run.json'
+        manifest.write_text(json.dumps(dict(project_id=identifier, owner=identity[0], run_id=run_id,
+                                            revision=identity[2], state='succeeded', operation='aging.start',
+                                            updated_at=100)), encoding='utf-8')
+        self.command('open', path)
+        view = self.projects[0]
+        self.assertEqual(view.configuration_identity, identity)
+        sections = dict(view.configuration)
+        self.assertIn(('配置版本', 'old-revision'), sections['项目版本'])
+        self.assertEqual(dict(sections['程控电源物理输出']), {'CH01': 'COM101/CH4'})
+        self.assertTrue(all(not channel.power_output for channel in view.channels))
+        with patch('os.startfile') as explorer:
+            self.command('open_project_directory', identifier, *identity)
+            self.command('open_project_directory', identifier, identity[0], 'wrong-run', identity[2], expected_error=True)
+            explorer.assert_called_once_with(str(directory), 'explore')
+
     def test_recent_projects_persist_reorder_and_forget_keeps_open_project(self):
         first_path, second_path = self.root / '一号工程', self.root / '二号工程'
         first = self.command('create', first_path, '一号工程').project_id

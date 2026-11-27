@@ -4,13 +4,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRectF, QSize, Qt, QSortFilterProxyModel, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRectF, QSignalBlocker, QSize, Qt, QSortFilterProxyModel, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QComboBox, QGridLayout, QHBoxLayout,
-    QHeaderView, QLineEdit, QListView, QStackedWidget, QStyle,
+    QFrame, QHeaderView, QLineEdit, QListView, QSizePolicy, QStackedWidget, QStyle,
     QStyledItemDelegate, QTableView, QVBoxLayout, QWidget)
 
 from src.models.workbench_presentation import matches_project_filter
+from src.models.project_profile import COLLECTOR_LABELS
 from src.ui.qt.showcase_components import MetricCard, project_status_icon, project_status_style, semantic_icon, test_type_symbol
 from src.ui.qt.theme import (BORDER, BRAND, CARD_PADDING, DANGER, GAP, MUTED, SUCCESS, TEXT,
     V13_PALETTE, assert_gui_thread, button, label)
@@ -31,6 +32,7 @@ METRIC_SYMBOLS = {'': 'projects', 'running': 'play', 'queued': 'clock', 'complet
 WORKBENCH_CARD_HEIGHT = 148
 _RUN_ROLE = Qt.ItemDataRole.UserRole + 2
 _PRIORITY_ROLE = Qt.ItemDataRole.UserRole + 3
+HEALTH_CAPTIONS = {'healthy': '健康', 'abnormal': '异常', 'unknown': '未知', 'unavailable': '未接入'}
 
 
 def elapsed_seconds(value):
@@ -47,18 +49,24 @@ class RunDisplay:
     latest: str
     progress: Optional[int]
     aging: bool
+    plan: str = ''
+    coverage: str = ''
+    health_counts: tuple = ()
 
     @property
     def table_detail(self):
         if self.aging:
-            return '\n'.join(filter(None, (self.detail, self.latest)))
+            return '\n'.join(filter(None, (' · '.join(filter(None, (self.detail, self.coverage))),
+                                           ' · '.join(filter(None, (self.plan, self.latest))))))
         percent = f'{self.progress}%' if self.progress is not None else ''
         headline = ' · '.join(filter(None, (percent, self.headline)))
         return '\n'.join(filter(None, (headline, self.detail)))
 
 
 def _run_display(project):
-    if project.project_type != 'service_aging' and project.test_type != '全业务老化':
+    # Older snapshots predate the typed project profile.
+    aging = project.project_type == 'service_aging' if project.project_type else project.test_type == '全业务老化'
+    if not aging:
         progress = None if matches_project_filter(project, 'idle') else project.progress
         return RunDisplay(project.elapsed, elapsed_seconds(project.elapsed), project.progress_text,
                           project.task_stage, '', progress, False)
@@ -66,10 +74,12 @@ def _run_display(project):
     observations = project.test_overview or {}
     samples = [row for row in observations.get('rows', ()) if row.get('source') in ('manual', 'icmp', 'jsonl')]
     counts = Counter(row.get('state') for row in samples)
+    health_counts = ()
     detail = '暂无业务观测'
     if samples:
         healthy, abnormal = counts['healthy'], counts['abnormal']
-        detail = f'健康 {healthy} · 异常 {abnormal} · 未知 {len(samples) - healthy - abnormal}'
+        health_counts = (('healthy', healthy), ('abnormal', abnormal), ('unknown', len(samples) - healthy - abnormal))
+        detail = ' · '.join(f'{HEALTH_CAPTIONS[state]} {value}' for state, value in health_counts)
     latest = ''
     observed = (row.get('last_observation') for row in samples)
     stamp = max((value for value in observed if type(value) in (int, float) and 0 <= value < 1e12), default=None)
@@ -78,15 +88,134 @@ def _run_display(project):
             latest = '最近检测 ' + datetime.fromtimestamp(stamp).strftime('%m-%d %H:%M:%S')
         except (ValueError, OSError, OverflowError):
             pass
+    unconnected = sum(row.get('source') == 'unavailable' for row in observations.get('rows', ()))
+    coverage = f'未接入 {unconnected}' if unconnected else ''
+    if unconnected:
+        health_counts += (('unavailable', unconnected),)
+    target = observations.get('target_hours')
+    plan = f'计划 {target:g} 小时' if type(target) in (int, float) and 0 < target < 1e12 else ''
     duration = observations.get('elapsed_seconds')
     if type(duration) not in (int, float) or not 0 <= duration < 1e12:
-        return RunDisplay('—', -1, '监测时长未知', detail, latest, None, True)
+        return RunDisplay('—', -1, '监测时长未知', detail, latest, None, True, plan, coverage, health_counts)
     seconds = int(duration)
     days, tail = divmod(seconds, 86400)
     hours, tail = divmod(tail, 3600)
     minutes, tail = divmod(tail, 60)
     elapsed = (f'{days} 天 ' if days else '') + f'{hours:02d}:{minutes:02d}:{tail:02d}'
-    return RunDisplay(elapsed, seconds, '监测时长 ' + elapsed, detail, latest, None, True)
+    return RunDisplay(elapsed, seconds, '监测时长 ' + elapsed, detail, latest, None, True, plan, coverage, health_counts)
+
+
+def _observation_time(value):
+    if type(value) in (int, float):
+        try:
+            return datetime.fromtimestamp(value).strftime('%m-%d %H:%M:%S')
+        except (ValueError, OverflowError, OSError):
+            pass
+    return ''
+
+
+def _attention_summary(project):
+    if project.attention_records:
+        record = project.attention_records[0]
+        channel = f'CH{record.channel:02d}' if record.channel is not None else ''
+        return ' · '.join(dict.fromkeys(filter(None, (record.label, channel, record.event, record.reason,
+                                                      record.time))))
+    overview = project.test_overview or {}
+    if project.project_type == 'service_aging' and project.run_id in (
+            overview.get('job_id'), overview.get('evidence_run_id')):
+        for row in overview.get('rows', ()):
+            if row.get('state') != 'abnormal':
+                continue
+            collector = row.get('collector')
+            observed = _observation_time(row.get('last_observation'))
+            parts = [row.get('label'), COLLECTOR_LABELS.get(collector, collector), row.get('detail'),
+                     f'最近观测 {observed}' if observed else '']
+            incident = next((item for item in overview.get('incidents', ())
+                             if item.get('dut_id') == row.get('dut_id') and item.get('collector') == collector
+                             and item.get('closed_at') is None), None)
+            if incident:
+                start, last = incident.get('first_at'), incident.get('last_at')
+                if all(type(value) in (int, float) for value in (start, last)) and last > start:
+                    parts.append(f'已观测异常 {last - start:.0f} 秒')
+            return ' · '.join(filter(None, parts))
+        for row in overview.get('dut_presence', ()):
+            if row.get('state') == 'offline':
+                return ' · '.join(filter(None, (row.get('label'), '设备离线', row.get('detail'),
+                                                 _observation_time(row.get('last_observation')))))
+    return ' · '.join(dict.fromkeys(filter(None, (project.state_text, project.task_stage or project.pipeline_detail
+                                                   or project.progress_text))))
+
+
+class AttentionStrip(QFrame):
+    """Project-scoped read-only navigation using the same snapshots as the cards."""
+    requested = Signal(str)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName('OverviewAttention')
+        self._alarm = None
+        self._projects = {}
+        self._choices = ()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 4, 8, 4)
+        self.mark = label('')
+        row.addWidget(self.mark)
+        row.addWidget(label('需关注', 'section'))
+        self.projects = QComboBox()
+        self.projects.setAccessibleName('选择需关注的项目')
+        self.projects.setMaximumWidth(220)
+        self.projects.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.projects.setMinimumContentsLength(9)
+        row.addWidget(self.projects)
+        self.summary = label('')
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(self.summary, 1)
+        self.locate = button('定位异常', self._locate)
+        self.locate.setAccessibleName('定位当前关注项目的异常证据')
+        row.addWidget(self.locate)
+        self.projects.currentIndexChanged.connect(self._update_summary)
+        self.hide()
+
+    def update_projects(self, projects):
+        self._projects = {project.project_id: project for project in projects if matches_project_filter(project, 'attention')}
+        choices = tuple((project.project_id, project.name) for project in self._projects.values())
+        if choices != self._choices:
+            selected = self.projects.currentData()
+            names = Counter(name for _, name in choices)
+            with QSignalBlocker(self.projects):
+                self.projects.clear()
+                for key, name in choices:
+                    self.projects.addItem(name if names[name] == 1 else f'{name}（{key}）', key)
+                if choices:
+                    self.projects.setCurrentIndex(max(0, self.projects.findData(selected)) if selected else 0)
+            self._choices = choices
+        self.setVisible(bool(choices))
+        if choices:
+            self._update_summary()
+
+    def _update_summary(self):
+        project = self._projects.get(self.projects.currentData())
+        if project:
+            alarm = bool(project.attention_count or project.attention_records or matches_project_filter(project, 'failed'))
+            if self._alarm != alarm:
+                self._alarm = alarm
+                colors = V13_PALETTE.error if alarm else V13_PALETTE.neutral
+                self.mark.setPixmap(semantic_icon('warning' if alarm else 'question', colors.text).pixmap(18, 18))
+                background = '#fff8f7' if alarm else V13_PALETTE.surface
+                self.setStyleSheet(f'QFrame#OverviewAttention {{background: {background}; border: 1px solid '
+                                   f'{V13_PALETTE.border}; border-left: 3px solid {colors.text}; border-radius: 7px;}}')
+                self.locate.setText('定位异常' if alarm else '查看项目')
+                self.locate.setAccessibleName('定位当前关注项目的异常证据' if alarm else '查看待核实项目')
+            summary = _attention_summary(project)
+            if self.summary.text() != summary:
+                self.summary.setText(summary)
+                self.summary.setToolTip(summary)
+
+    def _locate(self):
+        identifier = self.projects.currentData()
+        if identifier in self._projects:
+            self.requested.emit(identifier)
 
 
 def _project_priority(project):
@@ -109,16 +238,20 @@ class ProjectTableModel(QAbstractTableModel):
         projects = tuple({p.project_id: p for p in projects}.values())
         if projects == self.projects:
             return
-        runs = tuple(map(_run_display, projects)) if self.refreshed else ()
         if tuple(p.project_id for p in projects) == tuple(p.project_id for p in self.projects):
+            changed = [row for row, project in enumerate(projects) if project != self.projects[row]]
+            if self.refreshed:
+                runs = list(self.runs)
+                for row in changed:
+                    runs[row] = _run_display(projects[row])
+                self.runs = tuple(runs)
             self.projects = projects
-            self.runs = runs
-            if projects:
-                self.dataChanged.emit(self.index(0, 0), self.index(len(projects) - 1, len(self.HEADERS) - 1), [])
+            for row in changed:
+                self.dataChanged.emit(self.index(row, 0), self.index(row, len(self.HEADERS) - 1), [])
             return
         self.beginResetModel()
         self.projects = projects
-        self.runs = runs
+        self.runs = tuple(map(_run_display, projects)) if self.refreshed else ()
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
@@ -305,6 +438,8 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
         bold.setBold(True)
         title = QFont(bold)
         title.setPointSizeF(max(9.0, normal.pointSizeF() + 1))
+        metric = QFont(title)
+        metric.setPointSizeF(title.pointSizeF() + 1)
 
         def line(text, left, top, span, ink=V13_PALETTE.text, font=normal, *, right=False):
             if span <= 0:
@@ -321,27 +456,45 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
         badge_x = x + width - badge_width
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(style.background))
-        painter.drawRoundedRect(QRectF(badge_x, y + 22, badge_width, 21), 6, 6)
-        project_status_icon(project.state).paint(painter, QRectF(badge_x + 5, y + 25, 14, 14).toRect())
-        line(project.state_text, badge_x + 22, y + 23, badge_width - 26, style.ink)
-        line(project.name, x, y, width, font=title)
+        painter.drawRoundedRect(QRectF(badge_x, y, badge_width, 21), 6, 6)
+        project_status_icon(project.state).paint(painter, QRectF(badge_x + 5, y + 3, 14, 14).toRect())
+        line(project.state_text, badge_x + 22, y, badge_width - 26, style.ink)
         metadata = ' · '.join(filter(None, (project.test_type, project.dut if project.dut != '—' else '')))
-        meta_width = width - badge_width - 8
         symbol = test_type_symbol(project.project_type, project.test_type)
         inset = 0
-        if symbol and meta_width >= 36:
-            semantic_icon(symbol, V13_PALETTE.muted).paint(painter, QRectF(x, y + 25, 16, 16).toRect())
-            inset = 20
-        line(metadata, x + inset, y + 23, meta_width - inset, V13_PALETTE.muted)
+        if symbol and width >= 210:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor('#E9F4F3'))
+            painter.drawRoundedRect(QRectF(x, y + 1, 31, 32), 6, 6)
+            semantic_icon(symbol, V13_PALETTE.brand).paint(painter, QRectF(x + 7, y + 8, 17, 17).toRect())
+            inset = 39
+        line(project.name, x + inset, y, width - inset - badge_width - 5, font=title)
+        line(metadata, x + inset, y + 20, width - inset, V13_PALETTE.muted)
 
         alert_ink = V13_PALETTE.error.text if project.attention_count else V13_PALETTE.muted
         if run.aging:
-            line(run.headline, x, y + 46, width, font=bold)
-            line(run.detail, x, y + 70, width, alert_ink)
+            plan_width = min(110, width * .36) if run.plan else 0
+            line(run.headline, x, y + 46, width - plan_width, font=metric)
+            line(run.plan, x + width - plan_width, y + 46, plan_width, V13_PALETTE.muted, right=True)
+            if run.health_counts:
+                painter.setFont(normal)
+                left = x
+                for state, count in run.health_counts:
+                    text = f'{HEALTH_CAPTIONS[state]} {count}'
+                    ink = V13_PALETTE.muted
+                    if count and state == 'abnormal':
+                        ink = V13_PALETTE.error.text
+                    elif count and state == 'healthy':
+                        ink = V13_PALETTE.success.text
+                    span = painter.fontMetrics().horizontalAdvance(text) + 2
+                    line(text, left, y + 70, min(span, x + width - left), ink)
+                    left += span + 9
+            else:
+                line(run.detail, x, y + 70, width, V13_PALETTE.muted)
             footer = run.latest or project.channel_text
         else:
             percent_width = 43 if run.progress is not None else 0
-            line(run.headline or project.channel_text, x, y + 46, width - percent_width, font=bold)
+            line(run.headline or project.channel_text, x, y + 46, width - percent_width, font=metric)
             if run.progress is not None:
                 line(f'{run.progress}%', x + width - percent_width, y + 46, percent_width,
                      V13_PALETTE.brand, bold, right=True)
@@ -362,7 +515,9 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
             if not footer and run.detail and run.elapsed != '—':
                 footer = run.elapsed
         link_width = 77
-        line(footer, x, y + 101, width - link_width, alert_ink)
+        painter.setPen(QColor(V13_PALETTE.border))
+        painter.drawLine(int(x), int(y + 99), int(x + width), int(y + 99))
+        line(footer, x, y + 101, width - link_width, V13_PALETTE.muted)
         line('查看详情 ›', x + width - link_width, y + 101, link_width, V13_PALETTE.brand, bold, right=True)
         painter.restore()
 
@@ -389,7 +544,7 @@ class CardList(QListView):
             # IconMode reserves room for a potential vertical scrollbar during
             # its wrapping pass, even when the final rows do not need one.
             width = max(1, width - self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent) - 2)
-        minimum = 270 if self.refreshed else 310
+        minimum = (330 if width > 1000 else 270) if self.refreshed else 310
         columns = max(1, min(count or 1, 4, width // minimum))
         size = QSize(max(1, width // columns - 1), WORKBENCH_CARD_HEIGHT if self.refreshed else 194)
         if size != self.gridSize():
@@ -405,11 +560,13 @@ class CardList(QListView):
 
 class Dashboard(QWidget):
     project_requested = Signal(str)
+    attention_requested = Signal(str)
     new_requested = Signal()
     open_requested = Signal()
 
     def __init__(self, parent=None, *, refreshed=False):
         super().__init__(parent)
+        self.refreshed = refreshed
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(9 if refreshed else GAP)
@@ -427,7 +584,8 @@ class Dashboard(QWidget):
         for control in (self.cards_button, self.list_button):
             control.setCheckable(True)
             control.setProperty('viewMode', refreshed)
-            heading.addWidget(control)
+            if not refreshed:
+                heading.addWidget(control)
         self.new_button = button('＋ 新建项目', self.new_requested.emit, 'primary')
         self.open_button = button('打开项目…', self.open_requested.emit)
         heading.addWidget(self.open_button)
@@ -457,6 +615,11 @@ class Dashboard(QWidget):
         if refreshed:
             self.set_compact_metrics(False)
         layout.addLayout(self.metrics)
+        self.attention = None
+        if refreshed:
+            self.attention = AttentionStrip(self)
+            self.attention.requested.connect(self.attention_requested.emit)
+            layout.addWidget(self.attention)
         filters = QHBoxLayout()
         filters.addWidget(label('▎ 项目运行情况', 'section'))
         filters.addStretch()
@@ -472,6 +635,9 @@ class Dashboard(QWidget):
                            ('failed', '失败'), ('stopped', '已停止'), ('idle', '空闲'), ('pending', '待接入')):
             self.state_filter.addItem(title, key)
         filters.addWidget(self.state_filter)
+        if refreshed:
+            filters.addWidget(self.cards_button)
+            filters.addWidget(self.list_button)
         layout.addLayout(filters)
         self.model = ProjectTableModel(self, refreshed=refreshed)
         self.proxy = ProjectFilter(self, prioritize=refreshed)
@@ -551,6 +717,8 @@ class Dashboard(QWidget):
         for (key, _, _), frame in zip(PROJECT_METRICS, self.metric_cards):
             count = sum(matches_project_filter(project, key) for project in self.model.projects)
             frame.set_value(count)
+        if self.attention is not None:
+            self.attention.update_projects(self.model.projects)
         self.cards.reflow()
 
     def resizeEvent(self, event):
@@ -563,7 +731,9 @@ class Dashboard(QWidget):
         if columns == self._metric_columns:
             return
         self._metric_columns = columns
-        for index, frame in enumerate(self.metric_cards):
+        # Preserve the public metric/model ordering; put attention beside active work visually.
+        ordered = (self.metric_cards[i] for i in (0, 1, 4, 2, 3, 5)) if self.refreshed else self.metric_cards
+        for index, frame in enumerate(ordered):
             self.metrics.addWidget(frame, index // columns, index % columns)
         for index in range(len(self.metric_cards)):
             self.metrics.setColumnStretch(index, int(index < columns))

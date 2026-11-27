@@ -1,0 +1,8 @@
+GUI_TEST_COVERAGE_OK (7.60s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 3, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_840bf87aec32429dbf69028d53f32257', 'framework': 'qt', 'platform': 'windows'}
+test_native_monitor_replay (monitor_probe.MonitorReplay) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 3.414s
+
+OK

@@ -1,0 +1,9 @@
+GUI_TEST_COVERAGE_OK (7.89s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 13, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_676819b29987406784b77dbe0ba891cf', 'framework': 'qt', 'platform': 'windows'}
+test_qt_saved_channel_selection_drives_original_job_targets (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+test_main_channel_entry_reuses_saved_configuration_and_keeps_old_dut_history (qt_project_wizard_probe.ProjectWizardTests) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 6.536s
+
+OK

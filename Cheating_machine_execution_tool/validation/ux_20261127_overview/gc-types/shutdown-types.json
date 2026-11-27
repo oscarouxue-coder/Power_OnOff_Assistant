@@ -1,0 +1,36 @@
+{
+  "counts": [
+    "1"
+  ],
+  "type_counts": {
+    "PySide6.QtCore.Property": 1,
+    "function": 74,
+    "dict": 30,
+    "SourceFileLoader": 3,
+    "ModuleSpec": 3,
+    "Shiboken.ObjectType": 8,
+    "StatusStyle": 28,
+    "tuple": 56,
+    "type": 3,
+    "DesignPalette": 1,
+    "WindowsPath": 1,
+    "property": 6,
+    "PySide6.QtCore.QMetaObject": 8,
+    "list": 1,
+    "getset_descriptor": 4,
+    "_DataclassParams": 2,
+    "staticmethod": 1,
+    "classmethod": 1,
+    "_collections._tuplegetter": 3,
+    "StatusColors": 3,
+    "cell": 35,
+    "Field": 21,
+    "functools._lru_cache_wrapper": 2,
+    "PySide6.QtGui.QIcon": 37,
+    "set": 2
+  },
+  "repr_types": [
+    "PySide6.QtCore.Property"
+  ],
+  "reported_property_matches_progress_property": true
+}

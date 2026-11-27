@@ -370,6 +370,8 @@ class ProjectOverviewTests(unittest.TestCase):
                     metrics = self._values(detail.aging_metrics)
                     self.assertEqual(metrics[:5], ('1 天 03:46:00', '3', '1', '1', '1'))
                     self.assertNotEqual(metrics[-1], '—')
+                    self.assertEqual(detail.aging_plan.text(), '计划 168 小时')
+                    self.assertEqual(detail.unavailable.text(), '未接入 1 项')
                     self.assertTrue(detail.cycle_metrics.isHidden())
                     self.assertTrue(detail.test_type_panel.ring.isHidden())
                     self.assertTrue(detail.progress.isHidden())
@@ -408,6 +410,8 @@ class ProjectOverviewTests(unittest.TestCase):
         self.window.set_projects((self.idle, self.power, replace(self.aging, state='idle', state_text='待启动',
                                                                  run_id='', test_overview={})))
         self.assertEqual(self._values(detail.aging_metrics), ('—',) * 6)
+        self.assertTrue(detail.aging_plan.isHidden())
+        self.assertTrue(detail.unavailable.isHidden())
         self.assertTrue(detail.aging_empty.isVisible())
         self.assertFalse(detail.test_type_panel.health_cards.isVisible())
         self.assertTrue(detail.summary.isHidden())
@@ -500,6 +504,54 @@ class DashboardPriorityTests(unittest.TestCase):
 
     def _index_for(self, identifier, column=0):
         return self.board.proxy.index(self._visible_ids().index(identifier), column)
+
+    def test_attention_follows_project_id_current_observation_and_original_batch(self):
+        from PySide6.QtCore import QPersistentModelIndex
+        from src.models.workbench_presentation import AttentionView
+
+        power = replace(self.power, name='同名项目', attention_records=(
+            AttentionView('DUT-03', 3, '12:00:01', '通道测试失败', '绑定网卡无响应'),))
+        aging = replace(self.aging, name=power.name)
+        row = next(r for r in aging.test_overview['rows'] if r['state'] == 'abnormal')
+        incident = dict(dut_id=row['dut_id'], collector=row['collector'], first_at=100, last_at=113, closed_at=None)
+        aging = replace(aging, test_overview=dict(aging.test_overview, incidents=[incident]))
+        self.window.set_projects((power, aging))
+        strip = self.board.attention
+        self.assertTrue(strip.isVisible())
+        self.assertIn('绑定网卡无响应', strip.summary.text())
+        self.assertIn('12:00:01', strip.summary.text())
+        strip.locate.click()
+        self.assertEqual(self.window.selected_project, power.project_id)
+        self.assertEqual(self.window.detail._metric_dialog.attention_records, power.attention_records)
+        new_batch = replace(power, run_id='new-power-batch', attention_count=0, attention_records=())
+        self.window.set_projects((new_batch, aging))
+        self.assertIsNone(self.window.detail._metric_dialog)
+        self.assertEqual(self.window.logs.run_id, new_batch.run_id)
+        self.window.show_dashboard()
+
+        self.window.set_projects((power, aging))
+        strip.projects.setCurrentIndex(strip.projects.findData(aging.project_id))
+        self.assertIn(row['detail'], strip.summary.text())
+        self.assertIn('已观测异常 13 秒', strip.summary.text())
+        self.assertNotIn('120 秒', strip.summary.text())  # the stream-wide accumulated interval
+        node = QPersistentModelIndex(self.window.navigation_model.item(0).child(1).index())
+        self.window.set_projects((power, replace(aging, elapsed='27:47:00')))
+        self.assertEqual(strip.projects.currentData(), aging.project_id)
+        self.assertTrue(node.isValid())
+        strip.locate.click()
+        self.assertEqual(self.window.selected_project, aging.project_id)
+        table = self.window.detail.test_type_panel.table
+        identity = table.item(table.currentRow(), 0).data(Qt.ItemDataRole.UserRole)
+        self.assertEqual(identity, (row['dut_id'], row['collector']))
+        self.assertEqual(self.window.logs.scope_id, aging.project_id)
+        self.assertEqual(self.window.logs.run_id, aging.run_id)
+        self.window.show_dashboard()
+        self.window.set_projects((replace(aging, run_id='different-batch'),))
+        self.assertNotIn(row['detail'], strip.summary.text())
+        self.window.set_projects((self.unknown,))
+        self.assertEqual(strip.locate.text(), '查看项目')
+        self.window.set_projects((self.idle,))
+        self.assertTrue(strip.isHidden())
 
     def test_dashboard_default_priority_keeps_identity_filters_manual_sort_and_opening(self):
         from PySide6.QtCore import QPersistentModelIndex

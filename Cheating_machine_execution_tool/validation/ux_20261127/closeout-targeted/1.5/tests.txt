@@ -1,0 +1,16 @@
+GUI_TEST_COVERAGE_OK (7.78s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 42, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_dc4bdd2ff5eb439a898b678263b0d96d', 'framework': 'qt', 'platform': 'windows'}
+test_qt_channel_editor_preview_cancel_save_and_small_layout (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+test_attention_follows_project_id_current_observation_and_original_batch (qt_visual_preview_probe.DashboardPriorityTests) ... ok
+test_dashboard_default_priority_keeps_identity_filters_manual_sort_and_opening (qt_visual_preview_probe.DashboardPriorityTests) ... ok
+test_dashboard_shows_reported_run_fields_and_fits_compact_first_row (qt_visual_preview_probe.DashboardPriorityTests) ... ok
+test_current_attention_shows_full_scoped_received_events (qt_visual_preview_probe.ProjectOverviewTests) ... ok
+test_power_metric_details_open_by_mouse_and_keyboard (qt_visual_preview_probe.ProjectOverviewTests) ... ok
+test_power_metric_details_use_current_run_and_report_empty_or_unknown (qt_visual_preview_probe.ProjectOverviewTests) ... ok
+test_project_log_preserves_raw_lines_and_current_task_scope (qt_visual_preview_probe.ProjectOverviewTests) ... ok
+test_running_overview_distinguishes_power_and_continuous_aging (qt_visual_preview_probe.ProjectOverviewTests) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 7.078s
+
+OK

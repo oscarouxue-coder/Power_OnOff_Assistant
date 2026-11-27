@@ -40,7 +40,7 @@ class PowerMetricDetailDialog(QDialog):
                                       else power_attention_records(project))
             entries = [(row.label, self._channel(row.channel) if row.channel is not None else None,
                         row.time, row.event, row.reason) for row in self.attention_records]
-            empty = '当前暂无已记录的异常'
+            empty = '原批次回执已确认异常通道恢复' if project.attention_recovered else '当前暂无已记录的异常'
         elif metric == 'failure':
             columns = ('DUT', '通道', '失败轮数', '最近失败轮次', '原因')
             entries = [(row['label'], self._channel(row['channel']), row['failure'], row.get('last_failure'),

@@ -200,19 +200,22 @@ class TestTypePanel(QWidget):
 
     def set_project(self, project):
         kind, data = project.project_type, project.test_overview or {}
+        # Older observation-only snapshots carry the collector's job ID alone.
+        run_id = getattr(project, 'run_id', '')
         power = kind == 'power_cycle'
         value = project.progress if power else None
-        progress_scope = (project.project_id, project.run_id) if power else None
+        progress_scope = (project.project_id, run_id) if power else None
         self.ring.set_progress(value, 'normal' if value is not None else 'unknown',
                                animate=progress_scope == self._progress_scope)
         self._progress_scope = progress_scope
         self.ring.setVisible(power)
-        key = (project.project_id, kind, data)
+        key = (project.project_id, kind, run_id, data.get('job_id'), data)
         if key == self._key:
             return
         rows = data.get('rows', ())
-        same_view = self._key is not None and key[:2] == self._key[:2]
-        rows_changed = not same_view or rows != self._data.get('rows', ())
+        same_view = self._key is not None and key[:-1] == self._key[:-1]
+        previous_rows = self._data.get('rows', ()) if same_view else ()
+        rows_changed = not same_view or rows != previous_rows
         selected = self._selected() if same_view and rows_changed else None
         self._key = None
         self._project, self._data = project.project_id, data
@@ -245,6 +248,8 @@ class TestTypePanel(QWidget):
             run_state = {'running':'监测中','stopped':'已停止','target_reached':'已到计划时长',
                          'interrupted':'中断待核实','failed':'监测失败'}.get(data.get('state'), '尚无运行')
             heading = f'全业务老化 · {run_state}'
+            if data.get('job_id') and run_id not in (data['job_id'], data.get('evidence_run_id')):
+                heading += ' · 观测批次 ' + data['job_id']
             if data.get('target_hours'):
                 heading += f" · 目标 {data['target_hours']} 小时"
             if data.get('elapsed_seconds') is not None:
@@ -255,7 +260,7 @@ class TestTypePanel(QWidget):
                        '有效观测','最近心跳','恢复次数','最近结果','最近观测','丢包率')
         if rows_changed:
             self._show_health_cards(() if power else rows)
-            self._show_rows(rows, headers, power, selected)
+            self._show_rows(rows, headers, power, selected, previous_rows, same_view)
         inspections = list(data.get('daily_checks', ())) + list(data.get('final_checks', ()))
         self.inspections.setVisible(bool(inspections))
         if inspections:
@@ -263,12 +268,26 @@ class TestTypePanel(QWidget):
             self.inspections.setText(f"{RECORD.get(last['kind'], '')} · {_clock(last['at'])} · {last['operator']} · {last['evidence']}")
         self._key = key
 
-    def _show_rows(self, rows, headers, power, selected):
-        self.table.setRowCount(0)
-        self.table.setColumnCount(len(headers))
-        self.table.setHorizontalHeaderLabels(headers)
-        self.table.setRowCount(len(rows))
+    def _show_rows(self, rows, headers, power, selected, previous_rows, same_view):
+        # A clock tick or single new sample must not discard the operator's
+        # selection, scroll position or manually adjusted column widths.
+        same_order = same_view and len(rows) == len(previous_rows) and all(
+            (old['dut_id'], old.get('collector')) == (new['dut_id'], new.get('collector'))
+            for old, new in zip(previous_rows, rows))
+        if not same_order:
+            self.table.setRowCount(0)
+            self.table.setColumnCount(len(headers))
+            self.table.setHorizontalHeaderLabels(headers)
+            self.table.setRowCount(len(rows))
+            order = list(range(len(headers)))
+            if self._refreshed and not power:
+                order = [0, 1, 2, 3, 4, 5, 13, 8, 12, 6, 7, 9, 10, 11, 14]
+            header = self.table.horizontalHeader()
+            for position, logical in enumerate(order):
+                header.moveSection(header.visualIndex(logical), position)
         for index, row in enumerate(rows):
+            if same_order and row == previous_rows[index]:
+                continue
             if power:
                 values = [row[field] for field in ('label','channel','stage','cycle','completed','success','failure','retries')]
                 values.append(f"{row['duration']:.1f} 秒" if row['duration'] is not None else None)
@@ -276,23 +295,30 @@ class TestTypePanel(QWidget):
                 rate = row['success_rate']
                 values = (row['label'], COLLECTOR_LABELS.get(row['collector'], row['collector']), HEALTH.get(row['state'], '未知'),
                     SOURCE.get(row['source'], '未接入'), row['checks'], f'{rate:.1%}' if rate is not None else None,
-                    _clock(row['last_success']), row['consecutive_failures'], f"{row['abnormal_seconds']:.0f} 秒",
+                    _clock(row['last_success']), row['consecutive_failures'] if row['checks'] else None,
+                    f"{row['abnormal_seconds']:.0f} 秒" if row['checks'] else None,
                     f"{row['observed_seconds']:.0f} 秒", _clock(row['last_heartbeat']), row['recoveries'], row['detail'],
                     _clock(row.get('last_observation')), f"{row['packet_loss']:.1%}" if row.get('packet_loss') is not None else None)
             identity = (row['dut_id'], row.get('collector'))
             for col, value in enumerate(values):
                 text = str(value) if value is not None and value != '' else '—'
-                item = QTableWidgetItem(text)
+                item = self.table.item(index, col) if same_order else None
+                if item is None:
+                    item = QTableWidgetItem()
+                    if col == 0:
+                        item.setData(Qt.ItemDataRole.UserRole, identity)
+                    self.table.setItem(index, col, item)
+                elif item.text() == text:
+                    continue
+                item.setText(text)
                 item.setToolTip(text)
-                if col == 0:
-                    item.setData(Qt.ItemDataRole.UserRole, identity)
                 if not power and col == 2:
                     style = STATUS_STYLES['error' if row['state'] == 'abnormal' else row['state']]
                     item.setIcon(semantic_icon(style.icon, style.color))
-                self.table.setItem(index, col, item)
-            if selected == identity:
+            if not same_order and selected == identity:
                 self.table.selectRow(index)
-        self.table.resizeColumnsToContents()
+        if not same_order:
+            self.table.resizeColumnsToContents()
         self._selection()
 
     def _record(self):

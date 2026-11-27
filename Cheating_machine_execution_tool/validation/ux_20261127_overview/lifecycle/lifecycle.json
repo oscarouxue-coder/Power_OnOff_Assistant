@@ -1,0 +1,75 @@
+{
+  "pid": 52640,
+  "samples": [
+    {
+      "rss_bytes": 296493056,
+      "process_handles": 798,
+      "native_threads": 15,
+      "python_threads": 6,
+      "garbage_types": {},
+      "qt_top_levels": 16,
+      "visible_windows": 1,
+      "widgets": 419,
+      "cycle": 1,
+      "elapsed": 2.594,
+      "surviving_native_dialogs": 0,
+      "surviving_python_wrappers": 0
+    },
+    {
+      "rss_bytes": 300339200,
+      "process_handles": 851,
+      "native_threads": 18,
+      "python_threads": 9,
+      "garbage_types": {},
+      "qt_top_levels": 16,
+      "visible_windows": 1,
+      "widgets": 419,
+      "cycle": 5,
+      "elapsed": 4.75,
+      "surviving_native_dialogs": 0,
+      "surviving_python_wrappers": 0
+    },
+    {
+      "rss_bytes": 301215744,
+      "process_handles": 851,
+      "native_threads": 18,
+      "python_threads": 9,
+      "garbage_types": {},
+      "qt_top_levels": 16,
+      "visible_windows": 1,
+      "widgets": 419,
+      "cycle": 10,
+      "elapsed": 7.5,
+      "surviving_native_dialogs": 0,
+      "surviving_python_wrappers": 0
+    }
+  ],
+  "initial_process": {
+    "rss_bytes": 331374592,
+    "process_handles": 201,
+    "native_threads": 4,
+    "python_threads": 1,
+    "garbage_types": {}
+  },
+  "before_repeats": {
+    "rss_bytes": 393326592,
+    "process_handles": 745,
+    "native_threads": 12,
+    "python_threads": 3,
+    "garbage_types": {},
+    "qt_top_levels": 16,
+    "visible_windows": 1,
+    "widgets": 438
+  },
+  "workspace_closed": true,
+  "after_cleanup": {
+    "rss_bytes": 288309248,
+    "process_handles": 730,
+    "native_threads": 10,
+    "python_threads": 1,
+    "garbage_types": {},
+    "qt_top_levels": 0,
+    "visible_windows": 0,
+    "widgets": 0
+  }
+}

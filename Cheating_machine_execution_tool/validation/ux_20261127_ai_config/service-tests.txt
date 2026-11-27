@@ -1,0 +1,121 @@
+GUI_TEST_COVERAGE_OK (9.17s)
+python : test_alt_enter_inserts_one_newline_at_cursor_without_sending (test_ai_chat_presentation.ChatPresentationTests)
+ ... ok
+所在位置 行:3 字符: 1
++ python scripts/run_tests.py test_ai_chat_presentation test_ai_chat_ma ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (test_alt_enter_...onTests) ... ok:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+test_alt_enter_replaces_selection_with_one_newline (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_bottom_follows_and_waiting_question_remains_answerable (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_composer_buttons_share_one_row_without_static_hints_in_both_themes (test_ai_chat_presentation.ChatPresentationTest
+s) ... ok
+test_control_enter_and_send_button_remain_compatible (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_current_target_badge_survives_module_theme_and_scope_changes (test_ai_chat_presentation.ChatPresentationTests) ...
+ ok
+test_default_collection_buttons_without_status_banner_and_minimum_layout (test_ai_chat_presentation.ChatPresentationTes
+ts) ... ok
+test_echo_applies_existing_secret_filter_without_persisting_it (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_enter_answers_pending_question_once (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_enter_send_failure_preserves_draft_without_extra_newline (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_enter_sends_complete_multiline_message (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_enter_sends_once_and_does_not_insert_newline (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_failure_keeps_new_draft_and_copyable_original_with_error (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_first_send_echo_survives_poll_until_session_is_resolved (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_identical_old_question_is_not_mistaken_for_this_send (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_late_success_does_not_switch_selection_or_erase_new_draft (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_later_success_does_not_hide_previous_failed_original (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_latest_system_status_replaces_each_category_and_ai_questions_stay_in_body (test_ai_chat_presentation.ChatPresentat
+ionTests) ... ok
+test_local_validation_failure_keeps_input_without_creating_echo (test_ai_chat_presentation.ChatPresentationTests) ... o
+k
+test_markdown_only_formats_ai_and_questions_without_writing_history (test_ai_chat_presentation.ChatPresentationTests) .
+.. ok
+test_metadata_time_format_and_body_storage_remain_exact (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_new_ai_markdown_message_preserves_history_selection_anchor_and_draft (test_ai_chat_presentation.ChatPresentationTe
+sts) ... ok
+test_new_messages_preserve_reading_anchor_and_selected_body (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_normal_ai_text_is_not_colored_as_error_based_on_words (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_persisted_message_replaces_echo_before_route_returns (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_retry_replaces_failed_echo_immediately_without_duplicate_or_old_error (test_ai_chat_presentation.ChatPresentationT
+ests) ... ok
+test_semantic_colors_fonts_and_selection_priority (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_send_echo_is_immediate_silent_and_does_not_read_store_or_refresh_targets (test_ai_chat_presentation.ChatPresentati
+onTests) ... ok
+test_status_hover_does_not_open_popup_schedule_jobs_or_change_focus (test_ai_chat_presentation.ChatPresentationTests) .
+.. ok
+test_status_only_updates_preserve_body_draft_selection_and_running_button (test_ai_chat_presentation.ChatPresentationTe
+sts) ... ok
+test_status_resize_recomputes_ellipsis_and_keeps_full_original (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_status_single_line_emphasis_ellipsis_and_minimum_layout_in_both_themes (test_ai_chat_presentation.ChatPresentation
+Tests) ... ok
+test_status_switch_reopen_empty_and_legacy_records (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_stop_before_launch_restores_original_without_starting_router (test_ai_chat_presentation.ChatPresentationTests) ...
+ ok
+test_success_keeps_new_draft_even_when_it_equals_sent_text (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_switch_during_route_does_not_attach_echo_or_restore_draft_to_other_session (test_ai_chat_presentation.ChatPresenta
+tionTests) ... ok
+test_switching_history_does_not_keep_other_session_selection (test_ai_chat_presentation.ChatPresentationTests) ... ok
+test_system_messages_move_to_status_and_capacity_stays_hidden_without_storage_changes (test_ai_chat_presentation.ChatPr
+esentationTests) ... ok
+test_target_refresh_failure_restores_draft_and_clears_busy_state (test_ai_chat_presentation.ChatPresentationTests) ... 
+ok
+test_usage_only_refresh_does_not_rewrite_body_or_follow_unsent_input (test_ai_chat_presentation.ChatPresentationTests) 
+... ok
+test_invalid_historical_time_is_not_guessed (test_ai_chat_presentation.TimeDisplayTests) ... ok
+test_iso_offsets_fraction_and_legacy_times_preserve_clock_value (test_ai_chat_presentation.TimeDisplayTests) ... ok
+test_code_closing_fence_must_match_character_length_and_whole_line (test_ai_chat_markdown.MarkdownContentTests) ... ok
+test_crlf_code_payload_preserves_original_line_endings (test_ai_chat_markdown.MarkdownContentTests) ... ok
+test_fenced_code_keeps_spaces_blank_lines_tabs_and_literal_markup (test_ai_chat_markdown.MarkdownContentTests) ... ok
+test_headings_bold_lists_quote_and_inline_code (test_ai_chat_markdown.MarkdownContentTests) ... ok
+test_indented_lists_and_multidigit_numbers_keep_markers (test_ai_chat_markdown.MarkdownContentTests) ... ok
+test_inline_code_has_priority_over_bold_and_supports_backtick_runs (test_ai_chat_markdown.MarkdownContentTests) ... ok
+test_only_consecutive_blank_lines_outside_code_are_compacted (test_ai_chat_markdown.MarkdownContentTests) ... ok
+test_table_link_image_html_are_preserved_without_partial_formatting (test_ai_chat_markdown.MarkdownContentTests) ... ok
+test_unclosed_code_keeps_entire_suffix_literal (test_ai_chat_markdown.MarkdownContentTests) ... ok
+test_unmatched_inline_markers_are_kept (test_ai_chat_markdown.MarkdownContentTests) ... ok
+test_windows_path_punctuation_and_unicode_are_not_rewritten (test_ai_chat_markdown.MarkdownContentTests) ... ok
+test_display_tags_preserve_semantic_colors_and_selection_priority (test_ai_chat_markdown.MarkdownWidgetTests) ... ok
+test_hanging_indent_wrap_and_clipboard_keep_long_path_and_code_exact (test_ai_chat_markdown.MarkdownWidgetTests) ... ok
+test_cancel_and_expired_confirmation_never_write (test_qt_channel_configuration.QtChannelConfigurationTests) ... ok
+test_clear_selection_and_empty_power_stay_empty_without_fallback (test_qt_channel_configuration.QtChannelConfigurationT
+ests) ... ok
+test_concurrent_change_after_preview_is_not_overwritten (test_qt_channel_configuration.QtChannelConfigurationTests) ...
+ ok
+test_editors_and_task_admission_are_mutually_exclusive (test_qt_channel_configuration.QtChannelConfigurationTests) ... 
+ok
+test_factory_fields_survive_binding_change (test_qt_channel_configuration.QtChannelConfigurationTests) ... ok
+test_failed_commit_does_not_undo_another_writer (test_qt_channel_configuration.QtChannelConfigurationTests) ... ok
+test_failed_restore_keeps_unknown_fence (test_qt_channel_configuration.QtChannelConfigurationTests) ... ok
+test_gui_only_configuration_does_not_expand_device_authority (test_qt_channel_configuration.QtChannelConfigurationTests
+) ... ok
+test_invalid_and_duplicate_targets_are_rejected_without_writing (test_qt_channel_configuration.QtChannelConfigurationTe
+sts) ... ok
+test_multi_power_preview_save_reopen_and_reject_invalid_mapping (test_qt_channel_configuration.QtChannelConfigurationTe
+sts) ... ok
+test_open_has_16_disabled_slots_but_does_not_persist_or_start_devices (test_qt_channel_configuration.QtChannelConfigura
+tionTests) ... ok
+test_project_commit_failure_restores_network_file_and_cache (test_qt_channel_configuration.QtChannelConfigurationTests)
+ ... ok
+test_resource_refresh_is_read_only_and_failure_retains_last_success (test_qt_channel_configuration.QtChannelConfigurati
+onTests) ... ok
+test_save_confirmation_cannot_be_replayed (test_qt_channel_configuration.QtChannelConfigurationTests) ... ok
+test_selected_only_save_matches_original_serializer_and_derives_ips (test_qt_channel_configuration.QtChannelConfigurati
+onTests) ... ok
+test_store_lock_failure_releases_configuration_admission (test_qt_channel_configuration.QtChannelConfigurationTests) ..
+. ok
+test_unselected_bindings_remain_in_session_but_not_old_format_file (test_qt_channel_configuration.QtChannelConfiguratio
+nTests) ... ok
+test_wizard_and_environment_save_share_one_revision_and_reject_stale_edits (test_qt_channel_configuration.QtChannelConf
+igurationTests) ... ok
+
+----------------------------------------------------------------------
+Ran 73 tests in 17.324s
+
+OK
+TEST_GC: 2.210s (74 collections)
+TEST_MODULE: test_ai_chat_presentation 8.991s
+TEST_MODULE: test_qt_channel_configuration 7.145s
+TEST_MODULE: test_ai_chat_markdown 1.186s
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 43, 'violations': [], 'isolation': 'offscreen', 'desktop': None}

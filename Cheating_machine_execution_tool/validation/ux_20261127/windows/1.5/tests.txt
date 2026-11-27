@@ -1,0 +1,23 @@
+GUI_TEST_COVERAGE_OK (9.31s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 49, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_f1b4e82f2d0b40ed8205545a2a56c737', 'framework': 'qt', 'platform': 'windows'}
+test_actions_states_and_type_metadata (qt_function_icons_probe.FunctionIconTests) ... F:\Aouxue\Power_OnOff_Assistant\Cheating_machine_execution_tool\tests\qt_function_icons_probe.py:178: DeprecationWarning: Function: 'QApplication.setActiveWindow(QWidget *act)' is marked as deprecated, please check the documentation for more information.
+  self.scope.app.setActiveWindow(window)
+ok
+test_assembled_toolbar_menus_and_overflow (qt_function_icons_probe.FunctionIconTests) ... F:\Aouxue\Power_OnOff_Assistant\Cheating_machine_execution_tool\tests\qt_function_icons_probe.py:394: DeprecationWarning: Function: 'QApplication.setActiveWindow(QWidget *act)' is marked as deprecated, please check the documentation for more information.
+  self.scope.app.setActiveWindow(window)
+ok
+test_global_subtabs_keep_narrow_scroll_navigation (qt_function_icons_probe.FunctionIconTests) ... ok
+test_global_subtabs_share_hover_and_selection (qt_function_icons_probe.FunctionIconTests) ... ok
+test_native_window_inherits_01_application_icon (qt_function_icons_probe.FunctionIconTests) ... ok
+test_offline_pages (qt_function_icons_probe.FunctionIconTests) ... ok
+test_project_module_tab_hover_preserves_bottom_border (qt_function_icons_probe.FunctionIconTests) ... ok
+test_ready_header_releases_space_and_preserves_status_and_refresh (qt_function_icons_probe.FunctionIconTests) ... ok
+test_toolbar_brand_and_sidebar (qt_function_icons_probe.FunctionIconTests) ... ok
+test_real_controls_and_fixture_match_in_both_layouts (qt_module_visual_preview_probe.ModuleVisualPreviewTests) ... ok
+test_geometry (validation.ux_20261127.probe.WorkbenchLoad) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 14.799s
+
+OK
+gc:0: ResourceWarning: gc: 1 uncollectable objects at shutdown; use gc.set_debug(gc.DEBUG_UNCOLLECTABLE) to list them

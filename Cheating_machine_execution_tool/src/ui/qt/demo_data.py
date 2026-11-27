@@ -1,5 +1,5 @@
 """Explicitly fictional display data. Never a device service or saved project."""
-from src.models.workbench_presentation import ChannelView, LogView, ProjectView
+from src.models.workbench_presentation import AttentionView, ChannelView, LogView, ProjectView
 
 
 def projects():
@@ -18,11 +18,12 @@ def projects():
         ProjectView('demo-b', '上下电测试_B', '自动上下电', 'NP7287XGS', 'running', '运行中',
             '05:12:03', '第 42 / 100 轮', 42, '8 通道', 0, 336, 0, 'DEMO-RUN-B', active_task_count=1),
         ProjectView('demo-c', '样机升级测试_C', '固件升级', 'NP7287XGS', 'running', '运行中 · 有异常',
-            '00:18:20', '已处理 6 / 8 台', 75, '8 台设备', 1, 6, 1, 'DEMO-RUN-C', active_task_count=1),
+            '00:18:20', '已处理 7 / 8 台', 87, '8 台设备', 1, 6, 1, 'DEMO-RUN-C', active_task_count=1,
+            attention_records=(AttentionView('10.10.1.25', None, '22:19:38', '升级校验失败', '校验超时（演示）'),)),
         ProjectView('demo-d', 'ONU注册测试_D', 'ONU 批量注册', 'ONU', 'queued', '等待资源',
-            '尚未开始', '0 / 16 台', 0, '等待串口 COM14 释放'),
-        ProjectView('demo-e', '全业务老化', '持续开机业务检测', '—', 'pending', '待接入',
-            '—', '尚未实现独立执行服务', None, '暂无可信检测项与健康数据'),
+            '尚未开始', '等待串口 COM14 释放', None, '16 台待处理'),
+        ProjectView('demo-e', '全业务老化', '全业务老化', '—', 'pending', '等待采集接入',
+            '—', '尚无监测批次', None, '本演示项目暂无业务观测', project_type='service_aging'),
     )
 
 

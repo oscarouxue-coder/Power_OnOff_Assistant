@@ -625,8 +625,9 @@ class ProjectWizardTests(unittest.TestCase):
         self.assertEqual([(r.number, r.vlan.currentText(), r.port.currentText()) for r in active],
                          [(1, 'VLAN116', 'COM16'), (2, 'VLAN115', 'COM15'), (7, 'VLAN114', 'COM14')])
         self.assertTrue(all(row.groups[3].isHidden() and row.groups[4].isHidden() for row in dialog.rows))
-        from PySide6.QtCore import QPoint
-        from PySide6.QtWidgets import QInputDialog, QMenu
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QInputDialog, QMenu, QPlainTextEdit, QTabWidget
         with patch.object(QInputDialog, 'getText', return_value=('Legacy-ADB', True)):
             active[-1].customContextMenuRequested.emit(QPoint())
             menu = active[-1].findChild(QMenu)
@@ -637,12 +638,18 @@ class ProjectWizardTests(unittest.TestCase):
         choice.setCurrentIndex(choice.findData(7))
         evidence = context.history / 'preparation.sqlite3'
         evidence.write_bytes(b'legacy history')
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as preview, \
-                patch.object(QMessageBox, 'warning') as warning:
+        with patch.object(QMessageBox, 'warning') as warning:
             dialog.save_button.click()
-            self.wait_for(lambda: not dialog.busy and (preview.called or warning.called))
+            self.wait_for(lambda: dialog.save_review is not None or warning.called)
             self.assertFalse(warning.called, dialog.feedback.text())
-            self.assertIn('旧 DUT → CH07', preview.call_args.args[2])
+            review = dialog.save_review
+            details = review.findChild(QPlainTextEdit)
+            self.assertIs(review.findChild(QTabWidget).currentWidget(), details)
+            self.assertIn('旧 DUT → CH07', details.toPlainText())
+            approve = next(b for b in review.findChildren(QPushButton) if b.text() == '确认保存')
+            QTest.mouseClick(approve, Qt.LeftButton)
+            self.wait_for(lambda: not dialog.busy and not dialog.dirty)
+            self.assertFalse(warning.called, dialog.feedback.text())
         dialog.close()
         saved = read_project_profile(context.saved_root / 'Auto_power_on_off_tool/config')
         by_channel = {dut['channel']: dut for dut in saved['duts']}

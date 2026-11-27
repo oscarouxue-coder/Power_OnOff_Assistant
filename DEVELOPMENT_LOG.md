@@ -1,5 +1,22 @@
 # 开发记录
 
+## 2026-11-27 - 核对异常恢复并收尾五类工作台
+
+- 类型：优化 / BUG 修复 / 测试。基于现有未提交的工作台成果，对照五份确认稿核对原生窗口。开关机按原任务回执区分已恢复、当前异常和待核实。总览将老化健康和异常分别着色，老化首屏将计划时长与接入范围放在对应指标旁。通道保存复核列出所选 CH、电源 COM 和真实变更。ONU 窗口修复 900×500 请求下被撑高到 571 的问题。
+- 修改文件：`src/models/workbench_presentation.py`、`power_run_overview.py`、`qt_workspace_adapter.py`、`qt_channel_configuration.py`、五个 Qt 展示模块、三个测试模块及能力清单。具体路径与操作者可见差异见[本轮逐项文件及证据](Cheating_machine_execution_tool/validation/ux_20261127/closeout/REPORT.md)。同步操作员说明、GUI 规范、项目状态与验收记录。
+- 实际执行：`scripts/run_tests.py` 相关专项 32 项；`scripts/verify_capability_coverage.py --update` 通过；`scripts/verify_baseline.py` 八类通过，3,519 项含 9 跳过，287 项关键用例均运行；`scripts/verify_qt_migration.py` 100%、125%、150% 各 164 项通过，每档 771 个受管窗口，违规 0。复核 645 项冻结文件 SHA-256。通道表头测量、900×500 业务窗、AI 回复取消与在途 Fake 挂测隔离均已实测。
+- 压力复核：8 项目、7,200 次刷新和 172,800 条日志的 P95 为 6.97 ms，CPU 时间 37.00 秒。60 轮打开及关闭 120 个窗口后 Qt 控件清零，第 10–60 轮 RSS 增加 11.90 MiB。真实系统 DPI、物理设备与七天挂测留待现场。
+- 归档：本轮 875 张原生 PNG 中，864 张无报告引用的过程图已移入回收站。新增保留 11 张，连同原有 28 张共 39 张。五份阶段及总报告的本地链接均已核验。
+
+## 2026-11-27 - 多项目工作台、运行监控、AI 和配置复核
+
+- 根据五张已确认的效果图更新 Qt 正式源码。总览按原项目定位异常，开关机列出轮次与原批次快照，老化按持续观测展示业务健康和独立的 DUT 在线证据。AI 展示原请求和留存工具回执。通道配置显示逐行真实映射及保存差异，并修复脏编辑按 Esc 会直接关窗的问题。
+- 公共样式在 `src/ui/qt/theme.py`、`showcase_components.py`。总览、日志及详情涉及 `main_window.py`、`dashboard.py`、`demo_data.py`、`system_health_panel.py`、`log_panel.py`、`project_detail.py`、`test_type_panel.py`。AI 与配置涉及 `ai_chat_dialog.py`、`ai_chat_transcript.py`、`ai_chat_controller.py`、`channel_configuration_dialog.py` 及 `workspace_controller.py` 的接线。
+- 读模型及服务展示投影涉及 `src/models/{workbench_presentation,qt_ai_chat}.py` 和 `src/services/{power_run_overview,qt_workspace_adapter,qt_ai_chat,qt_channel_configuration}.py`。复用原设备、项目与授权服务。测试涉及 `tests/{qt_visual_preview_probe,qt_workbench_probe,qt_project_wizard_probe,test_qt_workspace_adapter}.py`，并同步能力清单及其生成器、操作员说明、GUI 规范和验收边界。
+- 同一组 Fake 输入对照，240 次更新导航树重建从 240 次降为 0 次；64 行老化表的单行更新 P95 从 15.45 ms 降至 1.09 ms。另测了 7,200 次多项目刷新、172,800 条日志，核对显示缓冲上限、末条回执、CPU、内存及句柄。原生焦点、宽窄布局、配置关闭和各业务窗口的详细结果分阶段记录。[完整报告及证据](Cheating_machine_execution_tool/validation/ux_20261127/REPORT.md)
+- 集成首轮 100% 档发现缺少 run_id 的旧观测及两项仍等待旧消息框的回归。修复兼容读取，四项用例按原目标实测通过。最终 `python -X utf8 scripts/verify_baseline.py` 输出 ALL CHECKS PASSED，3,519 项含 9 跳过，287 项指定回归、432 个文件编译、627 个受管窗口，0 违规。正式 `scripts/verify_qt_migration.py` 三档各 164 项，合计 492 项全部通过，每档 771 个受管窗口、0 违规。60 轮切换项目并开关 120 个业务窗口，退出时 Qt 窗口及控件均为 0。第 10–60 轮 RSS 增加 11.27 MiB，现场长期内存趋势仍待采样。
+- 阶段报告完成后核对本批 4 个验证目录、Git 状态和报告引用。649 张生成 PNG 中，621 张无引用过程图已移入回收站，28 张改前、改后和 DPI 对照证据保留。原生失败及复验回执均保留。未打包、发布、提交或操作真实设备。
+
 ## 2026-11-26 - 加速完整基线与本地提交门禁
 
 - 类型：优化 / 测试 / 文档。

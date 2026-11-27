@@ -9,17 +9,9 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton
 
 
-BRAND = '#0F766E'
-HEADER = '#064E52'
-NAVIGATION = '#083C45'
-BACKGROUND = '#F5F7FA'
-SURFACE = '#FFFFFF'
-TEXT = '#1F2937'
-MUTED = '#6B7280'
 SUCCESS = '#16A34A'
 WARNING = '#D97706'
 DANGER = '#DC2626'
-BORDER = '#E5E7EB'
 GAP = 12
 CARD_PADDING = 16
 
@@ -32,14 +24,15 @@ class StatusColors(NamedTuple):
 
 @dataclass(frozen=True)
 class DesignPalette:
-    """Tokens for opt-in V1.3.x components."""
+    """Shared colors for the Qt shell, workbench and business dialogs."""
     brand: str = '#087E78'
     info: str = '#2563EB'
     muted: str = '#64748B'
     text: str = '#172B3A'
     border: str = '#DCE3EB'
     background: str = '#F3F6FA'
-    surface: str = SURFACE
+    surface: str = '#FFFFFF'
+    navigation: str = '#0B3942'
     disabled: str = '#A1ACB9'
     hover: str = '#076B66'
     selected: str = '#055C57'
@@ -59,6 +52,14 @@ class DesignPalette:
 
 
 V13_PALETTE = DesignPalette()
+# Keep the public names used by existing windows on the same palette.
+BRAND = V13_PALETTE.brand
+HEADER = NAVIGATION = V13_PALETTE.navigation
+BACKGROUND = V13_PALETTE.background
+SURFACE = V13_PALETTE.surface
+TEXT = V13_PALETTE.text
+MUTED = V13_PALETTE.muted
+BORDER = V13_PALETTE.border
 
 SHELL_QSS = f'''
 QMainWindow, QWidget#WorkbenchRoot {{ background: {BACKGROUND}; color: {TEXT}; }}
@@ -89,26 +90,35 @@ QStatusBar {{ background: {SURFACE}; color: {MUTED}; border-top: 1px solid {BORD
 
 COMPONENT_QSS = f'''
 QWidget {{ color: {TEXT}; }}
+QDialog {{ background: {BACKGROUND}; }}
+QToolTip {{ color: {SURFACE}; background: {TEXT}; border: 1px solid {V13_PALETTE.navigation}; padding: 4px 7px; }}
 QLabel {{ background: transparent; }}
 QLabel[role="title"] {{ font-size: 18px; font-weight: 700; }}
 QLabel[role="section"] {{ font-size: 14px; font-weight: 600; }}
 QLabel[role="metric"] {{ font-size: 26px; font-weight: 700; }}
 QLabel[role="muted"] {{ color: {MUTED}; }}
-QFrame[card="true"] {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 6px; }}
+QFrame[card="true"] {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 8px; }}
 QFrame[attention="true"] {{ border-color: #F0B7B7; }}
 QPushButton {{ background: white; border: 1px solid #CDD6DE; border-radius: 4px; padding: 6px 12px; min-height: 20px; }}
-QPushButton:hover {{ border-color: {BRAND}; color: {BRAND}; background: #F0FAF8; }}
-QPushButton:disabled {{ color: #9CA3AF; background: #F3F4F6; border-color: {BORDER}; }}
+QPushButton:enabled:hover {{ border-color: {BRAND}; color: {V13_PALETTE.selected}; background: {V13_PALETTE.hover_background}; }}
+QPushButton:enabled:pressed {{ background: {V13_PALETTE.selected_background}; }}
+QPushButton:focus {{ border-color: {V13_PALETTE.info}; }}
+QPushButton:disabled {{ color: {MUTED}; background: {BACKGROUND}; border-color: {BORDER}; }}
 QPushButton[kind="primary"], QPushButton:checked {{ color: white; background: {BRAND}; border-color: {BRAND}; }}
+QPushButton[kind="primary"]:enabled:hover, QPushButton:checked:enabled:hover {{ color: white; background: {V13_PALETTE.hover}; }}
+QPushButton[kind="primary"]:enabled:pressed {{ color: white; background: {V13_PALETTE.selected}; }}
+QPushButton[kind="primary"]:focus, QPushButton[kind="danger"]:focus {{ border-color: {V13_PALETTE.info}; }}
 QPushButton[kind="danger"] {{ color: white; background: {DANGER}; border-color: {DANGER}; }}
 QToolButton[kind="primary"] {{ color: white; background: {BRAND}; border: 1px solid {BRAND}; border-radius: 4px; padding: 6px 18px; min-height: 20px; }}
 QToolButton[kind="primary"]::menu-button {{ width: 20px; border-left: 1px solid white; }}
 QToolButton[kind="primary"]:disabled {{ color: #9CA3AF; background: #F3F4F6; border-color: {BORDER}; }}
-QPushButton[kind="primary"]:disabled, QPushButton[kind="danger"]:disabled {{ color: #9CA3AF; background: #F3F4F6; border-color: {BORDER}; }}
+QPushButton[kind="primary"]:disabled, QPushButton[kind="danger"]:disabled {{ color: {MUTED}; background: {BACKGROUND}; border-color: {BORDER}; }}
 QPushButton[kind="link"] {{ color: {BRAND}; border: none; background: transparent; padding: 2px; }}
 QPushButton[channelTile="true"] {{ padding: 4px 5px; }}
 QLineEdit, QComboBox {{ background: white; border: 1px solid #CDD6DE; border-radius: 4px; padding: 5px 8px; min-height: 20px; }}
 QLineEdit:focus, QComboBox:focus {{ border-color: {BRAND}; }}
+QLineEdit:read-only, QLineEdit:disabled, QComboBox:disabled {{ background: {BACKGROUND}; color: {MUTED}; }}
+QCheckBox:disabled {{ color: {MUTED}; }}
 QProgressBar {{ border: none; background: #E2E7EC; border-radius: 4px; min-height: 8px; max-height: 8px; }}
 QProgressBar::chunk {{ background: {BRAND}; border-radius: 4px; }}
 QTabBar::tab {{ padding: 10px 14px; border-bottom: 2px solid transparent; background: transparent; }}
@@ -119,8 +129,8 @@ QTabBar::tab:disabled {{ color: #9CA3AF; }}
 QTabWidget::pane {{ border: 1px solid {BORDER}; background: {BACKGROUND}; border-radius: 5px; }}
 QWidget#ConfigurationPage, QWidget#ConfigurationViewport {{ background: {BACKGROUND}; }}
 QWidget#SystemHealthDetails {{ background: {SURFACE}; }}
-QTableView {{ background: white; border: 1px solid {BORDER}; gridline-color: {BORDER}; selection-background-color: #DFF2EE; selection-color: {TEXT}; }}
-QHeaderView::section {{ background: #EEF2F5; border: none; border-bottom: 1px solid {BORDER}; padding: 7px; }}
+QTableView {{ background: {SURFACE}; border: 1px solid {BORDER}; gridline-color: {BORDER}; selection-background-color: {V13_PALETTE.selected_background}; selection-color: {TEXT}; }}
+QHeaderView::section {{ background: #EEF4F6; color: #41576A; border: none; border-bottom: 1px solid {BORDER}; padding: 7px; }}
 QPlainTextEdit {{ background: #FAFCFE; border: 1px solid {BORDER}; border-radius: 4px; padding: 4px; }}
 QScrollArea {{ background: transparent; border: none; }}
 QCheckBox {{ spacing: 6px; }}
@@ -187,8 +197,10 @@ QWidget#Sidebar QPushButton:focus, QToolBar#GlobalHeader QToolButton:focus,
 QToolBar#GlobalHeader QPushButton:focus {{ border: 1px solid #8FCFE6; }}
 QPushButton[kind="primary"]:enabled {{ background: {V13_PALETTE.brand}; }}
 QPushButton[kind="primary"]:hover {{ background: {V13_PALETTE.hover}; }}
+QPushButton[kind="primary"]:enabled:pressed {{ background: {V13_PALETTE.selected}; }}
 QPushButton[kind="danger"]:enabled {{ background: #FDECEC; color: #991B1B; border: 1px solid #EAB2B2; }}
 QPushButton[kind="danger"]:hover {{ background: #F7D9D9; }}
+QPushButton[kind="danger"]:enabled:pressed {{ background: #F3C7C7; }}
 QPushButton[viewMode="true"]:checked {{ color: {V13_PALETTE.selected}; background: {V13_PALETTE.selected_background};
                                           border: 1px solid #B8DCD6; }}
 QTabBar::tab {{ padding: 8px 12px; }}
@@ -210,6 +222,10 @@ QTabBar#ProjectModuleTabs::tab:enabled:selected {{
 QTabBar#ProjectModuleTabs::tab:disabled {{ color: {V13_PALETTE.disabled}; }}
 QHeaderView::section {{ background: #EEF4F6; color: #41576A; font-weight: 600; padding: 5px 7px; }}
 QTableView {{ border: 1px solid {V13_PALETTE.border}; border-radius: 6px; alternate-background-color: #F8FAFC; }}
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{
+    background: #B5C5CE; border: 1px solid {V13_PALETTE.background}; border-radius: 5px;
+}}
+QScrollBar::handle:hover {{ background: #879CA9; }}
 QPlainTextEdit {{ background: #F7F9FC; border-color: {V13_PALETTE.border}; border-radius: 6px; }}
 QFrame[sectionBand="true"] {{ background: white; border: 1px solid {V13_PALETTE.border}; border-radius: 9px; }}
 QWidget[executionPage="true"] {{ background: {V13_PALETTE.background}; }}
@@ -251,11 +267,9 @@ def card(parent=None):
 
 
 def status_style(state):
-    color, background = ({'running': (SUCCESS, '#E9F9EF'), 'queued': (WARNING, '#FFF5DE'),
-                          'completed': (SUCCESS, '#E9F9EF'), 'stopping': (WARNING, '#FFF5DE'),
-                          'failed': (DANGER, '#FDECEC'), 'unknown': (WARNING, '#FFF5DE')}
-                         .get(state, (MUTED, '#EDF0F4')))
-    return f'color: {color}; background: {background}; border-radius: 10px; padding: 3px 10px; font-weight: 600;'
+    from .showcase_components import project_status_style
+    style = project_status_style(state)
+    return f'color: {style.ink}; background: {style.background}; border-radius: 10px; padding: 3px 10px; font-weight: 600;'
 
 
 def status_badge(text, state, parent=None):

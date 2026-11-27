@@ -110,8 +110,12 @@ class AiChatStatusLabel(QLabel):
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._line = ''
+        self._last_message = object()
 
     def show_status(self, message):
+        if message == self._last_message:
+            return
+        self._last_message = message
         time = message.created if message else ''
         if time:
             try:

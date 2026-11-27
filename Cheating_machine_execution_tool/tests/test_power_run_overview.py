@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from src.models.capabilities import CapabilityError
-from src.services.power_run_overview import PowerRunOverview, matching_power_overview, power_attention_records
+from src.services.power_run_overview import PowerRunOverview, matching_power_overview, power_attention_records, project_power_attention
 from src.models.workbench_presentation import ChannelView, ProjectView
 from src.services.project_power_plan import check_project_power_plan
 from src.services.project_profile_store import read_project_profile, write_project_profile
@@ -127,7 +127,20 @@ class PowerRunOverviewTests(unittest.TestCase):
         self.event(16, stage='history', cycle=1, status='resume', detail='再次续跑')
         self.event(17, status='success', detail='所有测试项验证成功')
         self.assertEqual(current(), ())
-        self.assertEqual(view.snapshot(self.context, record, self.profile)['rows'][0]['failure'], 1)
+        overview = view.snapshot(self.context, record, self.profile)
+        self.assertEqual(overview['rows'][0]['failure'], 1)
+        card = self.attention_project(record, overview, failure_count=1)
+        recovered = project_power_attention(card, self.context, record)
+        self.assertEqual((recovered.attention_text, recovered.failure_text), ('0', '1'))
+        for evidence in (dict(overview, caught_up=False), dict(overview, job_id='other', run_id='other'),
+                         dict(overview, rows=[*overview['rows'], dict(channel=2, current_status=None)])):
+            checking = replace(card, test_overview=evidence, state='running')
+            self.assertEqual(project_power_attention(checking, self.context, record).attention_text, '—')
+        self.event(18, status='failed', detail='新的失败')
+        failed = project_power_attention(replace(card, test_overview=view.snapshot(
+            self.context, record, self.profile)), self.context, record)
+        self.assertEqual(failed.attention_text, '1')
+        self.assertFalse(failed.attention_recovered)
 
     def test_missing_or_invalid_task_receipt_keeps_an_explicit_unknown_reason(self):
         record = self.create_job()

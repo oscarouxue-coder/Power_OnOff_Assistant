@@ -209,14 +209,14 @@ class AiChatController:
             identifier = self.workspace.submit('channel_evidence', target.project_id, target, stop, True)
             if identifier is None:
                 dialog.show_local_evidence(question, '本地查询 · 未受理\n本地证据查询未受理，请重试。',
-                    ChatActivityView(session, 'local_evidence', '', 'rejected', '查询未受理'))
+                    ChatActivityView(session, 'local_evidence', '', 'rejected', '查询未受理'), target)
                 self._log_chat_evidence(dialog, channel, '查询未受理', target)
             else:
                 self.chat_evidence = _ChatEvidenceRequest(identifier, dialog, session, question, target, stop)
                 dialog.set_local_evidence_pending(True)
                 dialog.show_local_evidence(question, f'本地查询 #{identifier} · 已受理\n'
                     f'正在核对 CH{channel:02d} 的冻结映射及本批次观测…',
-                    ChatActivityView(session, 'local_evidence', str(identifier), 'accepted', '等待冻结目标与只读观测回执'))
+                    ChatActivityView(session, 'local_evidence', str(identifier), 'accepted', '等待冻结目标与只读观测回执'), target)
                 self._log_chat_evidence(dialog, channel, f'请求 #{identifier} 开始核对批次与通道观测', target)
         dialog.feedback.clear()
         dialog.composer.clear()
@@ -231,7 +231,7 @@ class AiChatController:
             dialog.set_local_evidence_pending(False)
             if dialog.view is not None and dialog.view.selected == request.session:
                 dialog.show_local_evidence(request.question, f'本地查询 #{request.identifier} · 已取消\n' + reason,
-                    ChatActivityView(request.session, 'local_evidence', str(request.identifier), 'cancelled', reason))
+                    ChatActivityView(request.session, 'local_evidence', str(request.identifier), 'cancelled', reason), request.target)
 
     def _check_chat_evidence(self):
         request = self.chat_evidence
@@ -298,7 +298,7 @@ class AiChatController:
                            f'符合时效 {payload.valid} 条，引用 {len(payload.cited_ids)} 条；' + payload.outcome)
                 activity = ChatActivityView(request.session, 'local_evidence', str(request.identifier),
                     'failed' if error else 'completed', error or payload.outcome)
-                dialog.show_local_evidence(request.question, answer, activity)
+                dialog.show_local_evidence(request.question, answer, activity, target)
                 self._log_chat_evidence(dialog, target.channel, log, target)
                 return True
             dialog = self.evidence_dialog

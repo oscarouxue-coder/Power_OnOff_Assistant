@@ -25,6 +25,7 @@ class ChannelView:
     detail: str = ''
     stage: str = ''
     selected: bool = False
+    power_output: str = ''
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,8 @@ class ProjectView:
     project_type: str = ''
     test_overview: Optional[dict] = None
     attention_records: Optional[Tuple[AttentionView, ...]] = None
+    configuration_identity: Tuple[str, str, str] = ()  # original job, run directory, saved revision
+    attention_recovered: bool = False
 
     @property
     def overview_task_count(self):
@@ -103,7 +106,7 @@ class ProjectView:
 
     @property
     def attention_text(self):
-        if self.attention_count or self.failure_count == 0:
+        if self.attention_count or self.attention_recovered or self.failure_count == 0:
             return str(self.attention_count)
         return '—'
 

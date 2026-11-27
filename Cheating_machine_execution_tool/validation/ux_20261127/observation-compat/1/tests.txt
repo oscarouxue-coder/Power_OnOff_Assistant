@@ -1,0 +1,9 @@
+GUI_TEST_COVERAGE_OK (7.90s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 2, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_1654e15433504131bac7540cea7b2b68', 'framework': 'qt', 'platform': 'windows'}
+test_qt_dut_presence_displays_explicit_device_evidence_and_history (qt_typed_status_probe.TypedStatusTests) ... ok
+test_qt_switch_preserves_reported_progress_and_separates_health_sources (qt_typed_status_probe.TypedStatusTests) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.128s
+
+OK
