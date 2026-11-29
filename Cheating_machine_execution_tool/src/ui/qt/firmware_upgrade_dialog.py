@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QPlainTextEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from src.models.ai_session_scope import dut_label
 from src.models.boot_entry import BOOT_ENTRY_OPTIONS
 from src.services.web_gateway_upgrade_service import TRANSFER_WEB_GATEWAY
 from src.ui.qt.theme import button, label
@@ -12,6 +13,7 @@ from src.ui.qt.theme import button, label
 
 def confirm_manual_restart(parent, summary):
     dialog = QDialog(parent)
+    dialog.setProperty('layoutRole', 'upgrade/manual-restart')
     dialog.setWindowTitle('确认样机手动重启')
     dialog.resize(640, 430)
     layout = QVBoxLayout(dialog)
@@ -95,11 +97,11 @@ class FirmwareUpgradeDialog(QDialog):
         form.addRow(show_password)
         form.addRow(self.restore)
         fields.addLayout(form)
-        fields.addWidget(label('目标通道', 'section'))
+        fields.addWidget(label('目标样机', 'section'))
         self.targets = {}
         for target in snapshot['targets']:
             power_mapping = ' · ' + target['power_mapping'] if target.get('power_mapping') else ''
-            check = QCheckBox(f"CH{target['number']:02d} · {target['vlan'] or target['adapter']} · {target['host']} · {target['port'] or '按原VLAN映射'}{power_mapping}")
+            check = QCheckBox(f"{dut_label(target['number'])} · {target['vlan'] or target['adapter']} · {target['host']} · {target['port'] or '按原VLAN映射'}{power_mapping}")
             check.setChecked(True)
             check.toggled.connect(self._update_controls)
             self.targets[target['number']] = check
@@ -209,8 +211,13 @@ class FirmwareUpgradeDialog(QDialog):
                 'stopped': '已停止', 'unknown': '结果待核实', 'skipped': '未执行'}
         if snapshot['job']:
             self.feedback.setText(snapshot['notice'] or text.get(snapshot['state'], '等待原任务结果'))
-        results = '\n'.join(f"{item['vlan']} · {text.get(item['state'], item['state'])} · {item['message']}"
-                            for item in snapshot['items'])
+        lines = []
+        for item in snapshot['items']:
+            target = item['vlan']
+            if item.get('number') is not None:
+                target = f"{dut_label(item['number'])} · {target}"
+            lines.append(f"{target} · {text.get(item['state'], item['state'])} · {item['message']}")
+        results = '\n'.join(lines)
         if self.results.toPlainText() != results:
             self.results.setPlainText(results)
         self._update_controls()

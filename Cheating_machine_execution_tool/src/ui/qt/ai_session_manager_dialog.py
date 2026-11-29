@@ -2,13 +2,14 @@
 from datetime import datetime
 
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHeaderView, QHBoxLayout, QInputDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QInputDialog,
                                QMenu, QMessageBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import button, label
 
 
-def _display_time(value):
+def display_session_time(value):
     value = str(value)
     try:
         return datetime.fromisoformat(value.replace('Z', '+00:00')).strftime('%Y-%m-%d %H:%M:%S')
@@ -23,21 +24,21 @@ class AiSessionManagerDialog(QDialog):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.project_name = project_name
-        self.setWindowTitle('管理排障会话 · ' + project_name)
+        self.setWindowTitle('管理 AI 会话 · ' + project_name)
         available = self.screen().availableGeometry()
         self.resize(min(960, int(available.width() * .94)), min(550, int(available.height() * .90)))
         self.busy = False
         self.rows = {}
         self.loaded = False
         layout = QVBoxLayout(self)
-        heading = label('管理排障会话 · ' + project_name, 'title')
+        heading = label('管理 AI 会话 · ' + project_name, 'title')
         heading.setTextFormat(Qt.TextFormat.PlainText)
         heading.setWordWrap(True)
         layout.addWidget(heading)
 
         self.table = QTableWidget(0, 5)
-        self.table.setAccessibleName('排障会话列表')
-        self.table.setHorizontalHeaderLabels(('创建时间', '标题', '目标', '模型', '当前状态'))
+        self.table.setAccessibleName('AI 会话列表')
+        self.table.setHorizontalHeaderLabels(('创建时间', '标题', '引擎', '模型', '当前状态'))
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -45,9 +46,8 @@ class AiSessionManagerDialog(QDialog):
         self.table.verticalHeader().hide()
         header = self.table.horizontalHeader()
         header.setMinimumSectionSize(45)
-        for column, width in ((0, 147), (2, 125), (3, 125), (4, 140)):
-            self.table.setColumnWidth(column, width)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        resizable_columns(self.table, 'ai/sessions', ('created', 'title', 'engine', 'model', 'status'),
+                          widths=(147, 0, 125, 125, 140), stretch=(1,))
         self.table.itemSelectionChanged.connect(self._sync)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
@@ -108,8 +108,9 @@ class AiSessionManagerDialog(QDialog):
                 self.table.clearSelection()
                 self.table.setRowCount(len(self.rows))
                 for number, row in enumerate(view.sessions):
-                    status = '排查 / 排队 / 清理中' if row.busy else row.status
-                    values = (_display_time(row.created), row.title, row.target, row.model, status)
+                    status = ' · '.join(part for part in (row.job_label, '处理中' if row.busy else row.status) if part)
+                    engine = 'ZCode CLI' if row.engine == 'zcode' else '原生 Agent'
+                    values = (display_session_time(row.created), row.title, engine, row.model, status)
                     for column, value in enumerate(values):
                         text = str(value or '')
                         item = QTableWidgetItem(text)
@@ -147,12 +148,12 @@ class AiSessionManagerDialog(QDialog):
     def _delete(self, identifiers):
         if self.busy or not identifiers:
             return
-        preview = '\n'.join(f'{_display_time(row.created)} | {row.title} | {row.target} | {row.model}'
+        preview = '\n'.join(f'{display_session_time(row.created)} | {row.title} | {row.target} | {row.model}'
                             for row in (self.rows[key] for key in identifiers[:12]))
         if len(identifiers) > 12:
             preview += f'\n另有 {len(identifiers) - 12} 个会话'
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
-        prompt = QMessageBox(QMessageBox.Icon.Warning, '永久删除排障会话',
+        prompt = QMessageBox(QMessageBox.Icon.Warning, '永久删除 AI 会话',
             f'从「{self.project_name}」永久删除以下 {len(identifiers)} 个会话？\n\n{preview}\n\n'
             '会话的消息、模型上下文、留存证据和所属批量子会话将删除。原始文件、诊断报告和已确认案例保留。'
             '\n任一会话仍在排查、排队或清理时，整批保留。',

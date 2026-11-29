@@ -1,10 +1,11 @@
 """Read-only details for an opened run overview metric."""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QHeaderView, QPlainTextEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QPlainTextEdit,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from src.services.power_run_overview import matching_power_overview, power_attention_records
+from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import label
 
 
@@ -35,19 +36,19 @@ class PowerMetricDetailDialog(QDialog):
         rows = overview.get('rows', ())
         self.attention_records = None
         if metric == 'attention':
-            columns = ('DUT / 对象', '通道', '时间', '异常事件', '原因')
+            columns = ('样机名称 / 对象', '样机编号', '时间', '异常事件', '原因')
             self.attention_records = (project.attention_records if project.attention_records is not None
                                       else power_attention_records(project))
             entries = [(row.label, self._channel(row.channel) if row.channel is not None else None,
                         row.time, row.event, row.reason) for row in self.attention_records]
             empty = '原批次回执已确认异常通道恢复' if project.attention_recovered else '当前暂无已记录的异常'
         elif metric == 'failure':
-            columns = ('DUT', '通道', '失败轮数', '最近失败轮次', '原因')
+            columns = ('样机名称', '样机编号', '失败轮数', '最近失败轮次', '原因')
             entries = [(row['label'], self._channel(row['channel']), row['failure'], row.get('last_failure'),
                         row.get('failure_reason') or '暂无具体原因') for row in rows if row.get('failure')]
             empty = '本任务暂无可核对的失败通道记录'
         else:
-            columns = ('DUT', '通道', '成功轮数', '已完成轮数', '最近上报阶段')
+            columns = ('样机名称', '样机编号', '成功轮数', '已完成轮数', '最近上报阶段')
             entries = [(row['label'], self._channel(row['channel']), row['success'], row.get('completed'),
                         row.get('stage')) for row in rows if row.get('success')]
             empty = '本任务暂无可核对的成功通道记录'
@@ -62,12 +63,9 @@ class PowerMetricDetailDialog(QDialog):
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
         self.table.verticalHeader().hide()
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setStretchLastSection(True)
         widths = (120, 62, 166, 180) if metric == 'attention' else (120, 62, 100, 110)
-        for index, width in enumerate(widths):
-            self.table.setColumnWidth(index, width)
+        resizable_columns(self.table, 'power/metric-detail', ('dut', 'channel', 'value', 'context', 'detail'),
+                          variant=metric, widths=widths, stretch=(4,))
         for index, entry in enumerate(entries):
             for column, value in enumerate(entry):
                 item = QTableWidgetItem('—' if value is None or value == '' else str(value))
@@ -94,7 +92,7 @@ class PowerMetricDetailDialog(QDialog):
 
     @staticmethod
     def _channel(number):
-        return f'CH{number:02d}'
+        return f'DUT{number:02d}'
 
     def _show_selected_record(self, row, *_):
         if self.attention_records is not None and 0 <= row < len(self.attention_records):

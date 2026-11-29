@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 
+from src.models.ai_session_scope import dut_label
 from src.services.project_profile_store import active_project_duts, configured_power_cycles, read_project_profile
 from src.services.qt_log_history import job_database_path
 from src.models.workbench_presentation import AttentionView
@@ -212,7 +213,7 @@ def power_attention_records(project, context=None, record=None, fallback_overvie
         if context is None:  # Preview snapshots may contain the original summary fields only.
             reason = reason or _specific_reason(row.get('failure_reason'))
             cycle = cycle or row.get('last_failure')
-        entries.append(AttentionView(row.get('label') or f'CH{number:02d}', number,
+        entries.append(AttentionView(row.get('label') or dut_label(number), number,
             (row.get('current_failure_time') or '') if observed == 'failed' else '',
             f'第{cycle}轮验证失败' if cycle else '通道测试失败',
             reason or '当前通道未保存具体失败原因，请核对执行日志',
@@ -406,7 +407,7 @@ class PowerRunOverview:
         rows = []
         directory = self.directory if job else context.saved_root / 'Auto_power_on_off_tool/config'
         duts = (active_project_duts(plan, directory) if has_plan else
-                [dict(label=f'CH{number:02d}', dut_id='', channel=number) for number in self.selected])
+                [dict(label=dut_label(number), dut_id='', channel=number) for number in self.selected])
         for dut in duts:
             if job and dut['channel'] not in self.selected:
                 continue

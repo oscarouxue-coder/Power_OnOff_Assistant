@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 import time
 import uuid
 
+from src.models.ai_session_scope import dut_label
 from line_check_assistant.network_ops import adapter_alias_from_display, factory_bind_ip_for, factory_device_host_for
 from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettingsStore
 from src.core.sample_parameter_table import generate_parameter_records, load_parameter_records, save_parameter_records_xlsx
@@ -127,7 +128,8 @@ class QtParameterWriter:
         authority = replace(authority, channels=tuple(selection['channel_ids']))
         snapshot, checked, indexed = self.shared._prepare(selection, authority, records=records)
         self._check_binding()
-        targets = tuple(dict(vlan=t.vlan, port=t.serial_port, row=t.record.source_row,
+        targets = tuple(dict(number=int(indexed[t.vlan.lower()].section.rsplit('_', 1)[1]),
+                             vlan=t.vlan, port=t.serial_port, row=t.record.source_row,
                              mac=t.record.values.get('MAC', '')) for t in checked.targets)
         result = dict(ok=checked.ok, errors=list(checked.errors), warnings=list(checked.warnings), targets=targets)
         return selection, records, digest, snapshot, indexed, result
@@ -152,12 +154,13 @@ class QtParameterWriter:
         settings = snapshot['upgrade_settings']
         if not settings['parameter_initial_username'].strip() or not settings['parameter_initial_password']:
             raise ReviewRequired('configuration_incomplete', '请填写并保存首次登录账号和密码', 'parameter', 'username')
+        target_lines = []
         for target in result['targets']:
             vlan = target['vlan'].lower()
             channel = indexed[vlan]
             source = channel.network_card_ip.strip()
             host = channel.device_manage_ip.strip() or snapshot.get('device_ip', '').strip()
-            number = int(channel.section.rsplit('_', 1)[1])
+            number = target['number']
             if source and host and source == host:
                 raise ReviewRequired('invalid_target', f'{vlan} 的 PC 静态 IP 与样机管理 IP 相同', 'channels',
                                      'device_ip', channels=(number,))
@@ -165,18 +168,18 @@ class QtParameterWriter:
                                         and (channel.factory_device_host or factory_device_host_for(host))):
                 raise ReviewRequired('invalid_target', f'{vlan} 缺少工厂模式网络配置', 'channels',
                                      'binding', channels=(number,))
+            target_lines.append(f"{dut_label(number)} · {target['vlan']} / {target['port']} / MAC {target['mac']}")
         selection_ids = selection['channel_ids']
         self.execution._verify_nics(selection_ids, self.binding)
         confirmation = uuid.uuid4().hex
         self.pending = ParameterConfirmation(confirmation, time.monotonic(), self.binding,
-            selection, records, digest, tuple(t['vlan'] for t in result['targets']))
+            selection, records, digest, tuple((t['number'], t['vlan']) for t in result['targets']))
         steps = [
             '1. 进入工厂模式', '2. 重启样机', '3. 等待 100 秒', '4. 工厂模式二次登录',
             '5. 退出老化' + ('：启用' if selection['exit_aging'] else '：跳过'),
             '6. 清空参数' + ('：启用' if selection['clear_parameters'] else '：跳过'),
             '7. 写入并读回校验全部 15 项参数', '8. 退出工厂模式', '9. 重启样机',
         ]
-        target_lines = [f"{t['vlan']} / {t['port']} / MAC {t['mac']}" for t in result['targets']]
         summary = '\n'.join([self.execution.context.identity.name, f"参数表：{selection['table_path']}",
                             f"最多并行 {min(len(target_lines), selection['parallel_count'])} 台",
                             *target_lines, '', *steps, '', '确认写入并重启所选样机？'])
@@ -273,7 +276,8 @@ class QtParameterWriter:
         self.execution.poll()
         status = (self.execution.jobs.get(self.latest, {}).get('status') or {})
         result = status.get('result') or {}
-        items = [dict(item, vlan=vlan) for vlan, item in zip(self.latest_targets, result.get('items', []))]
+        items = [dict(item, number=number, vlan=vlan)
+                 for (number, vlan), item in zip(self.latest_targets, result.get('items', []))]
         return dict(job=self.latest, state=status.get('state', 'idle'), stage=status.get('stage', ''),
                     active=not self.execution.idle, items=items,
                     stoppable=bool(self.latest and self.latest == self.execution.latest and not self.execution.idle))

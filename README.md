@@ -44,7 +44,7 @@
 - Qt 源码入口：`Cheating_machine_execution_tool/run_dutpilot_qt.py`
 - 进入主源码目录执行 `python run_dutpilot_qt.py`。如需打开指定项目，执行 `python run_dutpilot_qt.py "项目目录/project.linecheck.json"`。旧脚本 `run_line_check_assistant.py` 已移除，快捷方式、批处理和计划任务改用 `run_dutpilot_qt.py`，原启动参数可沿用。
 - 日常修改默认只运行相关检查：按影响范围执行必要的局部编译、相关专项测试及差异检查；纯文档只检查内容一致性、链接和差异格式，不运行代码测试。
-- 完整基线：仅在用户明确要求、提交代码前、标准打包（包括 `-CheckOnly`）或已验收功能结构调整时，进入主源码目录执行 `python scripts/verify_baseline.py`（始终实际全量检查）；仅 Git 提交门禁允许复用输入完全一致且 30 分钟内的完整成功凭证。局部行为或显示修改不因涉及已验收功能自动触发完整基线，原复验要求仍保留；详细规则见 [AGENTS.md](AGENTS.md) 和 [开发工作流 §5](.claude/skills/line-check-dev/SKILL.md#5-验证范围与完整基线触发条件)。
+- 完整基线：仅在 Git 提交阶段（暂存后的预提交验证及实际提交钩子）执行；Git 提交门禁允许复用输入完全一致且 30 分钟内的完整成功凭证。独立全量回归请求、重大结构调整、标准打包及 `-CheckOnly` 均不触发完整基线。局部行为、显示修改及小范围等价抽取或适配不因涉及已验收功能自动触发完整基线，原复验要求仍保留；详细规则见 [AGENTS.md](AGENTS.md) 和 [开发工作流 §5](.claude/skills/line-check-dev/SKILL.md#5-验证范围与完整基线触发条件)。
 
 ## 开发测试与窗口隔离
 
@@ -72,7 +72,7 @@ VS Code 使用“终端 → 运行任务”中的 **DUTPilot: 测试（离屏预
 
 窗口默认保持真实映射并移出全部显示器范围。Windows 原生像素专项使用 `run_gui_child(..., native_render=True)` 创建一次性私有桌面，子进程在导入 GUI 前绑定，并由系统 API 核验其不是输入桌面；不切换用户桌面。创建/绑定/身份核验失败即失败，不回退到用户桌面或跳过像素断言。此适配用于保留原有 GetDC/GetPixel 渲染检查。
 
-完整基线增加第八类 `gui_test_coverage` 门禁，覆盖失败时不启动测试；原有触发条件和七类检查保持。专项测试通过不代表完整基线、Windows 人工目视或真实设备验收通过。
+完整基线增加第八类 `gui_test_coverage` 门禁，覆盖失败时不启动测试；触发条件统一为 Git 提交阶段，原有七类检查保持。专项测试通过不代表完整基线、Windows 人工目视或真实设备验收通过。
 
 ## 跨电脑配置 Git 提交检查
 
@@ -112,7 +112,7 @@ git hook run pre-commit -- -Force
 powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Cheating_machine_execution_tool\scripts\run_git_pre_commit.ps1 -Force
 ```
 
-建议提前验证使用 `git hook run`，保证与提交钩子同一解释器/调用环境；不同环境指纹会安全回退完整验证。直接运行 `python scripts/verify_baseline.py`、用户明确要求的完整回归及标准构建均不读取旧凭证跳过检查。原串行路径保持默认；四进程候选实验入口为主源码目录 `python scripts/compare_baseline_parallel.py`，仅做明确候选组的三轮比较，不能替代完整门禁。当前候选 204 项三轮结果一致但未提速，未启用全量并行。
+建议提前验证使用 `git hook run`，保证与提交钩子同一解释器/调用环境；不同环境指纹会安全回退完整验证。完整基线脚本由提交门禁调用，不再作为独立完整回归或标准构建入口。原串行路径保持默认；四进程候选实验入口为主源码目录 `python scripts/compare_baseline_parallel.py`，仅做明确候选组的三轮比较，不能替代完整门禁。当前候选 204 项三轮结果一致但未提速，未启用全量并行。
 
 出现 `Python was not found` 通常是系统命中了 Microsoft Store 占位入口。新入口会明确指出缺少可用的 CPython 3.9.10 x64，并给出指定路径的方法；不会自动安装 Python 或下载依赖。新电脑仍需先安装对应 Python 和项目依赖；需要标准锁定环境时按下节的 `-CheckOnly` 流程准备。若解释器已找到但缺依赖，应修复所选环境后重试，不能跳过提交检查。修改 PATH 后需重启编辑器，使其读取新环境；使用本仓库显式路径配置则不依赖 Python 的 PATH 设置。此优化只影响提交检查，打包标准及入口保持下节规定。
 
@@ -129,11 +129,11 @@ cd .\Cheating_machine_execution_tool
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant.ps1
 ```
 
-脚本首次自动在`%LOCALAPPDATA%\LineCheckAssistant\qt-build-py39`创建独立环境并联网安装锁定依赖；以后复用并检查该环境。每次先检查版本、隔离状态和依赖，再运行完整基线；任一步失败即停止构建，不跳过门禁或回退全局环境。使用脚本相对位置解析工程路径，支持移动目录、换盘符、中文及空格路径。每次输出独立目录，保留旧包及正在运行的旧程序。
+脚本首次自动在`%LOCALAPPDATA%\LineCheckAssistant\qt-build-py39`创建独立环境并联网安装锁定依赖；以后复用并检查该环境。正式打包前必须通过正常 Git 提交门禁，脚本检查存在 HEAD 且全仓库无暂存、未暂存或未追踪改动（忽略正常 Git 忽略项），并在环境准备后及产物核验后复核同一提交及干净状态。每次检查版本、隔离状态和依赖，不再重复运行完整基线；任一步失败即停止构建，不跳过门禁或回退全局环境。其他电脑克隆后的干净仓库可直接打包，无需本机历史提交凭证。使用脚本相对位置解析工程路径，支持移动目录、换盘符、中文及空格路径。每次输出独立目录，保留旧包及正在运行的旧程序。
 
 如果Python不在PATH且没有`py`启动器，在构建命令末尾加`-BasePython "实际安装目录\python.exe"`。若希望使用另一个独立环境，加`-PythonExecutable "新环境目录\Scripts\python.exe"`，脚本仍会自动准备并严格检查它。环境被装入额外库时会拒绝构建；可指定新的环境目录重新准备，不改全局Python。
 
-只检查环境和完整基线、不生成EXE：
+只准备和检查环境、不运行完整基线、不生成EXE（允许在未提交时执行）：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant.ps1 -CheckOnly

@@ -5,10 +5,11 @@ from src.core.ai_debug_transport import DiagnosticTransport
 
 
 class ProjectDiagnosticTransport(DiagnosticTransport):
-    def __init__(self, *args, resources, project_context, recovery_store=None, **kwargs):
+    def __init__(self, *args, resources, project_context, recovery_store=None, serial_only=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.resources, self.project_context = resources, project_context
         self.recovery_store = recovery_store
+        self.serial_only = serial_only
         self.project_owner = 'gui:' + project_context.identity.project_id + ':debug-' + uuid.uuid4().hex
         self.project_acquired = False
         self.project_uncertain = False
@@ -21,7 +22,7 @@ class ProjectDiagnosticTransport(DiagnosticTransport):
                                    self.project_context.identity.name, keys)
             self.project_acquired = True
         try:
-            return super().open()
+            return super().fallback_serial() if self.serial_only else super().open()
         except BaseException:
             self.close()
             raise

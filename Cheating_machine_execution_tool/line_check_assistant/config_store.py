@@ -53,10 +53,14 @@ class ChannelConfigStore:
     def __init__(self, config_path: Path):
         self.config_path = config_path
 
-    def _read_parser(self):
+    def _read_parser(self, *, required=False):
         parser = configparser.ConfigParser()
         parser.optionxform = str
-        parser.read(self.config_path, encoding="utf-8")
+        if required:
+            with self.config_path.open(encoding='utf-8') as source:
+                parser.read_file(source)
+        else:
+            parser.read(self.config_path, encoding="utf-8")
         return parser
 
     @staticmethod
@@ -106,10 +110,16 @@ class ChannelConfigStore:
 
     def load_power_bindings(self):
         """Resolve legacy COM/same-number or explicit bindings without mutating INI."""
-        parser = self._read_parser()
-        return resolve_power_bindings(self._load_channels(parser),
+        return self.load_channels_with_power_bindings()[1]
+
+    def load_channels_with_power_bindings(self, *, required=False):
+        """Read channel selection, wiring and power mappings from one INI image."""
+        parser = self._read_parser(required=required)
+        channels = self._load_channels(parser)
+        bindings = resolve_power_bindings(channels,
             parser.get(POWER_SUPPLY_SECTION, 'serial_port', fallback=''),
             explicit=self._explicit_mapping(parser))
+        return channels, bindings
 
     def has_independent_power_mapping(self) -> bool:
         return self._explicit_mapping(self._read_parser())

@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLineEdit,
     QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -11,6 +11,7 @@ from src.models.onu_registration_models import OLT_FAMILIES, OnuTemplate
 from src.services.qt_onu_query import CONNECTION_FIELDS, DISCOVERY_FIELDS
 from src.ui.qt.onu_provision_page import OnuProvisionPage
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
+from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import button, label
 
 
@@ -95,6 +96,7 @@ class OnuQueryDialog(QDialog):
 
         self.tabs = QTabWidget()
         self.tables = {}
+        self.table_columns = {}
         self._result_tab('unregistered', '未注册 ONU', ('PON', '序列号', '型号 / 注册类型', 'PON 类型', '状态'),
                          (('unregistered', '查询未注册…'),))
         self._result_tab('registered', '已注册 ONU', ('ONU 接口', '序列号', '类型模板', '状态'),
@@ -156,7 +158,12 @@ class OnuQueryDialog(QDialog):
         layout.addLayout(controls)
         table = QTableWidget(0, len(columns))
         table.setHorizontalHeaderLabels(columns)
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        keys = {
+            'unregistered': ('pon', 'sn', 'type', 'pon_type', 'state'),
+            'registered': ('interface', 'sn', 'template', 'state'),
+            'templates': ('kind', 'template'),
+        }
+        self.table_columns[key] = resizable_columns(table, 'onu/' + key, keys[key], stretch=range(len(columns)))
         table.verticalHeader().hide()
         table.setAlternatingRowColors(True)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -327,6 +334,7 @@ class OnuQueryDialog(QDialog):
             self.registered_job = registered_job
             rows = snapshot['registered_rows'] if registered_job else []
             self.tables['registered'].setHorizontalHeaderLabels(('ONU 接口', '序列号', '类型模板', '状态'))
+            self.table_columns['registered'].set_columns(('interface', 'sn', 'template', 'state'), stretch=range(4))
             self._fill('registered', ((row['onu_interface'], row['serial_number'], row['onu_type'], row['state'])
                                      for row in rows))
         target_job = snapshot['discovery'] if profile_saved and snapshot['discovery_family'] == self._shown_family else ''
@@ -361,6 +369,8 @@ class OnuQueryDialog(QDialog):
                     self.feedback.setText('删除结果待核实 · ' + text)
                 states = {'success': '成功', 'failed': '失败', 'not_executed': '未执行'}
                 self.tables['registered'].setHorizontalHeaderLabels(('ONU 接口', '序列号', '结果', '说明'))
+                self.table_columns['registered'].set_columns(('interface', 'sn', 'result', 'message'),
+                                                            variant='delete', stretch=range(4))
                 self._fill('registered', ((row['interface'], row['sn'], states[row['status']], row['message'])
                                          for row in snapshot['deleted']))
             elif action in ('onu_type', 'dba'):

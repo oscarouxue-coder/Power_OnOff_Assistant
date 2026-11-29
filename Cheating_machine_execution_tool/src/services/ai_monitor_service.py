@@ -10,7 +10,7 @@ from src.models.ai_diagnostics import DiagnosticTarget, ProviderProfile
 from src.models.ai_permissions import AUTO, FULL, PERMISSION_LABELS, PERMISSION_DESCRIPTIONS, normalize_permission
 from src.services.ai_action_service import AiActionService, DEVICE_TOOLS, REVIEW_INSTRUCTIONS
 from src.services.ai_context_budget import ConversationBudget, context_capacity
-from src.services.ai_store import profile_fingerprint
+from src.services.ai_store import current_profile, profile_fingerprint
 
 
 MONITOR_GOAL = "诊断本次目标通道的测试异常，先保留关键证据，再按权限执行必要修复并验证恢复；不扩展到其它目标。"
@@ -74,7 +74,7 @@ class AiMonitorService:
 
     def _profile(self, context):
         frozen = ProviderProfile(**context["profile"])
-        profile = next((p for p in self.store.profiles() if p.id == frozen.id), None)
+        profile = current_profile(self.store, frozen)
         if profile is None or profile_fingerprint(profile) != profile_fingerprint(frozen):
             raise ValueError("监控模型配置已变化或删除，请重新启用监控")
         return profile

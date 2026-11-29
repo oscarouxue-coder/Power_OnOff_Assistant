@@ -3,6 +3,7 @@ from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout,
     QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QSpinBox, QVBoxLayout)
 
+from src.models.ai_session_scope import dut_label, dut_labels
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
 from src.ui.qt.theme import button, label
 
@@ -41,7 +42,7 @@ class InstanceStartupDialog(QDialog):
         lists = QHBoxLayout()
         layout.addLayout(lists, 1)
         self.channels, self.capabilities = QListWidget(), QListWidget()
-        for title, widget, stretch in (('允许通道', self.channels, 1), ('允许业务能力', self.capabilities, 3)):
+        for title, widget, stretch in (('允许样机', self.channels, 1), ('允许业务能力', self.capabilities, 3)):
             column = QVBoxLayout()
             column.addWidget(label(title))
             widget.setAccessibleName(title)
@@ -116,7 +117,7 @@ class InstanceStartupDialog(QDialog):
         if mode == 'gateway':
             details = (f"槽位 {number} · {self.review['slot']['instance_id']}\n网关：{self.url.text().strip()}"
                        f"\n受保护的 VPN：{'是' if self.vpn.isChecked() else '否'}"
-                       f"\n通道：{', '.join(map(str, channels))}\n业务能力：{', '.join(capabilities)}")
+                       f"\n样机：{dut_labels(channels)}\n业务能力：{', '.join(capabilities)}")
             removed = sorted(set(self.review['slot']['capability_ids']) - set(capabilities))
             if removed:
                 details += '\n移除的能力：' + ', '.join(removed)
@@ -152,11 +153,11 @@ class InstanceStartupDialog(QDialog):
             self.vpn.setChecked(row['vpn'])
             scopes = '；'.join(f"{s['platform']} / {s['chat']} · {', '.join(s['members'])}" for s in row['scopes'])
             self.identity.setPlainText(row['instance_id'] + ('\n' + scopes if scopes else ''))
-            self.fill(self.channels, [(n, str(n)) for n in range(1, 17)], row['channel_ids'])
+            self.fill(self.channels, [(n, dut_label(n)) for n in range(1, 17)], row['channel_ids'])
             self.fill(self.capabilities, [(k, f'{name} · {k}') for k, name in self.review['options']], row['capability_ids'])
             status = '已读取待重启的范围' if row['pending'] else '已配对' if row['paired'] else '此槽位尚未配对'
             if row['channel_ids']:
-                status += ' · 通道 ' + ', '.join(map(str, row['channel_ids']))
+                status += ' · 样机 ' + dut_labels(row['channel_ids'])
             if not self.review['options']:
                 status += '。要选择业务能力，请从已打开的项目进入启动配置'
             if self.review['invalid_digest']:

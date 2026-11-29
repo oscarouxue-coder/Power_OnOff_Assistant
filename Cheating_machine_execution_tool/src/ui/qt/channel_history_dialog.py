@@ -2,6 +2,7 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QPlainTextEdit, QVBoxLayout
 
+from src.models.ai_session_scope import dut_label
 from src.ui.qt.theme import button, label
 
 
@@ -15,11 +16,11 @@ class ChannelHistoryDialog(QDialog):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.target = (project.project_id, job, number)
-        self.setWindowTitle(f'{project.name} · CH{number:02d} 重试/失败历史')
+        self.setWindowTitle(f'{project.name} · {dut_label(number)} 重试/失败历史')
         available = self.screen().availableGeometry()
         self.resize(min(740, int(available.width() * .94)), min(380, int(available.height() * .90)))
         layout = QVBoxLayout(self)
-        title = label(f'CH{number:02d} 本次重试/失败历史 · 批次 {job[:8]}', 'section')
+        title = label(f'{dut_label(number)} 本次重试/失败历史 · 批次 {job[:8]}', 'section')
         title.setToolTip(job)
         layout.addWidget(title)
         self.body = QPlainTextEdit(readOnly=True)

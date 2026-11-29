@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 import time
 import uuid
 
+from src.models.ai_session_scope import dut_label
 from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettingsStore
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
 from src.models.project_review import ReviewRequired
@@ -23,6 +24,7 @@ class UpgradeConfirmation:
     challenge: str
     created: float
     manual_restart: bool
+    target_numbers: dict
 
 
 class QtFirmwareUpgrade:
@@ -139,11 +141,13 @@ class QtFirmwareUpgrade:
         job = self.execution.jobs.get(self.latest, {})
         status = job.get('status') or {}
         result = status.get('result') or {}
+        items = result.get('items', []) if result else self.observation.progress(
+            job['authority'].operation_id if job else '')
+        numbers = job.get('target_numbers', {})
         return dict(job=self.latest, state=status.get('state', 'idle'),
                     stage=status.get('stage', ''), active=not self.execution.idle,
                     stoppable=bool(self.latest and self.latest == self.execution.latest and not self.execution.idle),
-                    items=result.get('items', []) if result else self.observation.progress(
-                        job.get('authority').operation_id if job else ''),
+                    items=[dict(item, number=numbers.get(item['vlan'])) for item in items],
                     notice=result.get('notice', ''))
 
     def logs(self, arguments, authority):
@@ -191,7 +195,9 @@ class QtFirmwareUpgrade:
             challenge = error.details['confirmation'].rsplit(' ', 1)[-1]
         else:
             raise CapabilityError('unexpected_confirmation', '未取得本次独立的固件适配确认')
-        self.pending = UpgradeConfirmation(token, binding, args, job_authority, challenge, time.monotonic(), manual_restart)
+        target_numbers = {request.vlan: number for number, request in zip(args['channel_ids'], requests)}
+        self.pending = UpgradeConfirmation(token, binding, args, job_authority, challenge, time.monotonic(),
+                                           manual_restart, target_numbers)
         if self.execution._binding() != binding:
             self._discard()
             raise ReviewRequired('configuration_changed', '预检期间配置变化，请重新预检', 'upgrade', 'preview_button')
@@ -220,7 +226,7 @@ class QtFirmwareUpgrade:
         power = getattr(request, 'power_serial_port', '')
         if power:
             route += f' · {power}/CH{request.power_channel}'
-        return f'CH{number:02d} · {request.vlan} · {route}'
+        return f'{dut_label(number)} · {request.vlan} · {route}'
 
     def execute(self, arguments, authority):
         self._check(arguments)
@@ -251,7 +257,7 @@ class QtFirmwareUpgrade:
             self._discard()
         identifier = result['job_id']
         self.execution.jobs[identifier] = dict(authority=job_authority, after=0, status=None,
-            channels={}, progress=None, title=pending.arguments['upgrade_type'], result_view='查看样机升级窗口')
+            channels={}, progress=None, target_numbers=pending.target_numbers, title=pending.arguments['upgrade_type'], result_view='查看样机升级窗口')
         self.latest = self.execution.latest = identifier
         self.execution.parameters = ()
         self.execution._log('[Qt升级] 本机确认后提交原升级任务', job_id=identifier)

@@ -1,6 +1,7 @@
 """Local selection for the original one-shot power on/off services."""
 from dataclasses import dataclass
 
+from src.models.ai_session_scope import dut_label
 from line_check_assistant.network_ops import adapter_alias_from_display
 from src.core.serial_inventory import normalize_com_port
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
@@ -68,11 +69,11 @@ class QtSinglePower:
         if target.action not in POWER_ACTIONS or target.port != selected.configured_port:
             raise ReviewRequired('invalid_target', '只能使用项目已保存的电源映射，请重新打开并核对', 'single_power', 'port')
         action = POWER_ACTIONS[target.action]
-        targets = '、'.join(f'CH{number:02d}' for number in selected.numbers)
+        targets = '、'.join(f'DUT{number:02d}' for number in selected.numbers)
         summary = f'项目：{self.execution.context.identity.name}\n通道：{targets}\n操作：{action}\n'
         if selected.power_bindings:
             verb = '开启' if target.action == 'up' else '关闭'
-            summary += '程控电源：\n' + '\n'.join(f'CH{b.project_channel:02d} → {b.port}/CH{b.physical_channel}' for b in selected.power_bindings)
+            summary += '程控电源：\n' + '\n'.join(f'DUT{b.project_channel:02d} → {b.port}/CH{b.physical_channel}' for b in selected.power_bindings)
             summary += f'\n仅{verb}所列通道，按所列顺序执行，相邻命令间隔 1 秒。'
         else:
             summary += '程控电源：未选择\n请手动重启上述样机。确认后只记录人工操作，无串口指令。'
@@ -133,7 +134,7 @@ class QtSinglePower:
                     context.event('power', '开始写入程控电源指令', dispatched=True)
 
             context.event('power', f'调用单次{POWER_ACTIONS[target.action]}服务：' + '、'.join(
-                f'CH{b.project_channel:02d}→{b.port}/CH{b.physical_channel}' for b in mappings))
+                f'{dut_label(b.project_channel)}→{b.port}/CH{b.physical_channel}' for b in mappings))
             options = dict(on_output=lambda line: context.event('power', line),
                            on_write_attempt=mark_write_attempt, stopped=context.stop.is_set)
             if independent:

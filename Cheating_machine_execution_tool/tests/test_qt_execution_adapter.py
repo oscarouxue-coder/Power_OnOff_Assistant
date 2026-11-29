@@ -114,8 +114,8 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertFalse((self.context.history / 'preparation.sqlite3').exists())
         preview = self.adapter.prepare('aging.start')
         self.assertEqual(preview.channel_ids, (1,))
-        self.assertIn('CH01', preview.summary)
-        self.assertNotIn('CH07', preview.summary)
+        self.assertIn('DUT01', preview.summary)
+        self.assertNotIn('DUT07', preview.summary)
         identifier = self.adapter.confirm(preview.token)
         self.assertTrue(self.engine.started.wait(3))
         context, _ = self.engine.calls[0]
@@ -168,19 +168,19 @@ class QtExecutionAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(CapabilityError, '先保存项目配置'):
             self.adapter.prepare('aging.start')
         self.workspace.projects.save(self.context)
-        with self.assertRaisesRegex(CapabilityError, 'CH01.*未映射'):
+        with self.assertRaisesRegex(CapabilityError, 'DUT01.*未映射'):
             self.adapter.prepare('aging.start')
         with self.assertRaisesRegex(ValueError, '重复'):
             write_project_profile(self.context.config_dir, dict(self.profile, duts=[original[0], dict(original[1], channel=1)]))
         duplicate = dict(self.profile, duts=[original[0], dict(original[1], hardware_id=original[0]['hardware_id'].lower())])
         write_project_profile(self.context.config_dir, duplicate)
         self.workspace.projects.save(self.context)
-        with self.assertRaisesRegex(CapabilityError, 'CH01.*实物标识.*重复'):
+        with self.assertRaisesRegex(CapabilityError, 'DUT01.*实物标识.*重复'):
             self.adapter.prepare('aging.start')
         wrong = dict(self.profile, duts=[dict(original[0], hardware_id=''), original[1]])
         write_project_profile(self.context.config_dir, wrong)
         self.workspace.projects.save(self.context)
-        with self.assertRaisesRegex(CapabilityError, 'CH01.*实物标识'):
+        with self.assertRaisesRegex(CapabilityError, 'DUT01.*实物标识'):
             self.adapter.prepare('aging.start')
         write_project_profile(self.context.config_dir, dict(self.profile, type_config={'target_cycles': 4}))
         self.workspace.projects.save(self.context)
@@ -205,7 +205,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
                     dict(self.profile, duts=[dict(first, **changes), second]))
                 self.workspace.projects.save(self.context)
                 self.record_target_steps(1)
-                with self.assertRaisesRegex(CapabilityError, 'CH01.*' + expected):
+                with self.assertRaisesRegex(CapabilityError, 'DUT01.*' + expected):
                     self.adapter.prepare('aging.start')
         with self.assertRaisesRegex(CapabilityError, '重新确认'):
             self.adapter.confirm(preview.token)
@@ -454,7 +454,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
                 confirmation = self.adapter.prepare(SINGLE_POWER,
                     SinglePowerTarget('COM102', action, selection.binding), detected_ports=('COM29',))
                 self.assertIn('COM102', confirmation.summary)
-                self.assertIn('CH01、CH07', confirmation.summary)
+                self.assertIn('DUT01、DUT07', confirmation.summary)
                 with patch('src.services.qt_single_power.' + engine.__name__,
                            partial(engine, serial_factory=open_serial, sleep_fn=waits.append)):
                     identifier = self.adapter.confirm(confirmation.token)
@@ -511,8 +511,8 @@ class QtExecutionAdapterTests(unittest.TestCase):
         selection = self.adapter.single_power.selection(())
         self.assertTrue(selection.independent)
         confirmation = self.adapter.prepare(SINGLE_POWER, SinglePowerTarget('', 'down', selection.binding))
-        self.assertIn('CH01 → COM101/CH3', confirmation.summary)
-        self.assertIn('CH07 → COM102/CH2', confirmation.summary)
+        self.assertIn('DUT01 → COM101/CH3', confirmation.summary)
+        self.assertIn('DUT07 → COM102/CH2', confirmation.summary)
         opened, writes, keys = [], [], []
 
         def open_serial(**options):
@@ -1203,7 +1203,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         harness, parent = self.resume_pipeline(acknowledge_live=True)
         self.assertEqual([row.number for row in self.resume_view().channels if row.can_resume], [7])
         prepared = self.adapter.prepare('aging.resume', (7,))
-        self.assertIn('CH07', prepared.summary)
+        self.assertIn('DUT07', prepared.summary)
         self.assertIn('第 4/100 轮', prepared.summary)
         self.assertEqual(self.adapter.confirm(prepared.token), parent)
         self.wait_for(lambda: len(harness.live_commands) == 1 and not harness.session.is_recovering)
@@ -1311,7 +1311,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         harness, parent, first = self.start_resume_series()
         with self.assertRaisesRegex(CapabilityError, '已在等待续跑'):
             self.adapter.prepare('aging.resume', (11,))
-        self.assertIn('排队 CH11、CH09', self.resume_view((1, 7, 9, 11)).resume_detail)
+        self.assertIn('排队 DUT11、DUT09', self.resume_view((1, 7, 9, 11)).resume_detail)
         self.assertEqual(len(harness.recovery_calls), 1)
         self.assertEqual(set(self.workspace.resources.owners), {first})
         harness.failed_recoveries.add(7)
@@ -1350,7 +1350,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.wait_for(lambda: self.adapter.idle)
         view = self.resume_view((1, 7, 9, 11))
         self.assertEqual((view.state, view.run_id, view.active_task_count), ('failed', parent, 0))
-        self.assertIn('CH09 · 续跑完成', view.resume_detail)
+        self.assertIn('DUT09 · 续跑完成', view.resume_detail)
         self.assertEqual([channel.cycle for channel in view.channels], [100, 3, 100, 100])
 
     def test_qt_postrun_queue_stop_from_previous_visible_job_cancels_waiting(self):
@@ -1369,7 +1369,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.adapter.poll()
         self.assertEqual(self.adapter.jobs[second]['status']['state'], 'stopped')
         self.assertEqual([req.channels[0].number for req, _ in harness.recovery_calls], [7, 11])
-        self.assertTrue(any('取消等待中的 CH09' in entry.message for entry in self.events))
+        self.assertTrue(any('取消等待中的 DUT09' in entry.message for entry in self.events))
 
     def test_qt_postrun_queue_revalidates_each_target_and_discards_on_close(self):
         harness, _, _ = self.start_resume_series()
@@ -1380,7 +1380,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
             self.adapter.poll()
             self.wait_for(lambda: len(harness.recovery_calls) == 2)
         self.assertEqual([req.channels[0].number for req, _ in harness.recovery_calls], [7, 9])
-        self.assertTrue(any('CH11 未启动' in entry.message and '网卡身份' in entry.message for entry in self.events))
+        self.assertTrue(any('DUT11 未启动' in entry.message and '网卡身份' in entry.message for entry in self.events))
         self.adapter.confirm(self.adapter.prepare('aging.resume', (11,)).token)
         self.adapter.begin_close()
         self.assertFalse(self.adapter.ready_to_close)
@@ -1401,7 +1401,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertTrue(self.adapter.idle)
         self.assertEqual(len(harness.recovery_calls), 1)
         for channel in (11, 9):
-            self.assertTrue(any(f'CH{channel:02d} 未启动' in entry.message for entry in self.events))
+            self.assertTrue(any(f'DUT{channel:02d} 未启动' in entry.message for entry in self.events))
 
     def test_qt_postrun_queue_discards_waiting_when_first_result_is_unknown(self):
         harness, _, first = self.start_resume_series()
@@ -1418,7 +1418,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertIn('续跑结果未知', view.resume_detail)
         self.assertFalse(self.adapter.resume.has_waiting)
         self.assertEqual(len(harness.recovery_calls), 1)
-        self.assertTrue(any('取消等待中的 CH11、CH09' in entry.message for entry in self.events))
+        self.assertTrue(any('取消等待中的 DUT11、DUT09' in entry.message for entry in self.events))
 
     def test_qt_postrun_queue_does_not_dispatch_on_refresh_after_workspace_exit_request(self):
         harness, _, _ = self.start_resume_series()
@@ -1431,7 +1431,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertTrue(self.adapter.idle)
         self.assertFalse(self.adapter.resume.has_waiting)
         self.assertEqual(len(harness.recovery_calls), 1)
-        self.assertTrue(any('工作区正在关闭，取消等待中的 CH11、CH09' in entry.message for entry in self.events))
+        self.assertTrue(any('工作区正在关闭，取消等待中的 DUT11、DUT09' in entry.message for entry in self.events))
 
     def push_payload(self, url):
         save_push_project_name(self.workspace, self.context)
@@ -1551,7 +1551,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         ])
         with patch('src.services.device_project_info_service.TelnetSession', return_value=fake) as telnet:
             prompt = self.adapter.configuration_command('version_preview', payload)
-            self.assertIn('CH07', prompt['summary'])
+            self.assertIn('DUT07', prompt['summary'])
             self.assertIn('fixture shell', prompt['summary'])
             self.assertNotIn('version-private-fixture', prompt['summary'])
             telnet.assert_not_called()

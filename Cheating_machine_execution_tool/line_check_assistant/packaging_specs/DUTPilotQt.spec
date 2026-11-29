@@ -48,6 +48,7 @@ a = Analysis(
     datas=[(str(build_info), '.'), (str(case_snapshot), '.'),
            (str(project_root / 'line_check_assistant_README.md'), '.'),
            (str(icon), 'assets/icons'),
+           (str(project_root / 'assets/translations/scrollbar_zh_CN.qm'), 'assets/translations'),
            (str(icon.with_name('menu-chevron.svg')), 'assets/icons'),
            (str(icon.with_name('menu-chevron-disabled.svg')), 'assets/icons')] + license_data,
     hiddenimports=hidden,

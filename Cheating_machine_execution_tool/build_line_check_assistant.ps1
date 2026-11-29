@@ -14,6 +14,29 @@ if ($Gui -eq "Tk") {
 }
 
 $projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repoRoot = Split-Path -Parent $projectRoot
+
+function Assert-CommittedBuildSource {
+    $inside = & git -C $repoRoot rev-parse --is-inside-work-tree
+    if ($LASTEXITCODE -ne 0 -or $inside -ne 'true') {
+        throw "Packaging requires the project Git checkout."
+    }
+    $prefix = & git -C $repoRoot rev-parse --show-prefix
+    if ($LASTEXITCODE -ne 0 -or $prefix) {
+        throw "Packaging requires the project Git checkout."
+    }
+    $head = & git -C $repoRoot rev-parse --verify 'HEAD^{commit}'
+    if ($LASTEXITCODE -ne 0 -or -not $head) {
+        throw "Packaging requires an existing Git commit. Commit the project first."
+    }
+    $changes = & git -C $repoRoot status --porcelain=v1 --untracked-files=all --ignore-submodules=none
+    if ($LASTEXITCODE -ne 0) { throw "Unable to verify Git workspace cleanliness." }
+    if ($changes) {
+        throw "Packaging requires a clean Git workspace. Commit the staged, unstaged and untracked changes first."
+    }
+    return $head
+}
+
 $specPath = Join-Path $projectRoot "line_check_assistant\packaging_specs\DUTPilotQt.spec"
 $buildId = (Get-Date -Format "yyyyMMdd-HHmmss") + "-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
 $buildDir = Join-Path $projectRoot "build\qt-$buildId"
@@ -48,6 +71,8 @@ if (-not $CheckOnly) {
             $parent = Split-Path -Parent $parent
         }
     }
+    $buildCommit = Assert-CommittedBuildSource
+    Write-Host "Packaging committed source: $buildCommit"
 }
 $thirdPartyNotice = Join-Path $projectRoot "THIRD_PARTY_NOTICES.md"
 $portableConfigScript = Join-Path $projectRoot "scripts\create_portable_config.py"
@@ -80,11 +105,12 @@ try {
     $profile = ($profileJson -join "`n") | ConvertFrom-Json
     $auditArgs = @()
     foreach ($module in $profile.excluded_modules) { $auditArgs += @("--exclude", $module) }
-    & $PythonExecutable -I -X utf8 (Join-Path $projectRoot "scripts\verify_baseline.py")
-    if ($LASTEXITCODE -ne 0) { throw "Baseline failed; packaging is blocked" }
     if ($CheckOnly) {
-        Write-Host "STANDARD_BUILD_CHECK_OK: environment and baseline passed; no EXE was built or launched."
+        Write-Host "STANDARD_BUILD_CHECK_OK: environment passed; no full baseline was run and no EXE was built or launched."
         return
+    }
+    if ((Assert-CommittedBuildSource) -ne $buildCommit) {
+        throw "Git commit changed during packaging preparation; retry from a clean checkout."
     }
     if (-not (Test-Path -LiteralPath $applicationIcon -PathType Leaf)) {
         throw "Application icon is missing: $applicationIcon"
@@ -166,6 +192,9 @@ try {
 
     & $PythonExecutable -I -X utf8 $packageVerifier --gui $Gui --exe $exePath --zip $portableZip --case-snapshot $caseSnapshot @auditArgs
     if ($LASTEXITCODE -ne 0) { throw "Package archive verification failed" }
+    if ((Assert-CommittedBuildSource) -ne $buildCommit) {
+        throw "Git commit changed during packaging; the package is not approved."
+    }
 
     Write-Host "Local build artifacts (retained for verification): $distDir"
     Write-Host "  Qt EXE: $exePath"

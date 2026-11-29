@@ -477,7 +477,7 @@ class ChatPresentationTests(unittest.TestCase):
         text = self.rendered()
         self.assertTrue(text.startswith("AI · 2026-11-11 23:38:41\n"))
         self.assertIn(original, text)
-        self.assertTrue(self.panel.sessions["values"][0].startswith("显示验证 | 通道1 | 11-11 23:38:41 |"))
+        self.assertTrue(self.panel.sessions["values"][0].startswith("显示验证 | DUT01 | 11-11 23:38:41 |"))
         self.panel.evidence()
         window = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
         def texts(widget):
@@ -712,9 +712,9 @@ class ChatPresentationTests(unittest.TestCase):
         from src.ui.module_theme import apply_module_theme
 
         scenarios = (
-            ({"scope": "device", "target": {"channel": 1}}, "通道1"),
+            ({"scope": "device", "target": {"channel": 1}}, "DUT01"),
             ({"scope": "batch", "target": None,
-              "batch_targets": [{"channel": n} for n in (1, 2, 7)]}, "通道1、2、7（批量）"),
+              "batch_targets": [{"channel": n} for n in (1, 2, 7)]}, "DUT01、DUT02、DUT07（批量）"),
             ({"scope": "pc", "target": None}, "本机电脑"),
             ({"scope": "general", "target": None}, "普通问答"),
         )

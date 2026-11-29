@@ -36,8 +36,8 @@ def preview_snapshots():
         '06:21:38', '整批已完成 320 / 500 轮', 64, '8 个通道 · 1 个异常',
         attention_count=1, success_count=sum(row['success'] for row in power_rows), failure_count=1,
         run_id='DEMO-PWR-07', channels=channels, active_task_count=1, project_type='power_cycle',
-        can_stop=True, task_stage='CH03 PON 注册超时，CH04 正在重试', count_unit='轮',
-        configuration=(('运行参数', (('每台目标', '500 轮'), ('已选通道', 'CH01–CH08'))),
+        can_stop=True, task_stage='DUT03 PON 注册超时，DUT04 正在重试', count_unit='轮',
+        configuration=(('运行参数', (('每台目标', '500 轮'), ('已选通道', 'DUT01–DUT08'))),
                        ('设备资源', (('程控电源', 'COM102'), ('通道网卡', 'VLAN116–VLAN123')))),
         test_overview=dict(job_id='DEMO-PWR-07', target=500, rows=power_rows),
     )
@@ -68,10 +68,10 @@ def preview_snapshots():
     )
     projects = power, aging, queue, done, ready, offline
     logs = (
-        LogView('14:38:42', 'INFO', POWER, power.name, 'CH01 下发本轮上电请求', power.run_id, 1),
-        LogView('14:38:46', 'SUCCESS', POWER, power.name, 'CH02 完成本轮检查 · 326 / 500 轮', power.run_id, 2),
-        LogView('14:38:49', 'ERROR', POWER, power.name, 'CH03 PON 注册超时 · 已记录失败', power.run_id, 3),
-        LogView('14:38:52', 'WARN', POWER, power.name, 'CH04 等待本轮重试 · 轮次保持 322', power.run_id, 4),
+        LogView('14:38:42', 'INFO', POWER, power.name, 'DUT01 下发本轮上电请求', power.run_id, 1),
+        LogView('14:38:46', 'SUCCESS', POWER, power.name, 'DUT02 完成本轮检查 · 326 / 500 轮', power.run_id, 2),
+        LogView('14:38:49', 'ERROR', POWER, power.name, 'DUT03 PON 注册超时 · 已记录失败', power.run_id, 3),
+        LogView('14:38:52', 'WARN', POWER, power.name, 'DUT04 等待本轮重试 · 轮次保持 322', power.run_id, 4),
         LogView('14:38:55', 'INFO', AGING, aging.name, 'DUT-01 收到 LAN Ping 应答', aging.run_id),
         LogView('14:38:58', 'WARN', AGING, aging.name, 'DUT-02 IPTV 观测报告播放冻结', aging.run_id),
         LogView('14:39:00', 'INFO', AGING, aging.name, 'DUT-03 未收到近期在线心跳', aging.run_id),
@@ -137,7 +137,7 @@ def module_preview_snapshots():
         tabs=[
             dict(target='vlan116', port='COM16', writable=True, state='监控中', dropped=0,
                  path=log_dir + r'\vlan116.log', text=(
-                     '[14:38:42] CH01 接收启动日志\n[14:38:44] Boot sequence completed\n'
+                     '[14:38:42] DUT01 接收启动日志\n[14:38:44] Boot sequence completed\n'
                      '[14:38:48] PON registered\n[14:38:50] WAN address ready\n'
                      '[14:39:00] 等待下一轮观测\n')),
             dict(target='vlan118', port='COM18', writable=False, state='打开失败', dropped=0,

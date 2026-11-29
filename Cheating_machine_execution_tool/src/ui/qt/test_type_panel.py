@@ -6,9 +6,12 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from src.models.ai_session_scope import dut_label
 from src.ui.qt.progress_widgets import CircularProgress
 from src.ui.qt.showcase_components import StatusCard, STATUS_STYLES, semantic_icon
 from src.models.project_profile import COLLECTOR_LABELS
+from src.ui.qt.column_widths import resizable_columns
+from src.ui.qt.table_sorting import SORT_VALUE_ROLE
 from src.ui.qt.theme import button, label
 
 
@@ -16,6 +19,10 @@ HEALTH = {'healthy': '正常', 'abnormal': '异常', 'unknown': '未知', 'unava
 SOURCE = {'manual': '人工记录', 'icmp': '绑定网卡 Ping', 'jsonl': '现场采集', 'unavailable': '未接入'}
 RECORD = {'observation': '现场观察', 'daily': '每日检查', 'final': '期末检查'}
 DUT_STATUS = {'online': ('在线', 'healthy'), 'offline': ('离线', 'error'), 'unknown': ('未知', 'unknown')}
+POWER_STATUS_COLUMN_KEYS = ('dut', 'channel', 'stage', 'cycle', 'completed', 'success', 'failure', 'retries', 'duration')
+BUSINESS_STATUS_COLUMN_KEYS = ('dut', 'service', 'state', 'source', 'checks', 'success_rate', 'last_success',
+                               'failures', 'abnormal', 'observed', 'heartbeat', 'recoveries', 'result',
+                               'observation', 'packet_loss')
 
 
 def history_datetime(value):
@@ -88,6 +95,8 @@ class TestTypePanel(QWidget):
         self.presence.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.presence.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.presence.verticalHeader().hide()
+        self.presence_columns = resizable_columns(self.presence, 'aging/presence',
+            ('dut', 'state', 'observation', 'heartbeat', 'boot_id', 'uptime', 'reboots', 'last_reboot'), content=range(8))
         self.presence.hide()
         self._presence_rows = None
         self.presence_title = label('逐台 DUT 在线与启动状态', 'section')
@@ -101,6 +110,7 @@ class TestTypePanel(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setMinimumHeight(145)
         self.table.verticalHeader().hide()
+        self.table_columns = resizable_columns(self.table, 'project/typed-status')
         self.table.itemSelectionChanged.connect(self._selection)
         self.observation_title = label('逐台业务检查', 'section')
         self.observation_title.hide()
@@ -141,8 +151,11 @@ class TestTypePanel(QWidget):
             values = (row['label'], status, _clock(row['last_observation']), _clock(row['last_heartbeat']),
                       row['last_boot_id'] or '—', uptime, str(changes) if changes is not None else '—',
                       _clock(row['last_reboot_at']))
+            timestamps = {2: row['last_observation'], 3: row['last_heartbeat'], 7: row['last_reboot_at']}
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
+                if col in timestamps:
+                    item.setData(SORT_VALUE_ROLE, timestamps[col])
                 if col == 0:
                     item.setToolTip(row['dut_id'])
                 elif col == 1:
@@ -154,7 +167,7 @@ class TestTypePanel(QWidget):
                     item.setToolTip(f'{value} · 采集时间 {_clock(at)}')
                 self.presence.setItem(index, col, item)
         if rows:
-            self.presence.resizeColumnsToContents()
+            self.presence_columns.refresh_defaults()
             height = self.presence.horizontalHeader().sizeHint().height()
             height += self.presence.verticalHeader().defaultSectionSize() * min(len(rows), 5)
             self.presence.setFixedHeight(height + self.presence.horizontalScrollBar().sizeHint().height() + 6)
@@ -180,7 +193,7 @@ class TestTypePanel(QWidget):
         self._position_health_cards()
 
     def _position_health_cards(self):
-        columns = 4 if self._refreshed and self.health_cards.width() >= 760 else 2
+        columns = 4 if self._refreshed and self.health_cards.width() >= 680 else 2
         for index, card in enumerate(self.cards.values()):
             row, column = divmod(index, columns)
             position = self.health_grid.itemAtPosition(row, column)
@@ -243,7 +256,7 @@ class TestTypePanel(QWidget):
                 if data.get('job_id'):
                     heading += ' · 记录所属任务 ' + data['job_id']
                 self.title.setText(heading)
-            headers = ('DUT','通道','阶段','当前轮','完成轮','正常回执','失败轮','重试记录','本轮耗时')
+            headers = ('样机名称','样机编号','阶段','当前轮','完成轮','正常回执','失败轮','重试记录','本轮耗时')
         else:
             run_state = {'running':'监测中','stopped':'已停止','target_reached':'已到计划时长',
                          'interrupted':'中断待核实','failed':'监测失败'}.get(data.get('state'), '尚无运行')
@@ -278,6 +291,8 @@ class TestTypePanel(QWidget):
             self.table.setRowCount(0)
             self.table.setColumnCount(len(headers))
             self.table.setHorizontalHeaderLabels(headers)
+            self.table_columns.set_columns(POWER_STATUS_COLUMN_KEYS if power else BUSINESS_STATUS_COLUMN_KEYS,
+                                           variant='power' if power else 'business', content=range(len(headers)))
             self.table.setRowCount(len(rows))
             order = list(range(len(headers)))
             if self._refreshed and not power:
@@ -290,6 +305,8 @@ class TestTypePanel(QWidget):
                 continue
             if power:
                 values = [row[field] for field in ('label','channel','stage','cycle','completed','success','failure','retries')]
+                if row['channel'] is not None:
+                    values[1] = dut_label(row['channel'])
                 values.append(f"{row['duration']:.1f} 秒" if row['duration'] is not None else None)
             else:
                 rate = row['success_rate']
@@ -299,6 +316,10 @@ class TestTypePanel(QWidget):
                     f"{row['abnormal_seconds']:.0f} 秒" if row['checks'] else None,
                     f"{row['observed_seconds']:.0f} 秒", _clock(row['last_heartbeat']), row['recoveries'], row['detail'],
                     _clock(row.get('last_observation')), f"{row['packet_loss']:.1%}" if row.get('packet_loss') is not None else None)
+            raw = ({1: row['channel'], 8: row['duration']} if power else {
+                5: rate, 6: row['last_success'], 8: row['abnormal_seconds'] if row['checks'] else None,
+                9: row['observed_seconds'], 10: row['last_heartbeat'], 13: row.get('last_observation'),
+                14: row.get('packet_loss')})
             identity = (row['dut_id'], row.get('collector'))
             for col, value in enumerate(values):
                 text = str(value) if value is not None and value != '' else '—'
@@ -308,7 +329,9 @@ class TestTypePanel(QWidget):
                     if col == 0:
                         item.setData(Qt.ItemDataRole.UserRole, identity)
                     self.table.setItem(index, col, item)
-                elif item.text() == text:
+                if col in raw and item.data(SORT_VALUE_ROLE) != raw[col]:
+                    item.setData(SORT_VALUE_ROLE, raw[col])
+                if item.text() == text:
                     continue
                 item.setText(text)
                 item.setToolTip(text)
@@ -318,7 +341,7 @@ class TestTypePanel(QWidget):
             if not same_order and selected == identity:
                 self.table.selectRow(index)
         if not same_order:
-            self.table.resizeColumnsToContents()
+            self.table_columns.refresh_defaults()
         self._selection()
 
     def _record(self):
@@ -329,6 +352,7 @@ class TestTypePanel(QWidget):
         dut_id, collector = selected
         row = next(r for r in self._data['rows'] if (r['dut_id'],r['collector']) == selected)
         dialog = QDialog(self)
+        dialog.setProperty('layoutRole', 'aging/inspection-entry')
         dialog.setWindowTitle('记录业务检查')
         form = QFormLayout(dialog)
         form.addRow('DUT', label(row['label']))

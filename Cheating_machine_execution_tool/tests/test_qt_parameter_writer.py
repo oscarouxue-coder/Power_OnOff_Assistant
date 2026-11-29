@@ -135,7 +135,8 @@ class QtParameterWriterTests(unittest.TestCase):
         self.command('execute', confirmation=pending['confirmation'])
         self.wait(lambda: self.execution.idle)
         status = self.command('poll')
-        self.assertEqual([(x['vlan'], x['ok']) for x in status['items']], [('vlan101', True), ('vlan107', False)])
+        self.assertEqual([(x['number'], x['vlan'], x['ok']) for x in status['items']],
+                         [(1, 'vlan101', True), (7, 'vlan107', False)])
         requests, count, network = self.harness.calls[0]
         self.assertEqual(count, 2)
         self.assertEqual([req.serial_port for req in requests], ['COM1', 'COM7'])

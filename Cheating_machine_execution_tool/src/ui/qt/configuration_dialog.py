@@ -3,6 +3,7 @@ from copy import deepcopy
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
     QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
+from src.models.ai_session_scope import dut_label
 from line_check_assistant.test_item_config_store import WIFI_AUTH_MODE_OPTIONS, WIFI_CIPHER_OPTIONS
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
 from src.ui.qt.theme import BACKGROUND, DANGER, assert_gui_thread, button, card, label
@@ -26,9 +27,13 @@ class ConfigurationDialog(QDialog):
     version_requested = Signal(object)
     push_trial_requested = Signal(object)
 
-    def __init__(self, draft, parent=None):
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    def __init__(self, draft, parent=None, *, embedded=False):
+        super().__init__(parent, Qt.WindowType.Widget if embedded else Qt.WindowType.Dialog)
+        self.embedded = embedded
+        if embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)
+        else:
+            self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(draft.project_name + ' · 测试项配置')
         self.setMinimumSize(520, 360)
         self.setStyleSheet(f'QDialog {{ background: {BACKGROUND}; }}')
@@ -48,7 +53,8 @@ class ConfigurationDialog(QDialog):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(18, 16, 18, 14)
         outer.setSpacing(12)
-        outer.addWidget(label(draft.project_name + ' · 测试项配置', 'title'))
+        if not embedded:
+            outer.addWidget(label(draft.project_name + ' · 测试项配置', 'title'))
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)
         outer.addWidget(self.tabs, 1)
@@ -68,6 +74,10 @@ class ConfigurationDialog(QDialog):
         actions.addWidget(self.save_button)
         outer.addLayout(actions)
         self.set_draft(draft)
+        if embedded:
+            for control in (self.reload_button, self.close_button, self.save_button):
+                control.hide()
+            return
         available = self.screen().availableGeometry()
         self.resize(min(980, int(available.width() * .88)), min(740, int(available.height() * .88)))
 
@@ -76,7 +86,7 @@ class ConfigurationDialog(QDialog):
             self.dirty = True
             warning = self.draft.recovery_warning
             self.feedback.setText(('有未保存的修改。' + warning) if warning else '有未保存的修改')
-            if not warning:
+            if not warning and not self.embedded:
                 self._checkpoint_timer.start()
 
     def _page(self, title):
@@ -188,7 +198,8 @@ class ConfigurationDialog(QDialog):
         top.addWidget(self.interval)
         top.addStretch()
         top.addWidget(button('添加命令', lambda: self.add_command()))
-        top.addWidget(button('恢复默认', self.request_defaults))
+        if not self.embedded:
+            top.addWidget(button('恢复默认', self.request_defaults))
         layout.addLayout(top)
         self.command_host = QWidget()
         self.command_layout = QVBoxLayout(self.command_host)
@@ -201,6 +212,7 @@ class ConfigurationDialog(QDialog):
         for item in items:
             self.add_command(item)
         self.pretest_button = button('执行预备测试…', self.request_pretest)
+        self.pretest_button.setVisible(not self.embedded)
         layout.addWidget(self.pretest_button, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addStretch()
 
@@ -303,7 +315,10 @@ class ConfigurationDialog(QDialog):
         fields['security_source'].currentIndexChanged.connect(update)
         fields['wireless_ping_enable'].toggled.connect(update)
         update()
-        layout.addWidget(button('刷新无线网卡', self.request_wifi_interfaces), 0, Qt.AlignmentFlag.AlignLeft)
+        if self.embedded:
+            fields['wireless_card_name'].setEditable(True)
+        else:
+            layout.addWidget(button('刷新无线网卡', self.request_wifi_interfaces), 0, Qt.AlignmentFlag.AlignLeft)
         layout.addStretch()
 
     def _project_info(self, values):
@@ -311,10 +326,14 @@ class ConfigurationDialog(QDialog):
         form = self._form(layout, '项目与版本基准')
         for key, title in (('project_name', '项目名称'), *VERSION_FIELDS):
             self._line(form, 'project_info', key, title, values[key])
+        if self.embedded:
+            self.fields['project_info']['project_name'].setReadOnly(True)
+            layout.addStretch()
+            return
         readback = self._form(layout, '当前样机查询结果（只读）')
         self.version_channel = QComboBox()
         self.version_channel.setMaximumWidth(240)
-        self.version_channel.addItem('选择项目通道', None)
+        self.version_channel.addItem('选择样机', None)
         self._version_options = None
         query_row = QWidget()
         query_layout = QHBoxLayout(query_row)
@@ -347,9 +366,9 @@ class ConfigurationDialog(QDialog):
         self._version_options = options
         number = self.version_channel.currentData()
         self.version_channel.clear()
-        self.version_channel.addItem('选择项目通道' if options else '没有已启用通道', None)
+        self.version_channel.addItem('选择样机' if options else '没有已启用的样机', None)
         for channel, vlan in options:
-            self.version_channel.addItem(f'CH{channel:02d}' + (f' · {vlan}' if vlan else ''), channel)
+            self.version_channel.addItem(dut_label(channel) + (f' · {vlan}' if vlan else ''), channel)
         index = self.version_channel.findData(number)
         self.version_channel.setCurrentIndex(1 if len(options) == 1 else max(0, index))
 
@@ -357,7 +376,7 @@ class ConfigurationDialog(QDialog):
         view = self._version_readback
         if view is None:
             return
-        self.version_target.setText(f'查询结果来自 CH{view.channel:02d}')
+        self.version_target.setText(f'查询结果来自 {dut_label(view.channel)}')
         self.version_target.setVisible(True)
         for field, value in zip(self.version_fields, view.values):
             field.setText(value)
@@ -379,6 +398,7 @@ class ConfigurationDialog(QDialog):
         self._line(form, 'push', 'webhook', 'Webhook 地址', values['webhook'], secret=True)
         self._line(form, 'push', 'secret', '加签密钥', values['secret'], secret=True)
         self.push_trial_button = button('发送测试消息', self.request_push_trial)
+        self.push_trial_button.setVisible(not self.embedded)
         layout.addWidget(self.push_trial_button, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addStretch()
 
@@ -438,7 +458,7 @@ class ConfigurationDialog(QDialog):
                     if domain == 'push':
                         value = str(value)
                 elif isinstance(widget, QComboBox):
-                    value = widget.currentData()
+                    value = widget.currentText() if widget.isEditable() else widget.currentData()
                 else:
                     value = widget.text()
                     if not raw and domain == 'telnet' and key in ('port', 'timeout'):
@@ -450,13 +470,17 @@ class ConfigurationDialog(QDialog):
             values['telnet']['telnet_need_enter_password_flag'] = 0
         return values
 
+    def raw_values(self):
+        values = self._capture_fields(deepcopy(self.draft.values), raw=True)
+        values['order'] = dict(command_fail_retry_interval_time=self.interval.text(), items=[
+            dict(command=row['command'].text(), retry_times=row['retry'].text(), expected_segments=[
+                dict(text=segment['text'].text(), negate=segment['negate'].isChecked())
+                for segment in row['segments']]) for row in self.commands])
+        return values
+
     def _checkpoint(self):
         if self.dirty and not self.busy and not self.draft.recovery_warning:
-            values = self._capture_fields(deepcopy(self.draft.values), raw=True)
-            values['order'] = dict(command_fail_retry_interval_time=self.interval.text(), items=[
-                dict(command=row['command'].text(), retry_times=row['retry'].text(), expected_segments=[
-                    dict(text=segment['text'].text(), negate=segment['negate'].isChecked())
-                    for segment in row['segments']]) for row in self.commands])
+            values = self.raw_values()
             self.checkpoint_requested.emit(dict(token=self.draft.token, revision=self.draft.revision, values=values))
 
     def capture(self, *, pretest=False):
@@ -526,7 +550,7 @@ class ConfigurationDialog(QDialog):
             self._render_version_readback()
         states = {'queued': '等待查询', 'running': '正在查询', 'stop_requested': '正在收尾',
             'succeeded': '查询成功', 'failed': '查询失败', 'unknown': '查询结果待核实', 'stopped': '查询已停止'}
-        status = f'CH{view.channel:02d} · {states.get(view.state, view.state)}'
+        status = f'{dut_label(view.channel)} · {states.get(view.state, view.state)}'
         self.feedback.setText(status + (f' · {view.error}' if view.error else ''))
 
     def request_pretest(self):
@@ -634,9 +658,13 @@ class ConfigurationDialog(QDialog):
         self.feedback.setText('已读取无线网卡，原选择保留' if names else '未发现无线网卡，原选择保留，请检查网卡及驱动')
 
     def reject(self):
-        self.close()
+        if not self.embedded:
+            self.close()
 
     def closeEvent(self, event):
+        if self.embedded:
+            event.accept()
+            return
         if self.busy:
             self.feedback.setText('正在处理配置操作，请等待结果后关闭')
             event.ignore()

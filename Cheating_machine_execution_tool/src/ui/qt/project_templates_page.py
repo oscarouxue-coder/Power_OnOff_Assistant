@@ -1,8 +1,9 @@
 """Read-only index of saved configurations that can seed an independent project."""
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QTableView, QVBoxLayout, QWidget
 
+from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import GAP, label
 
 
@@ -29,7 +30,7 @@ class ProjectTemplatesPage(QWidget):
         self.model = QStandardItemModel(self)
         self.model.setHorizontalHeaderLabels(('源项目', '已保存版本', '草稿状态'))
         self.table.setModel(self.model)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        resizable_columns(self.table, 'workspace/templates', ('project', 'revision', 'draft'), stretch=range(3))
         self.table.activated.connect(self._open_source)
         layout.addWidget(self.table, 1)
         self.empty = label('暂无可复用的已保存项目配置', 'muted')

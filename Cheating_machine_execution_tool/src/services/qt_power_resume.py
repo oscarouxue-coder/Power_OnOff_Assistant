@@ -6,6 +6,7 @@ from threading import RLock
 import time
 import uuid
 
+from src.models.ai_session_scope import dut_label, dut_labels
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
 from src.models.project_review import ReviewRequired
 from src.services.capability_jobs import TERMINAL
@@ -123,10 +124,10 @@ class QtPowerResume:
                     completed, total, self.live, time.monotonic())
             self.pending = pending
             waiting = not self.live and self._own_recovery(parent)
-        self.execution._log(f'[Qt通道续跑] 等待本机确认 CH{number:02d} 第 {completed + 1}/{total} 轮', job_id=parent)
+        self.execution._log(f'[Qt通道续跑] 等待本机确认 {dut_label(number)} 第 {completed + 1}/{total} 轮', job_id=parent)
         power = next((b for b in getattr(session.request, 'power_bindings', ()) if b.project_channel == number), None)
         summary = '\n'.join(filter(None, (self.execution.context.identity.name,
-            f'仅对 CH{number:02d} 执行上下电测试。保留已完成的 {completed} 轮，从第 {completed + 1}/{total} 轮继续。',
+            f'仅对 {dut_label(number)} 执行上下电测试。保留已完成的 {completed} 轮，从第 {completed + 1}/{total} 轮继续。',
             f'原批次电源绑定：{power.port}/CH{power.physical_channel}' if power else '',
             '核对原配置。三项版本基准全空时跳过预检，部分填写时阻止启动，全部填写时须通过三项版本预检。',
             '确认后加入等待队列，前面的续跑收尾后再核对配置及资源。' if waiting else '',
@@ -149,14 +150,14 @@ class QtPowerResume:
             parent, number = pending.parent, pending.channel
             if queue_request:
                 self.waiting.append((pending, authority))
-                execution._log(f'[Qt通道续跑] 已确认 CH{number:02d}，排队第 {len(self.waiting)} 位', job_id=parent)
+                execution._log(f'[Qt通道续跑] 已确认 {dut_label(number)}，排队第 {len(self.waiting)} 位', job_id=parent)
                 return self.recovery_job
             with session.lock:
                 if self.live:
                     if session.original_done or session.completed[number] != pending.completed or not session.submit(number):
                         raise CapabilityError('resume_changed', '原批次已收尾或续跑状态变化，请重新确认')
                     self.submitted.add(number)
-                    execution._log(f'[Qt通道续跑] 已确认 CH{number:02d}，由原批次续跑', job_id=parent)
+                    execution._log(f'[Qt通道续跑] 已确认 {dut_label(number)}，由原批次续跑', job_id=parent)
                     return parent
             self.series_jobs.clear()
             return self._start_after_run(original, pending, session, authority)
@@ -191,7 +192,7 @@ class QtPowerResume:
 
     def _discard_waiting(self, reason):
         if self.waiting:
-            channels = '、'.join(f'CH{request.channel:02d}' for request, _ in self.waiting)
+            channels = dut_labels(request.channel for request, _ in self.waiting)
             self.waiting.clear()
             self.execution._log(f'[Qt通道续跑] {reason}，取消等待中的 {channels}', 'WARN', job_id=self.recovery_job)
 
@@ -237,9 +238,9 @@ class QtPowerResume:
                     original, session = self._validate(request, authority, starting=True)
                     self._start_after_run(original, request, session, authority)
                 except CapabilityError as error:
-                    execution._log(f'[Qt通道续跑] CH{request.channel:02d} 未启动：{error}', 'WARN', job_id=request.parent)
+                    execution._log(f'[Qt通道续跑] {dut_label(request.channel)} 未启动：{error}', 'WARN', job_id=request.parent)
                 except Exception as error:
-                    execution._log(f'[Qt通道续跑] CH{request.channel:02d} 准入失败（{type(error).__name__}）', 'ERROR', job_id=request.parent)
+                    execution._log(f'[Qt通道续跑] {dut_label(request.channel)} 准入失败（{type(error).__name__}）', 'ERROR', job_id=request.parent)
                     self._discard_waiting('续跑任务准入异常')
                 else:
                     return
@@ -260,7 +261,7 @@ class QtPowerResume:
                 state = 'stopped' if session.stop_event.is_set() else 'failed'
                 return dict(ok=False, state=state, message='续跑状态已变化，未执行')
             try:
-                context.event('aging_resume', f'已提交 CH{number:02d} 至原续跑会话', dispatched=True)
+                context.event('aging_resume', f'已提交 {dut_label(number)} 至原续跑会话', dispatched=True)
             finally:
                 while session.is_recovering:
                     if context.stop.is_set() and not session.stop_event.is_set():
@@ -285,7 +286,7 @@ class QtPowerResume:
         execution.parameters = original['parameters']
         self.recovery_job, self.recovery_channel = job, number
         self.series_jobs.add(job)
-        execution._log(f'[Qt通道续跑] 已确认 CH{number:02d}，原批次结束后单通道续跑', job_id=job)
+        execution._log(f'[Qt通道续跑] 已确认 {dut_label(number)}，原批次结束后单通道续跑', job_id=job)
         return job
 
     def present(self, project):
@@ -314,9 +315,9 @@ class QtPowerResume:
                 active = state not in TERMINAL or not execution.jobs_idle or bool(waiting)
                 label = {'queued': '等待续跑', 'running': '续跑中', 'stop_requested': '停止中',
                     'succeeded': '续跑完成', 'failed': '续跑失败', 'stopped': '续跑已停止', 'unknown': '续跑结果未知'}
-                detail = f'CH{self.recovery_channel:02d} · {label.get(state, state)}'
+                detail = f'{dut_label(self.recovery_channel)} · {label.get(state, state)}'
                 if waiting:
-                    detail += ' · 排队 ' + '、'.join(f'CH{number:02d}' for number in waiting)
+                    detail += ' · 排队 ' + dut_labels(waiting)
                 project = replace(project, resume_detail=detail,
                     resume_waiting=waiting,
                     active_task_count=max(project.active_task_count, int(active)),
@@ -328,5 +329,5 @@ class QtPowerResume:
                     states = {number: ('续跑中' if number in session.busy else
                         '续跑完成' if session.completed[number] == total else
                         '续跑已停止' if session.stop_event.is_set() else '续跑未完成') for number in self.submitted}
-                project = replace(project, resume_detail=' · '.join(f'CH{number:02d} {states[number]}' for number in sorted(states)))
+                project = replace(project, resume_detail=' · '.join(f'{dut_label(number)} {states[number]}' for number in sorted(states)))
             return project

@@ -29,6 +29,15 @@ class ChannelView:
 
 
 @dataclass(frozen=True)
+class SavedChannelBinding:
+    number: int
+    enabled: bool
+    vlan: str
+    port: str
+    power_output: str
+
+
+@dataclass(frozen=True)
 class AttentionView:
     label: str
     channel: Optional[int]
@@ -90,6 +99,7 @@ class ProjectView:
     attention_records: Optional[Tuple[AttentionView, ...]] = None
     configuration_identity: Tuple[str, str, str] = ()  # original job, run directory, saved revision
     attention_recovered: bool = False
+    saved_channel_bindings: Optional[Tuple[SavedChannelBinding, ...]] = ()  # None on read failure
 
     @property
     def overview_task_count(self):

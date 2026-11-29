@@ -31,9 +31,9 @@ def _saved_position(placement, screen):
     return QPoint(x, y)
 
 
-def restore_placement(dialog, placement, *, reference_window=None):
+def restore_placement(dialog, placement, *, reference_window=None, ratios=()):
     if placement is None:
-        if reference_window is None:
+        if reference_window is None and not ratios:
             return
         placement = WindowPlacement(dialog.width(), dialog.height())
     parent = reference_window if reference_window is not None else dialog.parentWidget()
@@ -56,6 +56,8 @@ def restore_placement(dialog, placement, *, reference_window=None):
     title = dialog.style().pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight)
     frame_width = max(border, dialog.frameGeometry().width() - dialog.width())
     frame_height = max(border + title, dialog.frameGeometry().height() - dialog.height())
+    if ratios:
+        width, height = round(bounds.width() * ratios[0]), round(bounds.height() * ratios[1])
     if dialog.layout() is not None:
         dialog.layout().activate()
     minimum = dialog.minimumSizeHint().expandedTo(dialog.minimumSize())

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DUTPilot 五页原生画面对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#172b3a;font:15px/1.5 "Microsoft YaHei UI",sans-serif}header{background:#0b3942;color:white;padding:16px 24px}h1{margin:0;font-size:22px}main{padding:20px}nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}button,select{background:white;border:1px solid #bacbd0;border-radius:6px;padding:6px 12px;color:inherit;font:inherit}button[aria-pressed=true]{background:#087e78;color:white}section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}figure{margin:0;padding:12px;background:white;border:1px solid #dce3eb;border-radius:8px}figcaption{margin-bottom:8px;font-weight:600}img{display:block;width:100%;height:auto}a:focus,button:focus-visible{outline:3px solid #2563eb}@media(max-width:800px){section{grid-template-columns:1fr}}
+</style>
+<header><h1>DUTPilot 五页原生画面对照</h1></header><main><nav aria-label="选择页面"></nav>
+<p><label>原生截图 <select id="version"><option value="after">优化后</option><option value="before">优化前</option></select></label>　点击画面可查看原尺寸。</p>
+<section><figure><figcaption>11 月 26 日确认稿</figcaption><a target="_blank"><img alt="设计稿"></a></figure>
+<figure><figcaption id="native"></figcaption><a target="_blank"><img alt="原生 Qt 界面"></a></figure></section></main>
+<script>
+const pages=[
+['多项目总览','01_DUTPilot_Overview','overview'],
+['自动开关机','02_DUTPilot_Power_Cycle','power'],
+['全业务老化','03_DUTPilot_Service_Aging','aging'],
+['AI 等待确认','04_DUTPilot_AI_Assistant','ai-waiting'],
+['通道配置','05_DUTPilot_Config_Review','configuration-wide'],
+['保存前核对','05_DUTPilot_Config_Review','configuration-review']];
+const nav=document.querySelector('nav'),version=document.querySelector('#version');
+let current=0;
+function show(){
+ const [name,ref,shot]=pages[current];
+ const sources=['design/'+ref+'.png',version.value+'/'+shot+'.png'];
+ document.querySelectorAll('figure a').forEach((link,i)=>{link.href=sources[i];link.firstElementChild.src=sources[i]});
+ document.querySelector('#native').textContent=name+' · '+version.selectedOptions[0].text+' · 隔离模拟数据';
+ Array.from(nav.children).forEach((button,i)=>button.setAttribute('aria-pressed',String(i===current)));
+}
+pages.forEach(([name],i)=>{const button=document.createElement('button');button.textContent=name;button.onclick=()=>{current=i;show()};nav.append(button)});
+version.onchange=show;show();
+</script></html>

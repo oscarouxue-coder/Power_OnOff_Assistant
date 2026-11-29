@@ -21,7 +21,8 @@ import threading
 import time
 from typing import Optional
 
-from src.models.workbench_presentation import (ChannelView, LogView, ProjectView,
+from src.models.ai_session_scope import dut_label
+from src.models.workbench_presentation import (ChannelView, LogView, ProjectView, SavedChannelBinding,
     WorkspaceHealthView, WorkspaceResourceView, power_cycle_percentage)
 from src.models.qt_ai_chat import CHAT_OPERATIONS
 from src.models.qt_ai_cases import CASE_OPERATIONS
@@ -58,9 +59,9 @@ PLATFORM_CONFIG_OPERATIONS = {
     'platform_direct_set': 'set_direct',
     'platform_trial_state': 'trial_state',
 }
-MODEL_PROBES = frozenset(('ai_model_refresh', 'ai_model_test'))
+MODEL_PROBES = frozenset(('ai_model_refresh', 'ai_model_test', 'ai_model_zcode_test'))
 MODEL_OPERATIONS = MODEL_PROBES | {'ai_model_open', 'ai_model_save', 'ai_model_select', 'ai_model_provider',
-    'ai_model_delete', 'ai_model_sources', 'ai_model_source_check'}
+    'ai_model_delete', 'ai_model_sources', 'ai_model_source_check', 'ai_model_zcode_path', 'ai_model_zcode_follow'}
 AI_WORKSPACE_OPERATIONS = CHAT_OPERATIONS | CASE_OPERATIONS | REPORT_OPERATIONS | REPORT_HANDOFF_OPERATIONS
 
 
@@ -98,6 +99,25 @@ def _run_config_directory(context, record):
     return None
 
 
+def _saved_channel_bindings(context):
+    from line_check_assistant.config_store import ChannelConfigStore
+    source = context.saved_root / 'Auto_power_on_off_tool/config/network_card_ip.ini'
+    try:
+        channels, power = ChannelConfigStore(source).load_channels_with_power_bindings(required=True)
+        outputs = {b.project_channel: f'{b.port} / CH{b.physical_channel}' for b in power}
+        rows = []
+        for channel in channels:
+            number = int(channel.section.rsplit('_', 1)[1])
+            if not 1 <= number <= 16:
+                raise ValueError('项目通道编号超出范围')
+            if channel.enabled or channel.vlan_name or channel.serial_port:
+                rows.append(SavedChannelBinding(number, channel.enabled, channel.vlan_name,
+                                                channel.serial_port, outputs.get(number, '')))
+        return tuple(rows)
+    except (OSError, ValueError, IniError):
+        return None
+
+
 def _monitor_config_summary(store, selected, frozen_dir, revision, history_count):
     from line_check_assistant.config_store import ChannelConfigStore
     version = ('项目版本', (('配置版本', revision[:12] or '未记录'), ('历史任务', str(history_count))))
@@ -120,14 +140,14 @@ def _monitor_config_summary(store, selected, frozen_dir, revision, history_count
                    ('基础参数', (('程控电源串口', ports or '未配置'),
                                 ('样机管理IP', next((c.device_manage_ip for c in selected if c.device_manage_ip), '未配置')),
                                 ('已选通道', str(len(selected))))),
-                   ('VLAN / COM', tuple((c.label, (c.vlan_name or '未配置') + ' / ' + (c.serial_port or '未配置'))
+                   ('VLAN / COM', tuple((dut_label(c.section), (c.vlan_name or '未配置') + ' / ' + (c.serial_port or '未配置'))
                                         for c in selected)))
         if outputs:
-            summary += (('程控电源物理输出', tuple((f'CH{n:02d}', out) for n, out in outputs.items())),)
+            summary += (('程控电源物理输出', tuple((f'DUT{n:02d}', out) for n, out in outputs.items())),)
         return summary, outputs
     except (OSError, ValueError, IniError):
         if frozen_dir is None:
-            raise
+            return (version, ('项目通道配置', (('读取状态', '程控电源配置待核对'),))), {}
         return (version, ('批次通道配置', (('读取状态', '无法读取原批次通道配置'),))), {}
 
 
@@ -365,8 +385,9 @@ class QtWorkspaceAdapter:
             try:
                 entries = resources.lease_entries()
             except sqlite3.Error:
-                # Keep the last coherent sample and its actual timestamp; a locked
-                # or unreadable protection database is not an empty inventory.
+                # Preserve the last verified details and their actual timestamp.
+                with self.lock:
+                    self._device_leases = replace(self._device_leases, read_failed=True)
                 return
             owners = {}
             for owner, (project_id, held) in resources.owners.items():
@@ -376,14 +397,16 @@ class QtWorkspaceAdapter:
             from src.core.host_resource_lock import HostResourceBusy, HostResourceLock
             power_ports = {entry.resource_key.split(':')[1] for entry in entries
                            if entry.resource_key.startswith('power-channel:')}
-            for port in power_ports:
+            busy_ports = []
+            for port in sorted(power_ports):
                 try:
                     with HostResourceLock(['power:' + port], namespace='power-frame-v1', reentrant=False):
                         pass
                 except HostResourceBusy:
-                    owners.setdefault('serial:' + port, set()).add('程控电源指令执行中')
+                    busy_ports.append('serial:' + port)
             leases = DeviceLeaseView(tuple((key, tuple(sorted(names))) for key, names in sorted(owners.items())),
-                                     datetime.now(), sample.protection_unavailable, entries)
+                                     datetime.now(), sample.protection_unavailable, entries,
+                                     power_frame_ports=tuple(busy_ports))
         finally:
             resources.lock.release()
         with self.lock:
@@ -477,6 +500,8 @@ class QtWorkspaceAdapter:
 
     def _record(self, entry):
         display = self._display_log(entry) if self._display_log is not None else entry
+        if entry.message.startswith('[ZCode 阶段]'):
+            display = None
         with self.lock:
             if display is not None:
                 self._append_display_log(display)
@@ -777,7 +802,8 @@ class QtWorkspaceAdapter:
             message = '工作区正在退出，已跳过候选更新'
             self._emit('[串口/网卡] ' + message)
             for identifier, operation, project_id in requests:
-                self.results.put_nowait(ProjectCommandResult(identifier, operation, project_id, error=message))
+                if identifier is not None:
+                    self.results.put_nowait(ProjectCommandResult(identifier, operation, project_id, error=message))
             return
         errors = []
         if reading.ports is None:
@@ -801,7 +827,12 @@ class QtWorkspaceAdapter:
         resources.recover_released_power_projects()
         idle = all(execution.idle for execution in self._executions.values())
         with resources.lock:
-            register = (idle and not resources.owners
+            # Serial-session leases contain no adapter keys; publishing verified
+            # NIC identity does not modify their ownership or open/close ports.
+            serial_only = all(owner.startswith('serial-session:') and
+                              all(key.startswith('serial:') for key in keys)
+                              for owner, (_, keys) in resources.owners.items())
+            register = (idle and serial_only
                         and (resources.aliases, resources.inventory_ready) == self._inventory_binding)
             if register:
                 if reading.adapters is not None:
@@ -816,6 +847,8 @@ class QtWorkspaceAdapter:
             message += '；任务占用或准入信息已更新，本次仅刷新候选'
         self._emit(message, level='WARN' if errors else 'INFO')
         for identifier, operation, project_id in requests:
+            if identifier is None:
+                continue
             payload = dict(adapters=list(self._inventory_adapters), ports=list(self._inventory_ports), errors=list(errors))
             self.results.put_nowait(ProjectCommandResult(identifier, operation, project_id, payload=payload))
 
@@ -839,11 +872,30 @@ class QtWorkspaceAdapter:
         context = replace(self._context(project_id))
         cancel = threading.Event()
         if operation == 'channel_evidence':
-            from src.services.qt_channel_evidence import read_channel_evidence, read_chat_channel_evidence
+            from src.services.qt_channel_evidence import (read_channel_evidence, read_chat_channel_evidence,
+                                                          read_historical_chat_channel_evidence)
             target, cancel, *chat = options
             record = self._history_result_record(target.job_id)
-            reader = read_chat_channel_evidence if chat == [True] else read_channel_evidence
-            future = self._history_reader.submit(reader, context, record, target, cancel)
+            if len(chat) in (3, 4):
+                from src.services.qt_incident_review import read_reference, run_review, start_review
+                session, targets, resume, *reference = chat
+                owner = self._ai_chats.get(project_id)
+                if (not owner or owner.selected != session or not targets or targets[0] != target
+                        or owner.conversation.local_mode(owner.store.chat(session)) != 'general'):
+                    raise ValueError('仅当前项目的本地普通会话可读取该排查任务')
+                query_range = reference.pop() if reference and isinstance(reference[0], dict) else None
+                state = start_review(owner.store, session, targets, resume, query_range)
+                owner.conversation.notify(session)
+                if reference:
+                    future = self._history_reader.submit(read_reference, context, record, targets, cancel,
+                        state, reference[0], time.time)
+                else:
+                    future = self._history_reader.submit(run_review, context, record, targets, cancel,
+                        owner.store, session, state, time.time)
+            else:
+                reader = (read_historical_chat_channel_evidence if chat == ['history'] else
+                          read_chat_channel_evidence if chat == [True] else read_channel_evidence)
+                future = self._history_reader.submit(reader, context, record, target, cancel)
             self._history_reads[identifier] = (operation, context.identity, cancel, future)
             return
         if operation in ('history_material_summary', 'history_material_batch_summary'):
@@ -852,7 +904,7 @@ class QtWorkspaceAdapter:
             record = self._history_result_record(target.job_id)
             self._material_report_cache[project_id] = (identifier, target, None)
             batch = operation == 'history_material_batch_summary'
-            scope = f'{len(target.channels)} 个选定通道' if batch else f'CH{target.channel:02d}'
+            scope = f'{len(target.channels)} 个选定通道' if batch else dut_label(target.channel)
             self._emit(f'[留存资料汇总] 请求 #{identifier} · {context.identity.name} · {scope} · 开始只读核对')
             reader = summarize_history_materials_batch if batch else summarize_history_materials
             future = self._history_reader.submit(reader, context, record, target, cancel)
@@ -1195,6 +1247,8 @@ class QtWorkspaceAdapter:
                 return self._remember(self._wizard.create_in_parent(*args))
             if operation == 'wizard_draft_get':
                 return self._wizard.draft()
+            if operation == 'wizard_draft_validate':
+                return self._wizard.validate_step(*args)
             if operation == 'wizard_draft_save':
                 return self._wizard.drafts.write(*args)
             context = self._context(args[0])
@@ -1316,7 +1370,7 @@ class QtWorkspaceAdapter:
                 self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'WARN', context.identity.project_id,
                                      context.identity.name, '[批次结果] ' + detail, job))
                 raise ValueError(detail) from error
-            detail = f'已打开 CH{channel:02d} 的批次文件'
+            detail = f'已打开 {dut_label(channel)} 的批次文件'
             self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', context.identity.project_id,
                                  context.identity.name, f'[批次结果] {detail}：{path.name}', job, channel))
             return detail
@@ -1607,11 +1661,11 @@ class QtWorkspaceAdapter:
             config_identity = ((run_record['owner'], run_record['run_id'], run_record.get('revision', ''))
                                if frozen_dir else ())
             revision = config_identity[2] if config_identity else context.identity.revision
-            config, output_by_channel = _monitor_config_summary(store, selected, frozen_dir, revision, len(records))
+            config, monitor_outputs = _monitor_config_summary(store, selected, frozen_dir, revision, len(records))
             display = tuple(ChannelView(int(c.section.rsplit('_', 1)[1]),
                                         'unknown' if c.section in configured_sections else 'disabled',
                                         vlan=c.vlan_name, port=c.serial_port, selected=c.section in configured_sections,
-                                        power_output=(output_by_channel.get(int(c.section.rsplit('_', 1)[1]), '')
+                                        power_output=(monitor_outputs.get(int(c.section.rsplit('_', 1)[1]), '')
                                                       if not latest or frozen_dir == config_dir else ''))
                             for c in channels)
             project = ProjectView(context.identity.project_id, context.identity.name,
@@ -1620,7 +1674,8 @@ class QtWorkspaceAdapter:
                 f'已选 {len(selected)} 通道 · 尚无执行快照', int(status.last_result == 'failed'),
                 run_id=latest.get('run_id', ''), channels=display, configuration=config, configuration_identity=config_identity,
                 active_task_count=0, dirty=self._service.projects.dirty(context), can_start=not notice and not status.active_task_count and state != 'stopping',
-                unresolved_tasks=bool(status.unknown_task_count or unowned_active), saved_revision=context.identity.revision)
+                unresolved_tasks=bool(status.unknown_task_count or unowned_active), saved_revision=context.identity.revision,
+                saved_channel_bindings=_saved_channel_bindings(context))
             if execution is not None:
                 project = execution.present(project)
                 if configured_sections != snapshot_sections:
@@ -1770,6 +1825,11 @@ class QtWorkspaceAdapter:
             if self._service.recent_error:
                 self._emit(self._service.recent_error, 'WARN')
             selected = self._restore_session()
+            if (self.directory is None and not self._closing.is_set()
+                    and not self._service.resources.inventory_ready):
+                # Startup inventory is an OS-only read, with the same publication
+                # guard as an operator refresh. No device connection is opened.
+                self._request_inventory(None, 'refresh_inventory', ())
             self.results.put_nowait(ProjectCommandResult(0, 'ready', project_id=selected,
                 payload=(self._recent_projects(), self._service.recent_error)))
             next_sample = 0.0

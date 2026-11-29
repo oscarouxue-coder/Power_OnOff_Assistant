@@ -1,4 +1,5 @@
 """Match a typed project's saved targets to the original power engine."""
+from src.models.ai_session_scope import dut_label, dut_labels
 from line_check_assistant.config_store import ChannelConfigStore
 from line_check_assistant.network_ops import adapter_alias_from_display
 from src.models.capabilities import CapabilityError
@@ -33,7 +34,7 @@ def check_project_power_plan(context, channels, *, cycles=None, config_root=None
             raise CapabilityError('target_changed', '原引擎通道编号无效或通道未启用')
         number = int(suffix)
         if number in targets:
-            raise CapabilityError('target_changed', f'原引擎目标通道 CH{number:02d} 重复')
+            raise CapabilityError('target_changed', f'原引擎目标通道 {dut_label(number)} 重复')
         targets[number] = channel
     directory = (config_root or context.saved_root) / 'Auto_power_on_off_tool/config'
     managed = saved.get('environment_channels')
@@ -44,7 +45,7 @@ def check_project_power_plan(context, channels, *, cycles=None, config_root=None
         confirmed = {c.section: c for c in targets.values()}
         if confirmed != enabled:
             changed = sorted(key for key in enabled.keys() | confirmed.keys() if enabled.get(key) != confirmed.get(key))
-            names = '、'.join('CH' + key.rsplit('_', 1)[-1].zfill(2) for key in changed)
+            names = dut_labels(changed)
             raise ReviewRequired('target_changed', f'{names} 的启用通道或资源配置与确认目标不一致，请重新确认',
                                  'channels', channels=(int(key.rsplit('_', 1)[-1]) for key in changed))
     if enabled_only:
@@ -52,13 +53,13 @@ def check_project_power_plan(context, channels, *, cycles=None, config_root=None
         duts = [dut for dut in duts if dut['channel'] in targets]
         missing = targets.keys() - {dut['channel'] for dut in duts}
         if missing:
-            names = '、'.join(f'CH{number:02d}' for number in sorted(missing))
+            names = dut_labels(sorted(missing))
             raise ReviewRequired('target_changed', f'{names} 未映射到已保存的 DUT，请核对项目档案',
                                  'channels', 'dut', channels=sorted(missing))
         for dut in duts:
             hardware = dut['hardware_id'].casefold()
             if not managed and hardware and hardware_ids.count(hardware) != 1:
-                raise ReviewRequired('target_changed', f"CH{dut['channel']:02d} 的实物标识在项目档案中重复，请核对",
+                raise ReviewRequired('target_changed', f"{dut_label(dut['channel'])} 的实物标识在项目档案中重复，请核对",
                                      'channels', 'dut', channels=(dut['channel'],))
     if not targets or set(targets) != {dut['channel'] for dut in duts}:
         raise ReviewRequired('target_changed', '项目 DUT 映射与本次开关机目标通道不一致', 'channels', 'dut',
@@ -66,7 +67,7 @@ def check_project_power_plan(context, channels, *, cycles=None, config_root=None
     for dut in duts:
         if not managed:
             if not dut['hardware_id']:
-                raise ReviewRequired('target_changed', f"CH{dut['channel']:02d} 缺少 DUT 实物标识，请核对配置",
+                raise ReviewRequired('target_changed', f"{dut_label(dut['channel'])} 缺少 DUT 实物标识，请核对配置",
                                      'channels', 'dut', channels=(dut['channel'],))
             check_power_channel_binding(dut, targets[dut['channel']])
     try:
@@ -97,16 +98,16 @@ def check_power_channel_binding(dut, channel, *, resolved_alias=''):
         try:
             actual_port = vlan_to_serial_port(adapter_alias_from_display(channel.vlan_name or channel.adapter_alias).lower())
         except ValueError as error:
-            raise ReviewRequired('target_changed', f'CH{number:02d} 的串口映射无法核实',
+            raise ReviewRequired('target_changed', f'{dut_label(number)} 的串口映射无法核实',
                                  'channels', 'port', channels=(number,)) from error
     bindings = ((expected_port, actual_port), (dut['vlan'], channel.vlan_name or resolved_alias),
                 (adapter_alias_from_display(dut['network_adapter']),
                  adapter_alias_from_display(channel.adapter_alias or channel.vlan_name or resolved_alias)))
     if any(expected and expected.casefold() != actual.strip().casefold() for expected, actual in bindings):
-        raise ReviewRequired('target_changed', f'CH{number:02d} 的项目资源映射与执行配置不一致',
+        raise ReviewRequired('target_changed', f'{dut_label(number)} 的项目资源映射与执行配置不一致',
                              'channels', 'binding', channels=(number,))
     if dut['power_channel'] and dut['power_channel'].upper() not in (str(number), f'{number:02d}', f'CH{number:02d}'):
-        raise ReviewRequired('target_changed', f'原引擎按 CH{number:02d} 控制供电，请核对电源通道',
+        raise ReviewRequired('target_changed', f'{dut_label(number)} 在原引擎使用电源 CH{number:02d} 控制供电，请核对电源通道',
                              'channels', 'power', channels=(number,))
 
 

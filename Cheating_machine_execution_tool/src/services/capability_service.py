@@ -4,6 +4,7 @@ from pathlib import Path
 import threading
 import os
 
+from src.models.ai_session_scope import dut_label
 from src.models.capabilities import CapabilitySpec, CapabilityError, object_schema, fingerprint
 from src.models.dependency_repair import maintenance_operation
 from src.services.capability_registry import CapabilityRegistry
@@ -157,7 +158,7 @@ class CapabilityService:
                         if getattr(r, 'power_serial_port', '')]
             if mappings:
                 context.event('preparing', '升级电源映射：' + '、'.join(
-                    f'项目 CH{n:02d} → {r.power_serial_port}/CH{r.power_channel}' for n, r in mappings))
+                    f'项目 {dut_label(n)} → {r.power_serial_port}/CH{r.power_channel}' for n, r in mappings))
             if local_manual_restart:
                 context.event("preparing", "本机已确认所选样机手动重启，按空程控电源口进入原升级引擎")
             # Existing engines own all Boot/transfer/write/retry/timing decisions.

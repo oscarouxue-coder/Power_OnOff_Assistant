@@ -16,6 +16,11 @@ class AiDataCapabilities:
         add(CapabilitySpec('ai.sessions.create', '创建空白会话',
             '使用当前可信身份及其模型的已保存配置创建普通会话；不切换GUI、不发送模型请求或操作设备。',
             object_schema(), self.create_session, risk='modify', sources=('local', 'gui')))
+        add(CapabilitySpec('ai.sessions.targets', '设置当前会话的 DUT',
+            '使用明确编号替换当前会话的选择，下次设备请求仍需按原业务准入。',
+            object_schema({'channel_ids': dict(type='array', maxItems=16, uniqueItems=True,
+                          items=dict(type='integer', minimum=1, maximum=16))}, ('channel_ids',)),
+            self.targets, risk='modify', sources=('local', 'gui')))
         for kind in ('sessions', 'reports'):
             add(CapabilitySpec('ai.' + kind + '.list', '查询' + kind, '查询当前身份及通道范围的项目记录摘要。',
                 object_schema(), lambda a, auth, k=kind: self.list(k, a, auth), sources=('local', 'gui')))
@@ -80,8 +85,23 @@ class AiDataCapabilities:
             self.store.update_chat(created, capability_create_operation=operation)
         return dict(ok=True, session_id=created, reused=False, device_operations=False)
 
+    def targets(self, arguments, authority):
+        from src.services.ai_session_router import scoped_targets
+        channels = tuple(arguments['channel_ids'])
+        authority.check(channels, risk='modify')
+        session = self._record('sessions', authority.session_id, authority)
+        if session.get('batch_parent') or session.get('source_report_id') or session.get('diagnosis_only'):
+            raise CapabilityError('record_forbidden', '当前会话不能更改目标')
+        router = self.conversation.router
+        root = router.chat_targets.root(session)
+        self._record('sessions', root['id'], authority)
+        targets = scoped_targets(self.conversation, session.get('source'))
+        notice = router.chat_targets.control(session, ('set', channels), targets, '更新当前会话目标')
+        return dict(session_id=root['id'], channel_ids=channels, notice=notice)
+
     def list(self, kind, arguments, authority):
-        identifiers = [s['id'] for s in self.store.chats()] if kind == 'sessions' else [r[0] for r in self.store.reports()]
+        identifiers = ([s['id'] for s in self.store.chats() if not s.get('thread_root') and not s.get('batch_parent')]
+                       if kind == 'sessions' else [r[0] for r in self.store.reports()])
         titles = self.store.record_titles('chat' if kind == 'sessions' else 'report')
         rows = []
         for identifier in identifiers:
@@ -169,10 +189,11 @@ class AiDataCapabilities:
         for identifier in arguments['ids']:
             self._record(kind, identifier, authority)
         if kind == 'sessions':
-            if authority.session_id in arguments['ids']:
+            records = self.store.thread_records(tuple(arguments['ids']))
+            if authority.session_id in records:
                 raise CapabilityError('record_busy', '执行中的会话不能删除自身')
             batch = getattr(self.conversation, 'batch', None)
-            for identifier in arguments['ids']:
+            for identifier in records:
                 for child in batch.related(identifier) if batch else [identifier]:
                     self._record(kind, child, authority)
             count = self.conversation.delete_sessions(arguments['ids'])

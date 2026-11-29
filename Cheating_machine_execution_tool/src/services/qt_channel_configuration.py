@@ -100,7 +100,7 @@ def prepare_channel_environment(before, arguments, working_root, *, preserve=Fal
     return {key: proposed[key] for key in ('channels', 'power_serial_port', 'device_ip')}
 
 
-def profile_with_environment(profile, environment, assignments=None, *, before=None):
+def profile_with_environment(profile, environment, assignments=None, *, before=None, details=()):
     assignments = assignments or {}
     duts = [dict(dut) for dut in profile.get('duts', ())]
     enabled = {int(row['section'].rsplit('_', 1)[1]) for row in environment['channels'] if row['enabled']}
@@ -116,7 +116,7 @@ def profile_with_environment(profile, environment, assignments=None, *, before=N
                                  'channels', 'assignments', reference=dut['dut_id'])
         previous = by_channel.get(number)
         if previous is not None:
-            raise ReviewRequired('invalid_target', f'CH{number:02d} 已绑定其他 DUT，请选择另一通道',
+            raise ReviewRequired('invalid_target', f'DUT{number:02d} 已绑定其他 DUT，请选择另一通道',
                                  'channels', 'assignments', reference=dut['dut_id'], channels=(number,))
         dut['channel'] = number
         by_channel[number] = dut
@@ -124,7 +124,7 @@ def profile_with_environment(profile, environment, assignments=None, *, before=N
             and any(dut.get('channel') is None and dut.get('dut_id') not in assignments for dut in duts)):
         raise ValueError('请在环境配置中处理未绑定通道的旧 DUT')
     for number in sorted(enabled - by_channel.keys()):
-        duts.append(dict(channel=number, label=f'CH{number:02d}'))
+        duts.append(dict(channel=number, label=f'DUT{number:02d}'))
     if before is not None:
         keys = ('enabled', 'vlan_name', 'adapter_alias', 'serial_port', 'network_card_ip',
                 'device_manage_ip', 'subnet_mask', 'factory_bind_ip', 'factory_device_host')
@@ -142,6 +142,16 @@ def profile_with_environment(profile, environment, assignments=None, *, before=N
             number = dut['channel']
             if (old['enabled'] or new['enabled']) and (old_power.get(number) != new_power.get(number) or any(old[k] != new[k] for k in keys)):
                 dut['mapping_generation'] = uuid.uuid4().hex
+    if details:
+        by_channel = {row['number']: row for row in details}
+        if len(by_channel) != len(details) or not by_channel.keys() <= enabled:
+            raise CapabilityError('invalid_target', '只能修改本项目已启用通道的 DUT 信息')
+        for dut in duts:
+            number = dut.get('channel')
+            if number in by_channel:
+                changes = by_channel[number]
+                dut.update({key: changes[key].strip() for key, _ in DUT_CHANNEL_DETAILS if key in changes})
+                dut['label'] = dut.get('label') or f'DUT{number:02d}'
     return normalize_project_profile(dict(profile, duts=duts, environment_channels=True))
 
 
@@ -231,6 +241,13 @@ class QtChannelConfiguration:
     def _load(self):
         before = self._revision()
         values = self.snapshot()
+        # The in-process snapshot also retains unchecked inputs from a prior save.
+        # Only persisted bindings determine which rows are opened automatically.
+        values['configured_channel_numbers'] = tuple(
+            int(channel.section.rsplit('_', 1)[1]) for channel in self.channels.store.load()
+            if channel.enabled or any((channel.vlan_name, channel.adapter_alias, channel.serial_port,
+                                      channel.network_card_ip, channel.power_com, channel.power_channel,
+                                      channel.factory_bind_ip, channel.factory_device_host)))
         profile = read_project_profile(self.context.config_dir)
         if profile:
             values['service_aging'] = profile['test_type'] == 'service_aging'
@@ -253,7 +270,8 @@ class QtChannelConfiguration:
         except Exception:
             self.token = ''
             raise CapabilityError('configuration_unreadable', '通道配置读取失败，请检查文件格式和权限') from None
-        self.capabilities.emit('[Qt通道] 已载入16个配置槽位，尚未保存；勾选不等于任务运行')
+        count = len(draft.values['configured_channel_numbers'])
+        self.capabilities.emit(f'[Qt通道] 已载入 {count} 行 DUT 配置，等待编辑')
         return draft
 
     def reload(self, arguments, authority):
@@ -296,42 +314,33 @@ class QtChannelConfiguration:
             unbound = {dut['dut_id'] for dut in profile['duts'] if dut['channel'] is None}
         if len(assignments) != len(assignment_rows) or set(assignments) != unbound:
             raise ReviewRequired('invalid_target', '请逐台处理未绑定通道的旧 DUT，选择已启用的通道或移出本批', 'channels', 'assignments')
-        updated_profile = profile_with_environment(profile, after, assignments, before=before) if profile else None
         details = arguments.get('dut_details', ())
-        if details:
-            enabled = {int(row['section'].rsplit('_', 1)[1]) for row in after['channels'] if row['enabled']}
-            by_channel = {row['number']: row for row in details}
-            if not updated_profile or len(by_channel) != len(details) or not by_channel.keys() <= enabled:
-                raise CapabilityError('invalid_target', '只能修改本项目已启用通道的 DUT 信息')
-            for dut in updated_profile['duts']:
-                number = dut['channel']
-                if number in by_channel:
-                    changes = by_channel[number]
-                    dut.update({key: changes[key].strip() for key, _ in DUT_CHANNEL_DETAILS if key in changes})
-                    dut['label'] = dut['label'] or f'CH{number:02d}'
-            updated_profile = normalize_project_profile(updated_profile)
+        if details and not profile:
+            raise CapabilityError('invalid_target', '只能修改本项目已启用通道的 DUT 信息')
+        updated_profile = profile_with_environment(profile, after, assignments, before=before, details=details) if profile else None
         confirmation = uuid.uuid4().hex
         self.pending = dict(confirmation=confirmation, revision=arguments['revision'], created=time.monotonic(),
             profile=updated_profile, prepared=dict(before=before, after=after, revision=fingerprint(before)))
-        selected = [c for c in after['channels'] if c['enabled']]
+        selected = [(int(c['section'].rsplit('_', 1)[1]), c) for c in after['channels'] if c['enabled']]
         bindings = resolve_power_bindings([ChannelConfig(**c) for c in after['channels']], after['power_serial_port']) if not aging else ()
         summary = (self.context.identity.name + '\n管理IP：' + (after['device_ip'] or '未配置') +
-            '\n电源映射：' + ('、'.join(f'CH{b.project_channel:02d} → {b.port}/CH{b.physical_channel}' for b in bindings) or '不使用程控电源') + '\n已选通道：' +
-            ('、'.join(c['section'].replace('channel_', 'CH') for c in selected) or '无（清除选择）') + '\n' +
-            '\n'.join(c['section'].replace('channel_', 'CH') + ' · ' + (c['vlan_name'] or '未配置VLAN') + ' / ' +
-                (c['serial_port'] or '按原VLAN映射') + ' / ' + (c['network_card_ip'] or '源IP待配置') for c in selected))
+            '\n电源映射：' + ('、'.join(f'DUT{b.project_channel:02d} → {b.port}/CH{b.physical_channel}' for b in bindings) or '不使用程控电源') + '\n已选通道：' +
+            ('、'.join(f'DUT{number:02d}' for number, _ in selected) or '无（清除选择）') + '\n' +
+            '\n'.join(f'DUT{number:02d} · ' + (c['vlan_name'] or '未配置VLAN') + ' / ' +
+                (c['serial_port'] or '按原VLAN映射') + ' / ' + (c['network_card_ip'] or '源IP待配置')
+                for number, c in selected))
         if assignments:
             summary += '\n旧 DUT 处理：\n' + '\n'.join(
-                dut['label'] + ' → ' + (f"CH{assignments[dut['dut_id']]:02d}" if assignments[dut['dut_id']]
+                dut['label'] + ' → ' + (f"DUT{assignments[dut['dut_id']]:02d}" if assignments[dut['dut_id']]
                                          else '移出本批（保留历史）')
                 for dut in profile['duts'] if dut['dut_id'] in assignments)
         if details:
             summary += '\nDUT 信息修改：\n' + '\n'.join(
-                f"CH{row['number']:02d} · " + ' / '.join(
+                f"DUT{row['number']:02d} · " + ' / '.join(
                     title + ' ' + (row[key] or '（清空）') for key, title in DUT_CHANNEL_DETAILS if key in row)
                 for row in details)
         summary += '\n保存本项目当前草稿并提交版本；只写已选通道，不改网络或上下电。是否继续？'
-        self.capabilities.emit('[Qt通道] 原校验已生成保存预览，等待本机确认')
+        self.capabilities.emit(f'[Qt通道] 已生成 {len(selected)} 台 DUT 的保存预览，等待本机确认')
         # Only expose fields already used by the confirmation. The pending
         # service-side snapshot and its token remain the source of the write.
         by_channel = {b.project_channel: f'{b.port} / CH{b.physical_channel}' for b in bindings}
@@ -345,7 +354,7 @@ class QtChannelConfiguration:
         for channel in after['channels']:
             old = originals[channel['section']]
             number = int(channel['section'].rsplit('_', 1)[1])
-            subject = f'CH{number:02d}'
+            subject = f'DUT{number:02d}'
             difference(subject, '通道', '已选' if old['enabled'] else '未选', '已选' if channel['enabled'] else '未选')
             if channel['enabled']:
                 mappings.append((subject, channel['vlan_name'], channel['serial_port'],

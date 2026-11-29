@@ -1,7 +1,7 @@
 """飞书群聊/单聊接入；复用AI业务服务，平台路由和启停独立。"""
 from dataclasses import asdict, replace
 from src.services.ai_session_router import dispatch_remote
-from src.models.ai_session_scope import target_channel, target_label, session_scope
+from src.models.ai_session_scope import dut_label, target_channel, target_label, session_scope
 import hashlib
 import json
 from pathlib import Path
@@ -279,10 +279,10 @@ class FeishuRemoteService:
         source = dict(kind="feishu", group=message.group, corp=message.corp,
                       sender=message.sender, nickname=message.nickname, robot=message.robot, chat_type=message.chat_type)
         identifier = self.conversation.create_session(target, profile,
-            title=f"飞书·{message.nickname}·通道{channel}", source=source)
+            title=f"飞书·{message.nickname}·{dut_label(channel)}", source=source)
         self.mailbox.route(key, identifier, len(self.store.chat_items(identifier)))
         self.sessions.add(identifier)
-        self.emit(f"飞书成员会话已关联：{identifier[:8]}，通道{channel}")
+        self.emit(f"飞书成员会话已关联：{identifier[:8]}，{dut_label(channel)}")
         return identifier
 
     def _existing(self, message, channel):
@@ -462,7 +462,7 @@ class FeishuRemoteService:
             return True
         try:
             project = load_push_project_name(self.project_path)
-            header = f"项目：{project}" + ((f" | 通道{channel}" if isinstance(channel, int) else f" | {channel}") if channel is not None else "")
+            header = f"项目：{project}" + ((f" | {dut_label(channel)}" if isinstance(channel, int) else f" | {channel}") if channel is not None else "")
             title = self._sanitize(header + " | " + message.nickname)
             chunks = reply_posts(message.group, title, self._sanitize(text), markdown=markdown)
             with self.lock:

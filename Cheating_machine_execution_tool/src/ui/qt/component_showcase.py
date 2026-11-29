@@ -17,6 +17,8 @@ from .showcase_components import (
 )
 from .theme import CARD_PADDING, GAP, card, label
 
+from src.models.ai_session_scope import dut_label
+
 
 class ComponentShowcase(QWidget):
     def __init__(self, parent=None):
@@ -189,7 +191,7 @@ class ComponentShowcase(QWidget):
 
     def _show_channel(self, number):
         channel = next(item for item in self.channel_matrix.channels if item.number == number)
-        self.channel_feedback.setText(f'CH{number:02d} · {channel.vlan} / {channel.port} · '
+        self.channel_feedback.setText(f'{dut_label(number)} · {channel.vlan} / {channel.port} · '
                                      f'已完成 {channel.cycle} / {channel.total} 轮')
         self.channel_feedback.show()
 

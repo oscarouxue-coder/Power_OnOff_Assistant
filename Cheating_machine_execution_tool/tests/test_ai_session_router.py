@@ -38,9 +38,9 @@ class RouterTests(unittest.TestCase):
         second = replace(TARGET, channel=2, port="COM102")
         self.diag.configure(self.profile, (TARGET, second))
         first = self.route("通道1 检查断网")
-        other = self.route("通道2 检查串口")
+        other = self.route("dut2 检查串口")
         self.assertNotEqual(first, other)
-        self.assertEqual(first, self.route("切回通道1"))
+        self.assertEqual(first, self.route("切回 DUT 01"))
         self.assertEqual(asdict(TARGET), self.store.chat(first)["target"])
         self.assertTrue(self.store.chat_items(other))
 
@@ -133,6 +133,56 @@ class RouterTests(unittest.TestCase):
         self.assertIn("WAN偶尔断开", users[0])
         self.assertIsNone(self.store.chat(general).get("routing_pending"))
 
+    def test_numeric_clarification_resumes_original_question_in_qt_route(self):
+        self.decision(channel=None, intent="clarify", question="", clarification="哪个通道？")
+        general = self.route("查询这台DUT的软件版本")
+        current = self.store.chat(general)
+        before = len(self.requests)
+        decision = self.service.router._resolve("1", current, (TARGET,), self.profile, threading.Event(), False)
+        self.assertEqual(decision["intent"], "switch")
+        self.assertEqual(len(self.requests), before)
+        identifier = self.route("1", selected=general, local_intent=decision)
+        users = [m["text"] for m in self.store.chat_items(identifier) if m["role"] == "user"]
+        self.assertEqual(len(users), 1)
+        self.assertIn("查询这台DUT的软件版本", users[0])
+        self.assertIn("用户补充：1", users[0])
+        self.assertIsNone(self.store.chat(general).get("routing_pending"))
+
+    def test_numeric_clarification_rejects_changed_target(self):
+        self.decision(channel=None, intent="clarify", question="", clarification="哪个通道？")
+        general = self.route("查询设备版本")
+        self.diag.configure(self.profile, (replace(TARGET, port="COM999"),))
+        before = len(self.requests)
+        identifier = self.route("1", selected=general)
+        self.assertEqual(identifier, general)
+        self.assertIn("配置已变化", self.store.chat_items(general)[-1]["text"])
+        self.assertEqual(len(self.requests), before)
+        self.assertTrue(self.store.chat(general).get("routing_pending"))
+
+    def test_number_without_pending_question_still_uses_normal_routing(self):
+        self.decision("general", None, "continue", "1")
+        identifier = self.route("1")
+        self.assertEqual(self.store.chat(identifier)["scope"], "general")
+
+    def test_numeric_clarification_is_isolated_to_remote_source(self):
+        source = dict(kind="feishu", sender="fixture-a")
+        self.decision(channel=None, intent="clarify", question="", clarification="哪个通道？")
+        original = self.route("查询设备版本", source=source)
+        self.decision("general", None, "continue", "1")
+        other = self.route("1", source=dict(kind="feishu", sender="fixture-b"))
+        self.assertNotEqual(original, other)
+        self.assertIsNone(self.store.chat(other)["target"])
+        self.assertTrue(self.store.chat(original).get("routing_pending"))
+        resumed = self.route("1", source=source)
+        self.assertEqual(self.store.chat(resumed)["target"]["channel"], 1)
+        self.assertIsNone(self.store.chat(original).get("routing_pending"))
+
+    def test_numeric_shortcut_does_not_reinterpret_batch_count_or_business_confirmation(self):
+        from src.services.ai_session_router import pending_channel_answer
+        for extra in ({"count_clarification": True}, {"workflow": "business"}):
+            pending = dict(request="待确认的批量业务", targets=[asdict(TARGET)], **extra)
+            self.assertIsNone(pending_channel_answer("1", dict(scope="general", routing_pending=pending), (TARGET,)))
+
     def test_implicit_remote_followup_after_target_change_gets_current_snapshot(self):
         source = dict(kind="dingtalk", sender="a")
         first = self.route("通道1 检查", source=source)
@@ -142,6 +192,22 @@ class RouterTests(unittest.TestCase):
         second = self.route("继续排查", source=source)
         self.assertNotEqual(first, second)
         self.assertEqual(self.store.chat(second)["target"], asdict(changed))
+
+    def test_dut_switch_and_invalid_target(self):
+        self.diag.configure(self.profile, (TARGET, replace(TARGET, channel=2, port="COM102")))
+        identifier = self.route("切换到 dut02")
+        self.assertEqual(target_label(self.store.chat(identifier)), "DUT02")
+        self.assertEqual(self.store.chat(identifier)["target"]["channel"], 2)
+        unresolved = self.route("查询 DUT17")
+        self.assertEqual(target_label(self.store.chat(unresolved)), "普通问答")
+        self.assertIn("目标无效", self.store.chat_items(unresolved)[-1]["text"])
+
+    def test_dut_query_rejects_model_selection_of_another_configured_device(self):
+        self.diag.configure(self.profile, (TARGET, replace(TARGET, channel=2, port="COM102")))
+        self.decision(channel=2, intent="switch", question="状态查询")
+        identifier = self.route("查询 DUT01 的状态")
+        self.assertEqual(target_label(self.store.chat(identifier)), "普通问答")
+        self.assertIn("DUT01 不一致", self.store.chat_items(identifier)[-1]["text"])
 
     def test_unknown_channel_never_falls_back_to_first(self):
         identifier = self.route("通道99 检查")
@@ -179,6 +245,15 @@ class RouterTests(unittest.TestCase):
             self.route("切换目标", selected=self.id)
         self.assertFalse(self.service.running)
 
+    def test_route_accepts_only_complete_json_fence(self):
+        decision = json.dumps(dict(scope='device', channel=1, intent='continue', question='原问题', clarification=''))
+        self.route_replies = deque([chat('```json\n' + decision + '\n```')])
+        self.assertEqual(self.route('继续诊断原因', selected=self.id), self.id)
+        for invalid in ('前言\n```json\n' + decision + '\n```', '```json\n' + decision + '\n```\n其他内容'):
+            self.route_replies = deque([chat(invalid)])
+            with self.assertRaisesRegex(ValueError, '有效JSON'):
+                self.route('继续诊断原因', selected=self.id)
+
     def test_source_identity_never_reuses_other_members_or_platforms(self):
         ids = []
         for source in (dict(kind="local"), dict(kind="dingtalk", sender="a"),
@@ -213,6 +288,59 @@ class RouterTests(unittest.TestCase):
         self.service.router.cancel()
         self.assertTrue(stop.is_set())
         self.service.router.active.clear()
+
+    def test_remote_selection_is_per_member_and_single_turn_lookup_keeps_defaults(self):
+        targets = (TARGET, replace(TARGET, channel=3, port="COM103"))
+        self.diag.configure(self.profile, targets)
+        router = self.service.router
+        for platform in ("dingtalk", "feishu"):
+            source = dict(kind=platform, group="lab", sender="operator")
+            sid = self.route("切到 DUT01", source=source)
+            self.assertEqual(self.route("加上 DUT03", source=source), sid)
+            def selected():
+                return tuple(self.store.chat(sid)["dut_selection"])
+            self.assertEqual(selected(), ("1", "3"))
+            service = router.chat_targets
+            self.assertEqual(service.context(self.store.chat(sid), "查一下版本", targets)[1], "查询DUT01、DUT03的版本")
+            self.assertEqual(service.context(self.store.chat(sid), "这次只查 DUT03 的版本", targets)[1], "查询DUT03的版本")
+            self.assertEqual(selected(), ("1", "3"))
+            with self.assertRaisesRegex(ValueError, "DUT04"):
+                self.route("加上 DUT04", source=source)
+            self.assertEqual(selected(), ("1", "3"))
+            other = self.route("当前目标", source=dict(source, sender="other"))
+            self.assertNotEqual(other, sid)
+            self.assertNotIn("dut_selection", self.store.chat(other))
+            self.route("移除 DUT01", source=source)
+            self.assertEqual(selected(), ("3",))
+            changed = (TARGET, replace(targets[1], port="COM104"))
+            self.diag.configure(self.profile, changed)
+            with self.assertRaisesRegex(ValueError, "目标已变化"):
+                service.context(self.store.chat(sid), "查一下版本", changed)
+            self.diag.configure(self.profile, targets)
+            self.route("清空目标", source=source)
+            self.assertEqual(selected(), ())
+        self.assertFalse(self.service.running)
+
+    def test_frozen_local_turn_keeps_target_when_operator_changes_selection(self):
+        router = self.service.router
+        self.service.local_mode = lambda record: 'general'
+        targets = (TARGET, replace(TARGET, channel=3, port='COM103'))
+        self.diag.configure(self.profile, targets)
+        root_id = self.service.create_blank_session(self.profile)
+        router.send('切到 DUT01', self.profile, selected=root_id)
+        frozen = self.store.chat(root_id)
+        router.send('切到 DUT03', self.profile, selected=root_id)
+        decision = dict(intent='continue', scope='device', channel=1, question='读取状态', clarification='')
+        with patch.object(self.service, 'send') as submit:
+            result = router.send('读取状态', self.profile, selected=root_id,
+                                 local_intent=decision, selection_root=frozen)
+        self.assertEqual(result['conversation_id'], root_id)
+        self.assertEqual(self.store.chat(result['identifier'])['target']['channel'], 1)
+        self.assertEqual(tuple(self.store.chat(root_id)['dut_selection']), ('3',))
+        self.assertEqual(submit.call_args.args, (result['identifier'], '读取状态'))
+        with self.assertRaisesRegex(ValueError, '所属会话'):
+            self.service.delete_sessions([result['identifier']])
+        self.assertEqual(self.service.delete_sessions([root_id]), 2)
 
     def test_scope_participates_in_authorization_binding(self):
         identifier = self.service.create_session(None, self.profile, scope="pc")

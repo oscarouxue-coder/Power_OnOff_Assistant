@@ -101,7 +101,7 @@ class ProjectPreparationTests(unittest.TestCase):
             self.complete(step['id'])
         self.service.require_ready(channels=(1,))
         check_project_power_plan(self.ctx, channels, cycles=configured_power_cycles(path), enabled_only=True)
-        with self.assertRaisesRegex(ValueError, 'CH02'):
+        with self.assertRaisesRegex(ValueError, 'DUT02'):
             self.service.require_ready(channels=(2,))
 
     def test_type_dependencies_manual_skip_and_gate(self):

@@ -4,6 +4,7 @@ import ipaddress
 import time
 import uuid
 
+from src.models.ai_session_scope import dut_label
 from line_check_assistant.test_item_config_store import TelnetSettings
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
 from src.models.qt_configuration import VersionQueryView
@@ -88,11 +89,11 @@ class QtVersionQuery:
         confirmation = uuid.uuid4().hex
         request = DeviceProjectInfoQueryRequest(bind_ip, host, telnet)
         self.pending = VersionQueryRequest(confirmation, token, binding, revision, number, time.monotonic(), request)
-        self.execution._log(f'[Qt项目信息] 已核对当前草稿和 CH{number:02d}')
+        self.execution._log(f'[Qt项目信息] 已核对当前草稿和 {dut_label(number)}')
         summary = ''
         if telnet.login_success_flag == '>':
             summary = '\n'.join((self.execution.context.identity.name,
-                f'CH{number:02d} · {channel.vlan_name or channel.adapter_alias} · {bind_ip} → {host}:{telnet.port or 23}',
+                f'{dut_label(number)} · {channel.vlan_name or channel.adapter_alias} · {bind_ip} → {host}:{telnet.port or 23}',
                 describe_telnet_post_login(telnet), f'后续只读命令：{DEVICEINFO_COMMAND}、{PROC_VERSION_COMMAND}',
                 '是否继续查询？'))
         return dict(confirmation=confirmation, summary=summary)

@@ -8,6 +8,7 @@ import threading
 import uuid
 import json
 
+from src.models.ai_session_scope import dut_label
 from src.core.host_resource_lock import HostResourceBusy, HostResourceLock, physical_key
 from src.models.capabilities import CapabilityError
 from src.models.project_review import ReviewRequired
@@ -130,7 +131,7 @@ class WorkspaceResources:
             if binding is not None and entry.project_id != project_id:
                 name = entry.project_name or '其他项目或待核实任务'
                 raise ReviewRequired('resource_busy',
-                    f'项目 CH{binding.project_channel:02d}：{binding.port} CH{binding.physical_channel:02d} 已由“{name}”占用',
+                    f'项目 {dut_label(binding.project_channel)}：{binding.port} CH{binding.physical_channel:02d} 已由“{name}”占用',
                     'channels', 'enabled', channels=(binding.project_channel,), reference=entry.resource_key)
 
     def rename_power_registrations(self, project_id, name):
@@ -321,14 +322,20 @@ class WorkspaceResources:
         return ''
 
     def busy_for(self, project_id, keys):
+        return bool(self.block_reason_for(project_id, keys))
+
+    def block_reason_for(self, project_id, keys):
+        """Distinguish unavailable admission from actual cross-project use."""
         keys = set(self.keys(keys))
         with self.lock:
             if keys and self.hardware_error:
-                return True
+                return self.hardware_error
             if not self.inventory_ready and any(key.startswith('adapter:') for key in keys):
-                return True
-            return any(project != project_id and keys.intersection(held)
-                       for project, held in (*self.owners.values(), *self.registrations.values()))
+                return '网卡身份尚未完成核验，主动查询未执行'
+            if any(project != project_id and keys.intersection(held)
+                   for project, held in (*self.owners.values(), *self.registrations.values())):
+                return '目标资源与其他项目的资源登记或活动租约冲突'
+            return ''
 
     def extend_adapter_owner(self, owner, bindings):
         """Add verified alias/GUID pairs to the same live project admission."""

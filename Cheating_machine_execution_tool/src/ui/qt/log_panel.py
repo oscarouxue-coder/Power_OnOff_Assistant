@@ -4,6 +4,7 @@ import re
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QSizePolicy, QVBoxLayout
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor
+from src.models.ai_session_scope import dut_label
 from src.ui.qt.theme import DANGER, SUCCESS, WARNING, assert_gui_thread, button, label
 
 
@@ -213,7 +214,7 @@ class LogPanel(QFrame):
             if run_id and not self.history:
                 self.scope.addItem('当前任务', 'run')
             for number in channels:
-                self.scope.addItem(f'CH{number:02d}', number)
+                self.scope.addItem(dut_label(number), number)
             self.scope.setCurrentIndex(max(0, self.scope.findData(previous)))
         self.scope.setVisible(bool(project_id and (run_id or channels)))
         if self.project_filter is not None:
@@ -278,7 +279,7 @@ class LogPanel(QFrame):
                 if self.run_id:
                     description += ' · 任务 ' + self.run_id
                 if type(scope) is int:
-                    description += f' · CH{scope:02d}'
+                    description += ' · ' + dut_label(scope)
             if not self.raw:
                 description += ' · ' + self.level.currentText()
             self.export_requested.emit(tuple(self._selected), description)

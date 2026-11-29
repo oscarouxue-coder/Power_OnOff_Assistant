@@ -249,6 +249,13 @@ class ActionServiceTests(unittest.TestCase):
             self.execute("run_dut_command", {"command": "id"})
         self.executor._connection.assert_not_called()
 
+    def test_device_preflight_reports_the_specific_rejection_without_opening_connection(self):
+        self.owner.diagnostic.busy.return_value = True
+        self.owner.diagnostic.busy_reason = Mock(return_value='网卡身份尚未完成核验，主动查询未执行')
+        with self.assertRaisesRegex(ValueError, '网卡身份尚未完成核验'):
+            self.execute('read_dut_state', {'category': 'system'})
+        self.executor._connection.assert_not_called()
+
     def test_file_version_changed_before_approval_is_not_overwritten(self):
         path = Path(self.temp) / "file.txt"
         path.write_text("before", encoding="utf-8")

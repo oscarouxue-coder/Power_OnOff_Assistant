@@ -8,7 +8,14 @@ CHAT_MANAGEMENT = frozenset(('ai_chat_manage', 'ai_chat_manage_rename', 'ai_chat
 CHAT_OPERATIONS = frozenset(('ai_chat_open', 'ai_chat_poll', 'ai_chat_select', 'ai_chat_new', 'ai_chat_send',
     'ai_chat_stop', 'ai_chat_rename', 'ai_chat_delete', 'ai_chat_import', 'ai_chat_evidence', 'ai_chat_page', 'ai_chat_progress',
     'ai_chat_permissions', 'ai_chat_review', 'ai_chat_decide', 'ai_chat_new_pc', 'ai_chat_monitor_settings', 'ai_chat_monitor_apply', 'ai_chat_monitor_off',
-    'ai_chat_monitor_review', 'ai_chat_monitor_decide', *CHAT_MANAGEMENT))
+    'ai_chat_targets', 'ai_chat_monitor_review', 'ai_chat_monitor_decide', 'ai_chat_set_permission', 'ai_chat_operator_confirm', 'ai_chat_commands',
+    'ai_chat_cancel_authorization', *CHAT_MANAGEMENT))
+
+
+@dataclass(frozen=True)
+class ChatAuthorizationReview:
+    """Local operator must confirm the exact model and channels before admission."""
+    settings: dict
 
 
 def is_model_identity_question(text):
@@ -29,6 +36,8 @@ class ChatSessionView:
     origin: str = ''
     created: str = ''
     busy: bool = False
+    engine: str = 'native'
+    job_label: str = ''
 
 
 @dataclass(frozen=True)
@@ -86,6 +95,29 @@ class ChatToolReceipt:
 
 
 @dataclass(frozen=True)
+class ChatOperationReview:
+    session: str
+    token: str
+    summary: str
+
+
+@dataclass(frozen=True)
+class ChatContextUsageView:
+    """One model request's display receipt, never an accumulated token total."""
+    heading: str = '上下文用量未知'
+    used: Optional[int] = None
+    capacity: Optional[int] = None
+    estimated: bool = False
+    detail: str = ''
+
+    @property
+    def basis_points(self):
+        if self.used is None or not self.capacity:
+            return None
+        return (self.used * 10000 + self.capacity // 2) // self.capacity
+
+
+@dataclass(frozen=True)
 class ChatWorkspaceView:
     sessions: Tuple[ChatSessionView, ...]
     selected: str
@@ -109,3 +141,16 @@ class ChatWorkspaceView:
     source_run: str = ''
     source_report: str = ''
     receipts: Tuple[ChatToolReceipt, ...] = ()
+    incident_channels: Tuple[int, ...] = ()
+    operator_commands: bool = False
+    session_approval: Optional[dict] = None
+    monitor_approval: Optional[dict] = None
+    decision_notice: str = ''
+    project_permission: str = ''
+    permission_revision: str = ''
+    operator_review: Optional[ChatOperationReview] = None
+    target_choices: Tuple[int, ...] = ()
+    selected_targets: Tuple[int, ...] = ()
+    execution_id: str = ''
+    page_cursor: Optional[int] = None
+    context_usage: Optional[ChatContextUsageView] = None

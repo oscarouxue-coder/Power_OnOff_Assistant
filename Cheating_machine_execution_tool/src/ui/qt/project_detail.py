@@ -1,18 +1,67 @@
 """Project presentation: run metrics, channels and configuration."""
 from collections import Counter
 from functools import partial
+from html import escape
+import re
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
+from src.ui.qt.layout_preferences import SplitterLayout
+from PySide6.QtGui import QColor, QFont, QIcon
+from PySide6.QtCore import QRect, QEvent, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtWidgets import (QBoxLayout, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
-    QAbstractItemView, QComboBox, QHeaderView, QHBoxLayout, QMenu, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
-    QSplitter, QStackedWidget, QTabBar, QTableView, QVBoxLayout, QWidget)
+    QAbstractItemView, QComboBox, QHBoxLayout, QMenu, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
+    QSplitter, QStackedWidget, QStyle, QStyleOptionButton, QStylePainter, QTabBar, QTableView, QVBoxLayout, QWidget)
 from src.ui.qt.channel_table_model import ChannelTableModel
 from src.ui.qt.power_metric_detail import POWER_METRIC_LABELS, PowerMetricDetailDialog
 from src.models.project_profile import COLLECTOR_LABELS
 from src.ui.qt.test_type_panel import SOURCE, TestTypePanel, history_datetime
 from src.ui.qt.aging_inspection_preview import AgingInspectionEntry
-from src.ui.qt.showcase_components import MetricCard, STATUS_STYLES, StatusBadge, SymbolView, semantic_icon, test_type_symbol
+from src.ui.qt.showcase_components import (MetricCard, STATUS_STYLES, StatusBadge, SymbolView,
+                                           project_status_style, semantic_icon, test_type_symbol)
+from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import (BRAND, GAP, MUTED, V13_PALETTE, assert_gui_thread, button, card, label)
+
+
+_MODULE_TABS = (
+    ('运行概览', 'grid'), ('自动上/下电', 'power-cycle'), ('样机升级', 'upload'),
+    ('写样机参数', 'edit'), ('ONU注册', 'network-unit'), ('串口日志', 'terminal'),
+    ('DUT配置', 'devices'), ('AI 模型连接', 'model-link'), ('Ai助手', 'chat'),
+)
+
+
+class ChannelTile(QPushButton):
+    """Keep the native button's hit target and render the channel identity separately."""
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text = ''
+        option.icon = QIcon()
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
+        rect = self.rect().adjusted(10, 5, -10, -5)
+        lines = self.text().splitlines()
+        identity, _, state = lines[0].partition('  ')
+        title = QFont(self.font())
+        title.setPixelSize(15)
+        title.setBold(True)
+        painter.setFont(title)
+        title_width = painter.fontMetrics().horizontalAdvance(identity)
+        top = QRect(rect.x(), rect.y(), rect.width(), 22)
+        painter.setPen(QColor(V13_PALETTE.text))
+        painter.drawText(top, Qt.AlignmentFlag.AlignVCenter, identity)
+        painter.setFont(self.font())
+        status_width = min(max(0, rect.width() - title_width - 18), painter.fontMetrics().horizontalAdvance(state) + 2)
+        status = QRect(rect.right() - status_width, rect.y(), status_width, 22)
+        self.icon().paint(painter, QRect(status.left() - 16, rect.y() + 4, 14, 14))
+        painter.drawText(status, Qt.AlignmentFlag.AlignVCenter, state)
+        detail_lines = [line for line in lines[1:] if line != '已选']
+        y = rect.y() + 24
+        for index, line in enumerate(detail_lines):
+            painter.setPen(QColor(V13_PALETTE.text if index == 0 else V13_PALETTE.muted))
+            metrics = painter.fontMetrics()
+            caption = metrics.elidedText(line.replace('&&', '&'), Qt.TextElideMode.ElideRight, rect.width())
+            painter.drawText(QRect(rect.x(), y, rect.width(), metrics.height()), Qt.AlignmentFlag.AlignVCenter, caption)
+            y += metrics.height() + 2
+        painter.end()
 
 
 class ChannelMatrix(QWidget):
@@ -53,11 +102,12 @@ class ChannelMatrix(QWidget):
                 self.tiles.append(tile)
                 continue
             state = states.get(channel.state, '未知')
-            text = f'CH{channel.number:02d}   {state}'
+            text = f'DUT{channel.number:02d}   {state}'
             if channel.cycle is not None:
                 text += f'\n已完成 {channel.cycle} 轮'
             if tile is None:
-                tile = button(text, lambda checked=False, number=channel.number: self.selected.emit(number), parent=self)
+                tile = ChannelTile(text, self) if self._refreshed else QPushButton(text, self)
+                tile.clicked.connect(lambda checked=False, number=channel.number: self.selected.emit(number))
                 tile.setProperty('channelTile', True)
                 tile.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 tile.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -65,7 +115,7 @@ class ChannelMatrix(QWidget):
                     self.context_requested.emit(n, control.mapToGlobal(point)))
             else:
                 tile.setText(text)
-            tooltip = f'CH{channel.number:02d} · {state}\n{channel.vlan or "未配置 VLAN"} / {channel.port or "未配置 COM"}'
+            tooltip = f'DUT{channel.number:02d} · {state}\n{channel.vlan or "未配置 VLAN"} / {channel.port or "未配置 COM"}'
             if channel.power_output:
                 tooltip += '\n电源输出：' + channel.power_output
             if channel.stage:
@@ -89,7 +139,8 @@ class ChannelMatrix(QWidget):
                 for value, width in ((channel.vlan, 115), (channel.port, 80)) if value)
             if binding:
                 tile.setText(tile.text() + '\n' + binding.replace('&', '&&'))
-            tile.setMinimumHeight(max(44, tile.sizeHint().height()))
+            minimum = 36 + 2 * (tile.fontMetrics().height() + 2) if self._refreshed else 44
+            tile.setMinimumHeight(max(minimum, tile.sizeHint().height()))
             self.tiles.append(tile)
         self.reflow()
 
@@ -103,7 +154,7 @@ class ChannelMatrix(QWidget):
         ink = V13_PALETTE.selected if selected_unknown else status.ink
         hover_border = V13_PALETTE.brand if selected_unknown else status.color
         selection_edge = f'border-left: 3px solid {V13_PALETTE.brand};' if channel.selected else ''
-        text = f'CH{channel.number:02d}  {caption.lstrip("●✓ ")}'
+        text = f'DUT{channel.number:02d}  {caption.lstrip("●✓ ")}'
         if channel.selected:
             text += '\n已选'
         cycle = f'已完成 {channel.cycle} 轮' if channel.cycle is not None else ''
@@ -224,7 +275,7 @@ class OverviewMetrics(QWidget):
         for index, (frame, value) in enumerate(zip(self.cards, values)):
             frame.set_value(value)
             color = accents.get(index, V13_PALETTE.muted if value == '—' else V13_PALETTE.text)
-            style = f'font-size: 17px; font-weight: 700; color: {color};'
+            style = f'font-size: 21px; font-weight: 700; color: {color};'
             if frame.value_label.styleSheet() != style:
                 frame.value_label.setStyleSheet(style)
 
@@ -325,21 +376,14 @@ class ProjectDetail(QWidget):
         self.tabs.setObjectName('ProjectModuleTabs')
         self.tabs.setExpanding(False)
         self.tabs.setUsesScrollButtons(True)
-        for index, name in enumerate(('运行概览', '自动上/下电', '样机升级', '写样机参数', 'ONU注册', '串口日志', 'DUT配置', 'AI 模型连接', 'Ai助手')):
+        self.tabs.setIconSize(QSize(16, 16))
+        for index, (name, symbol) in enumerate(_MODULE_TABS):
             self.tabs.addTab(name)
+            if refreshed:
+                self.tabs.setTabIcon(index, semantic_icon(symbol, MUTED if index else BRAND))
             if index > 0:
                 self.tabs.setTabEnabled(index, False)
                 self.tabs.setTabToolTip(index, '原Tk功能保留，此Qt页面尚未迁移')
-        if refreshed:
-            # Keep the tab indexes and keyboard navigation used by the
-            # controller. Only the overview is a page; the rest open tools.
-            self.tool_labels = []
-            for index in (1, 2):
-                caption = label('项目工具 ↗', 'muted', self.tabs)
-                caption.setMargin(3)
-                caption.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-                self.tabs.setTabButton(index, QTabBar.ButtonPosition.LeftSide, caption)
-                self.tool_labels.append(caption)
         layout.addWidget(self.tabs)
         self.tabs.currentChanged.connect(self._module_clicked)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -361,13 +405,10 @@ class ProjectDetail(QWidget):
             metric_actions = {index: partial(self._open_metric_detail, metric)
                               for index, metric in enumerate(POWER_METRIC_LABELS, start=1)}
             self.cycle_metrics = OverviewMetrics(('运行时长', *POWER_METRIC_LABELS.values()), metric_actions)
-            self.aging_metrics = OverviewMetrics(('监测时长', '已接入业务项', '健康', '异常', '状态未知', '最近业务检测'))
+            self.aging_metrics = OverviewMetrics(('监测时长', '已接入业务项', '健康', '异常', '状态未知', '未接入'))
             self.aging_plan = label('', 'muted')
             self.aging_plan.setWordWrap(True)
             self.aging_metrics.cards[0].layout().addWidget(self.aging_plan)
-            self.unavailable = label('', 'muted')
-            self.unavailable.setWordWrap(True)
-            self.aging_metrics.cards[1].layout().addWidget(self.unavailable)
             self.execution_layout.addWidget(self.aging_metrics)
             self.aging_metrics.hide()
         else:
@@ -378,17 +419,17 @@ class ProjectDetail(QWidget):
         status_row = QHBoxLayout()
         if refreshed:
             self.test_type_panel.ring.hide()
-            status_row.addWidget(self.test_type_panel.ring)
         self.percent = label('—', 'metric')
         status_row.addWidget(self.percent)
-        status_row.addSpacing(16)
+        if not refreshed:
+            status_row.addSpacing(16)
         self.progress_text = label('', 'section')
         status_row.addWidget(self.progress_text, 1)
         self.run_id = label('', 'muted')
         if refreshed:
             self.progress_text.setWordWrap(True)
-            self.progress_text.setStyleSheet(f'font-size: 21px; font-weight: 700; color: {V13_PALETTE.text};')
-            status_row.addWidget(self.run_id)
+            self.progress_text.setStyleSheet(f'font-size: 30px; font-weight: 700; color: {V13_PALETTE.text};')
+            status_row.addWidget(self.test_type_panel.ring)
         else:
             self.elapsed = label('')
             status_row.addWidget(self.elapsed)
@@ -415,7 +456,10 @@ class ProjectDetail(QWidget):
         if refreshed:
             self.receipt = label('', 'muted')
             self.receipt.setAlignment(Qt.AlignmentFlag.AlignRight)
-            summary_layout.addWidget(self.receipt)
+            identity = QHBoxLayout()
+            identity.addWidget(self.run_id, 1)
+            identity.addWidget(self.receipt)
+            summary_layout.addLayout(identity)
             summary_layout.addWidget(self.cycle_metrics)
         else:
             summary_layout.addWidget(self.stage)
@@ -475,11 +519,11 @@ class ProjectDetail(QWidget):
         self.channel_table.setMinimumHeight(140)
         self.channel_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.channel_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.channel_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.channel_table.verticalHeader().hide()
-        self.channel_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.channel_model = ChannelTableModel(self.channel_table)
         self.channel_table.setModel(self.channel_model)
+        resizable_columns(self.channel_table, 'project/channels', ('channel', 'state', 'cycles', 'adapter', 'serial'),
+                          stretch=range(5))
         self.channel_table.doubleClicked.connect(lambda index: self.open_channel(index.data(Qt.ItemDataRole.UserRole)))
         self.channel_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.channel_table.customContextMenuRequested.connect(self._table_channel_menu)
@@ -496,7 +540,7 @@ class ProjectDetail(QWidget):
             alert_layout.addWidget(self.aging_alert_text, 1)
             self.aging_alert_button = button('定位异常', self.focus_attention)
             alert_layout.addWidget(self.aging_alert_button)
-            self.aging_alert.setStyleSheet(f'QFrame[card="true"] {{ border-left: 3px solid {V13_PALETTE.error.text}; }}')
+            self.aging_alert.setStyleSheet(f'QFrame[card="true"] {{ background: #FFF8F8; border-left: 3px solid {V13_PALETTE.error.symbol}; }}')
             self.aging_alert.hide()
             self.execution_layout.addWidget(self.aging_alert)
             self.aging_status = QWidget()
@@ -508,10 +552,11 @@ class ProjectDetail(QWidget):
             health_layout = QVBoxLayout(aging_health)
             health_layout.setContentsMargins(12, 8, 12, 9)
             health_heading = QHBoxLayout()
-            health_heading.addWidget(label('业务健康', 'section'), 1)
-            self.aging_trend = label('暂无业务健康趋势数据', 'muted')
-            self.aging_trend.setWordWrap(True)
-            health_heading.addWidget(self.aging_trend)
+            health_heading.addWidget(label('业务健康', 'section'))
+            self.last_observation = label('', 'muted')
+            self.last_observation.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.last_observation.setWordWrap(True)
+            health_heading.addWidget(self.last_observation, 1)
             health_layout.addLayout(health_heading)
             health_layout.addWidget(self.test_type_panel.health_cards)
             self.aging_empty = label('暂无业务检查数据', 'muted')
@@ -545,6 +590,7 @@ class ProjectDetail(QWidget):
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 0)
         self.splitter.setSizes((900, 290))
+        SplitterLayout(self.splitter, 'project/detail')
         layout.addWidget(self.splitter, 1)
 
     def _set_aging_metrics(self, data):
@@ -562,16 +608,15 @@ class ProjectDetail(QWidget):
             elapsed = (f'{days} 天 ' if days else '') + f'{hours:02d}:{minutes:02d}:{remaining:02d}'
         self.aging_metrics.set_values((elapsed, len(connected) if rows else '—',
             health['healthy'] if connected else '—', health['abnormal'] if connected else '—',
-            health['unknown'] if connected else '—', observed_at.strftime('%m-%d %H:%M:%S') if observed_at else '—'),
+            health['unknown'] if connected else '—', len(rows) - len(connected) if rows else '—'),
             {3: V13_PALETTE.error.text} if health['abnormal'] else None)
-        self.aging_metrics.cards[-1].value_label.setToolTip(observed_at.strftime('%Y-%m-%d %H:%M:%S') if observed_at else '')
+        self.last_observation.setText('最近有效观测  ' + (observed_at.strftime('%m-%d %H:%M:%S') if observed_at else '—'))
+        self.last_observation.setToolTip(observed_at.strftime('%Y-%m-%d %H:%M:%S') if observed_at else '')
         self.aging_empty.setVisible(not rows)
         self.aging_presence_empty.setVisible(not data.get('dut_presence'))
         target = data.get('target_hours')
         self.aging_plan.setText(f'计划 {target:g} 小时' if type(target) in (int, float) and target > 0 else '')
         self.aging_plan.setVisible(bool(self.aging_plan.text()))
-        self.unavailable.setText(f'未接入 {len(rows) - len(connected)} 项' if rows else '')
-        self.unavailable.setVisible(bool(rows))
         abnormal = [row for row in rows if row['state'] == 'abnormal']
         self.aging_alert.setVisible(bool(abnormal))
         if abnormal:
@@ -644,8 +689,8 @@ class ProjectDetail(QWidget):
         self.inspection_entry.set_project(project)
         cycles_visible = project.project_type != 'service_aging'
         self.tabs.setTabVisible(1, cycles_visible)
-        if self._refreshed:
-            self.tool_labels[1].setVisible(not cycles_visible)
+        if new_scope and self._refreshed and not self._user_config_visibility:
+            self._set_configuration_visible(cycles_visible and self.width() >= 1100)
         self.summary.setVisible(cycles_visible)
         self.channel_card.setVisible(cycles_visible)
         self.pipeline_button.setVisible(cycles_visible)
@@ -695,7 +740,17 @@ class ProjectDetail(QWidget):
         self.percent.setMinimumWidth(self.percent.fontMetrics().horizontalAdvance(self.percent.text()))
         self.progress.setVisible(project.progress is not None)
         self.progress.setValue(project.progress or 0)
-        self.progress_text.setText(project.progress_text)
+        caption = project.progress_text
+        target = re.search(r'(?<=\d)(\s*/\s*\d+\s*轮)$', caption) if self._refreshed and cycles_visible else None
+        if target:
+            self.progress_text.setTextFormat(Qt.TextFormat.RichText)
+            self.progress_text.setText(
+                f'{escape(caption[:target.start()])}<span style="font-size: 20px; font-weight: 500; color: {MUTED}">'
+                f'{escape(target.group())}</span>')
+        else:
+            self.progress_text.setTextFormat(Qt.TextFormat.PlainText)
+            self.progress_text.setText(caption)
+        self.progress_text.setAccessibleName(caption)
         if not self._refreshed:
             self.elapsed.setText('运行时间  ' + project.elapsed)
             self.success.setText('✓ 成功  ' + project.success_text)
@@ -705,9 +760,9 @@ class ProjectDetail(QWidget):
         stage = '当前阶段：' + project.task_stage if project.task_stage else ''
         self.stage.setText(' · '.join(filter(None, (stage, project.resume_detail))))
         if self._refreshed:
-            tone = V13_PALETTE.error if project.attention_count else V13_PALETTE.neutral
-            style = (f'padding: 7px 10px; background: {tone.background}; color: {tone.text};'
-                     f'border-radius: 6px; border-left: 3px solid {tone.text};')
+            tone = project_status_style(project.state)
+            style = (f'padding: 7px 10px; background: {tone.background}; color: {tone.ink};'
+                     f'border-radius: 6px; border-left: 3px solid {tone.color};')
             if self.stage.styleSheet() != style:
                 self.stage.setStyleSheet(style)
             overview = project.test_overview or {}
@@ -877,12 +932,13 @@ class ProjectDetail(QWidget):
     def open_channel(self, number):
         channel = next(c for c in self.project.channels if c.number == number)
         dialog = QDialog(self)
+        dialog.setProperty('layoutRole', 'project/channel-detail')
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.setWindowTitle(f'CH{number:02d} · 通道快照')
+        dialog.setWindowTitle(f'DUT{number:02d} · 通道快照')
         layout = QVBoxLayout(dialog)
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        for key, value in (('通道', f'CH{number:02d}'), ('状态', ChannelTableModel.STATES.get(channel.state, '未知')),
+        for key, value in (('样机', f'DUT{number:02d}'), ('状态', ChannelTableModel.STATES.get(channel.state, '未知')),
                            ('VLAN', channel.vlan or '未配置'), ('COM', channel.port or '未配置'),
                            ('已完成轮次', str(channel.cycle) if channel.cycle is not None else '未知'),
                            ('目标轮次', str(channel.total) if channel.total is not None else '未知')):
@@ -925,4 +981,5 @@ class ProjectDetail(QWidget):
             self.header_layout.setDirection(QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight)
         if not self._user_config_visibility:
             width = 1100 if self._refreshed else 850
-            self._set_configuration_visible(self.width() >= width)
+            aging = self._refreshed and self.project and self.project.project_type == 'service_aging'
+            self._set_configuration_visible(self.width() >= width and not aging)

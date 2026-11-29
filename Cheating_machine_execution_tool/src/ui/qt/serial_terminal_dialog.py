@@ -91,8 +91,11 @@ class SerialTerminalDialog(QDialog):
         layout.addWidget(self.path)
         self.tabs = QTabWidget()
         self.tabs.tabBar().installEventFilter(self)
+        self.tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tabs.tabBar().customContextMenuRequested.connect(self.tab_directory_menu)
         self.tabs.setTabsClosable(True)
         self.tabs.setUsesScrollButtons(True)
+        self.tabs.tabBarClicked.connect(self._focus_tab_input, Qt.ConnectionType.QueuedConnection)
         self.tabs.tabCloseRequested.connect(self.close_tab)
         layout.addWidget(self.tabs, 1)
         self.feedback = label('', 'muted')
@@ -133,11 +136,34 @@ class SerialTerminalDialog(QDialog):
             view['enter'].setEnabled(writable)
 
     def eventFilter(self, watched, event):
-        if self._send_pending and watched is self.tabs.tabBar() and event.type() in (
-                QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
-                QEvent.Type.KeyPress, QEvent.Type.Wheel):
-            return True
+        if watched is self.tabs.tabBar():
+            # Right-click is a target lookup, not a tab selection/input action.
+            if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+                                QEvent.Type.MouseButtonRelease) and event.button() == Qt.MouseButton.RightButton:
+                return True
+            if self._send_pending and event.type() in (
+                    QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+                    QEvent.Type.KeyPress, QEvent.Type.Wheel):
+                return True
+            if (event.type() == QEvent.Type.KeyPress and
+                    event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and
+                    event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)):
+                target = self.active
+                if self._focus_tab_input(self.tabs.currentIndex()):
+                    self.prepare_send(target)
+                return True
         return super().eventFilter(watched, event)
+
+    def _focus_tab_input(self, index):
+        # A click on the current tab also restores its input focus. Do not
+        # move focus when snapshots add/remove tabs or refresh the output.
+        if self.busy or self.detaching or index < 0 or index != self.tabs.currentIndex():
+            return False
+        view = self.views.get(self.active)
+        if view is None or not view['input'].isEnabled():
+            return False
+        view['input'].setFocus(Qt.FocusReason.OtherFocusReason)
+        return True
 
     def _add(self, item):
         key = item['target']
@@ -214,6 +240,7 @@ class SerialTerminalDialog(QDialog):
         if self.diagnostic_window is not None:
             self.diagnostic_window.close()
         window = QDialog(self)
+        window.setProperty('layoutRole', 'serial/diagnostics')
         window.setWindowTitle(f"{self.windowTitle()} · {snapshot['target']} / {snapshot['port']} · 诊断快照")
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         window.resize(720, 460)
@@ -264,6 +291,23 @@ class SerialTerminalDialog(QDialog):
         menu.addAction('打开日志目录', lambda: self.request('folder'))
         menu.exec(self.path.mapToGlobal(point))
         menu.deleteLater()
+
+    def tab_directory_menu(self, point):
+        if self.busy or self.detaching:
+            return
+        bar = self.tabs.tabBar()
+        index = bar.tabAt(point)
+        if index < 0:
+            return
+        page = self.tabs.widget(index)
+        target = next((key for key, view in self.views.items() if view['page'] is page), '')
+        if not target:
+            return
+        port = self.views[target]['port']
+        menu = QMenu(bar)
+        menu.addAction('打开日志保存路径', lambda: self.request('folder', dict(target=target, port=port)))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(bar.mapToGlobal(point))
 
     def choose_directory(self):
         if self.busy or self.detaching:

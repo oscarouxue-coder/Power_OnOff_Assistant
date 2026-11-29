@@ -27,13 +27,15 @@ class ProjectWizardDraft:
     def write(self, draft, expected_token):
         if draft is not None:
             fields = draft.keys() if isinstance(draft, dict) else ()
-            if (fields not in ({'name', 'directory', 'page', 'profile'}, {'name', 'parent_directory', 'page', 'profile'},
+            base_fields = set(fields) - {'configuration_steps'}
+            if (base_fields not in ({'name', 'directory', 'page', 'profile'}, {'name', 'parent_directory', 'page', 'profile'},
                                {'name', 'parent_directory', 'page', 'profile', 'environment'})
+                    or ('configuration_steps' in fields and not isinstance(draft['configuration_steps'], dict))
                     or not isinstance(draft['name'], str)
                     or not isinstance(draft.get('parent_directory', draft.get('directory')), str)
                     or type(draft['page']) is not int or not isinstance(draft['profile'], dict)
                     or ('environment' in draft and not isinstance(draft['environment'], dict))
-                    or len(json.dumps(draft, ensure_ascii=False)) > 128 * 1024):
+                    or len(json.dumps(draft, ensure_ascii=False)) > (1024 if 'configuration_steps' in fields else 128) * 1024):
                 raise ValueError('向导草稿字段无效')
         with HostResourceLock(['configuration:' + str(self.path)], reentrant=False):
             if self.read()['token'] != expected_token:

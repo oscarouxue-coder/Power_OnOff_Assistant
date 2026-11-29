@@ -106,13 +106,18 @@ class QtConfigurationService:
                 return False
         return True
 
-    def _load(self, *, recover=False):
-        config_dir = self.context.config_dir
-        before = self._revision()
+    @staticmethod
+    def read_values(config_dir):
         config = TestItemConfigStore(config_dir / FILES[0]).load()
         values = asdict(config)
         values['runtime'] = LegacyUiDefaultsStore(config_dir / FILES[1]).load()
         values['push'] = MessagePushConfigService(config_dir / FILES[1]).load()
+        return values
+
+    def _load(self, *, recover=False):
+        config_dir = self.context.config_dir
+        before = self._revision()
+        values = self.read_values(config_dir)
         if before != self._revision():
             raise CapabilityError('configuration_changed', '读取期间配置已变化，请重新加载')
         recovered, warning = self.recovery.read(before) if recover else (None, '')
@@ -217,6 +222,20 @@ class QtConfigurationService:
         push = MessagePushConfigService.validate(values['push'])
         return TestProjectConfig(telnet, order, wifi, info), runtime, push
 
+    @classmethod
+    def write_initial_settings(cls, directory, settings):
+        if 'values' in settings:
+            cls.write_values(directory, *cls._capture(settings['values'], directory))
+        else:
+            store = LegacyUiDefaultsStore(directory / FILES[1])
+            store.save(dict(store.load(), number_of_tests=str(settings['cycles'])))
+
+    @staticmethod
+    def write_values(directory, config, runtime, push):
+        TestItemConfigStore(directory / FILES[0]).save(config)
+        LegacyUiDefaultsStore(directory / FILES[1]).save(runtime)
+        MessagePushConfigService(directory / FILES[1]).save(push)
+
     @staticmethod
     def _replace(path, data):
         temporary = path.with_name(path.name + '.qt-' + uuid.uuid4().hex + '.tmp')
@@ -249,9 +268,7 @@ class QtConfigurationService:
                 staging = Path(temporary).resolve()
                 staging.relative_to(self.context.root.resolve())
                 self.workspace.projects._copy_config(config_dir, staging)
-                TestItemConfigStore(staging / FILES[0]).save(config)
-                LegacyUiDefaultsStore(staging / FILES[1]).save(runtime)
-                MessagePushConfigService(staging / FILES[1]).save(push)
+                self.write_values(staging, config, runtime, push)
                 written = {name: (staging / name).read_bytes() for name in FILES}
                 if self._revision() != arguments['revision']:
                     raise ReviewRequired('configuration_changed', '保存准备期间配置变化，未覆盖，请重新加载', 'configuration', 'reload')

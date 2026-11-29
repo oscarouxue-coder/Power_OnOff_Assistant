@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 
+from src.models.ai_session_scope import dut_label
 from src.models.workbench_presentation import LogView
 
 
@@ -147,7 +148,7 @@ class HistoryMaterialBatchSummary:
                  f'无法核对 {self.failed_count} 个，已取消 {self.cancelled_count} 个。'
                  '\n各通道分别核对，历史观测不代表实时状态；故障原因及当前设备状态未知。']
         for row in self.entries:
-            title = f'CH{row.target.channel:02d} · '
+            title = f'{dut_label(row.target.channel)} · '
             if row.summary is not None:
                 status = ('无可读资料' if not row.summary.read_count else '部分资料缺失或读取失败'
                           if row.summary.missing_count or row.summary.failed_count else '已读取选定资料')

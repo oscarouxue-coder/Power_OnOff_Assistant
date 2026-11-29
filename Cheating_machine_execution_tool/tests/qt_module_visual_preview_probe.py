@@ -74,7 +74,8 @@ class ModuleVisualPreviewTests(unittest.TestCase):
             self.assertEqual(before.tabs.count(), after.tabs.count())
             self.assertEqual(before.draft.values, after.draft.values)
         else:
-            self.assertEqual(len(after.rows), 16)
+            self.assertEqual([row.number for row in after.rows], list(range(1, 9)))
+            self.assertEqual(after.rows[0].dut_label.text(), 'DUT01')
             self.assertEqual(before.rows[0].source.text(), after.rows[0].source.text())
             self.assertTrue(after.rows[0].source.isReadOnly())
 

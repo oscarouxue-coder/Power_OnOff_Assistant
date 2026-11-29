@@ -23,10 +23,10 @@ class SinglePowerDialog(QDialog):
         heading.setWordWrap(True)
         layout.addWidget(heading)
         form = QFormLayout()
-        targets = label('、'.join(f'CH{number:02d}' for number in selection.numbers))
+        targets = label('、'.join(f'DUT{number:02d}' for number in selection.numbers))
         targets.setWordWrap(True)
         form.addRow('目标通道', targets)
-        self.port = label('\n'.join(f'CH{b.project_channel:02d} → {b.port}/CH{b.physical_channel}'
+        self.port = label('\n'.join(f'DUT{b.project_channel:02d} → {b.port}/CH{b.physical_channel}'
                                     for b in selection.power_bindings) or '手动重启（未配置电源）')
         self.port.setWordWrap(True)
         form.addRow('程控电源', self.port)

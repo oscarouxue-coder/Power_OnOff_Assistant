@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from time import monotonic
 from uuid import uuid4
 
+from src.models.ai_session_scope import dut_label
 from line_check_assistant.config_store import ChannelConfigStore
 from line_check_assistant.network_ops import adapter_alias_from_display
 from line_check_assistant.test_item_config_store import TestItemConfigStore
@@ -40,7 +41,8 @@ class QtAiReportHandoff:
         rows = []
         for channel in ChannelConfigStore(channels_path).load():
             key = channel.section.partition('_')[2].lstrip('0')
-            if channel.enabled and key.isascii() and key.isdecimal() and (number is None or str(number) == key):
+            if (channel.enabled and key.isascii() and key.isdecimal() and 1 <= int(key) <= 16
+                    and (number is None or str(number) == key)):
                 rows.append((int(key), channel))
         counts = Counter(key for key, _ in rows)
         unique = [(key, channel) for key, channel in rows if counts[key] == 1]
@@ -81,8 +83,8 @@ class QtAiReportHandoff:
             raise ValueError('旧报告缺少目标快照，当前没有可关联的同通道目标')
         token = uuid4().hex
         self.pending = _LegacyHandoff(token, monotonic() + 120, report_id, revision, target, profile)
-        self.conversation.emit(f'旧报告{report_id}等待本机确认关联通道{number}')
-        target_label = f'通道 {number}  ·  {target.vlan or "无网卡"}  ·  {target.port or "无串口"}  ·  {target.host or "无管理地址"}'
+        self.conversation.emit(f'旧报告{report_id}等待本机确认关联 {dut_label(number)}')
+        target_label = f'DUT{number:02d}  ·  {target.vlan or "无网卡"}  ·  {target.port or "无串口"}  ·  {target.host or "无管理地址"}'
         return ReportHandoffPreview(token, report_id, number, target_label)
 
     def finish(self, token, confirmed, profile):

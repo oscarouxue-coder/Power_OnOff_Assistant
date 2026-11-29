@@ -19,12 +19,18 @@ class ProjectDiagnosticStore(DiagnosticStore):
         return self.models.delete_profile(identifier)
 
     def key(self, profile):
+        if profile.protocol == 'zcode':
+            return ''
         return self.models.key(profile)
 
     def model_context(self, profile):
+        if profile.protocol == 'zcode':
+            return 0
         return self.models.model_context(profile)
 
     def cache_model_contexts(self, profile, models):
+        if profile.protocol == 'zcode':
+            return
         return self.models.cache_model_contexts(profile, models)
 
     def import_profiles(self, legacy):

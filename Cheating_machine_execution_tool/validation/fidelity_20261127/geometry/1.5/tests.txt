@@ -1,0 +1,10 @@
+GUI_TEST_COVERAGE_OK (9.20s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 11, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_a064a2efef6d4be6ba779a4f4855370b', 'framework': 'qt', 'platform': 'windows'}
+test_geometry (validation.ux_20261127.probe.WorkbenchLoad) ... ok
+test_running_overview_distinguishes_power_and_continuous_aging (qt_visual_preview_probe.ProjectOverviewTests) ... ok
+test_reply_cancel_during_independent_run (validation.ux_20261127.window_review.WindowReview) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 5.162s
+
+OK

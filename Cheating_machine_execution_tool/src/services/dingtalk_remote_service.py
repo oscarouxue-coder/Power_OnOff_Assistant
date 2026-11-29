@@ -1,7 +1,7 @@
 """指定群的文字会话桥；复用现有排障/授权链路，不从模型文字批准操作。"""
 from dataclasses import asdict
 from src.services.ai_session_router import dispatch_remote
-from src.models.ai_session_scope import target_channel, target_label, session_scope
+from src.models.ai_session_scope import dut_label, target_channel, target_label, session_scope
 import configparser
 import hashlib
 import json
@@ -235,10 +235,10 @@ class DingTalkRemoteService:
         source = dict(kind="dingtalk", group=message.group, corp=message.corp,
                       sender=message.sender, nickname=message.nickname, robot=message.robot)
         identifier = self.conversation.create_session(target, profile,
-            title=f"钉钉·{message.nickname}·通道{channel}", source=source, default_permission=AUTO)
+            title=f"钉钉·{message.nickname}·{dut_label(channel)}", source=source, default_permission=AUTO)
         self.mailbox.route(key, identifier, len(self.store.chat_items(identifier)))
         self.sessions.add(identifier)
-        self.emit(f"群成员会话已关联：{identifier[:8]}，通道{channel}")
+        self.emit(f"群成员会话已关联：{identifier[:8]}，{dut_label(channel)}")
         return identifier
 
     def _existing(self, message, channel):
@@ -444,7 +444,7 @@ class DingTalkRemoteService:
             return True
         try:
             project = load_push_project_name(self.project_path)
-            header = f"项目：{project}" + ((f" | 通道{channel}" if isinstance(channel, int) else f" | {channel}") if channel is not None else "")
+            header = f"项目：{project}" + ((f" | {dut_label(channel)}" if isinstance(channel, int) else f" | {channel}") if channel is not None else "")
             header += " | " + message.nickname
             text = self._sanitize(header + "\n" + text)
             chunks = split_text(text)

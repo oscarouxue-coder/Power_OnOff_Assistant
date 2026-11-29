@@ -249,7 +249,7 @@ class SessionManagerTests(DeletionFixture, unittest.TestCase):
             self.manager.delete_selected()
         self.assertEqual(self.panel.selected, "s1")
         self.assertEqual(self.panel.input.get("1.0", "end-1c"), "")
-        self.assertEqual(self.panel.current_target.cget("text"), "通道2")
+        self.assertEqual(self.panel.current_target.cget("text"), "DUT02")
         self.assertIn("故障s1", self.panel.output.get("1.0", "end-1c"))
         self.assertNotIn("故障s2", self.panel.output.get("1.0", "end-1c"))
 

@@ -2,16 +2,18 @@
 from dataclasses import replace
 from threading import Event
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QListWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
+from src.models.ai_session_scope import dut_label, dut_labels
 from src.models.qt_log_history import (HistoryEventFilter, HistoryMaterialBatchSummary, HistoryMaterialBatchTarget,
                                       HistoryMaterialSummary, HistoryMaterialTarget, SavedMaterialReport,
                                       SavedMaterialReports)
 from src.services.qt_power_logs import POWER_HISTORY_CAPABILITIES
 from src.services.workbench_status_service import TASK_NAMES
 from src.ui.qt.log_panel import LogPanel
+from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import button, label
 
 
@@ -188,7 +190,7 @@ class SavedMaterialReportsDialog(QDialog):
         self.body.setAccessibleName('历史报告正文')
         self.feedback = label(f'已保存 {len(page.reports)} 份；无法读取 {page.invalid_count} 份', 'muted')
         for report in page.reports:
-            item = QListWidgetItem(report.saved_at + ' · ' + ', '.join(f'CH{n:02d}' for n in report.channels), self.reports)
+            item = QListWidgetItem(report.saved_at + ' · ' + dut_labels(report.channels), self.reports)
             item.setData(Qt.ItemDataRole.UserRole, report)
         self.reports.currentItemChanged.connect(self._show_report)
         layout.addWidget(self.reports, 1)
@@ -266,7 +268,8 @@ class LogHistoryDialog(QDialog):
         self.legacy_table = QTableWidget(0, 6)
         self.legacy_table.setAccessibleName('旧工作台运行记录')
         self.legacy_table.setHorizontalHeaderLabels(('运行 ID', '操作', '状态', '配置版本', '开始时间', '结束时间'))
-        self.legacy_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        resizable_columns(self.legacy_table, 'history/legacy-runs',
+                          ('run', 'operation', 'state', 'revision', 'started', 'finished'), stretch=range(6))
         self.legacy_table.verticalHeader().hide()
         self.legacy_table.setWordWrap(False)
         self.legacy_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -679,7 +682,7 @@ class LogHistoryController:
             return
         self.summary_requests[identifier] = (dialog, files, target, generation, stop)
         files.set_summary_pending(True)
-        scope = f'{len(target.channels)} 个选定通道' if batch else f'CH{target.channel:02d}'
+        scope = f'{len(target.channels)} 个选定通道' if batch else dut_label(target.channel)
         files.feedback.setText(f'请求 #{identifier} · 正在只读核对 {scope} 留存资料…')
 
     def _request_summary_cancel(self, files):

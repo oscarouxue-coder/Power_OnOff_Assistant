@@ -4,6 +4,7 @@ import configparser
 import json
 from pathlib import Path
 
+from src.models.ai_session_scope import dut_label
 from line_check_assistant.config_store import ChannelConfigStore
 from src.models.project import PROJECT_FILE, ProjectContext, ProjectIdentity
 from src.models.project_profile import dut_resource_keys
@@ -113,7 +114,7 @@ class StandalonePowerRun:
         for channel, binding in zip(ctx.enabled_channels, bindings):
             dut = by_channel.get(binding.channel)
             if not dut or not dut['hardware_id'] or identifiers.count(dut['hardware_id'].casefold()) != 1:
-                raise ValueError(f'CH{binding.channel:02d} 缺少唯一实物 ID，请核对项目 DUT 档案')
+                raise ValueError(f'{dut_label(binding.channel)} 缺少唯一实物 ID，请核对项目 DUT 档案')
             check_power_channel_binding(dut, channel, resolved_alias=binding.alias)
             selected.append(dut)
         return dut_resource_keys(selected)

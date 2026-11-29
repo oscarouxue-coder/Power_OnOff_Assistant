@@ -2,10 +2,11 @@
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QPushButton,
+    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QPushButton,
     QTabBar, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
+from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import V13_PALETTE as COLORS, card, label
 
 
@@ -114,6 +115,7 @@ class AgingInspectionPreview(QDialog):
         self.table.setShowGrid(False)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setMinimumSectionSize(50)
+        self.table_columns = resizable_columns(self.table, 'aging/inspection-preview')
         pane.addWidget(self.table, 1)
         self.note = label('', 'muted')
         self.note.setWordWrap(True)
@@ -144,9 +146,9 @@ class AgingInspectionPreview(QDialog):
         self.table.setColumnCount(len(stages) + 1)
         self.table.setRowCount(len(fields))
         self.table.setHorizontalHeaderLabels(('观察字段', *stages))
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        keys = ('field', 'before', 'during', 'after') if compare else ('field', 'stage')
+        self.table_columns.set_columns(keys, variant='compare' if compare else 'single',
+                                       content=(0,), stretch=range(1, len(keys)))
         for row, field in enumerate(fields):
             self.table.setItem(row, 0, QTableWidgetItem(field))
             for col in range(1, len(stages) + 1):

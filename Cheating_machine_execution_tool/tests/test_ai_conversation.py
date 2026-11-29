@@ -368,6 +368,9 @@ class ConversationTests(unittest.TestCase):
         self.assertNotIn("model-secret", json.dumps(self.store.chat_items(self.id)))
         self.assertIn("device-pass", payload)
         self.assertIn("192.168.1.1", payload)
+        messages = self.requests[-1]["messages"]
+        self.assertIn("DUT01", messages[0]["content"])
+        self.assertEqual(json.loads(messages[-1]["content"])["dut_mapping"], [{"dut": "DUT01", "channel": 1}])
 
     def test_context_trim_keeps_whole_protocol_groups_and_first_question(self):
         # 预置较早协议组，避免为50轮边界重复调用模型。
@@ -475,7 +478,7 @@ class ConversationTests(unittest.TestCase):
             dialog.refresh_targets()
             panel.sessions.current(panel.ids.index(self.id))
             panel.choose()
-            self.assertEqual(panel.current_target.cget("text"), "通道1")
+            self.assertEqual(panel.current_target.cget("text"), "DUT01")
             panel.input.insert("1.0", "继续分析旧通道故障")
             panel.send()
             wait_panel(panel, self.service)

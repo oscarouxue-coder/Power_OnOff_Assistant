@@ -23,13 +23,17 @@ def continue_chat_intent(client, history, tools, stop):
     """Model fixture for an ordinary follow-up to an existing local conversation."""
     import json
     from src.models.ai_diagnostics import ModelReply
-    from src.services.ai_session_router import ROUTE_INSTRUCTIONS
+    from src.services.ai_session_router import LOCAL_PC_ROUTE_INSTRUCTIONS
 
-    assert history[0]['content'] == ROUTE_INSTRUCTIONS and not tools
+    assert history[0]['content'] == LOCAL_PC_ROUTE_INSTRUCTIONS and not tools
     request = json.loads(history[1]['content'])
     current = request['current']
     decision = dict(intent='continue', scope=current['scope'], channel=current['channel'],
                     question=request['message'], clarification='')
+    if current['scope'] == 'general' and request['message'] == '查询本机环境':
+        decision.update(intent='switch', scope='pc', pc_mode='diagnose')
+    elif current['scope'] == 'pc' and request['message'] == '帮我实际修复刚才的问题':
+        decision['pc_mode'] = 'repair'
     return ModelReply(json.dumps(decision), [], history)
 
 

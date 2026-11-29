@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QHBoxLayout, QHeaderView,
                                QMessageBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import button, label
 
 
@@ -22,7 +23,7 @@ class RemoteProjectScopeDialog(QDialog):
         self.table = QTableWidget(0, 4)
         self.table.setAccessibleName('本机保存的远程项目范围')
         self.table.setHorizontalHeaderLabels(('项目', '项目 ID', '当前授权', '保存后允许'))
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.columns = resizable_columns(self.table, 'gateway/project-scope', ('project', 'id', 'current', 'allowed'), stretch=range(4))
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -103,6 +104,7 @@ class RemoteProjectScopeDialog(QDialog):
                 self.table.setCellWidget(index, 3, check)
                 self.checks[identifier] = check
                 check.toggled.connect(self.update_save)
+                check.toggled.connect(self.columns.sorting.schedule)
             else:
                 self.table.setItem(index, 3, QTableWidgetItem('保存时撤销'))
         self.update_save()

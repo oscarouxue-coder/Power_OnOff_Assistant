@@ -174,9 +174,13 @@ class GatewayAgentBridge:
                 self.owner.stop(identifier)
                 result = dict(identifier=identifier, submitted=False, notice="停止聊天；已准入业务继续")
             else:
-                result = self.owner.router.send(text, self.owner.diagnostic.profile, source=source,
+                get_profile = getattr(self.owner, 'remote_route_profile', None)
+                profile = get_profile() if get_profile else self.owner.diagnostic.profile
+                result = self.owner.router.send(text, profile, source=source,
                     on_selected=register, guard=lambda: self.authorized_source(source))
-            receipt = dict(state="submitted", request_id=request["request_id"], session_id=result["identifier"],
+            receipt = dict(state="submitted", request_id=request["request_id"],
+                           conversation_id=result.get("conversation_id", result["identifier"]),
+                           session_id="" if result.get("selection_only") else result["identifier"],
                            notice=result["notice"], submitted=result["submitted"], cursor=cursor)
         except Exception as exc:
             admitted = bool(identifier and (identifier in self.owner.running or any(

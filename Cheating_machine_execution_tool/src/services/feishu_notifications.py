@@ -5,6 +5,7 @@ import queue
 import threading
 import uuid
 
+from src.models.ai_session_scope import dut_label
 from src.core.feishu_client import FeishuApi
 from src.services.feishu_output import sanitize
 from src.services.message_push_config_service import load_push_project_name
@@ -93,7 +94,7 @@ class FeishuNotificationService:
         project = load_push_project_name(self.project_path)
         header = "项目：" + project
         if type(job["channel"]) is int and 1 <= job["channel"] <= 16:
-            header += " | 通道" + str(job["channel"])
+            header += " | " + dut_label(job["channel"])
         body = header + "\n" + ("DUTPilot 飞书测试消息。" if job["test"] else
                                  ("挂测开关机完成。" if job["normal"] else "挂测开关机出现异常，请查看本地主执行日志。"))
         body = sanitize(body, self.project_path, (config["app_secret"],))

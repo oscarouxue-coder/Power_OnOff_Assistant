@@ -1,16 +1,19 @@
 """Project-bound presentation over the existing shared model account store."""
-from dataclasses import replace
+from dataclasses import asdict, replace
 import queue
 import threading
 
 from src.core.ai_client import DiagnosticModelClient
+from src.core.zcode_client import ZCodeClient, installed_cli, make_profile, resolve_entry, stored_profile
 from src.core.ai_source_ip import list_source_ips, require_source_ip
 from src.models.ai_diagnostics import PROVIDERS, ProviderProfile
-from src.models.qt_model_settings import ModelSettingsView
+from src.models.qt_model_settings import ModelSettingsView, QT_DEFAULT_MAX_OUTPUT
 from src.models.project_review import ReviewRequired
 from src.services.ai_context_budget import ContextCapacity, context_capacity, refresh_model_context
 from src.services.ai_store import profile_fingerprint
 from src.services.project_store import ProjectStore
+from src.services.zcode_model_binding import (follows_project_model, project_credentials,
+    remember_verified_model, save_cli_path, selected_project_model)
 from src.utils.ai_redaction import DiagnosticRedactor
 
 
@@ -20,6 +23,7 @@ class QtModelSettings:
         self.emit = emit
         self.stores = {}
         self.probe = None
+        self.cli_path_generation = 0
 
     def store(self, context):
         identifier = context.identity.project_id
@@ -37,12 +41,17 @@ class QtModelSettings:
             selected = store.setting('selected_profile', '')
             profile = next((p for p in profiles if p.id == selected), profiles[0] if profiles else None)
         if profile is None:
-            profile, draft = ProviderProfile(), True
+            profile, draft = ProviderProfile(max_output=QT_DEFAULT_MAX_OUTPUT), True
         try:
             capacity = context_capacity(store, profile)
         except ValueError:
             capacity = ContextCapacity()
-        return ModelSettingsView(profiles, profile, capacity.tokens, capacity.source, draft, notice, model_ids, review_field)
+        cli = stored_profile(store)
+        source = selected_project_model(store)
+        return ModelSettingsView(profiles, profile, capacity.tokens, capacity.source, draft, notice, model_ids,
+                                 review_field, self.workspace.models.setting('qt_zcode_path', '') or
+                                 (cli.base_url if cli else installed_cli()), follows_project_model(store),
+                                 source.model if source else '')
 
     @staticmethod
     def _check_profile(store, base, draft=False):
@@ -84,6 +93,21 @@ class QtModelSettings:
         store = self.store(context)
         if operation == 'ai_model_open':
             return self._view(store)
+        if operation == 'ai_model_zcode_path':
+            entry = str(resolve_entry(args[0]))
+            with self.workspace.models.lock:
+                save_cli_path(self.workspace.models, entry)
+                self.cli_path_generation += 1
+            self.emit('[AI配置] 已保存本机 ZCode CLI 路径：' + entry)
+            return self._view(store, notice='已保存本机 CLI 路径')
+        if operation == 'ai_model_zcode_follow':
+            follow, = args
+            if not isinstance(follow, bool):
+                raise ValueError('无效的 ZCode 模型来源')
+            store.set_setting('qt_zcode_follow_project', follow)
+            notice = 'ZCode 新会话跟随项目当前模型' if follow else 'ZCode 新会话使用本机 ZCode 模型'
+            self.emit('[AI配置] ' + notice)
+            return self._view(store, notice=notice)
         if operation == 'ai_model_save':
             return self._view(store, self._save(store, *args), notice='已保存并选择')
         if operation == 'ai_model_select':
@@ -100,7 +124,8 @@ class QtModelSettings:
                 wanted = store.setting('last_profile:' + provider, '')
                 profile = next((p for p in candidates if p.id == wanted), candidates[0])
                 return self.execute(context, 'ai_model_select', (profile.id,))
-            profile = ProviderProfile(name=provider + ' 接入', provider=provider, base_url=address, protocol=protocol)
+            profile = ProviderProfile(name=provider + ' 接入', provider=provider, base_url=address, protocol=protocol,
+                                      max_output=QT_DEFAULT_MAX_OUTPUT)
             return self._view(store, profile, draft=True)
         if operation == 'ai_model_delete':
             base, = args
@@ -115,12 +140,28 @@ class QtModelSettings:
         if self.probe is not None:
             raise ValueError('已有模型请求正在执行，请等待结束')
         store = self.store(context)
-        profile = self._save(store, *args)
+        cli_test = operation == 'ai_model_zcode_test'
+        source = credentials = None
+        if cli_test:
+            try:
+                if follows_project_model(store):
+                    source = selected_project_model(store)
+                    if source is None:
+                        raise ValueError('请先保存并选择项目模型配置')
+                    profile = make_profile(args[0], source)
+                    credentials = lambda: project_credentials(store, profile, source=source)
+                    credentials()
+                else:
+                    profile = make_profile(args[0])
+            except (OSError, ValueError, RuntimeError) as error:
+                raise ReviewRequired('configuration_incomplete', str(error), 'model', 'zcode') from error
+        else:
+            profile = self._save(store, *args)
         models = self.workspace.models
         try:
             if operation == 'ai_model_test' and not profile.model:
                 raise ReviewRequired('configuration_incomplete', '请先选择或填写模型 ID', 'model', 'model')
-            key = store.key(profile)
+            key = '' if cli_test else store.key(profile)
         except (ValueError, RuntimeError) as error:
             notice = DiagnosticRedactor((args[-1].strip(),)).text(error)
             self.emit('[AI配置] 请求跳过：' + notice)
@@ -132,12 +173,16 @@ class QtModelSettings:
         def run():
             client = None
             try:
-                client = DiagnosticModelClient(profile, key, redactor, emit=self.emit)
+                client = (ZCodeClient(profile, redactor, self.emit, credentials=credentials) if cli_test else
+                          DiagnosticModelClient(profile, key, redactor, emit=self.emit))
+                if cli_test:
+                    client.log_location = str(self.workspace.directory / 'workspace.log')
                 result = (tuple(row['id'] for row in refresh_model_context(models, client, stop))
                           if operation == 'ai_model_refresh' else client.test_connection(stop))
                 outcome = (result, '')
             except Exception as error:
-                outcome = (None, '模型请求失败：' + redactor.text(error) + '。可手填模型 ID。')
+                notice = '请在模型连接中核对 CLI 路径和模型配置。' if cli_test else '可手填模型 ID。'
+                outcome = (None, '模型请求失败：' + redactor.text(error) + '。' + notice)
             finally:
                 if client is not None:
                     try:
@@ -149,13 +194,14 @@ class QtModelSettings:
         self.emit('[AI配置] 开始刷新模型列表' if operation == 'ai_model_refresh' else '[AI配置] 开始连接与工具能力测试')
         thread = threading.Thread(target=run, name='qt-ai-model-check', daemon=True)
         thread.start()
-        self.probe = (identifier, context, operation, profile, stop, replies, thread, redactor)
+        self.probe = (identifier, context, operation, profile, stop, replies, thread, redactor,
+                      self.cli_path_generation, source)
         return None
 
     def take_result(self):
         if self.probe is None:
             return None
-        identifier, context, operation, profile, stop, replies, thread, redactor = self.probe
+        identifier, context, operation, profile, stop, replies, thread, redactor, generation, source = self.probe
         if thread.is_alive():
             return None
         self.probe = None
@@ -167,6 +213,23 @@ class QtModelSettings:
         try:
             store = self.store(context)
             with self.workspace.models.lock:
+                if operation == 'ai_model_zcode_test':
+                    if generation != self.cli_path_generation:
+                        notice = '测试期间已重新保存本机 CLI 路径，请测试当前路径'
+                    elif problem or not result or result[0] != '可自动诊断':
+                        notice = problem or 'ZCode 未通过本机 MCP 工具回执验证'
+                    elif not self._unchanged_cli_test(store, profile, source):
+                        notice = '测试期间 ZCode 程序、模型配置或选择已变化，请重新测试'
+                    else:
+                        tested = replace(profile, capability=result[0], tested_fingerprint=profile_fingerprint(profile))
+                        save_cli_path(self.workspace.models, tested.base_url)
+                        if source is None:
+                            self.workspace.models.set_setting('qt_zcode_connection', asdict(tested))
+                        else:
+                            remember_verified_model(store, source, tested)
+                        notice = 'ZCode CLI 问答与 MCP 工具验证通过，已保存本机连接'
+                    self.emit('[AI配置] ' + notice)
+                    return identifier, operation, project_id, self._view(store, notice=notice), ''
                 current = next((p for p in store.profiles() if p.id == profile.id), None)
                 if current is None or profile_fingerprint(current) != profile_fingerprint(profile):
                     self.emit('[AI配置] 共享配置已改变，跳过旧请求结果')
@@ -186,6 +249,18 @@ class QtModelSettings:
         except Exception as error:
             self.emit('[AI配置] 模型请求结果保存失败：' + type(error).__name__)
             return identifier, operation, project_id, None, '模型请求结果未能保存，请重新打开配置核对'
+
+    @staticmethod
+    def _unchanged_cli_test(store, profile, source):
+        if follows_project_model(store) != (source is not None):
+            return False
+        try:
+            if source is None:
+                return make_profile(profile.base_url) == profile
+            current = selected_project_model(store)
+            return current is not None and make_profile(profile.base_url, current) == profile
+        except (OSError, ValueError):
+            return False
 
     def close_project(self, context):
         if self.probe is not None and self.probe[1] is context:

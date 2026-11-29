@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import uuid
 
+from src.models.ai_session_scope import dut_label
 from src.models.capabilities import CapabilitySpec, object_schema
 from src.models.qt_log_history import (ArchivedLogFile, HistoryMaterialBatchSummary, HistoryMaterialBatchTarget,
                                       HistoryMaterialChannelResult, HistoryMaterialSummary, HistoryMaterialTarget,
@@ -145,7 +146,7 @@ def history_result_files(context, job_id, record):
                 kind = _history_file_type(item.name, number)
                 if kind and item.is_file(follow_symlinks=False):
                     title = '开关机结果' if kind == 'command_results' else 'WiFi 记录'
-                    files.append(ArchivedLogFile(directory / item.name, f'CH{number:02d} · {title} · {item.name}',
+                    files.append(ArchivedLogFile(directory / item.name, f'{dut_label(number)} · {title} · {item.name}',
                                                  number, record['run_id'], kind))
     return tuple(files)
 
@@ -203,7 +204,7 @@ def _summarize_materials(args, binding):
     if directory is None:
         raise ValueError('该通道不属于所选批次，未读取留存资料')
     names = _material_names(target)
-    lines = [f'项目 {target.project_id}\n任务 {target.job_id}\n批次 {target.run_id}\nCH{target.channel:02d}',
+    lines = [f'项目 {target.project_id}\n任务 {target.job_id}\n批次 {target.run_id}\n{dut_label(target.channel)}',
              '仅汇总选定的留存文件末页（每份最多 120 行 / 128 KiB），不代表实时状态。'
              '\n引用格式：文件名@页首字节偏移:页内行号；正文不展开。']
     read = missing = failed = 0

@@ -1,5 +1,6 @@
 """Project details and test plan editor backed by workspace receipts."""
 from copy import deepcopy
+from dataclasses import replace
 from uuid import uuid4
 
 from PySide6.QtCore import QRegularExpression, Qt, Signal
@@ -9,6 +10,9 @@ from PySide6.QtWidgets import (
     QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from src.models.qt_configuration import ConfigurationDraft
+from .configuration_dialog import ConfigurationDialog
+from .wizard_configuration import environment_editor, environment_inputs, environment_summary, restore_environment
 from src.models.project import wizard_project_destination
 from src.models.project_profile import COLLECTORS, COLLECTOR_LABELS, FEED_COLLECTORS, TEST_TYPES
 from .showcase_components import semantic_icon, test_type_symbol
@@ -20,12 +24,26 @@ from .window_placement import restore_placement
 class ProjectWizard(QDialog):
     draft_requested = Signal()
     commit_requested = Signal()
+    validate_requested = Signal(str, object, object)
     TITLES = ('项目与测试类型', '确认项目')
     REVIEW = 1
 
     def __init__(self, parent=None, *, project_id='', name=''):
         super().__init__(parent)
         self.project_id = project_id
+        if not project_id:
+            self.TITLES = ('项目与测试类型', '环境配置', '测试配置', '确认项目')
+            self.REVIEW = 3
+        self.applied_steps = {}
+        self.environment_drafts = {}
+        self.environment_kind = ''
+        self.legacy_kind = ''
+        self.power_editor = None
+        self.test_defaults = None
+        self.unloaded_power = None
+        self.test_defaults_error = ''
+        self.preset_cycles = None
+        self.aging_base = {'target_hours': None, 'collectors': []}
         self.busy = False
         self.setWindowTitle('项目向导' if project_id else '新建项目')
         self.resize(810, 560)
@@ -50,11 +68,7 @@ class ProjectWizard(QDialog):
             header.addWidget(options)
         layout.addLayout(header)
         self.pages = QStackedWidget()
-        self.page_scroll = QScrollArea()
-        self.page_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.page_scroll.setWidgetResizable(True)
-        self.page_scroll.setWidget(self.pages)
-        layout.addWidget(self.page_scroll, 1)
+        layout.addWidget(self.pages, 1)
         page = QWidget()
         form = QFormLayout(page)
         self.test_type = QComboBox()
@@ -83,6 +97,7 @@ class ProjectWizard(QDialog):
             self.final_path.setAccessibleName('最终路径')
             form.addRow('最终路径', self.final_path)
             self.name.textChanged.connect(self._update_destination_preview)
+            self.name.textChanged.connect(self._sync_project_name)
             self.directory.textChanged.connect(self._update_destination_preview)
         self.model = QLineEdit()
         self.version = QLineEdit()
@@ -104,10 +119,14 @@ class ProjectWizard(QDialog):
         self.hours = self._number()
         self.type_settings = QStackedWidget()
         power = QWidget()
-        self.cycles = QLineEdit()
-        self.cycles.setReadOnly(True)
-        self.cycles.setPlaceholderText('在测试项配置中设置')
-        QFormLayout(power).addRow('测试循环次数', self.cycles)
+        self.power_layout = QVBoxLayout(power)
+        if project_id:
+            self.cycles = QLineEdit()
+            self.cycles.setReadOnly(True)
+            self.cycles.setPlaceholderText('在测试项配置中设置')
+            summary = QFormLayout()
+            summary.addRow('测试循环次数', self.cycles)
+            self.power_layout.addLayout(summary)
         aging = QWidget()
         aging_layout = QVBoxLayout(aging)
         duration = QFormLayout()
@@ -138,8 +157,15 @@ class ProjectWizard(QDialog):
         aging_layout.addLayout(checks)
         self.type_settings.addWidget(power)
         self.type_settings.addWidget(aging)
-        form.addRow(self.type_settings)
-        self.pages.addWidget(page)
+        self.pages.addWidget(self._scrollable_page(page))
+        if project_id:
+            form.addRow(self.type_settings)
+        else:
+            self.environment = environment_editor(self)
+            self.pages.addWidget(self.environment)
+            self.pages.addWidget(self._scrollable_page(self.type_settings))
+            self.power_message = label('', 'muted')
+            self.power_layout.addWidget(self.power_message)
         self.review = QPlainTextEdit()
         self.review.setReadOnly(True)
         self.review.setAccessibleName('创建或保存前核对')
@@ -156,12 +182,13 @@ class ProjectWizard(QDialog):
         self.blank = button('从空白开始', self._blank)
         self.blank.hide()
         self.back = button('上一步', self._back)
+        self.skip = button('跳过', lambda: self.finish_optional_step(False))
         self.forward = button('下一步', self._next, 'primary')
         self.close_button = button('关闭', self.reject)
         actions.addWidget(self.save_draft)
         actions.addWidget(self.blank)
         actions.addStretch()
-        for control in (self.back, self.forward, self.close_button):
+        for control in (self.back, self.skip, self.forward, self.close_button):
             actions.addWidget(control)
         layout.addLayout(actions)
         self.test_type.currentIndexChanged.connect(self._type_changed)
@@ -170,6 +197,14 @@ class ProjectWizard(QDialog):
         self._page_changed()
         self.remember()
         restore_placement(self, None, reference_window=parent)
+
+    @staticmethod
+    def _scrollable_page(widget):
+        page = QScrollArea()
+        page.setFrameShape(QScrollArea.Shape.NoFrame)
+        page.setWidgetResizable(True)
+        page.setWidget(widget)
+        return page
 
     @staticmethod
     def _number():
@@ -239,15 +274,23 @@ class ProjectWizard(QDialog):
                 return
         self.test_type.setCurrentIndex(self.test_type.findData(preset['test_type']))
         self.model.setText(preset['model'])
-        self._load_plan(preset)
+        if preset['test_type'] == 'service_aging':
+            self._load_plan(preset)
+            self.aging_base = deepcopy(preset['type_config'])
+        else:
+            self.preset_cycles = preset['type_config'].get('target_cycles')
+            if self.power_editor and self.preset_cycles is not None:
+                self.power_editor.fields['runtime']['number_of_tests'].setText(str(self.preset_cycles))
         self.feedback.setText('已应用「' + title + '」，可继续修改或保存草稿')
 
     def _type_changed(self):
         selected = self.test_type.currentData()
         aging = selected == 'service_aging'
         self.type_settings.setCurrentIndex(int(aging))
-        self.type_settings.setVisible(bool(selected))
-        if not self.project_id:
+        if self.project_id:
+            self.type_settings.setVisible(bool(selected))
+        else:
+            self._switch_environment(selected)
             self._update_destination_preview()
 
     @staticmethod
@@ -259,12 +302,7 @@ class ProjectWizard(QDialog):
     def profile(self):
         selected = self.test_type.currentData()
         if selected == 'service_aging':
-            collectors = [key for key, box in self.collectors.items() if box.isChecked()]
-            config = dict(target_hours=self._quantity(self.hours), collectors=collectors)
-            feeds = [key for key in collectors if key == 'dut_presence' or
-                     (key in self.collector_sources and self.collector_sources[key].currentData() == 'feed')]
-            if feeds:
-                config['feed_collectors'] = feeds
+            config = self._aging_config()
         else:
             config = dict(target_cycles=self.power_cycles)
         return dict(schema_version=1, test_type=selected, model=self.model.text().strip(),
@@ -272,9 +310,85 @@ class ProjectWizard(QDialog):
                     duts=deepcopy(self.duts), optional_steps=list(self.legacy_optional_steps),
                     type_config=config, **({'environment_channels': True} if self.environment_managed else {}))
 
+    def _aging_config(self):
+        collectors = [key for key, box in self.collectors.items() if box.isChecked()]
+        config = dict(target_hours=self._quantity(self.hours), collectors=collectors)
+        feeds = [key for key in collectors if key == 'dut_presence' or
+                 (key in self.collector_sources and self.collector_sources[key].currentData() == 'feed')]
+        if feeds:
+            config['feed_collectors'] = feeds
+        return config
+
+    def _switch_environment(self, kind):
+        if self.environment_kind and self.environment.dirty:
+            self.environment_drafts[self.environment_kind] = environment_inputs(self.environment)
+        self.environment_kind = kind
+        fallback = self.legacy_environment if kind == self.legacy_kind else None
+        restore_environment(self.environment, kind, self.environment_drafts.get(kind, fallback), self.duts)
+
+    def set_test_defaults(self, values, error=''):
+        self.test_defaults = values
+        self.test_defaults_error = error or '测试配置模板尚未载入'
+        self.power_message.setText(self.test_defaults_error if values is None else '')
+        self.power_message.setVisible(values is None)
+        if values is None:
+            return
+        draft = ConfigurationDraft('', '', '', '', deepcopy(values))
+        if self.power_editor is None:
+            self.power_editor = ConfigurationDialog(draft, self.type_settings, embedded=True)
+            self.power_layout.addWidget(self.power_editor, 1)
+        else:
+            self.power_editor.set_draft(draft)
+        self._sync_project_name()
+        self.power_editor.dirty = False
+
+    def _sync_project_name(self):
+        if self.power_editor:
+            self.power_editor.fields['project_info']['project_name'].setText(self.name.text().strip())
+
+    def _step_applied(self, key):
+        return self.applied_steps.get(self.test_type.currentData(), {}).get(key, False)
+
+    def chosen_environment(self):
+        if self._step_applied('environment'):
+            return environment_inputs(self.environment)
+        if not self.legacy_kind or self.legacy_kind == self.test_type.currentData():
+            return self.legacy_environment
+        return None
+
+    def chosen_test_settings(self):
+        if self.test_type.currentData() != 'power_cycle':
+            return None
+        if self._step_applied('test_settings'):
+            if self.power_editor is None:
+                raise ValueError(self.test_defaults_error)
+            return {'values': self.power_editor.capture()['values']}
+        if self.preset_cycles is not None:
+            return {'cycles': self.preset_cycles}
+        return None
+
+    def effective_profile(self):
+        profile = self.profile()
+        if profile['test_type'] == 'service_aging':
+            if not self._step_applied('test_settings'):
+                profile['type_config'] = deepcopy(self.aging_base)
+        else:
+            cycles = self.preset_cycles if self.preset_cycles is not None else self.power_cycles
+            if self.power_editor and self._step_applied('test_settings'):
+                cycles = self._quantity(self.power_editor.fields['runtime']['number_of_tests'])
+            profile['type_config'] = {'target_cycles': cycles}
+        return profile
+
     def draft(self):
         values = dict(name=self.name.text().strip(), parent_directory=self.directory.text().strip(),
                       profile=self.profile(), page=self.pages.currentIndex())
+        if not self.project_id:
+            environments = deepcopy(self.environment_drafts)
+            if self.environment_kind and self.environment.dirty:
+                environments[self.environment_kind] = environment_inputs(self.environment)
+            values['configuration_steps'] = dict(applied=deepcopy(self.applied_steps), environments=environments,
+                aging_base=deepcopy(self.aging_base), aging=self._aging_config(), preset_cycles=self.preset_cycles,
+                legacy_kind=self.legacy_kind, power=self.power_editor.raw_values() if self.power_editor else deepcopy(self.unloaded_power))
         if self.legacy_environment is not None:
             values['environment'] = deepcopy(self.legacy_environment)
         return values
@@ -301,6 +415,28 @@ class ProjectWizard(QDialog):
         self.legacy_environment = deepcopy(draft.get('environment'))
         index = int(draft.get('page', 0))
         page = self.REVIEW if not legacy_destination and index > 0 else 0
+        if not self.project_id:
+            kind = self.test_type.currentData()
+            steps = draft.get('configuration_steps', {})
+            self.applied_steps = deepcopy(steps.get('applied', {}))
+            self.environment_drafts = deepcopy(steps.get('environments', {}))
+            self.legacy_kind = steps.get('legacy_kind') or (kind if self.legacy_environment else '')
+            self.environment_kind = ''
+            self._switch_environment(kind)
+            base = profile.get('type_config', {}) if kind == 'service_aging' else {}
+            self.aging_base = deepcopy(steps.get('aging_base', base))
+            self.preset_cycles = steps.get('preset_cycles')
+            if 'aging' in steps:
+                self._load_plan({'type_config': steps['aging']})
+            self.unloaded_power = deepcopy(steps.get('power'))
+            if self.test_defaults is not None:
+                self.set_test_defaults(self.test_defaults)
+                if steps.get('power') is not None:
+                    recovered = replace(self.power_editor.draft, recovered_values=steps['power'])
+                    self.power_editor.set_draft(recovered, restore=True)
+                    self._sync_project_name()
+            if steps and not legacy_destination:
+                page = max(0, min(index, self.REVIEW))
         self.pages.setCurrentIndex(page)
         self._page_changed()
         self.remember()
@@ -312,7 +448,8 @@ class ProjectWizard(QDialog):
 
     def set_power_cycles(self, cycles):
         self.power_cycles = cycles
-        self.cycles.setText('' if cycles is None else str(cycles))
+        if self.project_id:
+            self.cycles.setText('' if cycles is None else str(cycles))
 
     def _load_plan(self, profile):
         config = profile.get('type_config', {})
@@ -328,7 +465,7 @@ class ProjectWizard(QDialog):
 
     def has_unsaved_inputs(self):
         draft = self.draft()
-        return any(draft[key] != self._saved[key] for key in ('name', 'parent_directory', 'profile'))
+        return any(value != self._saved.get(key) for key, value in draft.items() if key != 'page')
 
     def _blank(self):
         buttons = QMessageBox.StandardButton
@@ -341,7 +478,7 @@ class ProjectWizard(QDialog):
             self.feedback.setText('已开始空白向导')
 
     def _back(self):
-        self.pages.setCurrentIndex(0)
+        self.pages.setCurrentIndex(max(0, self.pages.currentIndex() - 1))
         self.feedback.clear()
 
     def _next(self):
@@ -360,41 +497,86 @@ class ProjectWizard(QDialog):
                     message = str(error) if self.directory.text().strip() else '请选择保存位置'
                     self.feedback.show_review(message, lambda: focus_widget(self.directory))
                     return
+        if not self.project_id and page in (1, 2):
+            try:
+                if page == 1:
+                    key, values = 'environment', environment_inputs(self.environment)
+                elif self.test_type.currentData() == 'power_cycle':
+                    if self.power_editor is None:
+                        raise ValueError(self.test_defaults_error)
+                    key, values = 'test_settings', self.power_editor.capture()['values']
+                else:
+                    key, values = 'test_settings', None
+                profile = self.profile()
+                if page == 1:
+                    # Test inputs are validated on their own optional page.
+                    profile = dict(profile, type_config={})
+                self.validate_requested.emit(key, profile, values)
+            except ValueError as error:
+                self.feedback.setText(str(error))
+            return
         if page == self.REVIEW:
             self.commit_requested.emit()
         else:
             self.feedback.clear()
             self.pages.setCurrentIndex(page + 1)
 
+    def finish_optional_step(self, applied):
+        page = self.pages.currentIndex()
+        if self.busy or self.project_id or page not in (1, 2):
+            return
+        key = 'environment' if page == 1 else 'test_settings'
+        self.applied_steps.setdefault(self.test_type.currentData(), {})[key] = applied
+        self.feedback.clear()
+        self.pages.setCurrentIndex(page + 1)
+
     def focus_review(self, target):
-        self.pages.setCurrentIndex(0)
+        if not self.project_id and target.field in ('environment', 'test_settings', 'hours', 'collectors'):
+            self.pages.setCurrentIndex(1 if target.field == 'environment' else 2)
+            if target.field in ('environment', 'test_settings'):
+                return True
+        else:
+            self.pages.setCurrentIndex(0)
         if target.field == 'collectors':
             return focus_widget(next(iter(self.collectors.values()), None))
         return focus_widget(getattr(self, target.field, None))
 
     def _page_changed(self):
         page = self.pages.currentIndex()
-        self.page_scroll.verticalScrollBar().setValue(0)
+        current = self.pages.currentWidget()
+        if isinstance(current, QScrollArea):
+            current.verticalScrollBar().setValue(0)
         self.heading.setText(self.TITLES[page])
+        self.skip.setVisible(not self.project_id and page in (1, 2))
+        self.skip.setEnabled(not self.busy)
+        if not self.project_id and page == 2:
+            self._sync_project_name()
         self.back.setEnabled(page != 0 and not self.busy)
         self.forward.setText(('保存项目设置' if self.project_id else '创建项目') if page == self.REVIEW else '下一步')
         self.forward.setEnabled(not self.busy)
         if page == self.REVIEW:
-            p = self.profile()
+            p = self.profile() if self.project_id else self.effective_profile()
             lines = [self.name.text(), self.test_type.currentText()]
             if not self.project_id:
                 lines.append('最终路径  ' + (self.final_path.toPlainText() or '请核对保存位置和项目名称'))
             lines.extend((p['model'], p['software_version'], p['requirements']))
+            if not self.project_id:
+                env_status = '采用本页设置' if self._step_applied('environment') else '已跳过'
+                test_status = '采用本页设置' if self._step_applied('test_settings') else '已跳过，沿用建项设置'
+                lines.append(f'环境配置  {env_status}')
+                lines.extend(environment_summary(self.chosen_environment(), aging=p['test_type'] == 'service_aging'))
+                lines.append(f'测试配置  {test_status}')
             if p['test_type'] == 'power_cycle':
-                lines.append('测试循环次数  ' + (self.cycles.text().strip() or '请在测试项配置中设置'))
+                cycles = p['type_config'].get('target_cycles')
+                lines.append('测试循环次数  ' + (str(cycles) if cycles is not None else '请在测试项配置中设置'))
             else:
-                lines.append('目标时长（小时）：' + (self.hours.text().strip() or '未填写'))
-                names = [COLLECTOR_LABELS[key] for key in p['type_config']['collectors']]
+                lines.append('目标时长（小时）：' + str(p['type_config'].get('target_hours') or '未填写'))
+                names = [COLLECTOR_LABELS[key] for key in p['type_config'].get('collectors', ())]
                 lines.append('监测业务：' + ('、'.join(names) if names else '未选择'))
                 feeds = p['type_config'].get('feed_collectors', ())
                 if feeds:
                     lines.append('现场采集：' + '、'.join(COLLECTOR_LABELS[key] for key in feeds))
-            if self.legacy_environment is not None:
+            if self.legacy_environment is not None and not self.project_id and self.chosen_environment() is self.legacy_environment:
                 lines.append('将沿用旧草稿中的通道设置。创建后可在项目主界面的「环境配置」核对。')
             self.review.setPlainText('\n'.join(filter(None, lines)))
 

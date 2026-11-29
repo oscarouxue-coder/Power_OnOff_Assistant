@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS streams(job TEXT,dut TEXT,label TEXT,collector TEXT,s
 CREATE TABLE IF NOT EXISTS observations(id INTEGER PRIMARY KEY,job TEXT,dut TEXT,collector TEXT,kind TEXT,
     outcome TEXT,at REAL,day TEXT,evidence TEXT,operator TEXT);
 CREATE INDEX IF NOT EXISTS observations_kind ON observations(job,kind,id);
+CREATE INDEX IF NOT EXISTS observations_stream_time ON observations(job,dut,collector,at,id);
+CREATE INDEX IF NOT EXISTS observations_stream_outcome ON observations(job,dut,collector,outcome,at,id);
+CREATE INDEX IF NOT EXISTS observations_dut_time ON observations(job,dut,at,id);
 CREATE TABLE IF NOT EXISTS feed_receipts(job TEXT,dut TEXT,collector TEXT,event_id TEXT,
     observation_id INTEGER UNIQUE,received_at REAL,PRIMARY KEY(job,dut,collector,event_id));
 CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY,job TEXT,dut TEXT,collector TEXT,
@@ -273,7 +276,8 @@ class ServiceAgingHistory:
         rows = [dict(r) for r in db.execute(sql + ' ORDER BY o.id DESC LIMIT ?', (*args, limit + 1))]
         return dict(rows=rows[:limit], next_before=rows[limit-1]['id'] if len(rows)>limit else None)
 
-    def channel_observations(self, job, revision, dut, stop, *, current_only=False):
+    def channel_observations(self, job, revision, dut, stop, *, current_only=False, incident_mode=None, snapshot=None,
+                             reference=None):
         """Bound rows, excerpt length, SQLite work and lock waits for a single local question."""
         if self.path.resolve() != self.path or not self.path.is_file():
             raise ValueError('本项目缺少可读取的老化历史')
@@ -307,7 +311,14 @@ class ServiceAgingHistory:
                     raise ValueError('观测记录与冻结批次版本不一致')
                 if stop.is_set():
                     raise InterruptedError()
+                if incident_mode == 'verify':
+                    return (), run
                 query = self._observation_query(db, excerpt=True)
+                if reference is not None:
+                    return db.execute(query + ' AND o.dut=? AND o.id=?', (job, dut, reference)).fetchone(), run
+                if incident_mode == 'review':
+                    from src.services.qt_incident_review import read_episodes
+                    return read_episodes(db, query, job, dut, run, self.clock(), snapshot), run
                 sql = ('SELECT id,collector,kind,outcome,at,evidence,source,event_id IS NOT NULL AS has_event '
                        'FROM (' + query + ' AND o.dut=?) ORDER BY id DESC LIMIT 48')
                 rows = db.execute(sql, (job, dut)).fetchall()

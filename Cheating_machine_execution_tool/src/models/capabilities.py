@@ -32,6 +32,7 @@ class CapabilityAuthority:
     approved: bool = False
     # Optional host-owned endpoints; never accepted from model/tool arguments.
     target_endpoints: Tuple[Tuple[int, str, str, int], ...] = ()
+    reviewed_unknown_jobs: Tuple[str, ...] = ()
 
     def check(self, channels=(), risk="read"):
         if not self.principal or not self.session_id or not self.operation_id:

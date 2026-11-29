@@ -3,10 +3,11 @@ from dataclasses import replace
 from uuid import uuid4
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit,
-    QMenu, QMessageBox, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit,
+    QMenu, QMessageBox, QScrollArea, QSizePolicy, QStyle, QVBoxLayout, QWidget)
 
 from src.models.ai_diagnostics import PROVIDERS, ProviderProfile
+from src.models.qt_model_settings import QT_DEFAULT_MAX_OUTPUT
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
 from src.ui.qt.theme import button, label
 
@@ -21,7 +22,7 @@ class ModelSettingsDialog(QDialog):
         self.project_id = project.project_id
         self.project_name = project.name
         self.view = None
-        self.base = ProviderProfile()
+        self.base = ProviderProfile(max_output=QT_DEFAULT_MAX_OUTPUT)
         self.draft = True
         self.busy = False
         self.resize(720, 610)
@@ -37,9 +38,18 @@ class ModelSettingsDialog(QDialog):
         accounts.addWidget(label('共享模型配置'))
         accounts.addWidget(self.accounts, 1)
         self.account_menu = QMenu(self)
-        self.account_menu.addAction('新增配置', lambda: self._draft(ProviderProfile()))
+        self.account_menu.addAction('新增配置', lambda: self._draft(ProviderProfile(max_output=QT_DEFAULT_MAX_OUTPUT)))
         self.copy_action = self.account_menu.addAction('复制当前配置', self._copy)
         self.delete_action = self.account_menu.addAction('删除共享配置…', self._delete)
+        self.cli_menu = QMenu('ZCode CLI', self.account_menu)
+        self.account_menu.addMenu(self.cli_menu)
+        self.cli_menu.addAction('保存当前路径', self._save_cli_path)
+        self.zcode_follow = self.cli_menu.addAction('跟随项目当前模型')
+        self.zcode_follow.setCheckable(True)
+        self.zcode_follow.triggered.connect(lambda follow: self._request('ai_model_zcode_follow', follow))
+        self.zcode_model = self.cli_menu.addAction('')
+        self.zcode_model.setEnabled(False)
+        self.cli_menu.addAction('测试连接…', lambda: self._request('ai_model_zcode_test', self.zcode.text().strip()))
         menu_button = button('配置 ▾')
         menu_button.setMenu(self.account_menu)
         accounts.addWidget(menu_button)
@@ -47,7 +57,12 @@ class ModelSettingsDialog(QDialog):
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        self.fields = {key: QLineEdit() for key in ('name', 'base_url', 'timeout', 'max_output', 'context_tokens')}
+        self.fields = {key: QLineEdit() for key in ('name', 'base_url', 'timeout', 'context_tokens')}
+        self.fields['max_output'] = max_output = QComboBox()
+        max_output.setEditable(True)
+        max_output.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        max_output.addItems(('1024', '2048', '4096', '8192', '16384', '32768'))
+        max_output.setCurrentText(str(QT_DEFAULT_MAX_OUTPUT))
         self.fields['provider'] = self.provider = QComboBox()
         self.provider.addItems(tuple(PROVIDERS))
         self.provider.currentTextChanged.connect(self._provider_changed)
@@ -79,6 +94,20 @@ class ModelSettingsDialog(QDialog):
         self.source_ip = ''
         self.source = button('指定出口 IP…', lambda: self._request('ai_model_sources'))
         body.addWidget(self.source, alignment=Qt.AlignmentFlag.AlignLeft)
+        cli = QHBoxLayout()
+        self.zcode = QLineEdit()
+        self.zcode.setAccessibleName('ZCode CLI 程序路径')
+        self.zcode.setPlaceholderText('输入程序路径，按回车保存')
+        self.zcode.setToolTip('选中文件后自动保存。手动输入后按回车保存，连接测试在「配置 → ZCode CLI」中。')
+        icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon)
+        browse = self.zcode.addAction(icon, QLineEdit.ActionPosition.TrailingPosition)
+        browse.setText('浏览 ZCode CLI…')
+        browse.setToolTip('浏览并保存 ZCode CLI 路径')
+        browse.triggered.connect(self._browse_zcode)
+        self.zcode.returnPressed.connect(self._save_cli_path)
+        cli.addWidget(label('ZCode CLI 路径'))
+        cli.addWidget(self.zcode, 1)
+        body.addLayout(cli)
         body.addStretch()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -111,6 +140,16 @@ class ModelSettingsDialog(QDialog):
     def _request(self, operation, *args):
         if not self.busy:
             self.action_requested.emit(operation, args)
+
+    def _browse_zcode(self):
+        path, _ = QFileDialog.getOpenFileName(self, '选择 ZCode CLI', self.zcode.text(), 'ZCode CLI (zcode.cjs *.exe)')
+        if path:
+            self.zcode.setText(path)
+            self.zcode.setModified(True)
+            self._save_cli_path()
+
+    def _save_cli_path(self):
+        self._request('ai_model_zcode_path', self.zcode.text().strip())
 
     def _select(self, *_):
         identifier = self.accounts.currentData()
@@ -154,7 +193,20 @@ class ModelSettingsDialog(QDialog):
                   for key, widget in self.fields.items()}
         self._request(operation, self.base, self.draft, dict(values, source_ip=self.source_ip), self.key.text())
 
+    def show_cli(self, view, *, saved_path=False):
+        if saved_path or not self.zcode.isModified():
+            self.zcode.setText(view.zcode_path)
+        self.zcode_follow.setChecked(view.zcode_follow_project)
+        model = ((view.zcode_project_model or '请先保存并选择项目模型') if view.zcode_follow_project
+                 else '本机 ZCode 默认模型')
+        self.zcode_model.setText('测试模型 · ' + model.replace('&', '&&'))
+        if self.view is not None:
+            self.view = replace(self.view, zcode_path=view.zcode_path,
+                                zcode_follow_project=view.zcode_follow_project,
+                                zcode_project_model=view.zcode_project_model)
+
     def show_view(self, view):
+        self.show_cli(view)
         self.view, self.base, self.draft = view, view.profile, view.draft
         with QSignalBlocker(self.accounts), QSignalBlocker(self.provider):
             self.accounts.clear()
@@ -168,7 +220,7 @@ class ModelSettingsDialog(QDialog):
             for key, widget in self.fields.items():
                 value = getattr(view.profile, key)
                 if isinstance(widget, QComboBox):
-                    widget.setCurrentText(value)
+                    widget.setCurrentText(str(value))
                 else:
                     widget.setText('' if key == 'context_tokens' and not value else str(value))
         self.key.clear()

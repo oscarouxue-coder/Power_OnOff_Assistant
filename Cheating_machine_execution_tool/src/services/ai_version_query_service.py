@@ -8,7 +8,7 @@ import re
 import threading
 import time
 
-from src.models.ai_session_scope import session_scope
+from src.models.ai_session_scope import session_scope, DUT_PREFIX, dut_label, dut_labels, dut_mapping, DUT_DISPLAY_INSTRUCTIONS
 from src.services.ai_pc_conversation import PcConversationExecutor
 from src.services.capability_jobs import TERMINAL
 from src.services.ai_context_budget import context_capacity
@@ -41,10 +41,10 @@ def version_selection(text, current, targets):
     compact = re.sub(r"[\s。？！?!]", "", text)
     if re.search("为什么|为何|是否|是不是|怎么|如何|不要|不能|上次|昨天|历史|日志|原因|假如|如果|然后|并且|同时|对比|分析", compact):
         return None
-    remainder, count = re.subn(r"系统软件版本|内部软件版本|软件版本|系统版本|固件版本|版本信息|版本", "", compact)
+    remainder, count = re.subn(r"系统软件版本|内部软件版本|软件版本|软版本|系统版本|固件版本|版本信息|版本", "", compact)
     if not count:
         return None
-    match = re.search(r"通道\d{1,2}(?:[、,，和及与](?:通道)?\d{1,2})*", remainder)
+    match = re.search(rf"{DUT_PREFIX}\d{{1,2}}(?:[、,，和及与](?:{DUT_PREFIX})?\d{{1,2}})*", remainder, re.I)
     explicit = [int(n) for n in re.findall(r"\d+", match[0])] if match else []
     if match:
         remainder = remainder[:match.start()] + remainder[match.end():]
@@ -56,7 +56,7 @@ def version_selection(text, current, targets):
         remainder = remainder[:amount.start()] + remainder[amount.end():]
     if _FILLER.sub("", remainder):
         return None
-    available = [t.channel for t in targets]
+    available = [t.channel for t in targets if 1 <= t.channel <= 16]
     if explicit:
         channels = explicit
     elif wanted is not None or re.search("全部|所有|已选|勾选", compact):
@@ -72,7 +72,7 @@ def version_selection(text, current, targets):
     clarification = ""
     if (not channels or len(channels) != len(set(channels)) or any(c not in available for c in channels)
             or wanted is not None and wanted != len(channels)):
-        clarification = "请明确本次查询的通道；当前有效目标为" + ("、".join("通道" + str(c) for c in available) or "暂无")
+        clarification = "请明确本次查询的通道；当前有效目标为" + (dut_labels(available) or "暂无")
     return channels, clarification
 
 
@@ -90,13 +90,13 @@ def version_route(text, current, targets, fresh=False):
 def result_table(items):
     def cell(value):
         return str(value if value is not None else "未返回").replace("|", "\\|").replace("\n", " ").replace("\r", " ")
-    lines = ["| 通道 | 状态 | 软件版本 | 内部软件版本 | 编译时间 / 原因 |",
+    lines = ["| DUT | 状态 | 软件版本 | 内部软件版本 | 编译时间 / 原因 |",
              "| --- | --- | --- | --- | --- |"]
     for item in items:
         success = item.get("status", "succeeded") == "succeeded"
         state = ("成功" if success else "未执行" if item.get("status") == "not_executed" else
                  "待核实" if item.get("status") == "unknown" else "失败")
-        lines.append("| " + " | ".join(map(cell, (item["channel"], state,
+        lines.append("| " + " | ".join(map(cell, (dut_label(item["channel"]), state,
             item.get("software_version", "未返回") if success else "—",
             item.get("internal_software_version", "未返回") if success else "—",
             item.get("onu_compile_time", "未返回") if success else item.get("error", "原因未返回")))) + " |")
@@ -140,7 +140,7 @@ class AiVersionQueryService:
         # Save the trusted operation association before admission. Recovery only looks up this operation.
         self._record(identifier, job_id="", operation_id=operation, channels=channels, state="submitting",
                      summary="pending", turn=session.get("capability_turn", ""))
-        owner.emit(f"会话{identifier[:8]}版本快捷查询：通道={channels}；使用受控业务，不调用路由/执行模型")
+        owner.emit(f"会话{identifier[:8]}版本快捷查询：目标={dut_labels(channels)}；使用受控业务，不调用路由/执行模型")
         executor = PcConversationExecutor(stop, owner.diagnostic.emit)
         try:
             result = capability.execute(identifier, "query_device_version", arguments, stop, executor,
@@ -215,8 +215,9 @@ class AiVersionQueryService:
         try:
             owner._profile(owner.store.chat(identifier))
             client = owner.diagnostic.client_factory(profile, key, owner.redactor)
-            messages = [dict(role="system", content="仅解释给定版本查询结果，简短比较软件/内部版本差异。失败或未执行项不能推测版本。不得给出已验证之外的结论，不调用工具。"),
-                        dict(role="user", content=owner.redactor.dumps(result))]
+            channels = (owner.store.chat(identifier).get("version_query") or {}).get("channels", [])
+            messages = [dict(role="system", content="仅解释给定版本查询结果，简短比较软件/内部版本差异。失败或未执行项不能推测版本。不得给出已验证之外的结论，不调用工具。" + DUT_DISPLAY_INSTRUCTIONS),
+                        dict(role="user", content=owner.redactor.dumps(dict(result, dut_mapping=dut_mapping(channels))))]
             usage = request_usage(profile, context_capacity(owner.store, profile),
                                   len(owner.redactor.dumps(messages).encode("utf-8")), 0)
             usage["request_kind"] = "version_summary"

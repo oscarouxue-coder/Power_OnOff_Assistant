@@ -26,7 +26,7 @@ pretest.stop|停止预备测试|_capture_pretest_request|PretestControls|job|dan
 config.runtime|开关机运行参数|_build_test_item_ui_defaults_tab|LegacyUiDefaultsStore|configuration|modify|
 config.wifi|WiFi测试配置|_build_test_item_wifi_tab|TestItemConfigStore|configuration|modify|
 config.project|项目信息和版本基准|_build_test_item_project_info_tab|TestItemConfigStore|configuration|modify|
-device.version|查询当前样机版本|_start_project_info_query|query_device_project_info|adapter/device|modify|
+device.version|查询当前样机版本|_start_project_info_query|query_device_project_info|adapter/device|active_read|
 config.reload_save|配置保存/重新加载|_open_test_item_config|TestItemConfigStore|configuration|modify|
 notifications.config|消息推送配置|_open_test_item_config|MessagePushConfigService|configuration|modify|
 notifications.test|发送测试消息|_open_test_item_config|send_test_message|external|dangerous|
@@ -137,8 +137,8 @@ def business_catalog():
         'notifications.test': '需绑定负责人确认的外发目的地；本轮未开放发送接口，也未实际外发',
         'firmware.settings': '运行时升级参数已开放；永久选项需与两个窗口的自动保存草稿同步，尚未适配',
         'onu.settings': '执行使用当前GUI配置；永久PON/连接配置需同步双型号草稿、预览失效及新增OLT范围审阅',
-        'serial.send': '任意文本发送涉及Shell/Boot控制；必须复用A2及已审阅执行模板，不能增加裸串口写入后门',
-        'serial.directory': '当前工作区监控输出可用；主串口窗口保存目录及正在打开日志的归属适配待完成',
+        'serial.send': 'Qt 已授权通道可申请固定系统查询。两种引擎的本机会话可由操作员键入原文或回车并逐次确认，复用原终端发送与占用检查',
+        'serial.directory': 'Qt 本机会话可由操作员确认后调用原串口终端保存目录，已打开日志保留原归属',
         'ai.continue_report': '原报告接手服务保留；尚需可信来源/目标及历史材料身份的受控适配',
         'ai.monitor': 'Tk 与 Qt 复用本地监控授权和逐操作审批；Qt 通道诊断与批量范围由操作员确认，Agent 不得自行签发或扩大范围',
         'remote.dingtalk': '远程业务调用已校验真实来源；接入配置/启停及AI卡片模板仍属本地授权控制面，尚需专用适配；流式为已有会话的显示投影',
@@ -156,15 +156,15 @@ def business_catalog():
             reason="仅本机缺包弹窗由操作员选择安装；修改运行环境并重启，AI不可触发或代确认" if identifier == 'remote.feishu_sdk_repair' else
                    "接入配置、配对、范围、启停及撤销仅本机操作员确认；AI不能生成配对码或自授权" if identifier in ('remote.instance_configuration', 'remote.gateway_configuration') else
                    "必须由真实操作员确认，AI可准备材料但不能自我批准" if manual else
-                   "仅受控接口发起的任务可按job_id查询/取消；旧GUI独立批次未接管" if identifier in old_jobs else
+                   "本机会话按项目查询原任务并可确认安全停止；旧GUI独立批次仍由原入口管理" if identifier in old_jobs else
                    "关闭自己取得的被动监控，不关闭其它GUI标签/所有权" if identifier == "serial.close" else
-                   "支持按域读取/合并保存及默认命令草稿；GUI编辑器草稿和整套重载尚未接管" if identifier == "config.reload_save" else
+                   "Qt 本机会话可按原配置修订重载、核对字段后保存；编辑中的草稿仍由原编辑器管理" if identifier == "config.reload_save" else
                    "原更新服务校验及取消共用；AI仅下载到受控工作区，任意目标目录授权待接入" if identifier == "updates.download" else
                    "生成规则共用，当前AI仅保存受控工作区；任意输出目录授权尚待接入" if identifier == "parameters.generate" else
                    "仅查询模型元数据；模型/密钥配置写入与选择仍须本地控制面，尚未开放自动化适配" if identifier == "ai.profiles" else
                    "共用本机IPv4枚举及已保存配置；设置/保存仍为本地模型配置控制面，AI写入尚未开放" if identifier == "ai.source_ip" else
                    "可查询/按版本启停/删除；新增和内容修订中的根因/复测确认保留真实人工控制面" if identifier == "ai.cases" else
-                   "明确版本请求共用受控多通道Job；逐台失败继续、先真实结果后一次AI说明；不重放，现场验收待确认" if identifier == "device.version" else
+                   "主动只读查询，明确版本请求共用受控多通道Job；保留登录授权和资源校验、逐台返回真实结果、不重放；现场验收待确认" if identifier == "device.version" else
                    "已有受控接口，真实Windows/模型/DUT验收另列" if capability else pending_reasons[identifier]))
         group = identifier.split('.')[0]
         tests = ('test_capability_settings.py',) if identifier in ('firmware.settings', 'onu.settings') else (
@@ -180,7 +180,7 @@ def business_catalog():
         if identifier == 'remote.instances':
             result[-1]['tests'] = ['test_remote_instance_management.py']
         if identifier == "device.version":
-            result[-1]['tests'].extend(('test_ai_version_query.py', 'test_ai_multichannel_dispatch.py'))
+            result[-1]['tests'].extend(('test_ai_version_query.py', 'test_ai_multichannel_dispatch.py', 'test_qt_native_business.py'))
     project_actions = (
         ('projects.list', '查询已打开项目', '_update_menu', 'workspace.projects.list'),
         ('projects.create', '新建项目', 'new_project', ''),
@@ -236,7 +236,7 @@ def business_catalog():
          'QtProjectWizardService / ProjectModelPresets', 'local_confirmation', '操作员选择已保存版本并确认跨项目共享的型号方案',
          ['test_qt_workspace_adapter.py', 'qt_project_wizard_probe.py']),
         ('projects.test_profile', '创建或恢复测试项目档案', 'project_wizard_controller.py', '_save',
-         'ProjectStore / QtProjectWizardService', 'local_confirmation', '仅本机选择目录、测试类型和测试计划',
+         'ProjectStore / QtProjectWizardService', 'local_confirmation', '本机选择目录和测试类型，逐步采用或跳过环境及类型专属测试配置，由操作员确认创建',
          ['test_project_profile_store.py', 'qt_project_wizard_probe.py']),
         ('service_aging.start', '开始持续供电业务老化', 'workspace_controller.py', 'start_test',
          'QtServiceAging / ServiceAging', 'service_aging.start', '仅 GUI，可追溯到本次确认的项目、DUT 和资源',
@@ -247,10 +247,29 @@ def business_catalog():
         ('service_aging.history', '查看及导出指定批次业务证据', 'service_aging_history_dialog.py', '_export',
          'ServiceAgingHistory', 'local_confirmation', '仅本机选择项目、批次和导出文件',
          ['test_service_aging.py', 'qt_project_wizard_probe.py']),
-        ('service_aging.channel_evidence', '查看所选 DUT 或普通聊天明确 CH 的掉线证据', 'ai_chat_controller.py', 'open_evidence',
+        ('service_aging.channel_evidence', '聊天查询指定 DUT 的掉线证据', 'ai_chat_controller.py', '_send_chat_evidence',
          'read_channel_evidence / ServiceAgingHistory', 'service_aging.channel_evidence',
-         '仅本机 GUI 在冻结的项目、批次和通道内读取已有观测。普通聊天通过 _send_chat_evidence 核对明确 CH，带请求编号的结果仅当前窗口显示；停止本轮仅取消该本地读请求',
+         '仅本机 GUI 在冻结的项目、批次和通道内读取已有观测。普通聊天通过 _send_chat_evidence 核对明确 DUT 并读取历史或近期观测，带请求编号的结果仅当前窗口显示；停止本轮仅取消该本地读请求',
          ['test_qt_channel_evidence.py', 'qt_channel_evidence_probe.py']),
+        ('service_aging.incident_review', '按次数或昨晚时段核对掉线及业务观测', 'ai_chat_controller.py', '_send_chat_evidence',
+         'incident_channel / ServiceAgingHistory', 'service_aging.incident_review',
+         '本地普通问答按冻结批次和明确通道读取，可恢复同一会话的检查点；已授权本地通道诊断可读取本通道的历史报告',
+         ['test_qt_channel_evidence.py', 'qt_channel_evidence_probe.py']),
+        ('ai.zcode_connection', '选择 ZCode 模型来源并测试本机 CLI', 'model_settings_dialog.py', '_browse_zcode',
+         'QtModelSettings / ZCodeClient', 'local_confirmation', '仅本机操作员可选择程序和项目模型来源。项目模型复用已加密的连接配置和指定出口，验证后可用于新会话',
+         ['test_qt_workspace_adapter.py', 'test_zcode_bridge.py', 'qt_workbench_probe.py']),
+        ('ai.chat_targets', '查看和选择当前会话的 DUT', 'ai_chat_dialog.py', '_toggle_target',
+         'ChatTargets.control / AiSessionRouter', 'ai.sessions.targets',
+         '操作员文字与 Qt 多选共用目标服务，仅更新当前会话选择。受控接口按可信身份与通道范围核对',
+         ['test_ai_session_router.py', 'test_qt_native_business.py', 'qt_workbench_probe.py']),
+        ('ai.chat_operator', '本机会话手动发送串口、配置及任务操作', 'ai_chat_dialog.py', 'confirm_operator_action',
+         'QtChatOperations / QtSerialTerminal / QtJobControl', 'local_confirmation',
+         '斜杠候选只回填本机会话草稿，实际操作沿用原核对及审批。两种引擎按原任务编号显示回执',
+         ['test_qt_workspace_adapter.py']),
+        ('ai.native_business', 'Qt 本地明确通道的业务请求与原任务回执', 'ai_chat_controller.py', 'submit',
+         'QtNativeBusinessAdapter / CapabilityService', 'device.version / firmware.upgrade / dut.* / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write',
+         '原生和 ZCode 会话复用本地已确认通道和原服务审批。按原操作身份恢复任务结果，未知不重发',
+         ['test_qt_native_business.py']),
         ('history.material_summary', '汇总选定批次通道的本地留存结果文件', 'log_history_dialog.py', '_request_summary',
          'summarize_history_materials / summarize_history_materials_batch / qt_power_logs', 'history.material_summary',
          '仅本机 GUI 从同一已核对历史批次选择一至十六个原通道，逐通道复用既有有界只读能力；原文正文不展开，不提供模型或远端能力',
@@ -265,8 +284,10 @@ def business_catalog():
          ['test_qt_log_history.py', 'qt_workbench_probe.py']),
     )
     for identifier, name, filename, entry, service, capability, reason, tests in local_workflows:
+        native = identifier in ('service_aging.incident_review', 'ai.native_business', 'ai.chat_targets')
         result.append(dict(feature_id=identifier, name=name, gui_file='src/ui/qt/' + filename, gui_entry=entry,
                            service=service, resources=(['project', 'configuration'] if identifier.startswith('remote.')
-                                                       else ['project', 'run']), risk='manual', capability_id=capability,
-                           status='manual_control', reason=reason, tests=tests))
+                                                       else ['project', 'run']), risk=('dangerous' if identifier == 'ai.native_business'
+                                                       else 'modify' if identifier == 'ai.chat_targets' else 'read' if native else 'manual'), capability_id=capability,
+                           status='connected' if native else 'manual_control', reason=reason, tests=tests))
     return result

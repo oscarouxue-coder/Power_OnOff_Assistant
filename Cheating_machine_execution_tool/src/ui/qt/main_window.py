@@ -1,6 +1,7 @@
 """Qt workbench shell. It owns views, never devices or test execution."""
 from datetime import datetime
 
+from src.ui.qt.layout_preferences import SplitterLayout, layout_store
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QHBoxLayout, QLineEdit, QMainWindow, QMenu,
@@ -32,7 +33,7 @@ class MainWindow(QMainWindow):
         self.selected_project = ''
         self.demo = demo
         self._last_log_height = 180
-        self._user_log_split = False
+        self._layout_store = layout_store(self)
         self.project_status = label('', 'muted')
         self.statusBar().addPermanentWidget(self.project_status)
         header = QWidget(self)
@@ -205,6 +206,7 @@ class MainWindow(QMainWindow):
         self.horizontal.setStretchFactor(0, 0)
         self.horizontal.setStretchFactor(1, 1)
         self.horizontal.setSizes((220, 1380))
+        SplitterLayout(self.horizontal, 'workbench/sidebar')
         self.dashboard.project_requested.connect(self.select_project)
         self.dashboard.attention_requested.connect(self._locate_attention)
         self.templates_page.project_requested.connect(self.select_project)
@@ -229,8 +231,23 @@ class MainWindow(QMainWindow):
                         f'[运行概览] 打开{title}详情 · {result}', project.run_id)
         self.logs.append_batch((entry,))
 
+    def _log_key(self):
+        if self.pages.currentWidget() is self.detail:
+            return 'logs/v1/detail'
+        if self.pages.currentWidget() is self.dashboard:
+            return 'logs/v1/overview'
+        return ''
+
+    def _log_ratio(self):
+        key = self._log_key()
+        values = self._layout_store.ratios(key, 1) if key else ()
+        return values[0] if values and 0 < values[0] < 1 else None
+
     def _log_dragged(self, position, index):
-        self._user_log_split = True
+        sizes = self.vertical.sizes()
+        key = self._log_key()
+        if key and self.logs.expanded and sum(sizes):
+            self._layout_store.remember_ratios(key, (sizes[1] / sum(sizes),))
         self._layout_timer.start(0)
 
     def _fit_log(self):
@@ -240,7 +257,12 @@ class MainWindow(QMainWindow):
         total = current_top + current_log
         if total <= 0:
             return
-        automatic_split = not self._user_log_split and self.logs.expanded
+        ratio = self._log_ratio()
+        if ratio is not None and self.logs.expanded:
+            target = round(total * ratio)
+            self.vertical.setSizes((total - target, target))
+            current_top = self.vertical.sizes()[0]
+        automatic_split = ratio is None and self.logs.expanded
         dashboard_visible = self.pages.currentWidget() is self.dashboard
         health = self.dashboard.system_health
         if dashboard_visible and not health.isHidden():
@@ -286,10 +308,13 @@ class MainWindow(QMainWindow):
         self._fit_log_visibility()
 
     def _fit_log_visibility(self):
-        if self._user_log_visibility or self._user_log_split:
+        if self._user_log_visibility:
             return
-        detail_compact = self.pages.currentWidget() is self.detail and self.height() < 850
-        if self.logs.expanded == (self._compact or detail_compact):
+        project = self.detail.project
+        aging = project is not None and project.project_type == 'service_aging'
+        detail_compact = self.pages.currentWidget() is self.detail and (self.height() < 850 or aging)
+        auto_collapse = self._log_ratio() is None and (self._compact or detail_compact)
+        if self.logs.expanded == auto_collapse:
             self._applying_compact = True
             try:
                 self.logs.toggle_expanded()
@@ -481,6 +506,7 @@ class MainWindow(QMainWindow):
         total = sum(sizes)
         if expanded:
             self.logs.setMinimumHeight(100)
+            self._layout_timer.start(0)
             self.vertical.setSizes((max(100, total - self._last_log_height), self._last_log_height))
         else:
             self._last_log_height = sizes[1]

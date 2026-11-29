@@ -53,9 +53,9 @@ class PowerChannelMappingTests(unittest.TestCase):
         inferred_conflict.vlan_name = 'VLAN201'
         cases = (
             ([row(1, 'COM101', '2'), row(2, 'com101', '2')], '重复使用'),
-            ([row(1, 'COM101', '2'), row(2, '', '')], 'CH02 未配置'),
-            ([row(1, 'COM101', '')], '项目 CH01'),
-            ([row(1, '', '2')], '项目 CH01'),
+            ([row(1, 'COM101', '2'), row(2, '', '')], 'DUT02 未配置'),
+            ([row(1, 'COM101', '')], '项目 DUT01'),
+            ([row(1, '', '2')], '项目 DUT01'),
             ([row(1, 'COM101', '17')], 'CH1–CH16'),
             ([row(1, 'COM101', '1'), row(2)], '缺少独立电源映射字段'),
             ([row(1, 'COM101', '1', dut='COM102'), row(2, 'COM102', '2')], '样机串口'),
@@ -81,7 +81,7 @@ class PowerChannelMappingTests(unittest.TestCase):
         with self.assertRaises(ReviewRequired) as caught:
             WorkspaceResources.check_power_bindings(reader, 'B', bindings)
         self.assertEqual(caught.exception.review.channels, (2,))
-        self.assertIn('COM102 CH01', str(caught.exception))
+        self.assertIn('DUT02：COM102 CH01', str(caught.exception))
 
     def test_formal_request_loads_saved_binding_only_in_adapted_path(self):
         from test_legacy_power_test_service import _write_config_tree

@@ -22,6 +22,8 @@ from line_check_assistant.network_ops import CommandResult
 
 class CapabilityTests(unittest.TestCase):
     def setUp(self):
+        from qt_execution_fakes import install_native_fixture_locks
+        install_native_fixture_locks(self)
         self.temp = TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.firmware = self.root / "tclinux_allinone"
@@ -284,6 +286,8 @@ class CapabilityTests(unittest.TestCase):
 
 class CapabilityConversationTests(unittest.TestCase):
     def setUp(self):
+        from qt_execution_fakes import install_native_fixture_locks
+        install_native_fixture_locks(self)
         import test_ai_conversation as fixture
         fixture.ConversationTests.setUp(self)
         self.engine = Mock(side_effect=lambda requests, manager, **kwargs: [

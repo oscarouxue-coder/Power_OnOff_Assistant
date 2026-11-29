@@ -7,6 +7,8 @@ from pathlib import Path
 import sqlite3
 import tempfile
 from threading import Event
+from threading import Lock
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -15,6 +17,9 @@ from src.models.project import ProjectContext, ProjectIdentity
 from src.services.qt_channel_evidence import (EvidenceTarget, disconnect_question_channel, read_channel_evidence,
                                                read_chat_channel_evidence)
 from src.services.service_aging_history import ServiceAgingHistory
+from src.services.qt_incident_review import bound_channel_report, channel_report, incident_goal, start_review, run_review
+from src.services.qt_channel_evidence import incident_channel
+from src.services.ai_store import DiagnosticStore
 
 
 class EvidenceFixture:
@@ -69,8 +74,170 @@ class ChannelEvidenceTests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.fixture = EvidenceFixture(self.root / 'A')
 
+    def test_historical_chat_preserves_48_observations_and_expired_marker(self):
+        from src.services.qt_channel_evidence import historical_evidence_channels, read_historical_chat_channel_evidence
+        for form in ('DUT03', 'CH03', '通道3', '3号通道'):
+            self.assertEqual(historical_evidence_channels('查看 ' + form + ' 的掉线证据'), (3,))
+        self.assertEqual(historical_evidence_channels('查看掉线证据'), ())
+        self.assertIsNone(historical_evidence_channels('查询 DUT03 版本'))
+        with self.assertRaises(ValueError):
+            historical_evidence_channels('查看 DUT17 的掉线证据')
+        f = self.fixture
+        for index in range(50):
+            f.row('lan_ping', 'abnormal', f'history-{index:02d}', at=1010)
+        f.row('serial_log', 'abnormal', 'other-dut', dut=f.other)
+        result = read_historical_chat_channel_evidence(f.context, f.record, f.target, Event(), lambda: 1120)
+        self.assertTrue(result.historical)
+        self.assertEqual(result.target, f.target)
+        self.assertEqual((result.candidates, result.expired, len(result.cited_ids)), (48, 48, 48))
+        text = result.render(1)
+        for expected in ('history-49', '已过有效期', '展示 48 条', '无法确认掉线'):
+            self.assertIn(expected, text)
+        for excluded in ('history-00', 'history-01', 'other-dut'):
+            self.assertNotIn(excluded, text)
+
+    def test_goal_and_project_identity(self):
+        text = '帮我查一下 A 项目 CH03 最近三次掉线有没有共同原因。挂测继续跑，查完告诉我依据。'
+        self.assertEqual(incident_goal(text, 'A'), (3,))
+        with self.assertRaisesRegex(ValueError, '项目'):
+            incident_goal(text, 'B')
+        self.assertEqual(incident_goal('对比 CH03 和 CH04 最近3次掉线，列出证据。', 'A'), (3, 4))
+        self.assertEqual(incident_goal('DUT03 最近三次掉线原因', 'A'), (3,))
+        self.assertIsNone(incident_goal('CH03 最近三次掉线后立即下电', 'A'))
+
+    def test_alias_range_and_frozen_night(self):
+        from datetime import datetime
+        from src.services.qt_incident_review import clarified_channels, incident_range
+        for form in ('DUT03', 'dut 3', 'CH03', '通道3', '3号通道'):
+            self.assertEqual(incident_goal('帮我看看' + form + '最近五次掉线', 'A'), (3,))
+            self.assertEqual(clarified_channels(form + '和通道4'), (3, 4))
+        self.assertEqual(clarified_channels('1'), (1,))
+        self.assertEqual(clarified_channels('03'), (3,))
+        self.assertIsNone(clarified_channels('1次'))
+        with self.assertRaises(ValueError):
+            clarified_channels('17')
+        self.assertEqual(incident_range('昨晚3号通道掉了几次？'), {'night': True})
+        self.assertEqual(incident_range('CH03 最近十二次掉线'), {'count': 12})
+        with self.assertRaises(ValueError):
+            incident_goal('17号通道昨晚掉了几次？', 'A')
+        store = DiagnosticStore(self.root / 'history_chat')
+        self.addCleanup(store.close)
+        store.create_chat(dict(id='one', created='now'))
+        targets = (self.fixture.target,)
+        now = datetime(2026, 11, 27, 3).timestamp()
+        with patch('src.services.qt_incident_review.time.time', return_value=now):
+            state = start_review(store, 'one', targets, False, {'night': True})
+        self.assertEqual(datetime.fromtimestamp(state['range']['start']), datetime(2026, 11, 26, 18))
+        self.assertEqual(state['range']['at'], now)
+        self.assertEqual(start_review(store, 'one', targets, True)['range'], state['range'])
+
+    def test_window_distinguishes_missing_complete_and_gapped_samples(self):
+        f = self.fixture
+        def report(snapshot):
+            data = incident_channel(f.context, f.record, f.target, Event(), lambda: 1300, snapshot=snapshot)
+            return channel_report(3, data)
+        window = dict(night=True, start=1100, at=1180)
+        self.assertIn('观测不足', report(window))
+        for t in (1100, 1140, 1180):
+            f.row('dut_presence', 'healthy', 'online', at=t)
+        self.assertIn('未发现掉线', report(window))
+        self.assertIn('观测不足', report(dict(window, at=1300)))
+        for t in (1080, 1110, 1112, 1150, 1200):
+            f.row('dut_presence', 'abnormal', 'offline', at=t)
+        self.assertIn('核实 2 次', report(window))
+        self.assertIn('核实 4/5', report(dict(count=5, at=1300)))
+
+    def test_last_three_episodes_use_recoveries_not_number_of_samples(self):
+        f = self.fixture
+        for start in (1010, 1030, 1050, 1070):
+            f.row('dut_presence', 'abnormal', 'a', at=start)
+            f.row('dut_presence', 'abnormal', 'b', at=start + 2)
+            f.row('lan_ping', 'abnormal', 'no reply', at=start + 1)
+            f.row('dut_presence', 'healthy', 'online', at=start + 4)
+        counter = f.row('lan_ping', 'healthy', 'reply', at=1072)
+        wrong = f.row('serial_log', 'abnormal', 'wrong DUT', at=1072, dut=f.other)
+        data = incident_channel(f.context, f.record, f.target, Event(), lambda: 1500)
+        self.assertEqual([e['at'] for e in data['events']], [1070, 1050, 1030])
+        refs = {row['ref'] for e in data['events'] for row in e['evidence']}
+        self.assertIn(counter, refs)
+        self.assertNotIn(wrong, refs)
+        report = channel_report(3, data)
+        self.assertIn('3/3', report)
+        self.assertIn('共同原因未知', report)
+        self.assertIn('共同观测：', report)
+
+    def test_conflicting_heartbeat_and_missing_serial_do_not_create_a_second_outage(self):
+        f = self.fixture
+        for at, state in [(1010, 'abnormal'), (1040, 'healthy'), (1040, 'abnormal'), (1060, 'abnormal')]:
+            f.row('dut_presence', state, state, at=at)
+        data = incident_channel(f.context, f.record, f.target, Event(), lambda: 1100)
+        report = channel_report(3, data)
+        self.assertIn('1/3', report)
+        self.assertIn('缺少同通道', report)
+        self.assertIn('尚无后续恢复心跳', report)
+
+    def test_boot_change_requires_identified_heartbeats_on_both_sides(self):
+        f = self.fixture
+        for at, outcome, boot in [(1010, 'healthy', 'boot1'), (1030, 'abnormal', None), (1050, 'healthy', 'boot2')]:
+            ref = f.row('dut_presence', outcome, 'sample', at=at)
+            if boot:
+                with closing(sqlite3.connect(f.history.path)) as db, db:
+                    db.execute('INSERT INTO dut_presence_samples(observation_id,job,dut,boot_id,boot_changed,reboot_count) '
+                               'VALUES(?,?,?,?,0,0)', (ref, f.target.job_id, f.dut, boot))
+        data = incident_channel(f.context, f.record, f.target, Event(), lambda: 1100)
+        self.assertTrue(data['events'][0]['boot_changed'])
+        self.assertIn('均有重启证据', channel_report(3, data))
+
+    def test_authorized_history_finds_sparse_outages_behind_thousands_of_healthy_samples(self):
+        f = self.fixture
+        for at in (1010, 1030, 1050):
+            f.row('dut_presence', 'abnormal', 'offline', at=at)
+            f.row('dut_presence', 'healthy', 'online', at=at+5)
+        with closing(sqlite3.connect(f.history.path)) as db, db:
+            for n in range(2000):
+                ref = db.execute("INSERT INTO observations(job,dut,collector,kind,outcome,at,evidence) "
+                    "VALUES(?,?,'dut_presence','sample','healthy',?,'heartbeat')", (f.target.job_id, f.dut, 1200+n)).lastrowid
+                db.execute('INSERT INTO feed_receipts VALUES(?,?,?,?,?,?)',
+                           (f.target.job_id, f.dut, 'dut_presence', str(ref), ref, 1200+n))
+        ledger = SimpleNamespace(lock=Lock(), records={'job': dict(f.record, state='running')})
+        execution = SimpleNamespace(context=f.context, workspace=SimpleNamespace(status=ledger))
+        result = bound_channel_report(execution, 3, Event())
+        self.assertIn('核实 3/3', result['history'])
+        self.assertEqual(result['target']['dut_id'], f.target.dut_id)
+        ledger.records['job']['state'] = 'stopped'
+        with self.assertRaisesRegex(ValueError, '运行中'):
+            bound_channel_report(execution, 3, Event())
+
+    def test_checkpoint_reopens_and_rechecks_original_run_without_resampling_finished_channels(self):
+        f = self.fixture
+        targets = f.target, replace(f.target, channel=4, dut_id=f.other)
+        f.row('dut_presence', 'abnormal', 'other channel', dut=f.other)
+        store = DiagnosticStore(self.root / 'chats')
+        try:
+            store.create_chat(dict(id='one', created='now'))
+            checkpoint = start_review(store, 'one', targets, False)
+            first = incident_channel(f.context, f.record, f.target, Event(), lambda: 1120)
+            store.update_chat('one', qt_incident_review=dict(checkpoint, observations=[first]))
+        finally:
+            store.close()
+        store = DiagnosticStore(self.root / 'chats')
+        self.addCleanup(store.close)
+        f.row('dut_presence', 'abnormal', 'after checkpoint')
+        f.row('dut_presence', 'healthy', 'late recovery', dut=f.other, at=1103)
+        f.row('dut_presence', 'abnormal', 'late second event', dut=f.other, at=1108)
+        checkpoint = start_review(store, 'one', targets, True)
+        result = run_review(f.context, f.record, targets, Event(), store, 'one', checkpoint, lambda: 1120)
+        self.assertEqual([len(x['events']) for x in result.observations], [0, 1])
+        self.assertIn('跨通道核对', result.render(12))
+        with self.assertRaisesRegex(ValueError, '变化'):
+            start_review(store, 'one', tuple(reversed(targets)), True)
+        newer = replace(f.target, job_id=uuid4().hex, run_id=uuid4().hex)
+        f.seed_run(newer)
+        with self.assertRaisesRegex(ValueError, '当前老化批次已变化'):
+            run_review(f.context, f.record, targets, Event(), store, 'one', checkpoint, lambda: 1120)
+
     def test_question_recognizes_only_a_single_explicit_disconnect_question(self):
-        for question in ('CH03 为什么反复掉线？', 'ch3为什么会频繁掉线', ' CH 03 为什么反复掉线? '):
+        for question in ('DUT03 为什么反复掉线？', 'dut 3为什么会频繁掉线', 'CH03 为什么反复掉线？', 'ch3为什么会频繁掉线', ' CH 03 为什么反复掉线? '):
             self.assertEqual(disconnect_question_channel(question), 3)
         for question in ('为什么反复掉线？', 'CH03 为什么掉线', 'CH03 和 CH04 为什么反复掉线？',
                          'CH03 为什么反复掉线？查一下网络', '重启 CH03',

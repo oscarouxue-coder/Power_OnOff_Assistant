@@ -1,0 +1,10 @@
+{
+  "src/ui/qt/dashboard.py": "ffd46f7d831c4a1011b5a526a7cbcef5c595b774b466c42f7c7ca9a8bcbae823",
+  "src/ui/qt/project_detail.py": "7d0210b097b0031cb86bf451b5ea6c59005595fecc688d0b1484f86f3dae41d7",
+  "src/ui/qt/test_type_panel.py": "c3cc522192ac7a77fbd758fefe65ed7ee746faf6bf494d3ba158c4a62342881b",
+  "src/ui/qt/main_window.py": "69629749eff6ec619121cf604a2d23347d894b1994a7d0b5d6fc6a3626e68a8e",
+  "src/ui/qt/ai_chat_dialog.py": "6de672f7ce11e49fe638540b110eb1224a8f74d9aa0e5be3d38864fca0f2cdeb",
+  "src/ui/qt/channel_configuration_dialog.py": "593127bf14c4c524ab8e450c37eca4413ebb8cc933047f4906c5fcbeaa189027",
+  "tests/qt_visual_preview_probe.py": "286d47e5c03181dfb010dd619267b6a6ff35bb0330f63691e7f684e874dae019",
+  "tests/qt_project_wizard_probe.py": "1fdce5377c51313170cb9baa4ec342087c7e8bd7779c34f59a43c63beb469f24"
+}

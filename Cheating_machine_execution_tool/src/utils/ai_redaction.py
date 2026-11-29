@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 
 
@@ -54,3 +55,42 @@ class DiagnosticRedactor:
 
     def dumps(self, value):
         return json.dumps(self.object(value), ensure_ascii=False)
+
+
+def scrub_device_credentials(value, redactor):
+    """Remove structured login fields and their repeated values before model projection."""
+    secrets = set()
+    sensitive = re.compile(r'(?:user_?name|password|passwd|passphrase|api_?key|authorization|token|secret)$', re.I)
+
+    def find(value):
+        if isinstance(value, list):
+            for item in value:
+                find(item)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if sensitive.search(str(key)) and isinstance(item, str) and item:
+                    secrets.add(item)
+                else:
+                    find(item)
+        elif isinstance(value, str) and value.lstrip().startswith(('{', '[')):
+            try:
+                find(json.loads(value))
+            except ValueError:
+                pass
+
+    find(value)
+    def clean(value):
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if isinstance(value, dict):
+            return {key: clean(item) for key, item in value.items() if not sensitive.search(str(key))}
+        if isinstance(value, str):
+            if value.lstrip().startswith(('{', '[')):
+                try:
+                    return json.dumps(clean(json.loads(value)), ensure_ascii=False)
+                except ValueError:
+                    pass
+            for secret in sorted(secrets, key=len, reverse=True):
+                value = value.replace(secret, '<已隐藏>')
+        return value
+    return clean(redactor.object(value))

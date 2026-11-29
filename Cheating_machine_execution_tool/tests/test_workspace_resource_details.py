@@ -1,4 +1,5 @@
 """Real temporary lease/fence records and holder identities. No physical I/O."""
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 import sqlite3
@@ -11,7 +12,8 @@ from uuid import uuid4
 
 from src.core.host_resource_lock import HostResourceLock
 from src.models.capabilities import CapabilityError
-from src.models.qt_device_inventory import DeviceLeaseView, ResourceLeaseEntry
+from src.models.network_adapter import AdapterIdentity
+from src.models.qt_device_inventory import DeviceLeaseView, ResourceLeaseEntry, inventory_lease_labels
 from src.services.qt_workspace_adapter import QtWorkspaceAdapter
 from src.services.workspace_resources import WorkspaceResources
 
@@ -31,6 +33,33 @@ class WorkspaceResourceDetailsTests(unittest.TestCase):
         resources = WorkspaceResources(self.directory)
         self.addCleanup(resources.close)
         return resources
+
+    def test_readiness_and_actual_conflict_have_distinct_diagnostic_reasons(self):
+        from src.services.qt_device_diagnostics import QtDeviceDiagnostics
+        resources = self.resources
+        keys = ('adapter:fixture', 'serial:COM1800')
+        access = object.__new__(QtDeviceDiagnostics)
+        access.execution = SimpleNamespace(closed=False, closing=False, workspace_close_requested=lambda: False,
+            workspace=SimpleNamespace(maintenance=SimpleNamespace(active=False), resources=resources),
+            editor_open=False, other_jobs_active=lambda: False,
+            context=SimpleNamespace(identity=SimpleNamespace(project_id='a')))
+        target = SimpleNamespace(vlan='fixture', port='COM1800')
+        resources.inventory_ready = False
+        self.assertIn('网卡身份', resources.block_reason_for('a', keys))
+        self.assertEqual(access.busy_reason(target), resources.block_reason_for('a', keys))
+        self.assertTrue(access.busy(target))
+        self.assertTrue(resources.busy_for('a', keys))
+        self.assertFalse(resources.busy_for('a', ('serial:COM1800',)))
+        resources.inventory_ready = True
+        resources.acquire('serial-fixture', 'b', '模拟项目', ('serial:COM1800',))
+        try:
+            self.assertIn('活动租约', resources.block_reason_for('a', keys))
+            self.assertEqual(access.busy_reason(target), resources.block_reason_for('a', keys))
+            self.assertEqual(resources.block_reason_for('b', keys), '')
+        finally:
+            resources.release('serial-fixture')
+        resources.hardware_error = '主机资源保护不可用'
+        self.assertEqual(resources.block_reason_for('a', keys), resources.hardware_error)
 
     def test_real_c300_c600_targets_share_the_exact_olt_including_ipv6(self):
         resources = self.resources
@@ -112,10 +141,33 @@ class WorkspaceResourceDetailsTests(unittest.TestCase):
         with sqlite3.connect(str(self.directory / 'resource_fence.sqlite3'), timeout=0) as blocker:
             blocker.execute('BEGIN EXCLUSIVE')
             adapter._sample_resources(10.0)
-            self.assertIs(adapter._device_leases, before)
+            failed = adapter._device_leases
+            self.assertTrue(failed.read_failed)
+            self.assertEqual((failed.entries, failed.owners, failed.sampled_at),
+                             (before.entries, before.owners, before.sampled_at))
             self.assertEqual(adapter._resource_sample.sampled_at, 5.0)
         resources.release('job', uncertain=True)
         adapter._sample_resources(12.0)
         self.assertTrue(all(row.state == 'unresolved' for row in adapter._device_leases.entries))
         self.assertFalse(adapter._device_leases.owners)
         self.assertEqual(adapter._resource_sample.serial, 0)
+        self.assertFalse(adapter._device_leases.read_failed)
+
+    def test_inventory_labels_keep_real_protection_and_power_channels_distinct(self):
+        guid = '6bcb3b12-76f5-4074-a56e-32e120e539af'
+        adapters = (AdapterIdentity('VLAN171', '{' + guid.upper() + '}'), AdapterIdentity('VLAN172', ''))
+        ports = ('COM011', 'COM12')
+        entries = (ResourceLeaseEntry('adapter:' + guid, 'a', '项目 A', 'job-a', 'held'),
+                   ResourceLeaseEntry('adapter:vlan171', 'a', '项目 A', 'job-a', 'held'),
+                   ResourceLeaseEntry('adapter:vlan172', 'b', '项目 B', 'job-b', 'unresolved'),
+                   ResourceLeaseEntry('power-channel:com11:16', 'a', '项目 A', 'job-a', 'held'),
+                   ResourceLeaseEntry('power-channel:com11:4', 'b', '项目 B', 'job-b', 'unresolved'),
+                   ResourceLeaseEntry('power-channel:com12:1', 'a', '项目 A', 'registered-a', 'registered'))
+        self.assertEqual(inventory_lease_labels(DeviceLeaseView(), adapters, ports), (('未采样',) * 2,) * 2)
+        stamp = datetime.now()
+        leases = DeviceLeaseView(sampled_at=stamp, entries=entries)
+        expected = (('已持有 · 项目 A', '受保护 · 项目 B（按名称）'),
+                    ('CH4 · 受保护 · 项目 B；CH16 · 已持有 · 项目 A', '无活动租约'))
+        self.assertEqual(inventory_lease_labels(leases, adapters, ports), expected)
+        failed = DeviceLeaseView(sampled_at=stamp, entries=entries, read_failed=True)
+        self.assertEqual(inventory_lease_labels(failed, adapters, ports), (expected[0], (expected[1][0], '状态不可用')))

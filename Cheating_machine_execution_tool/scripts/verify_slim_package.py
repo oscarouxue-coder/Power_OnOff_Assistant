@@ -65,6 +65,7 @@ REQUIRED_QT_FILES = (
     'qt_licenses/GPL-3.0-only.txt', 'qt_licenses/LGPL-3.0-only.txt', 'qt_licenses/QT-SOURCES.md',
     'qt_licenses/PySide6-Essentials/LicenseRef-Qt-Commercial.txt',
     'qt_licenses/shiboken6/LicenseRef-Qt-Commercial.txt',
+    'assets/translations/scrollbar_zh_CN.qm',
     QT_ICON_RELATIVE_PATH,
 )
 

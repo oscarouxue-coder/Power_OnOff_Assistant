@@ -12,6 +12,7 @@ import time
 from typing import Optional
 import uuid
 
+from src.models.ai_session_scope import dut_label, dut_labels
 from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
 from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettings, SampleUpgradeSettingsStore
 from line_check_assistant.onu_registration_store import OnuRegistrationConfig, OnuRegistrationStore
@@ -127,10 +128,10 @@ class QtExecutionAdapter:
             path = open_channel_log(self.context, number, kind, run_root=root, session=self.resume.log_session(owner))
         except (OSError, ValueError) as error:
             message = str(error) if isinstance(error, ValueError) else '结果目录无法读取，请核对项目日志位置'
-            self._log(f'[{title}] CH{number:02d} {message}', 'WARN', owner, number)
-            raise ValueError(f'{self.context.identity.name} · CH{number:02d} · {message}') from error
-        self._log(f'[{title}] 已打开 CH{number:02d}：{path}', job_id=owner, channel=number)
-        return f'{self.context.identity.name} · CH{number:02d} · 已打开{title}'
+            self._log(f'[{title}] {dut_label(number)} {message}', 'WARN', owner, number)
+            raise ValueError(f'{self.context.identity.name} · {dut_label(number)} · {message}') from error
+        self._log(f'[{title}] 已打开 {dut_label(number)}：{path}', job_id=owner, channel=number)
+        return f'{self.context.identity.name} · {dut_label(number)} · 已打开{title}'
 
     def validate_channel_history(self, job, number):
         if self.closing or self.closed or self.workspace_close_requested():
@@ -427,7 +428,7 @@ class QtExecutionAdapter:
             for dut in plan['duts']:
                 label = dut['label']
                 if type(dut['channel']) is int:
-                    channel = f"CH{dut['channel']:02d}"
+                    channel = dut_label(dut['channel'])
                     if label != channel:
                         label = f'{channel} · {label}'
                 labels.append(label)
@@ -444,7 +445,7 @@ class QtExecutionAdapter:
             selection, summary = self.single_power.preview(tasks, detected_ports)
             confirmation = ExecutionConfirmation(uuid.uuid4().hex, self.context.identity.project_id, operation,
                 selection.numbers, summary, power_target=tasks)
-            power_text = ('、'.join(f'CH{b.project_channel:02d}→{b.port}/CH{b.physical_channel}' for b in selection.power_bindings)
+            power_text = ('、'.join(f'{dut_label(b.project_channel)}→{b.port}/CH{b.physical_channel}' for b in selection.power_bindings)
                           if selection.independent and selection.power_bindings else tasks.port or '手动重启')
             parameters = (('动作', POWER_ACTIONS[tasks.action]), ('本次电源口', power_text))
             self.pending = (confirmation, selection.binding, time.monotonic(), parameters)
@@ -542,7 +543,7 @@ class QtExecutionAdapter:
                 except (ValueError, OSError) as error:
                     raise ReviewRequired('configuration_incomplete', str(error), 'configuration', 'version_baseline') from None
         ids = tuple(int(c['section'].rsplit('_', 1)[1]) for c in channels)
-        target_lines = ['CH%02d · %s · %s → %s · %s' % (n, c['vlan_name'],
+        target_lines = ['%s · %s · %s → %s · %s' % (dut_label(n), c['vlan_name'],
             c['network_card_ip'], c['device_manage_ip'], c['serial_port'] or '按原VLAN映射')
             for n, c in zip(ids, channels)]
         from src.models.power_channel_mapping import resolve_power_bindings
@@ -573,7 +574,7 @@ class QtExecutionAdapter:
             raise ReviewRequired('configuration_changed', '准备期间配置或测试目标已变化，请重新确认',
                                  'project', 'start')
         self.pending = (confirmation, binding, time.monotonic(), parameters)
-        self._log('[Qt测试] 已准备确认：' + title + '；通道=' + ','.join(map(str, ids)))
+        self._log('[Qt测试] 已准备确认：' + title + '；样机=' + dut_labels(ids))
         return confirmation
 
     def confirm(self, token):
@@ -741,7 +742,7 @@ class QtExecutionAdapter:
             channels.append(replace(channel, state=channel_state, cycle=data.get('completed'), total=data.get('total'),
                 detail=detail if isinstance(detail, str) else '', stage=stage if isinstance(stage, str) else ''))
         failures = sum(c.state == 'failed' for c in channels)
-        stages = {'preparing': '准备执行', 'pipeline': '原业务流程执行中', 'aging': '开关机测试',
+        stages = {'preparing': '准备执行', 'pipeline': '自动开关机流程执行中', 'aging': '开关机测试',
                   'history': '记录通道事件', 'succeeded': '执行完成', 'failed': '执行失败',
                   'stopped': '安全停止完成', 'unknown': '结果未知', 'skipped': '未执行', 'power': '单次电源控制'}
         serial_observation = ('', '')

@@ -1,14 +1,16 @@
 """Target selection and business fields for the Qt ONU window."""
 from copy import deepcopy
 
+from src.ui.qt.layout_preferences import SplitterLayout
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QHeaderView, QPlainTextEdit,
+    QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QPlainTextEdit,
     QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from src.models.onu_registration_models import C300CleanupCandidate
 from src.services.qt_onu_registration import BUSINESS_FIELDS
+from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import button, label
 
 
@@ -42,9 +44,8 @@ class OnuProvisionPage(QWidget):
         self.table.setHorizontalHeaderLabels(('选择', 'SN', 'PON', 'ONU ID'))
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.columns = resizable_columns(self.table, 'onu/provision', ('select', 'sn', 'pon', 'onu'),
+                          content=(0,), stretch=(1, 2, 3))
         self.table.setMinimumHeight(100)
         target_layout.addWidget(self.table, 1)
         splitter.addWidget(target_panel)
@@ -82,6 +83,7 @@ class OnuProvisionPage(QWidget):
             self.form.addRow(title, control)
         scroll.setWidget(body)
         splitter.addWidget(scroll)
+        SplitterLayout(splitter, 'onu/provision')
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 1)
         layout.addWidget(splitter, 1)
@@ -195,6 +197,8 @@ class OnuProvisionPage(QWidget):
             number = self._number(0)
             number.setSpecialValueText('自动')
             number.valueChanged.connect(self._edited)
+            number.valueChanged.connect(self.columns.sorting.schedule)
+            selected.toggled.connect(self.columns.sorting.schedule)
             self.table.setCellWidget(row, 0, selected)
             for column, value in enumerate((target['serial_number'], target['pon_interface']), 1):
                 item = QTableWidgetItem(value)

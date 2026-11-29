@@ -6,6 +6,8 @@ Resolve the entire enabled project before selecting any execution subset.
 from dataclasses import dataclass
 import re
 
+from src.models.ai_session_scope import dut_label, dut_labels
+
 
 @dataclass(frozen=True)
 class PowerChannelBinding:
@@ -45,7 +47,7 @@ def resolve_power_bindings(channels, legacy_port='', *, explicit=False):
     project_numbers = set()
     for row in enabled:
         number = int(row.section.rsplit('_', 1)[1])
-        name = f'项目 CH{number:02d}'
+        name = f'项目 {dut_label(number)}'
         if type(number) is not int or not 1 <= number <= 16:
             raise ValueError(f'{name}：项目通道须在1至16范围内')
         if number in project_numbers:
@@ -65,11 +67,11 @@ def resolve_power_bindings(channels, legacy_port='', *, explicit=False):
             raise ValueError(f'{name}：须同时配置有效电源 COM 和物理 CH1–CH16，或两项均留空')
         key = (port, int(physical))
         if key in seen:
-            raise ValueError(f'{name} 与项目 CH{seen[key]:02d} 重复使用 {port}/CH{physical}')
+            raise ValueError(f'{name} 与项目 {dut_label(seen[key])} 重复使用 {port}/CH{physical}')
         seen[key] = number
         bindings.append(PowerChannelBinding(number, port, int(physical)))
     if bindings and unconfigured:
-        missing = '、'.join(f'CH{number:02d}' for number in unconfigured)
+        missing = dut_labels(unconfigured)
         raise ValueError(f'项目 {missing} 未配置电源；已启用通道必须全部配置或全部留空')
     if explicit:
         supplies = {binding.port for binding in bindings}
@@ -83,5 +85,5 @@ def resolve_power_bindings(channels, legacy_port='', *, explicit=False):
                 except ValueError:
                     pass
             if port in supplies:
-                raise ValueError(f'{row.label}：样机串口与程控电源 COM 冲突')
+                raise ValueError(f'{dut_label(row.section)}：样机串口与程控电源 COM 冲突')
     return tuple(bindings)

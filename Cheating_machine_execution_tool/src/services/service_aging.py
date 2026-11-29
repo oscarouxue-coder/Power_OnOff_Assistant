@@ -5,6 +5,7 @@ import json
 import time
 from pathlib import Path
 
+from src.models.ai_session_scope import dut_labels
 from line_check_assistant.config_store import ChannelConfigStore
 from line_check_assistant.network_ops import adapter_alias_from_display
 from src.core.aging_lan_ping import bound_echo
@@ -83,7 +84,7 @@ class ServiceAging:
         if managed:
             missing = {n for n, channel in channels.items() if channel.enabled} - {dut['channel'] for dut in active}
             if missing:
-                names = '、'.join(f'CH{number:02d}' for number in sorted(missing))
+                names = dut_labels(sorted(missing))
                 raise ReviewRequired('invalid_target', f'{names} 缺少保存的 DUT 映射，请重新确认并保存环境配置',
                                      'channels', 'dut', channels=sorted(missing))
         if 'lan_ping' in collectors:

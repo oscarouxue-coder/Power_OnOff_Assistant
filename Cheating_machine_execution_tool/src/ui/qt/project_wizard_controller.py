@@ -45,6 +45,14 @@ class ProjectWizardController:
         if identifier:
             dialog.project_menu.aboutToShow.connect(self._update_preset_action)
             dialog.save_preset_action.triggered.connect(self._save_preset)
+        if not identifier:
+            dialog.validate_requested.connect(lambda step, profile, values:
+                self._send('wizard_draft_validate', step, profile, values))
+            dialog.environment.resources_requested.connect(self.workspace.refresh_resources)
+            inventory, leases = self.workspace.adapter.device_inventory_snapshot()
+            dialog.environment.finish_resources(dict(adapters=[row.alias for row in inventory.adapters],
+                ports=inventory.ports, errors=[]))
+            dialog.environment.set_power_claims(leases.entries)
         dialog.show()
         if identifier:
             self._send('wizard_profile_get', identifier)
@@ -64,8 +72,15 @@ class ProjectWizardController:
             self._send('wizard_profile_save', dialog.project_id, dialog.profile(), self.token,
                        None, final)
         elif final:
+            try:
+                settings = dialog.chosen_test_settings()
+            except (KeyError, ValueError, TypeError) as error:
+                dialog.pages.setCurrentIndex(2)
+                dialog.feedback.setText('请核对测试配置或跳过此步：' + str(error))
+                return
             self._send('wizard_create', dialog.directory.text().strip(), dialog.name.text().strip(),
-                       dialog.profile(), self.token, dialog.legacy_environment)
+                       dialog.effective_profile(), self.token, dialog.chosen_environment(), settings,
+                       dict(dialog.applied_steps.get(dialog.test_type.currentData(), {})))
         else:
             self._send('wizard_draft_save', dialog.draft(), self.token)
 
@@ -116,7 +131,11 @@ class ProjectWizardController:
         dialog.set_busy(False)
         if result.error:
             self.final_save = False
-            self.workspace.blocker_review.inline(dialog, result, dialog.project_id)
+            if result.operation == 'wizard_draft_validate' and result.review:
+                editor = dialog.environment if dialog.pages.currentIndex() == 1 else dialog.power_editor
+                dialog.feedback.show_review(result.error, (lambda: editor.focus_review(result.review)) if editor else None)
+            else:
+                self.workspace.blocker_review.inline(dialog, result, dialog.project_id)
             if result.operation == 'wizard_profile_get':
                 self.workspace.blocker_review.finish(dialog.project_id, 'wizard', None)
             return True
@@ -131,6 +150,7 @@ class ProjectWizardController:
             self.token = payload['token']
             if operation == 'wizard_draft_get':
                 dialog.set_power_cycles(payload.get('power_cycles'))
+                dialog.set_test_defaults(payload.get('test_defaults'), payload.get('test_defaults_error', ''))
                 if payload['draft']:
                     dialog.blank.show()
                     try:
@@ -149,6 +169,8 @@ class ProjectWizardController:
             else:
                 dialog.remember()
                 dialog.feedback.setText('向导草稿已保存')
+        elif operation == 'wizard_draft_validate':
+            dialog.finish_optional_step(True)
         elif operation in ('wizard_profile_get', 'wizard_profile_save'):
             self.token = payload['token']
             if operation == 'wizard_profile_get':

@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QHBoxLayout, QHe
 
 from src.services.remote_gateway_store import validate_pairing_scopes
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
+from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import button, label
 
 
@@ -42,7 +43,7 @@ class GatewayConfigDialog(QDialog):
         layout.addWidget(label('配对允许范围', 'section'))
         self.scopes = QTableWidget(0, len(self.COLUMNS))
         self.scopes.setHorizontalHeaderLabels(('平台', '机器人 ID', '企业 ID', '会话类型', '聊天 ID', '成员 ID（逗号分隔）'))
-        self.scopes.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        resizable_columns(self.scopes, 'gateway/scopes', self.COLUMNS, stretch=range(len(self.COLUMNS)))
         layout.addWidget(self.scopes, 1)
         for scope in config.get('scopes', []):
             self.add_scope(scope)

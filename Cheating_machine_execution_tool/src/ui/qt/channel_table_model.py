@@ -5,7 +5,7 @@ from src.ui.qt.theme import DANGER, MUTED, SUCCESS, WARNING, assert_gui_thread
 
 
 class ChannelTableModel(QAbstractTableModel):
-    HEADERS = ('通道', '实际状态', '已完成 / 总轮次', 'VLAN', 'COM')
+    HEADERS = ('样机', '实际状态', '已完成 / 总轮次', 'VLAN', 'COM')
     STATES = {'running': '运行中', 'success': '正常', 'failed': '异常', 'retry': '重试中',
         'unknown': '未知', 'disabled': '未启用', 'stopped': '已停止'}
 
@@ -48,7 +48,7 @@ class ChannelTableModel(QAbstractTableModel):
             state = self.STATES.get(channel.state, '未知')
             if channel.stage:
                 state += ' · 最近上报：' + channel.stage
-            return (f'CH{channel.number:02d}', state, cycle + ' / ' + total,
+            return (f'DUT{channel.number:02d}', state, cycle + ' / ' + total,
                 channel.vlan or '未配置', channel.port or '未配置')[index.column()]
         return None
 

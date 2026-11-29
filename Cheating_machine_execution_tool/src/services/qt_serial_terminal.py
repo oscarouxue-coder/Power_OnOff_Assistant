@@ -59,7 +59,7 @@ class QtSerialTerminal:
                 'text': dict(type='string', maxLength=4096)}, ('token', 'target', 'text')),
             'send': object_schema({'token': token, 'confirmation': token}, ('token', 'confirmation')),
             'cancel': object_schema({'token': token, 'target': dict(type='string', maxLength=200)}, ('token',)),
-            'folder': object_schema({'token': token}, ('token',)),
+            'folder': object_schema({'token': token, 'target': target, 'port': target}, ('token',)),
             'directory': object_schema({'token': token, 'path': dict(type='string', minLength=1, maxLength=2048)}, ('token', 'path')),
         }
         for suffix, schema in schemas.items():
@@ -316,6 +316,17 @@ class QtSerialTerminal:
             summary=self.context.identity.name + '\n' + arguments['target'] + ' / ' + item['port'] +
                 '\n将发送：' + (text or '空回车') + '\n是否继续？')
 
+    def send_operator_line(self, target, text, dispatch):
+        if self.pending and time.monotonic() - self.pending['created'] <= 120:
+            raise CapabilityError('confirmation_pending', '串口终端另有待确认发送，请先处理')
+        self._ensure_window()
+        vlan = target.vlan.lower()
+        item = self._target_tab(vlan, target.port)
+        if item['port'] != target.port or not self.manager.manual_writable(target.port):
+            raise CapabilityError('serial_busy', '当前串口绑定发生变化或正在受控操作')
+        preview = dispatch('preview_send', dict(token=self.token, target=vlan, text=text))
+        return dispatch('send', dict(token=self.token, confirmation=preview['confirmation']))
+
     def send(self, arguments, authority):
         self._guard(arguments)
         pending, self.pending = self.pending, None
@@ -348,9 +359,30 @@ class QtSerialTerminal:
 
     def folder(self, arguments, authority):
         self._guard(arguments)
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-        os.startfile(str(self.log_dir))
-        self._log('已打开日志目录：' + str(self.log_dir))
+        directory = self.log_dir
+        target, port = arguments.get('target'), arguments.get('port')
+        description = ''
+        actual = False
+        if target is not None or port is not None:
+            tab = self.tabs.get(target)
+            if not port or tab is None or tab['remove'] or tab['port'] != port:
+                raise CapabilityError('target_changed', '串口标签或端口已变化，请重新选择')
+            description = target + ' / ' + port + '；'
+            if tab['path']:
+                directory = Path(tab['path']).parent
+                actual = True
+            else:
+                description += '无实际日志文件，使用当前配置目录；'
+        try:
+            if actual:
+                if not directory.is_dir():
+                    raise CapabilityError('directory_missing', '目标实际日志目录不存在：' + str(directory))
+            else:
+                directory.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(directory))
+        except OSError as error:
+            raise CapabilityError('directory_open_failed', '无法打开日志目录：' + str(directory) + '；' + str(error)) from error
+        self._log('已打开日志目录：' + description + str(directory))
         return dict(opened=True)
 
     def _load_state(self):

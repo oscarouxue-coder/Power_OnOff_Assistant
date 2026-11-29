@@ -2,7 +2,7 @@
 
 本表由 scripts/verify_capability_coverage.py 生成；登记、自动化验证和现场验收分别判断。
 
-业务清单 120 项；已有接口 66 项；部分接入 16 项；待接入 5 项；人工控制面 33 项。
+业务清单 125 项；已有接口 69 项；部分接入 16 项；待接入 5 项；人工控制面 35 项。
 现有诊断/交互接口不代表该组所有管理动作已开放；部分接入见限制列，不将分组数字称为最终覆盖率。
 
 | 功能ID | GUI业务 | 真实入口 | 业务实现 | AI接口 | 状态/限制 | 资源/风险 | 自动化测试入口 |
@@ -17,33 +17,33 @@
 | power.off | 自动下电 | _launch_power_on | turn_off_selected_channels | power.off | connected：已有受控接口，真实Windows/模型/DUT验收另列 | power/channel/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | pipeline.start | 所选三项全流程 | _start_all_checks | PipelineOrchestrator | pipeline.start | connected：已有受控接口，真实Windows/模型/DUT验收另列 | device/wifi/power/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | aging.start | 启动老化/开关机测试 | _start_all_checks | run_legacy_power_test | aging.start | connected：已有受控接口，真实Windows/模型/DUT验收另列 | device/wifi/power/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
-| aging.stop | 停止测试 | _stop_power_test | PipelineOrchestrator.request_stop | cancel_job | partial：仅受控接口发起的任务可按job_id查询/取消；旧GUI独立批次未接管 | job/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
+| aging.stop | 停止测试 | _stop_power_test | PipelineOrchestrator.request_stop | cancel_job | partial：本机会话按项目查询原任务并可确认安全停止；旧GUI独立批次仍由原入口管理 | job/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | aging.resume | 失败轮次续跑 | _show_power_test_channel_detail | PowerTestResumeSession.submit | aging.resume | connected：已有受控接口，真实Windows/模型/DUT验收另列 | device/wifi/power/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
-| aging.status | 通道进度和重试失败历史 | _show_power_test_channel_detail | PowerTestResumeSession | get_job_status | partial：仅受控接口发起的任务可按job_id查询/取消；旧GUI独立批次未接管 | job/read | test_capability_devices.py；Windows/真实模型及设备待验收 |
+| aging.status | 通道进度和重试失败历史 | _show_power_test_channel_detail | PowerTestResumeSession | get_job_status | partial：本机会话按项目查询原任务并可确认安全停止；旧GUI独立批次仍由原入口管理 | job/read | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | logs.power | 本次开关机结果日志 | _open_selected_power_test_log | latest_power_test_result_log | logs.power | connected：已有受控接口，真实Windows/模型/DUT验收另列 | file/read | test_capability_application.py；Windows/真实模型及设备待验收 |
 | logs.wifi | 本次WiFi日志/连接历史 | _open_selected_power_test_wifi_log | current_wifi_log | logs.wifi | connected：已有受控接口，真实Windows/模型/DUT验收另列 | file/read | test_capability_application.py；Windows/真实模型及设备待验收 |
 | config.telnet | Telnet配置/登录后命令 | _build_test_item_telnet_tab | TestItemConfigStore | configuration.telnet.patch | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | config.commands | 测试项/预期分段/重试配置 | _build_test_item_order_tab | TestItemConfigStore | configuration.order.patch | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | config.defaults | 恢复默认测试项 | _build_test_item_order_tab | TestItemConfigStore | configuration.defaults.prepare | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | pretest.start | 执行预备测试 | _capture_pretest_request | run_pretest | pretest.start | connected：已有受控接口，真实Windows/模型/DUT验收另列 | device/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
-| pretest.stop | 停止预备测试 | _capture_pretest_request | PretestControls | cancel_job | partial：仅受控接口发起的任务可按job_id查询/取消；旧GUI独立批次未接管 | job/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
+| pretest.stop | 停止预备测试 | _capture_pretest_request | PretestControls | cancel_job | partial：本机会话按项目查询原任务并可确认安全停止；旧GUI独立批次仍由原入口管理 | job/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | config.runtime | 开关机运行参数 | _build_test_item_ui_defaults_tab | LegacyUiDefaultsStore | configuration.runtime.patch | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | config.wifi | WiFi测试配置 | _build_test_item_wifi_tab | TestItemConfigStore | configuration.connect_wifi.patch | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | config.project | 项目信息和版本基准 | _build_test_item_project_info_tab | TestItemConfigStore | configuration.project_info.patch | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
-| device.version | 查询当前样机版本 | _start_project_info_query | query_device_project_info | device.version | connected：明确版本请求共用受控多通道Job；逐台失败继续、先真实结果后一次AI说明；不重放，现场验收待确认 | adapter/device/modify | test_capability_devices.py, test_ai_version_query.py, test_ai_multichannel_dispatch.py；Windows/真实模型及设备待验收 |
-| config.reload_save | 配置保存/重新加载 | _open_test_item_config | TestItemConfigStore | configuration.read | partial：支持按域读取/合并保存及默认命令草稿；GUI编辑器草稿和整套重载尚未接管 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
+| device.version | 查询当前样机版本 | _start_project_info_query | query_device_project_info | device.version | connected：主动只读查询，明确版本请求共用受控多通道Job；保留登录授权和资源校验、逐台返回真实结果、不重放；现场验收待确认 | adapter/device/active_read | test_capability_devices.py, test_ai_version_query.py, test_ai_multichannel_dispatch.py, test_qt_native_business.py；Windows/真实模型及设备待验收 |
+| config.reload_save | 配置保存/重新加载 | _open_test_item_config | TestItemConfigStore | configuration.read | partial：Qt 本机会话可按原配置修订重载、核对字段后保存；编辑中的草稿仍由原编辑器管理 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | notifications.config | 消息推送配置 | _open_test_item_config | MessagePushConfigService | notifications.read / notifications.patch | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | notifications.test | 发送测试消息 | _open_test_item_config | send_test_message | notifications.test | connected：已有受控接口，真实Windows/模型/DUT验收另列 | external/dangerous | test_capability_application.py；Windows/真实模型及设备待验收 |
 | firmware.full_command | 全包Tftp指令升级 | _start_full_package_upgrade | run_parallel_tftp_command_upgrades | firmware.upgrade | connected：已有受控接口，真实Windows/模型/DUT验收另列 | device/serial/adapter/power/tftp/dangerous | test_capabilities.py, test_capability_upgrade_equivalence.py；Windows/真实模型及设备待验收 |
 | firmware.full_put | 全包Tftp Put升级 | _start_full_package_upgrade | run_parallel_tftp_put_upgrades | firmware.upgrade | connected：已有受控接口，真实Windows/模型/DUT验收另列 | device/serial/adapter/power/tftp/dangerous | test_capabilities.py, test_capability_upgrade_equivalence.py；Windows/真实模型及设备待验收 |
 | firmware.full_web | 全包Web网关升级 | _start_full_package_upgrade | run_parallel_web_gateway_upgrades | firmware.upgrade | connected：已有受控接口，真实Windows/模型/DUT验收另列 | device/serial/adapter/power/browser/dangerous | test_capabilities.py, test_capability_upgrade_equivalence.py；Windows/真实模型及设备待验收 |
 | firmware.page | 页面UBUS升级 | _start_page_upgrade | run_page_upgrade_batch | firmware.upgrade | connected：已有受控接口，真实Windows/模型/DUT验收另列 | device/adapter/dangerous | test_capabilities.py, test_capability_upgrade_equivalence.py；Windows/真实模型及设备待验收 |
-| firmware.stop | 安全停止升级 | _stop_sample_upgrade | UpgradeStopControl | cancel_job | partial：仅受控接口发起的任务可按job_id查询/取消；旧GUI独立批次未接管 | job/dangerous | test_capabilities.py, test_capability_upgrade_equivalence.py；Windows/真实模型及设备待验收 |
+| firmware.stop | 安全停止升级 | _stop_sample_upgrade | UpgradeStopControl | cancel_job | partial：本机会话按项目查询原任务并可确认安全停止；旧GUI独立批次仍由原入口管理 | job/dangerous | test_capabilities.py, test_capability_upgrade_equivalence.py；Windows/真实模型及设备待验收 |
 | firmware.settings | 升级选项保存 | _save_sample_upgrade_settings | SampleUpgradeSettingsStore | settings.read / firmware.settings.patch | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_settings.py；Windows/真实模型及设备待验收 |
 | parameters.generate | 生成参数表 | _open_parameter_generator | generate_parameter_records | parameters.generate | partial：生成规则共用，当前AI仅保存受控工作区；任意输出目录授权尚待接入 | file/modify | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | parameters.preflight | 导入/预检参数表 | _refresh_parameter_preflight | preflight_parameter_targets | parameters.preflight | connected：已有受控接口，真实Windows/模型/DUT验收另列 | file/read | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | parameters.write | 批量写样机参数 | _start_sample_parameter_write | run_parallel_sample_parameter_writes | parameters.write | connected：已有受控接口，真实Windows/模型/DUT验收另列 | device/serial/adapter/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
-| parameters.stop | 停止写参 | _cancel_sample_parameter_write | cancel_event | cancel_job | partial：仅受控接口发起的任务可按job_id查询/取消；旧GUI独立批次未接管 | job/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
+| parameters.stop | 停止写参 | _cancel_sample_parameter_write | cancel_event | cancel_job | partial：本机会话按项目查询原任务并可确认安全停止；旧GUI独立批次仍由原入口管理 | job/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | onu.connection | OLT登录测试 | _on_onu_telnet_test_clicked | OnuRegistrationService.test_connection | onu.connection | connected：已有受控接口，真实Windows/模型/DUT验收另列 | olt/dangerous | test_capability_onu.py；Windows/真实模型及设备待验收 |
 | onu.unregistered | 查询未注册ONU | _on_onu_query_unregistered_clicked | query_unregistered | onu.unregistered | connected：已有受控接口，真实Windows/模型/DUT验收另列 | olt/pon/dangerous | test_capability_onu.py；Windows/真实模型及设备待验收 |
 | onu.templates | 查询业务模板 | _on_onu_template_query_clicked | query_templates | onu.templates | connected：已有受控接口，真实Windows/模型/DUT验收另列 | olt/dangerous | test_capability_onu.py；Windows/真实模型及设备待验收 |
@@ -55,7 +55,7 @@
 | onu.registered | 查询已注册ONU | _on_onu_manage_query_clicked | query_registered_candidates | onu.registered | connected：已有受控接口，真实Windows/模型/DUT验收另列 | olt/pon/dangerous | test_capability_onu.py；Windows/真实模型及设备待验收 |
 | onu.delete | 删除选中ONU | _on_onu_manage_delete_clicked | OnuBatchDeleteService.delete | onu.delete | connected：已有受控接口，真实Windows/模型/DUT验收另列 | olt/pon/onu/dangerous | test_capability_onu.py；Windows/真实模型及设备待验收 |
 | onu.save | 保存OLT配置write | _onu_save_olt_configuration_worker | save_configuration | onu.save | connected：已有受控接口，真实Windows/模型/DUT验收另列 | olt/dangerous | test_capability_onu.py；Windows/真实模型及设备待验收 |
-| onu.stop | 停止ONU操作 | _on_onu_stop_clicked | cancel_event | cancel_job | partial：仅受控接口发起的任务可按job_id查询/取消；旧GUI独立批次未接管 | job/dangerous | test_capability_onu.py；Windows/真实模型及设备待验收 |
+| onu.stop | 停止ONU操作 | _on_onu_stop_clicked | cancel_event | cancel_job | partial：本机会话按项目查询原任务并可确认安全停止；旧GUI独立批次仍由原入口管理 | job/dangerous | test_capability_onu.py；Windows/真实模型及设备待验收 |
 | dut.telnet_query | 查询Telnet状态 | _query_dut_telnet_status | run_dut_status_query_batch | dut.telnet.query | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/modify | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | dut.telnet_enable | 开启Telnet | _start_dut_telnet_enable | run_dut_telnet_enable_batch | dut.telnet.enable | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | dut.wan_query | 查询WAN | _query_dut_wan_connections | run_dut_wan_query_batch | dut.wan.query | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/modify | test_capability_devices.py；Windows/真实模型及设备待验收 |
@@ -70,13 +70,13 @@
 | dut.voice_config | 配置语音 | _start_dut_voice_config | run_dut_advanced_config_batch | dut.voice.configure | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | dut.tr069_query | 查询TR069 | _query_dut_tr069_status | run_dut_status_query_batch | dut.tr069.query | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/modify | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | dut.tr069_config | 配置TR069 | _start_dut_tr069_config | run_dut_advanced_config_batch | dut.tr069.configure | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
-| dut.stop | 停止DUT配置/查询 | _stop_dut_telnet_enable | stop_event | cancel_job | partial：仅受控接口发起的任务可按job_id查询/取消；旧GUI独立批次未接管 | job/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
+| dut.stop | 停止DUT配置/查询 | _stop_dut_telnet_enable | stop_event | cancel_job | partial：本机会话按项目查询原任务并可确认安全停止；旧GUI独立批次仍由原入口管理 | job/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | serial.open | 打开指定/全部串口日志 | _open_serial_log_module | SerialSessionManager.acquire_monitor | serial.monitor.open | connected：已有受控接口，真实Windows/模型/DUT验收另列 | serial/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | serial.close | 停止监控/关闭标签 | _open_serial_log_module | SerialSessionManager.release | serial.monitor.close | partial：关闭自己取得的被动监控，不关闭其它GUI标签/所有权 | serial/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
-| serial.send | 串口文本/回车发送 | _open_serial_log_module | SerialTerminal.send | 待接入 | pending：任意文本发送涉及Shell/Boot控制；必须复用A2及已审阅执行模板，不能增加裸串口写入后门 | serial/device/dangerous | 待接入/人工控制，无执行验收 |
+| serial.send | 串口文本/回车发送 | _open_serial_log_module | SerialTerminal.send | 待接入 | pending：Qt 已授权通道可申请固定系统查询。两种引擎的本机会话可由操作员键入原文或回车并逐次确认，复用原终端发送与占用检查 | serial/device/dangerous | 待接入/人工控制，无执行验收 |
 | serial.read | 被动串口日志 | _open_serial_log_module | read_serial_log | read_serial_log | connected：已有受控接口，真实Windows/模型/DUT验收另列 | serial/read | test_capability_application.py；Windows/真实模型及设备待验收 |
 | serial.status | 实时串口状态 | _open_serial_log_module | read_serial_status | serial.status | connected：已有受控接口，真实Windows/模型/DUT验收另列 | serial/read | test_capability_application.py；Windows/真实模型及设备待验收 |
-| serial.directory | 串口日志目录 | _on_serial_log_directory_changed | SerialTerminal | 待接入 | pending：当前工作区监控输出可用；主串口窗口保存目录及正在打开日志的归属适配待完成 | configuration/modify | 待接入/人工控制，无执行验收 |
+| serial.directory | 串口日志目录 | _on_serial_log_directory_changed | SerialTerminal | 待接入 | pending：Qt 本机会话可由操作员确认后调用原串口终端保存目录，已打开日志保留原归属 | configuration/modify | 待接入/人工控制，无执行验收 |
 | ai.profiles | 模型配置增改复制删除选择 | _open_ai_assistant | DiagnosticStore | ai.profiles.list | partial：仅查询模型元数据；模型/密钥配置写入与选择仍须本地控制面，尚未开放自动化适配 | configuration/modify | test_capability_ai_data.py；Windows/真实模型及设备待验收 |
 | ai.source_ip | 模型出口IP枚举与设置 | _open_ai_assistant | list_source_ips / DiagnosticStore | ai.source_ip.list / ai.profiles.list | partial：共用本机IPv4枚举及已保存配置；设置/保存仍为本地模型配置控制面，AI写入尚未开放 | configuration/modify | test_capability_ai_data.py；Windows/真实模型及设备待验收 |
 | ai.models_test | 模型列表/连接测试 | _open_ai_assistant | DiagnosticClient | ai.models.query / ai.models.test | connected：已有受控接口，真实Windows/模型/DUT验收另列 | external/modify | test_capability_ai_data.py；Windows/真实模型及设备待验收 |
@@ -119,18 +119,23 @@
 | remote.platform_binding | 本机开始、确认或取消机器人群绑定 | change_binding | QtPlatformConfiguration / WorkspacePlatformPool / 原平台服务 | local_confirmation | manual_control：只启用临时群绑定连接，确认当前项目及群身份，结束后回收连接。 | project/configuration/manual | test_qt_workspace_adapter.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | remote.feishu_trial | 向绑定群发送一条飞书测试消息 | start_trial | QtPlatformConfiguration / FeishuNotificationService | local_confirmation | manual_control：先确认已保存项目和群 ID，再调用原固定消息队列。平台受理和群收到分别核对。 | project/configuration/manual | test_qt_workspace_adapter.py；Windows/真实模型及设备待验收 |
 | projects.model_presets | 保存和应用产品型号模板 | _save_preset | QtProjectWizardService / ProjectModelPresets | local_confirmation | manual_control：操作员选择已保存版本并确认跨项目共享的型号方案 | project/run/manual | test_qt_workspace_adapter.py, qt_project_wizard_probe.py；Windows/真实模型及设备待验收 |
-| projects.test_profile | 创建或恢复测试项目档案 | _save | ProjectStore / QtProjectWizardService | local_confirmation | manual_control：仅本机选择目录、测试类型和测试计划 | project/run/manual | test_project_profile_store.py, qt_project_wizard_probe.py；Windows/真实模型及设备待验收 |
+| projects.test_profile | 创建或恢复测试项目档案 | _save | ProjectStore / QtProjectWizardService | local_confirmation | manual_control：本机选择目录和测试类型，逐步采用或跳过环境及类型专属测试配置，由操作员确认创建 | project/run/manual | test_project_profile_store.py, qt_project_wizard_probe.py；Windows/真实模型及设备待验收 |
 | service_aging.start | 开始持续供电业务老化 | start_test | QtServiceAging / ServiceAging | service_aging.start | manual_control：仅 GUI，可追溯到本次确认的项目、DUT 和资源 | project/run/manual | test_qt_execution_adapter.py, test_service_aging.py；Windows/真实模型及设备待验收 |
 | service_aging.record | 记录现场观察、日检或期末检查 | _record | QtServiceAging / ServiceAging | service_aging.record | manual_control：仅 GUI，本机操作人提供实际观测和结果 | project/run/manual | test_service_aging.py；Windows/真实模型及设备待验收 |
 | service_aging.history | 查看及导出指定批次业务证据 | _export | ServiceAgingHistory | local_confirmation | manual_control：仅本机选择项目、批次和导出文件 | project/run/manual | test_service_aging.py, qt_project_wizard_probe.py；Windows/真实模型及设备待验收 |
-| service_aging.channel_evidence | 查看所选 DUT 或普通聊天明确 CH 的掉线证据 | open_evidence | read_channel_evidence / ServiceAgingHistory | service_aging.channel_evidence | manual_control：仅本机 GUI 在冻结的项目、批次和通道内读取已有观测。普通聊天通过 _send_chat_evidence 核对明确 CH，带请求编号的结果仅当前窗口显示；停止本轮仅取消该本地读请求 | project/run/manual | test_qt_channel_evidence.py, qt_channel_evidence_probe.py；Windows/真实模型及设备待验收 |
+| service_aging.channel_evidence | 聊天查询指定 DUT 的掉线证据 | _send_chat_evidence | read_channel_evidence / ServiceAgingHistory | service_aging.channel_evidence | manual_control：仅本机 GUI 在冻结的项目、批次和通道内读取已有观测。普通聊天通过 _send_chat_evidence 核对明确 DUT 并读取历史或近期观测，带请求编号的结果仅当前窗口显示；停止本轮仅取消该本地读请求 | project/run/manual | test_qt_channel_evidence.py, qt_channel_evidence_probe.py；Windows/真实模型及设备待验收 |
+| service_aging.incident_review | 按次数或昨晚时段核对掉线及业务观测 | _send_chat_evidence | incident_channel / ServiceAgingHistory | service_aging.incident_review | connected：本地普通问答按冻结批次和明确通道读取，可恢复同一会话的检查点；已授权本地通道诊断可读取本通道的历史报告 | project/run/read | test_qt_channel_evidence.py, qt_channel_evidence_probe.py；Windows/真实模型及设备待验收 |
+| ai.zcode_connection | 选择 ZCode 模型来源并测试本机 CLI | _browse_zcode | QtModelSettings / ZCodeClient | local_confirmation | manual_control：仅本机操作员可选择程序和项目模型来源。项目模型复用已加密的连接配置和指定出口，验证后可用于新会话 | project/run/manual | test_qt_workspace_adapter.py, test_zcode_bridge.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
+| ai.chat_targets | 查看和选择当前会话的 DUT | _toggle_target | ChatTargets.control / AiSessionRouter | ai.sessions.targets | connected：操作员文字与 Qt 多选共用目标服务，仅更新当前会话选择。受控接口按可信身份与通道范围核对 | project/run/modify | test_ai_session_router.py, test_qt_native_business.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
+| ai.chat_operator | 本机会话手动发送串口、配置及任务操作 | confirm_operator_action | QtChatOperations / QtSerialTerminal / QtJobControl | local_confirmation | manual_control：斜杠候选只回填本机会话草稿，实际操作沿用原核对及审批。两种引擎按原任务编号显示回执 | project/run/manual | test_qt_workspace_adapter.py；Windows/真实模型及设备待验收 |
+| ai.native_business | Qt 本地明确通道的业务请求与原任务回执 | submit | QtNativeBusinessAdapter / CapabilityService | device.version / firmware.upgrade / dut.* / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | connected：原生和 ZCode 会话复用本地已确认通道和原服务审批。按原操作身份恢复任务结果，未知不重发 | project/run/dangerous | test_qt_native_business.py；Windows/真实模型及设备待验收 |
 | history.material_summary | 汇总选定批次通道的本地留存结果文件 | _request_summary | summarize_history_materials / summarize_history_materials_batch / qt_power_logs | history.material_summary | manual_control：仅本机 GUI 从同一已核对历史批次选择一至十六个原通道，逐通道复用既有有界只读能力；原文正文不展开，不提供模型或远端能力 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | history.material_report_save | 保存当前已生成的本地历史报告 | _request_save_report | save_material_report / qt_power_logs | history.material_report_save | manual_control：仅本机 GUI 明确保存已核对批次的生成回执，不接受任意正文、路径或重跑，不提供模型或远端能力 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | history.material_reports | 查看选定历史批次已保存报告 | _request_saved_reports | read_material_reports / qt_power_logs | history.material_reports | manual_control：仅本机 GUI 在所选项目任务及原运行范围中查看保存的历史报告，不读取原资料或执行任务 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 
 ## GUI动作审查
 
-当前审查快照包含 850 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
+当前审查快照包含 884 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
 界面辅助动作（窗口显隐/滚动/复制/显密/清屏等）不计业务覆盖；动态控件须结合运行测试复核。
 Qt 拦截提示的「前往确认」是本机定位动作，使用原请求项目与结构化目标打开配置、对象或任务视图。保存、执行和人工批准继续使用原业务入口及权限检查。
 
@@ -159,6 +164,8 @@ Qt 实时 AI 日志复用既有主界面摘要规则，在显示交接缓冲前�
 Qt AI 会话与 Tk 共用原 Markdown 展示解析，链接和未支持标记保持为文字。会话状态与正文独立刷新。Enter / Ctrl+Enter 复用现有发送入口，Alt+Enter 插入换行；模型与设备权限沿用原入口。
 Qt 排查进展沿用当前项目及所选会话的留存记录，使用与 Tk 共用的只读展示逻辑。查看进展属于本地人工查阅，不启动诊断和采集。
 Qt 会话权限查询由本机操作员发起，通过原会话权限服务核对偏好、有效模式和取证资格，归入人工控制面。
+Qt AI 助手左侧独立的实时诊断与监控入口调用原监控设置，状态仅展示当前项目的既有自动监控快照。Qt 聊天输入区与监控设置的权限选择复用 diagnostics.qt.configure。会话、监控和本机命令确认卡只提交当前项目原服务的决定。授权与具体批准均由本地操作员控制。
+明确 DUT 的本地业务发送若缺少当前模型或通道授权，复用聊天诊断确认与 diagnostics.qt.configure；确认后仅恢复所绑定的原请求，仍进入原业务能力及具体审批。取消本次授权只作废等待中的本地请求，不调用设备能力，不撤销已有授权或改变监控状态。
 Qt 网关登记实例、本机网关启停及撤销沿用原管理服务。具体操作审批复核所选项目会话、操作编号与指纹后调用原决定服务。两项均为本机人工控制面。
 一次性配对码的签发、复制和兑换仅供本机人工操作。通过原网关与实例管理服务复核已保存的成员范围及实例槽位；不登记为 AI 或远程可执行能力。
 Qt 管理会话属于本机人工控制面。重命名使用原标题服务，批量删除提交操作者确认时固定的项目会话 ID。沿用原 AiConversationService 的忙碌拦截、子会话管理和删除事务；模型和远程工具不提供此界面控制入口。
@@ -170,9 +177,10 @@ Qt 网卡改名从通道选择触发，channels.editor.rename_* 只供本机 GUI
 Qt失败轮次续跑以原PowerTestResumeSession判定通道资格。aging.qt_resume.confirm仅限本机逐条确认。运行中复用原批次，结束后按确认顺序逐条复核并由aging.resume任务取得原通道资源。安全停止或关闭时取消等待项，等待项不自动恢复。沿用原提交、版本预检、控制队列和停止服务。保留原批次结论及其他通道进度。
 Qt六标签配置编辑复用TestItemConfigStore、LegacyUiDefaultsStore、MessagePushConfigService和原项目版本保存；configuration.editor.*仅gui来源，私有字段不返回AI/远程。保存复核版本与任务占用。预备测试使用本机pretest.editor.*确认的当前测试项和Telnet草稿，经原Job和单次服务执行，关闭先停并等待收尾。version.editor.*绑定单一通道和当前Telnet草稿，经原Job及样机版本服务查询，只读显示。notifications.editor.*仅供本机确认当前Webhook、广播选项和已保存项目名后，经原服务单次试发；不授予AI或远程草稿发送权限。
 Qt六标签页面恢复草稿由本机configuration.editor.checkpoint保存，按项目和版本加密。恢复或清除需本机选择。恢复只回填窗口，沿用现有保存校验和准入。
-Qt通道编辑通过channels.editor.*仅gui来源预览/确认，数据投影复用原ChannelCapabilities.prepare/commit及ChannelConfigStore，仍只写已选通道；补齐16槽位不代表设备正在运行。主工具栏和通道编辑器共用本机只读串口/网卡枚举，串行读取独立于项目控制队列，保留选择和失败来源的上次清单。工作区空闲时核对身份登记，活动租约由原任务和准入服务维护。常规保存只提交授权范围内的配置；矩阵/列表共用实际快照。
+Qt通道编辑通过channels.editor.*仅gui来源预览/确认，数据投影复用原ChannelCapabilities.prepare/commit及ChannelConfigStore，仍只写已选通道。添加DUT及点击编号切换勾选均为本机窗口内的草稿编辑，保存时补齐原16槽位，沿用同一预览与确认。主工具栏和通道编辑器共用本机只读串口/网卡枚举，串行读取独立于项目控制队列，保留选择和失败来源的上次清单。工作区空闲时核对身份登记，活动租约由原任务和准入服务维护。常规保存只提交授权范围内的配置；矩阵/列表共用实际快照。
 主界面环境配置中的旧 DUT 绑定、移出本批和通道 DUT 信息编辑仅供本机操作员使用。它们随 channels.editor.preview/save 核对并同版提交，保留原历史和资源范围。
-Qt串口窗口通过serial.terminal.*仅gui来源共享原SerialSessionManager/PySerialSession：显示不打开COM，监控/手动发送/停止由后台执行，危险命令本机确认；关闭只释放自己的所有权，升级控制锁及实际收尾保护保留。显示缓冲有界，原日志独立落盘。诊断快照通过serial.terminal.diagnostics读取原会话的近期接收数据及程序内占用状态。升级和写参串口路径已接入本机自动只读观察，模型会话实时串口联动待接入。
+Qt串口窗口通过serial.terminal.*仅gui来源共享原SerialSessionManager/PySerialSession：显示不打开COM，监控/手动发送/停止由后台执行；选中标签直接按Enter复用原preview_send/send流程，未打开时先打开当前串口，危险命令本机确认；关闭只释放自己的所有权，升级控制锁及实际收尾保护保留。显示缓冲有界，原日志独立落盘。诊断快照通过serial.terminal.diagnostics读取原会话的近期接收数据及程序内占用状态。升级和写参串口路径已接入本机自动只读观察，模型会话实时串口联动待接入。
+Qt串口标签右键打开日志保存路径复用serial.terminal.folder本机人工控制面，核对窗口令牌及目标VLAN/COM后定位实际日志目录，无落盘文件时使用当前配置目录；不允许AI/远程调用，不改变串口监控及日志写入。
 Qt 串口和 DUT 的窗口状态由当前项目的本机界面保存，复用原 UI 状态文件。包含尺寸、位置和 DUT 各页状态区高度。保存偏好不调用设备执行、AI 或远程控制能力。
 Qt 的全流程、测试项配置、样机升级、写样机参数、ONU 注册和通道重试历史沿用当前项目原 module_windows.json 的宽高记录。窗口偏好通过已有后台工作线程合并保存。
 Qt日志范围根据实际项目、完整Job ID和原结构化通道字段筛选。实时批次仅追加匹配行及移除超出显示上限的记录。导出由本机文件选择发起，使用触发时的筛选快照，只写入用户选定的新TXT，原日志、任务和AI访问范围保持。

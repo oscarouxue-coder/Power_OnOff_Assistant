@@ -269,7 +269,7 @@ class QtLogHistoryTests(unittest.TestCase):
             self.assertIsNotNone(result.entries[0].summary)
             self.assertIsNone(result.entries[1].summary)
             self.assertIn('已取消 2 个', result.text)
-            self.assertIn('CH09 · 已取消', result.text)
+            self.assertIn('DUT09 · 已取消', result.text)
             calls.clear()
             cancelled = summarize_history_materials_batch(self.project, record, target, stop)
             self.assertEqual(calls, [])
@@ -303,7 +303,7 @@ class QtLogHistoryTests(unittest.TestCase):
         with patch('src.services.qt_power_logs.summarize_history_materials', side_effect=read):
             result = summarize_history_materials_batch(self.project, record, target, Event())
         self.assertEqual([r.state for r in result.entries], ['completed', 'failed', 'completed'])
-        self.assertIn('CH08 · 无法核对', result.text)
+        self.assertIn('DUT08 · 无法核对', result.text)
         self.assertIn('第5轮，记录等级 WARN', result.entries[2].summary.text)
         self.assertFalse(replace(result, entries=(result.entries[1], *result.entries[1:])).matches(target))
 
@@ -642,7 +642,7 @@ class QtLogHistoryTests(unittest.TestCase):
 
         entries = history_result_files(self.project, 'original-older', link)
         self.assertEqual({file.path for file in entries}, {power, wifi})
-        self.assertTrue(all(file.label.startswith('CH07 · ') for file in entries))
+        self.assertTrue(all(file.label.startswith('DUT07 · ') for file in entries))
         with patch('src.services.qt_power_logs.os.startfile') as shell_open:
             self.assertEqual(open_history_result_file(self.project, 'original-older', link, wifi), 7)
             for forged in (other_channel, wrong_run):

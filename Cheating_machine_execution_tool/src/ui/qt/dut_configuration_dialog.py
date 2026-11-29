@@ -1,7 +1,9 @@
 """DUT target selection and configuration through the original services."""
+from src.ui.qt.layout_preferences import layout_store
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit,
     QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QTabBar, QVBoxLayout, QWidget)
+from src.models.ai_session_scope import dut_label
 from src.models.qt_window_placement import (DUT_STATUS_DEFAULT_ROWS, DUT_STATUS_FEATURES, DUT_STATUS_MAX_ROWS,
                                              DUT_STATUS_MIN_ROWS, dut_status_rows)
 from src.ui.qt.blocker_review import focus_widget
@@ -29,6 +31,7 @@ class DutConfigurationDialog(QDialog):
         self._blocked_jobs = set()
         self._snapshots = {}
         self._last_snapshot = None
+        self._layout_store = layout_store(self)
         self.status_heights = dict(snapshot.get('status_heights', {}))
         self._persist_status_size = False
         self._dragging_status = False
@@ -103,7 +106,7 @@ class DutConfigurationDialog(QDialog):
         tools = QHBoxLayout()
         self.select_all = button('全选', lambda: self.select_targets(True), 'link')
         self.clear_all = button('清除选择', lambda: self.select_targets(False), 'link')
-        tools.addWidget(label('目标 DUT', 'section'))
+        tools.addWidget(label('目标样机', 'section'))
         tools.addStretch()
         tools.addWidget(self.select_all)
         tools.addWidget(self.clear_all)
@@ -161,6 +164,9 @@ class DutConfigurationDialog(QDialog):
     def _status_pixels(self, rows):
         return rows * self.status.fontMetrics().lineSpacing() + self._status_padding()
 
+    def _status_ratio_key(self):
+        return f'splitters/v1/projects/{self.project_id}/dut/{self.feature}'
+
     def _fit_status_height(self):
         if not self.isVisible() or self._dragging_status:
             return
@@ -172,18 +178,24 @@ class DutConfigurationDialog(QDialog):
         max_rows = dut_status_rows((max_pixels - self._status_padding()) // self.status.fontMetrics().lineSpacing())
         feature = self.feature
         requested = self.status_heights.get(feature, DUT_STATUS_DEFAULT_ROWS)
+        ratios = self._layout_store.ratios(self._status_ratio_key(), 1)
+        if ratios and 0 < ratios[0] < 1:
+            requested = dut_status_rows(round((height * ratios[0] - self._status_padding()) /
+                                              self.status.fontMetrics().lineSpacing()))
         effective = min(requested, max_rows)
-        if effective != requested:
-            self.status_heights[feature] = effective
+        self.status_heights[feature] = effective
         status_pixels = self._status_pixels(effective)
         with QSignalBlocker(self.status_splitter):
             self.status_splitter.setSizes([height - status_pixels, status_pixels])
-        if effective != requested or self._persist_status_size:
+        if (not ratios and effective != requested) or self._persist_status_size:
             self._persist_status_size = False
             self.status_heights_changed.emit(dict(self.status_heights))
 
     def _status_dragged(self, _position, _index):
-        pixels = self.status_splitter.sizes()[1]
+        sizes = self.status_splitter.sizes()
+        pixels = sizes[1]
+        if sum(sizes) and self._dragging_status:
+            self._layout_store.remember_ratios(self._status_ratio_key(), (pixels / sum(sizes),))
         rows = round((pixels - self._status_padding()) / self.status.fontMetrics().lineSpacing())
         self.status_heights[self.feature] = dut_status_rows(rows)
 
@@ -326,7 +338,7 @@ class DutConfigurationDialog(QDialog):
                 row.setMinimumWidth(0)
                 box = QVBoxLayout(row)
                 box.setContentsMargins(10, 7, 10, 7)
-                check = QCheckBox(f"CH{target['number']:02d} · {target['vlan']}")
+                check = QCheckBox(f"{dut_label(target['number'])} · {target['vlan']}")
                 check.setChecked(first or target['number'] not in old_numbers or target['number'] in selected)
                 check.setToolTip(target['adapter'])
                 check.toggled.connect(self._invalidate_status)
@@ -384,7 +396,7 @@ class DutConfigurationDialog(QDialog):
                 target['source'], target['host'], target['vlan'].lower())
             if row['number'] in self.targets and (same or row['stage'] == 'queued'):
                 self.targets[row['number']]['result'].setText(text)
-            detail = f"CH{row['number']:02d} · {text}"
+            detail = f"{dut_label(row['number'])} · {text}"
             if row.get('source'):
                 detail += f"\n任务目标：{row['vlan']} · {row['source']} → {row['host']}"
             settings = row.get('settings')

@@ -3,6 +3,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QSpinBox, QVBoxLayout)
 from src.models.ai_permissions import PERMISSION_LABELS
+from src.models.ai_session_scope import dut_labels
 
 from src.ui.qt.theme import button
 
@@ -13,31 +14,52 @@ class AiMonitorDialog(QDialog):
     def __init__(self, view, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle('实时诊断与监控 · ' + parent.project_name)
+        chat_scope = self.chat_scope = view.get('chat_scope', False)
+        self.setWindowTitle(('聊天诊断授权 · ' if chat_scope else '实时诊断与监控 · ') + parent.project_name)
         self.resize(560, 490)
         layout = QVBoxLayout(self)
         policy, status = view['policy'], view['status']
         self.token = view['token']
+        self.engine = QComboBox()
+        self.engine.setAccessibleName('聊天诊断引擎' if chat_scope else '监控诊断引擎')
+        self.engine.addItem('原生 Agent', 'native')
+        self.engine.addItem('ZCode CLI', 'zcode')
+        self.engine.setCurrentIndex(self.engine.findData(view.get('engine', 'native')))
+        required = set(view.get('required_channels', ()))
+        if required:
+            reason = QLabel(view['reason'] + '。本次目标：' + dut_labels(sorted(required)) + '。确认后将继续原请求。')
+            reason.setWordWrap(True)
+            layout.addWidget(reason)
+            self.engine.setEnabled(False)
+        layout.addWidget(self.engine)
         message = QLabel(f"模型 {view['model'] or '未配置'} · {view['provider']}\n"
                          "启用后可登录所选设备读取状态。发送给此模型的诊断材料可能含设备账号和密码。")
         message.setWordWrap(True)
         layout.addWidget(message)
+        def show_model():
+            model = view.get('zcode_model') if self.engine.currentData() == 'zcode' else view.get('native_model', view['model'])
+            message.setText(f"模型 {model or '未配置'} · 启用后可登录所选设备读取状态，并向所选模型发送诊断材料。")
+        self.engine.currentIndexChanged.connect(show_model)
+        show_model()
         self.channels = QListWidget()
         self.channels.setAccessibleName('确认诊断目标')
         for channel, title in view['targets']:
             item = QListWidgetItem(title, self.channels)
             item.setData(Qt.ItemDataRole.UserRole, channel)
-            item.setCheckState(Qt.CheckState.Checked if channel in (view['active'] or policy.get('channels', ()))
+            selected = view['active'] if required else (view['active'] or ([c for c, _ in view['targets']] if chat_scope else policy.get('channels', ())))
+            item.setCheckState(Qt.CheckState.Checked if channel in selected
                                else Qt.CheckState.Unchecked)
         layout.addWidget(self.channels)
         self.automatic = QCheckBox('测试异常时自动诊断')
-        self.automatic.setChecked(status['enabled'])
+        self.automatic.setChecked(status['enabled'] and not chat_scope)
+        self.automatic.setVisible(not chat_scope)
         layout.addWidget(self.automatic)
         row = QHBoxLayout()
         self.features = {}
         for code, title in (('power', '电源'), ('telnet', 'Telnet'), ('wifi', 'WiFi'), ('ping', 'Ping')):
             control = QCheckBox(title)
             control.setChecked(code in policy.get('features', ()))
+            control.setVisible(not chat_scope)
             row.addWidget(control)
             self.features[code] = control
         layout.addLayout(row)
@@ -53,20 +75,43 @@ class AiMonitorDialog(QDialog):
         for key, title in PERMISSION_LABELS.items():
             self.permission.addItem(title, key)
         self.permission.setCurrentIndex(self.permission.findData(view['permission']))
-        form.addRow('监控操作权限', self.permission)
-        form.addRow('连续异常次数', self.threshold)
-        form.addRow('冷却时间（秒）', self.cooldown)
-        form.addRow('关键词（分号分隔）', self.keywords)
-        form.addRow('错误码（分号分隔）', self.codes)
+        form.addRow('聊天操作权限' if chat_scope else '监控操作权限', self.permission)
+        def show_permission():
+            self.apply_button.setToolTip('对所选通道应用聊天权限。完全访问允许本地聊天直接执行供电、配置和升级等已开放业务。'
+                                         if chat_scope else '对所选监控通道应用权限。')
+            self.apply_button.setText('确认授权所选通道完全访问' if self.permission.currentData() == 'full_access'
+                                      else '确认聊天诊断授权' if chat_scope else '确认监控设置')
+            if required:
+                self.apply_button.setText(self.apply_button.text() + '并发送')
+        if not chat_scope:
+            form.addRow('连续异常次数', self.threshold)
+            form.addRow('冷却时间（秒）', self.cooldown)
+            form.addRow('关键词（分号分隔）', self.keywords)
+            form.addRow('错误码（分号分隔）', self.codes)
+        else:
+            for field in (self.threshold, self.cooldown, self.keywords, self.codes):
+                field.setParent(self)
+                field.hide()
         layout.addLayout(form)
         self.status = QLabel()
         self.update_status(status)
         layout.addWidget(self.status)
+        self.status.setVisible(not chat_scope)
         row = QGridLayout()
         self.apply_button = button('确认启用所选通道诊断', self.apply, 'primary')
+        if required:
+            def check_required():
+                checked = {self.channels.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.channels.count())
+                           if self.channels.item(i).checkState() == Qt.CheckState.Checked}
+                self.apply_button.setEnabled(required <= checked)
+            self.channels.itemChanged.connect(check_required)
+            check_required()
+        self.permission.currentIndexChanged.connect(show_permission)
+        show_permission()
         row.addWidget(self.apply_button, 0, 0)
-        row.addWidget(button('关闭主动诊断与监控', lambda: self.submit('ai_chat_monitor_off')), 0, 1)
-        row.addWidget(button('查看待批准监控操作', lambda: self.submit('ai_chat_monitor_review')), 1, 0)
+        if not chat_scope:
+            row.addWidget(button('关闭自动监控', lambda: self.submit('ai_chat_monitor_off')), 0, 1)
+            row.addWidget(button('查看待批准监控操作', lambda: self.submit('ai_chat_monitor_review')), 1, 0)
         row.addWidget(button('取消', self.reject), 1, 1)
         layout.addLayout(row)
 
@@ -86,4 +131,5 @@ class AiMonitorDialog(QDialog):
         self.submit('ai_chat_monitor_apply', self.token, selected,
                     tuple(code for code, control in self.features.items() if control.isChecked()),
                     self.threshold.value(), self.cooldown.value(), entries(self.keywords),
-                    entries(self.codes), self.automatic.isChecked(), self.permission.currentData())
+                    entries(self.codes), self.automatic.isChecked(), self.permission.currentData(),
+                    *(('zcode',) if self.engine.currentData() == 'zcode' else ()))

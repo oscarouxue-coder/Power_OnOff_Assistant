@@ -94,6 +94,10 @@ _SYMBOLS = {
     'inspect': '<circle cx="10" cy="10" r="6"/><path d="m14.5 14.5 6 6m-13-10.5h5"/>',
     'projects': '<path d="M3 7V5h7l2 2h9v12H3z"/>',
     'grid': '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>',
+    'upload': '<path d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6"/>',
+    'network-unit': '<rect x="3" y="4" width="18" height="7" rx="2"/>'
+                    '<rect x="3" y="14" width="18" height="6" rx="2"/><path d="M6 7.5h2M6 17h2"/>',
+    'terminal': '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m6 0h5"/>',
     'model-link': '<path d="m9 15 6-6m-5-2 2-2a5 5 0 0 1 7 7l-2 2M7 10l-2 2a5 5 0 0 0 7 7l2-2"/>',
     'chat': '<path d="M4 4h16v12H10l-6 4zM8 8h8M8 12h5"/>',
     'devices': '<rect x="3" y="3" width="18" height="12" rx="2"/><path d="M12 15v5m-5 0h10"/>',

@@ -1,9 +1,11 @@
 """Browse and manage a single project's existing diagnostic reports."""
+from src.ui.qt.layout_preferences import SplitterLayout
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSplitter, QTabWidget, QVBoxLayout)
 
 from src.ui.qt.theme import button, label
+from src.models.ai_session_scope import dut_label
 
 
 class AiReportDialog(QDialog):
@@ -67,6 +69,7 @@ class AiReportDialog(QDialog):
         self.tabs = tabs
         splitter.addWidget(tabs)
         splitter.setSizes((280, 720))
+        SplitterLayout(splitter, 'ai/reports')
         splitter.setChildrenCollapsible(False)
         splitter.setStretchFactor(1, 1)
         layout.addWidget(splitter, 1)
@@ -130,11 +133,12 @@ class AiReportDialog(QDialog):
 
     def confirm_handoff(self, preview):
         prompt = QDialog(self)
+        prompt.setProperty('layoutRole', 'ai/handoff')
         prompt.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         prompt.setWindowTitle('关联旧报告材料')
         layout = QVBoxLayout(prompt)
         message = label(f'项目「{self.project_name}」的旧报告 {preview.report_id} 缺少完整目标快照。'
-                        f'请选择通道 {preview.channel} 的当前目标，确认将报告作为历史材料关联。')
+                        f'请选择 DUT{preview.channel:02d} 的当前目标，确认将报告作为历史材料关联。')
         message.setTextFormat(Qt.TextFormat.PlainText)
         message.setWordWrap(True)
         layout.addWidget(message)
@@ -169,7 +173,7 @@ class AiReportDialog(QDialog):
         if self.busy or not identifiers:
             return
         current = self._current()
-        preview = '\n'.join(f'{row.title} | {row.created} | 通道 {row.channel} | {row.provider} / {row.model} | {row.identifier}'
+        preview = '\n'.join(f'{row.title} | {row.created} | {dut_label(row.channel)} | {row.provider} / {row.model} | {row.identifier}'
                             for row in (self.rows[identifier] for identifier in identifiers[:12]))
         if len(identifiers) > 12:
             preview += f'\n另有 {len(identifiers) - 12} 份报告'
@@ -194,7 +198,7 @@ class AiReportDialog(QDialog):
             for row in view.rows:
                 status = '排队 / 生成 / 清理中' if row.busy else row.status
                 created = row.created.replace('T', ' ', 1)
-                item = QListWidgetItem(f'{row.title}\n{created}  ·  通道 {row.channel}  ·  {status}')
+                item = QListWidgetItem(f'{row.title}\n{created}  ·  {dut_label(row.channel)}  ·  {status}')
                 item.setData(Qt.ItemDataRole.UserRole, row.identifier)
                 self.reports.addItem(item)
                 item.setSelected(row.identifier in selected)

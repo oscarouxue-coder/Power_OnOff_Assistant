@@ -1,4 +1,5 @@
 """Project wizard commands on the existing serialized workspace worker."""
+import configparser
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -18,7 +19,7 @@ from src.services.qt_configuration_service import QtConfigurationService
 
 WIZARD_CREATION_COMMANDS = frozenset(('create_typed', 'wizard_create'))
 WIZARD_COMMANDS = WIZARD_CREATION_COMMANDS | frozenset(('wizard_draft_get', 'wizard_draft_save',
-    'wizard_profile_get', 'wizard_profile_save', 'wizard_preset_save'))
+    'wizard_profile_get', 'wizard_profile_save', 'wizard_preset_save', 'wizard_draft_validate'))
 
 
 class QtProjectWizardService:
@@ -31,17 +32,49 @@ class QtProjectWizardService:
     def create(self, directory, name, profile, draft_token=None):
         return self._create(self.workspace.projects.create, directory, name, profile, draft_token)
 
-    def create_in_parent(self, parent, name, profile, draft_token=None, environment=None):
+    def create_in_parent(self, parent, name, profile, draft_token=None, environment=None, test_settings=None, applied_steps=None):
         if environment is not None:
             source = self.workspace.projects.source_root
             try:
-                environment = self._prepare_environment(profile, channel_environment(), environment, source)
+                environment = self._creation_environment(profile, environment, source)
             except (ValueError, CapabilityError) as error:
-                raise WizardCreateError(f'环境配置校验失败：{error}。可从空白开始重新建项，或关闭以保留旧草稿') from error
+                raise WizardCreateError(f'环境配置校验失败：{error}。请返回环境配置核对', 'environment') from error
         elif not any(dut.get('channel') is None for dut in profile.get('duts', ())):
             profile = dict(profile, environment_channels=True)
+        if test_settings is not None and profile['test_type'] != 'power_cycle':
+            raise WizardCreateError('当前项目类型不支持开关机测试配置', 'test_settings')
+        if applied_steps is not None:
+            for key, title in (('environment', '环境配置'), ('test_settings', '测试配置')):
+                self.emit('[项目向导] ' + title + ('采用本页设置' if applied_steps.get(key) else '已跳过，沿用建项设置'))
         return self._create(self.workspace.projects.create_in_parent, parent, name, profile, draft_token,
-                            **({'environment': environment} if environment is not None else {}))
+                            environment=environment, test_settings=test_settings)
+
+    def _creation_environment(self, profile, request, source):
+        environment = self._prepare_environment(profile, channel_environment(), request, source)
+        profile_with_environment(profile, environment, environment['assignments'], details=environment['dut_details'])
+        if profile['test_type'] == 'power_cycle' and self.workspace.projects.power_resources is not None:
+            from src.models.power_channel_mapping import resolve_power_bindings
+            bindings = resolve_power_bindings([ChannelConfig(**c) for c in environment['channels']],
+                                              environment['power_serial_port'])
+            self.workspace.resources.check_power_bindings('', bindings)
+        return environment
+
+    def validate_step(self, step, profile, values):
+        source = self.workspace.projects.source_root
+        if step == 'environment':
+            self._creation_environment(profile, values, source)
+        elif step == 'test_settings' and profile['test_type'] == 'power_cycle':
+            try:
+                QtConfigurationService._capture(values, source / 'Auto_power_on_off_tool/config')
+            except (ValueError, KeyError, TypeError) as error:
+                from src.models.project_review import ReviewRequired
+                if isinstance(error, ReviewRequired):
+                    raise
+                raise ValueError('测试配置校验失败，请核对运行参数、WiFi 和推送配置') from None
+        else:
+            from src.models.project_profile import normalize_project_profile
+            normalize_project_profile(profile)
+        self.emit('[项目向导] ' + ('环境配置' if step == 'environment' else '测试配置') + '校验通过')
 
     def _create(self, create_project, directory, name, profile, draft_token, **options):
         if draft_token is not None:
@@ -72,7 +105,16 @@ class QtProjectWizardService:
 
     def draft(self):
         source = self.workspace.projects.source_root / 'Auto_power_on_off_tool/config'
-        return self.with_presets(dict(self.drafts.read(), power_cycles=self._cycles(source)))
+        payload = dict(self.drafts.read(), power_cycles=self._cycles(source))
+        from scripts.create_portable_config import create_portable_config
+        try:
+            with TemporaryDirectory(prefix='dutpilot-wizard-defaults-') as temporary:
+                directory = Path(temporary)
+                create_portable_config(source, directory)
+                payload['test_defaults'] = QtConfigurationService.read_values(directory)
+        except (OSError, ValueError, configparser.Error):
+            payload['test_defaults_error'] = '建项测试模板读取失败，可跳过或核对程序配置模板'
+        return self.with_presets(payload)
 
     @staticmethod
     def _cycles(directory):
@@ -95,7 +137,7 @@ class QtProjectWizardService:
         after = prepare_channel_environment(before, arguments, working_root, preserve=True)
         if aging:
             after['power_serial_port'] = before['power_serial_port']
-        return dict(after, assignments=request.get('assignments', {}))
+        return dict(after, assignments=request.get('assignments', {}), dut_details=arguments.get('dut_details', ()))
 
     def with_presets(self, payload):
         try:

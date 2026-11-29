@@ -47,6 +47,38 @@ class RecordTitleTests(unittest.TestCase):
         self.store.append_chat("s1", {"role": "user", "text": "另一个主题"})
         self.assertEqual(self.entry()["title"], "现场问题")
 
+    def test_root_title_uses_first_thread_question_without_other_threads_or_batch_children(self):
+        self.store.update_chat('s1', title='新会话', scope='general', target=None)
+        for identifier, extra in (('other', {}), ('internal', dict(thread_root='s1', batch_parent='job')),
+                                  ('first', dict(thread_root='s1')), ('later', dict(thread_root='s1'))):
+            self.store.create_chat(dict(self.chat, id=identifier, **extra))
+        self.store.append_chat('other', {'role': 'user', 'text': '无关会话'})
+        self.store.append_chat('internal', {'role': 'user', 'text': '内部批量任务'})
+        self.store.append_chat('s1', {'role': 'user', 'text': ' ` ` '})
+        self.store.append_chat('first', {'role': 'assistant', 'text': '系统消息'})
+        self.store.append_chat('first', {'role': 'user', 'text': '查询 DUT01 软件版本'})
+        self.store.append_chat('s1', {'role': 'user', 'text': '根会话后续问题'})
+        self.store.append_chat('later', {'role': 'user', 'text': '查询 DUT02 软件版本'})
+        before = self.store.chat('s1')
+        self.assertEqual(self.titles.chat_entries([before])[0]['title'], '查询 DUT01 软件版本')
+        self.assertEqual(self.store.chat('s1'), before)
+        self.assertEqual(self.store.record_titles('chat'), {})
+        self.titles.rename('chat', 's1', '人工名称')
+        self.assertEqual(self.titles.chat_entries([before])[0]['title'], '人工名称')
+
+    def test_generated_batch_title_uses_first_question(self):
+        self.store.update_chat('s1', title='DUT01、DUT02 · 多样机任务', scope='batch', target=None,
+                               batch_targets=[{'channel': 1}, {'channel': 2}])
+        self.store.append_chat('s1', {'role': 'user', 'text': '查询 DUT01 和 DUT02 版本'})
+        self.assertEqual(self.entry()['title'], '查询 DUT01 和 DUT02 版本')
+
+    def test_generated_dut_title_is_canonical_without_rewriting_original_question(self):
+        self.store.update_chat("s1", title="DUT01排障")
+        self.assertEqual(self.entry()["title"], "DUT01排障")
+        self.store.append_chat("s1", {"role": "user", "text": "查一下 Dut1 的版本"})
+        self.assertEqual(self.entry()["title"], "查一下 DUT01 的版本")
+        self.assertEqual(self.store.chat_items("s1")[-1]["text"], "查一下 Dut1 的版本")
+
     def test_report_event_question_fallback_cycle_and_backticks(self):
         for payload, expected in (({"event": {"detail": "`Telnet`\n连接超时", "cycle": 12}}, "Telnet 连接超时"),
                                   ({"question": "分析启动中断", "event": {"detail": " \n` `"}}, "分析启动中断"),

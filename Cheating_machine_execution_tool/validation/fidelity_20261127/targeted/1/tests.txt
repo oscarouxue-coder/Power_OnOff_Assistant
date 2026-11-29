@@ -1,0 +1,13 @@
+GUI_TEST_COVERAGE_OK (7.61s)
+GUI_RUNTIME_REPORT: {'passed': True, 'managed_windows': 25, 'violations': [], 'isolation': 'private_desktop', 'desktop': 'DUTPilot_render_c74deed3a8a4411fb086f23ec639dc44', 'framework': 'qt', 'platform': 'windows'}
+test_editor_and_review (validation.fidelity_20261127.config_scene.MappingCapture) ... ok
+test_qt_channel_editor_preview_cancel_save_and_small_layout (qt_workbench_probe.QtProjectWorkspaceTests) ... ok
+test_channel_matrix_and_list_share_the_same_snapshots (qt_workbench_probe.QtWorkbenchTests) ... ok
+test_geometry (validation.ux_20261127.probe.WorkbenchLoad) ... ok
+test_running_overview_distinguishes_power_and_continuous_aging (qt_visual_preview_probe.ProjectOverviewTests) ... ok
+test_reply_cancel_during_independent_run (validation.ux_20261127.window_review.WindowReview) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 9.159s
+
+OK

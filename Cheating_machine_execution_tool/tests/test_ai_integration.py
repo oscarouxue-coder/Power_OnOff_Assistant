@@ -168,11 +168,13 @@ class ServiceTests(unittest.TestCase):
             self.finish()
         payload = self.requests[-1][2].request.call_args.kwargs["json"]
         content = json.loads(payload["messages"][1]["content"])
+        self.assertEqual(content["dut_mapping"], [{"dut": "DUT01", "channel": 1}])
         info = json.loads(content["snapshot"][0]["evidence"])
         self.assertEqual(info["target_network"]["status"], "disabled")
         self.assertTrue(info["command_results"]["ipconfig /all"]["truncated"])
         self.assertIn("只有明确的管理禁用状态", payload["messages"][0]["content"])
         report = self.store.reports()[0][2]
+        self.assertTrue(report["report"].startswith("DUT01 · 诊断报告"))
         saved = json.loads(report["evidence"].split("\n", 1)[0])
         self.assertEqual(json.loads(saved[0]["evidence"])["target_network"], summary)
 

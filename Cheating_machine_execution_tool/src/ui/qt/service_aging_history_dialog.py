@@ -4,9 +4,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout,
-                               QHeaderView, QPlainTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout)
+                               QPlainTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from src.models.project_profile import COLLECTOR_LABELS
+from src.ui.qt.column_widths import resizable_columns
 from .test_type_panel import HEALTH, RECORD
 from .theme import button, label
 
@@ -66,8 +67,8 @@ class AgingHistoryDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setWordWrap(False)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table_columns = resizable_columns(self.table, 'aging/history',
+            ('time', 'dut', 'service', 'kind', 'result', 'actor', 'evidence'), content=(0,), stretch=(6,))
         body.addWidget(self.table, 1)
         self.evidence = QPlainTextEdit()
         self.evidence.setAccessibleName('所选记录的完整证据')
@@ -151,6 +152,7 @@ class AgingHistoryDialog(QDialog):
                         detail += f"\n上报开机时长：{row['uptime_seconds']:g} 秒"
                     item.setData(Qt.ItemDataRole.UserRole, detail)
                 self.table.setItem(index, col, item)
+        self.table_columns.refresh_defaults()
         self.feedback.setText(f"本页 {len(payload['rows'])} 条记录" if payload['rows'] else '此类别暂无检查记录')
         self.update_actions()
 

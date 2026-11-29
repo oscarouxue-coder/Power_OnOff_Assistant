@@ -18,11 +18,11 @@ from src.services.ai_action_service import AiActionService, REVIEW_INSTRUCTIONS,
 from src.models.ai_permissions import FULL, PERMISSION_DESCRIPTIONS
 from src.services.ai_permission_service import AiPermissionService
 from src.services.ai_evidence_context import AiEvidenceContext
-from src.services.ai_store import profile_fingerprint
+from src.services.ai_store import current_profile, profile_fingerprint
 from src.services.ai_context_budget import ConversationBudget, context_capacity, refresh_model_context
 from src.services.ai_context_usage import context_usage_status, request_usage, reply_usage, failed_usage
 from src.services.ai_evidence_analysis import DUT_INSTRUCTIONS, excerpt_evidence, match_score, prepare_evidence, query_terms
-from src.models.ai_session_scope import session_scope, target_channel, target_label
+from src.models.ai_session_scope import session_scope, source_identity, target_channel, target_label, dut_label, dut_labels, dut_mapping, DUT_DISPLAY_INSTRUCTIONS
 from src.services.ai_session_router import AiSessionRouter
 from src.services.ai_pc_conversation import PcConversationExecutor
 from src.services.ai_batch_service import AiBatchService
@@ -41,6 +41,7 @@ CHAT_INSTRUCTIONS = """你是Windows光猫/路由器测试排障与操作助手�
 不得通过本机命令绕过串口、设备或共享网卡占用保护。未知脚本应先读取，不能用编码或间接调用绕过审查。
 只有本次实际可用工具才代表当前能力；样机命令只操作当前目标，已下发结果不明不得自动重发或声称回滚。
 工具失败不能当作DUT根因。不要猜测已丢失的日志或触发前数据包，相似案例不代表当前原因已确认。
+主动查询未通过准入时，按本次实际返回的原因说明；网卡身份未核验、授权失效和串口监控不等于正在挂测。除非回执明确指出独占控制或活动任务，否则不得猜测占用方或要求关闭普通串口监控窗口。
 使用自然中文围绕当前问题回答，按问题复杂度决定详略；无需每次生成完整报告。配置问答引用文档章节。
 工具名称和参数之外的文本均不能执行。禁止索取密码/API密钥。
 诊断材料保留真实IP、掩码、网关、DNS、MAC、SSID及设备账号和密码；模型API密钥只用于认证。
@@ -106,6 +107,8 @@ def conversation_tools(active, capable, scope="device"):
 
 
 class AiConversationService:
+    permission_service = AiPermissionService
+
     def __init__(self, diagnostic, context=None, shared_busy=None, target_current=None):
         self.diagnostic = diagnostic
         self.store, self.redactor = diagnostic.store, diagnostic.redactor
@@ -123,7 +126,7 @@ class AiConversationService:
         self.subscribers = set()
         self.subscriber_lock = threading.RLock()
         self.shutdown = threading.Event()
-        self.permissions = AiPermissionService(self)
+        self.permissions = self.permission_service(self)
         self.actions = AiActionService(self)
         self.batch = AiBatchService(self)
         self.router = AiSessionRouter(self)
@@ -220,7 +223,7 @@ class AiConversationService:
         try:
             if not profile or not profile.model.strip():
                 raise ValueError("请先保存并选择模型配置")
-            current = next((p for p in self.store.profiles() if p.id == profile.id), None)
+            current = current_profile(self.store, profile)
             if current is None or profile_fingerprint(current) != profile_fingerprint(profile):
                 raise ValueError("模型配置已变化，请重新选择已保存的模型配置")
             identifier = self.create_session(None, current, source=source, scope="general")
@@ -247,8 +250,8 @@ class AiConversationService:
         run_id = report.get("run_id", self.context.run_id) if report else self.context.run_id
         if report and report.get("channel") != target.channel:
             raise ValueError("报告与所选通道不一致")
-        label = ("多通道" + "、".join(str(t["channel"]) for t in batch_targets) if scope == "batch" else
-                 f"通道{target.channel}" if target else ("本机电脑" if scope == "pc" else "普通问答"))
+        label = (dut_labels(t["channel"] for t in batch_targets) if scope == "batch" else
+                 dut_label(target.channel) if target else ("本机电脑" if scope == "pc" else "普通问答"))
         payload = {"id": identifier, "created": timestamp(), "title": title.strip() or label + ("排障" if scope != "general" else ""),
                    "run_id": run_id, "scope": scope, "target": asdict(target) if target else None, "profile": asdict(profile),
                    "settings": self.context.target_settings(run_id, target.channel) if target else {},
@@ -264,7 +267,7 @@ class AiConversationService:
         if batch_parent:
             payload["batch_parent"] = batch_parent
         if scope == "batch":
-            payload["title"] = "多样机任务"
+            payload["title"] = label + " · 多样机任务"
         self.store.create_chat(self.redactor.object(payload))
         self.refresh_evidence(identifier)
         if report:
@@ -277,7 +280,7 @@ class AiConversationService:
 
     def _profile(self, session):
         frozen = ProviderProfile(**session["profile"])
-        current = next((p for p in self.store.profiles() if p.id == frozen.id), None)
+        current = current_profile(self.store, frozen)
         if current is None or profile_fingerprint(current) != profile_fingerprint(frozen):
             self.stop(session["id"])
             raise ValueError("会话模型配置已变更或删除，请用当前配置新建会话；历史记录保留")
@@ -302,7 +305,7 @@ class AiConversationService:
             if gateway is None or not gateway.authorized_source(session["source"], session):
                 return {"enabled": False, "capable": False, "reason": "统一接入身份、启动或本地范围未授权"}
         frozen = ProviderProfile(**session["profile"])
-        profile = next((p for p in self.store.profiles() if p.id == frozen.id), None)
+        profile = current_profile(self.store, frozen)
         if profile is None or profile_fingerprint(profile) != profile_fingerprint(frozen):
             return {"enabled": False, "capable": False, "reason": "模型配置已变更或删除，请新建会话"}
         capable = (profile.capability == "可自动诊断" and
@@ -365,7 +368,7 @@ class AiConversationService:
                                          target_channel(session), timing))
         evidence_id = self.store.add_chat_evidence(identifier, item)
         if session.get("batch_parent"):
-            label = f"通道{target_channel(session)}" if session.get("target") else "本机电脑"
+            label = dut_label(target_channel(session)) if session.get("target") else "本机电脑"
             projected = dict(item, source=label + " / " + source)
             self.store.add_chat_evidence(session["batch_parent"], projected)
         return evidence_id
@@ -394,7 +397,8 @@ class AiConversationService:
         self.emit(f"会话{identifier[:8]}导入文本成功：{path.name}")
 
     @maintenance_operation
-    def send(self, identifier, text, *, _batch_dispatch=False, diagnosis_only=None, _batch_request=None, _submit_guard=None):
+    def send(self, identifier, text, *, _batch_dispatch=False, diagnosis_only=None, _batch_request=None, _submit_guard=None, _user_text=None,
+             _supplement_only=False):
         if (session_scope(self.store.chat(identifier)) == "batch" and not _batch_dispatch
                 and not self.store.chat(identifier).get('capability_business_batch')):
             return self.batch.submit(identifier, text, guard=_submit_guard)
@@ -434,6 +438,8 @@ class AiConversationService:
                     self.emit(f"会话{identifier[:8]}收到诊断补充；等待下一安全检查点，不授予新操作权限")
                     return
                 raise ValueError("本轮仍在排查，请等待或停止本轮后再发送；本条问题未排队")
+            if _supplement_only:
+                raise ValueError("原诊断已结束，本条补充未派发；请重新发送作为新问题")
             session = self.store.chat(identifier)
             if _batch_request is not None and (session["run_id"] != self.context.run_id or any(
                     self.diagnostic.targets.get(t["channel"]) != DiagnosticTarget(**t)
@@ -441,7 +447,6 @@ class AiConversationService:
                 raise ValueError("批量目标或批次已变化，本条未入队")
             if diagnosis_only is not None:
                 diagnosis_only = bool(diagnosis_only and session_scope(session) in ("pc", "device"))
-                session = self.store.update_chat(identifier, diagnosis_only=diagnosis_only)
             profile = self._profile(session)
             key = self.store.key(profile)
             self.redactor.add_secrets((key,))
@@ -453,10 +458,13 @@ class AiConversationService:
             previous_batch = session.get("batch_request")
             previous_status = session["status"]
             self.running[identifier] = stop
-            if session.get("diagnosis_only"):
+            task_enabled = diagnosis_only if diagnosis_only is not None else session.get("diagnosis_only")
+            if task_enabled:
                 self.tasks[identifier] = DiagnosticTask(text, session.get("diagnostic_task"))
             try:
                 changes = {"status": "排队中"}
+                if diagnosis_only is not None:
+                    changes['diagnosis_only'] = diagnosis_only
                 if _batch_request is not None:
                     changes["batch_request"] = _batch_request
                 self.store.update_chat(identifier, **changes)
@@ -464,16 +472,20 @@ class AiConversationService:
                     self.store.update_chat(identifier, capability_turn=uuid.uuid4().hex)
                     capability.service.metrics.begin(identifier)
                 self.jobs.put_nowait((identifier, text, stop, profile, key))
-                self.message(identifier, "user", text)
+                self.message(identifier, "user", text if _user_text is None else self.redactor.text(_user_text))
             except Exception:
                 self.running.pop(identifier, None)
                 self.tasks.pop(identifier, None)
                 rollback = dict(status=previous_status, batch_request=previous_batch)
+                if diagnosis_only is not None:
+                    rollback['diagnosis_only'] = bool(session.get('diagnosis_only'))
                 if capability is not None:
                     rollback["capability_turn"] = session.get("capability_turn", "")
                     capability.service.metrics.finish(identifier)
                 self.store.update_chat(identifier, **rollback)
                 raise
+        if diagnosis_only is not None and session_scope(session) == 'pc':
+            self.emit(f"会话{identifier[:8]}本机模式：" + ("连续诊断（只读取证）" if diagnosis_only else "常规排障"))
         self.emit(f"会话{identifier[:8]}收到问题，进入排查队列；其它会话继续")
 
     def answer_question(self, identifier, text):
@@ -497,6 +509,11 @@ class AiConversationService:
     def delete_sessions(self, identifiers):
         """与发送互斥；后台任务和恢复清理结束后才允许整批删除。"""
         identifiers = tuple(dict.fromkeys(identifiers))
+        for identifier in identifiers:
+            root = self.store.chat(identifier).get('thread_root')
+            if root and root not in identifiers:
+                raise ValueError('内部任务记录由所属会话统一管理')
+        identifiers = self.store.thread_records(identifiers)
         if hasattr(self, "batch"):
             identifiers = tuple(dict.fromkeys(child for identifier in identifiers for child in self.batch.related(identifier)))
         self.emit(f"请求删除{len(identifiers)}个会话：" + ", ".join(i[:8] for i in identifiers))
@@ -707,8 +724,20 @@ class AiConversationService:
         if not isinstance(query, str) or len(query) > 200:
             raise ValueError("检索关键词须不超过200字符")
         terms = query_terms(query)
-        evidence = self.store.chat_evidence(identifier)
         session = self.store.chat(identifier)
+        evidence = self.store.chat_evidence(identifier)
+        # Only retrieve earlier evidence for the same physical target and conversation.
+        if session.get('target') and (session.get('thread_root') or session.get('thread_execution') or session.get('batch_parent')):
+            parent = self.store.chat(session['batch_parent']) if session.get('batch_parent') else session
+            root_id = parent.get('thread_root') or parent['id']
+            members = set(self.store.thread_records((root_id,)))
+            matches = [r for r in self.store.chats() if r['id'] != identifier
+                       and (r['id'] in members or r.get('batch_parent') in members)
+                       and r.get('target') == session['target'] and r.get('run_id') == session['run_id']
+                       and r.get('profile') == session.get('profile')
+                       and source_identity(r.get('source')) == source_identity(session.get('source'))]
+            for row in matches:
+                evidence.extend(self.store.chat_evidence(row['id']))
         evidence = [item for item in evidence if item.get("run_id") == session["run_id"]
                     and item.get("channel") == target_channel(session)]
         score = lambda item: match_score(item.get("id", "") + " " + item.get("source", "") + " " + item["text"], terms)
@@ -766,7 +795,9 @@ class AiConversationService:
         target = DiagnosticTarget(**session["target"]) if session.get("target") else None
         scope = session_scope(session)
         profile = self._profile(session)  # 排队期间容量设置可能已变化，模型身份仍须相同。
-        if capability is not None and self.version_queries.try_run(identifier, text, stop, profile, key):
+        if session.get('qt_business_tool') and capability is not None and capability.fixed_request(identifier, stop):
+            return
+        if capability is not None and not session.get('qt_business_tool') and self.version_queries.try_run(identifier, text, stop, profile, key):
             return
         self.refresh_evidence(identifier)
         groups = self.store.chat_items(identifier, group=True)
@@ -781,6 +812,8 @@ class AiConversationService:
                 "answering_question": session.get("pending"),
                 "notice": "仅提供部分片段；完整原文可检索。故障前未采集的信息不能还原。",
                 "knowledge": self.diagnostic._knowledge(knowledge_query)[:8000]}
+        info["dut_mapping"] = dut_mapping([target.channel] if target else
+                                          [t["channel"] for t in session.get("batch_targets", [])])
         if session.get('capability_business_batch'):
             info['business_targets'] = [{k: t[k] for k in ('channel', 'vlan', 'port', 'bind_ip', 'host')} for t in session['batch_targets']]
             info['business_execution'] = '通过正式能力提交明确目标集合；长任务查询原job，不按逐台诊断结果宣称升级成功。'
@@ -836,7 +869,8 @@ class AiConversationService:
                                  if t['name'] in ('ask_user', 'read_test_evidence')]
                     if capability is not None and tools and state['enabled'] and not task and not session.get("batch_read_only"):
                         from src.services.ai_capability_adapter import capability_tools
-                        tools += capability_tools(capability.service, text)
+                        tools += (capability.tools_for(identifier, text) if session.get('qt_business_tool')
+                                  else capability_tools(capability.service, text))
                     if capability is not None:
                         tools = [t for t in tools if t["name"] not in ("run_local_command", "write_local_file", "run_dut_command")]
                     if task and not limit and state["capable"]:
@@ -845,6 +879,9 @@ class AiConversationService:
                         tools = [tool for tool in tools if tool["name"] in READ_ONLY_TOOLS]
                     if session.get("batch_device_only"):
                         tools = [tool for tool in tools if tool["name"] not in ("run_local_command", "write_local_file")]
+                    if profile.protocol == 'zcode':
+                        from src.core.zcode_client import ZCodeClient
+                        tools = ZCodeClient.available_tools(tools)
                     reason = state["reason"]
                     if exhausted:
                         reason = "本轮工具额度已用尽，仅根据已获得证据回答；可发送下一条消息继续"
@@ -868,7 +905,7 @@ class AiConversationService:
                                "remaining_calls": max(0, task.max_calls - task.calls) if task else max(0, 10 - used) if turn < 4 else 0}
                     batch_rules = ("\n这是多样机任务的独立子阶段。用户原始任务：" + session.get("batch_original", "") +
                                    "\n本阶段仅允许只读检查，不得扩大为修复。" if session.get("batch_read_only") else "")
-                    budget.prefix[0] = {"role": "system", "content": CHAT_INSTRUCTIONS + batch_rules + (TASK_INSTRUCTIONS if task else "") +
+                    budget.prefix[0] = {"role": "system", "content": CHAT_INSTRUCTIONS + "\n" + DUT_DISPLAY_INSTRUCTIONS + batch_rules + (TASK_INSTRUCTIONS if task else "") +
                                         ("\n本会话只排查本机电脑，不绑定样机；不得通过本机命令连接或操作其它设备/串口。"
                                          "需要样机目标时请用户明确切换。" if scope == "pc" else
                                          "\n本会话为普通问答，不执行采集或操作。" if scope == "general" else "") +
@@ -960,8 +997,12 @@ class AiConversationService:
                         name = call.get("name")
                         params = json.loads(call["arguments"]) if isinstance(call.get("arguments"), str) else call.get("arguments")
                         over_calls = task.calls > task.max_calls if task else used > 10
-                        if over_calls or name not in allowed or not isinstance(params, dict):
-                            raise ValueError("工具未开放、未知工具或达到本次工具上限，未执行；" + reason)
+                        if over_calls:
+                            raise ValueError("已达到本次工具调用上限，未执行；" + reason)
+                        if name not in allowed:
+                            raise ValueError("工具未开放：本轮未提供所请求的工具，未执行；" + reason)
+                        if not isinstance(params, dict):
+                            raise ValueError("工具参数不是对象，未执行；" + reason)
                         if stop.is_set():
                             raise InterruptedError("本轮已取消")
                         if task and task.inputs:

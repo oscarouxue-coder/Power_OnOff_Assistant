@@ -3,14 +3,12 @@ import time
 import threading
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QFormLayout, QHBoxLayout, QLabel, QMenu, QPlainTextEdit,
-                               QPushButton, QToolBar, QToolButton)
-
-from src.models.project_review import ReviewRequired
-from src.models.qt_ai_chat import CHAT_MANAGEMENT, ChatActivityView
+from src.models.qt_ai_chat import CHAT_MANAGEMENT, ChatActivityView, ChatAuthorizationReview
 from src.models.workbench_presentation import LogView
-from src.services.qt_channel_evidence import ChatEvidenceResult, EvidenceTarget, disconnect_question_channel
+from src.services.qt_channel_evidence import (ChatEvidenceResult, EvidenceTarget, disconnect_question_channel,
+                                               historical_evidence_channels)
+from src.services.qt_chat_operations import ChatOperationReview, is_operator_command
+from src.services.qt_incident_review import IncidentReviewResult, RESUME, clarified_channels, incident_goal, incident_range, observation_reference
 from src.models.qt_ai_reports import REPORT_HANDOFF_OPERATIONS, ReportHandoffPreview
 from src.ui.qt.ai_case_dialog import AiCaseDialog
 from src.ui.qt.ai_chat_dialog import AiChatDialog
@@ -25,6 +23,18 @@ class _ChatEvidenceRequest:
     question: str
     target: EvidenceTarget
     stop: threading.Event
+    review_targets: tuple = ()
+    submitted: str = ''
+    historical: bool = False
+
+
+@dataclass(frozen=True)
+class _PendingHistoryQuestion:
+    project_id: str
+    run_id: str
+    question: str
+    asked_at: float
+    historical: bool = False
 
 
 class AiChatController:
@@ -34,31 +44,14 @@ class AiChatController:
         self.report_windows = {}
         self.case_windows = {}
         self.requests = {}
+        self.submitted_inputs = {}
         self.polling = set()
         self.next_poll = 0.0
-        self.evidence_dialog = None
         self.chat_evidence = None
+        self.pending_channels = {}
         workspace.window.project_context_updated.connect(self._check_chat_evidence)
-        toolbar = workspace.window.findChild(QToolBar, 'GlobalHeader')
-        chat = workspace.window.ai_chat_action
-        control = toolbar.widgetForAction(chat)
-        menu = QMenu(control)
-        evidence = menu.addAction('查询所选 DUT 的掉线证据（本地只读）…', self.open_evidence)
-        control.setMenu(menu)
-        control.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        # Qt overflows the default action of a split button, but not its arrow menu.
-        overflow = toolbar.findChild(QToolButton, 'qt_toolbar_ext_button').menu()
-        def include_split_action():
-            overflow.removeAction(evidence)
-            actions = overflow.actions()
-            if chat in actions:
-                index = actions.index(chat) + 1
-                overflow.insertAction(actions[index] if index < len(actions) else None, evidence)
-        evidence.setEnabled(chat.isEnabled())
-        chat.enabledChanged.connect(evidence.setEnabled)
-        overflow.aboutToShow.connect(include_split_action)
 
-    def evidence_target(self, *, channel=None, project_id=None):
+    def evidence_target(self, *, channel, project_id=None):
         window = self.workspace.window
         detail = window.detail
         project = self.workspace._current()
@@ -80,15 +73,7 @@ class AiChatController:
             raise ValueError('缺少一致的持续老化批次和任务，请核对当前详情。')
         mapping = data.get('evidence_channels') or ()
         rows = data.get('rows', ())
-        if channel is None:
-            selected = panel._selected()
-            if (not panel.table.isVisibleTo(detail) or not selected
-                    or not any((r['dut_id'], r['collector']) == selected for r in rows)):
-                raise ReviewRequired('invalid_target', '请在当前批次的业务检查表中选中一个 DUT。', 'project', 'business',
-                                     project_id=project.project_id)
-            matches = [(dut, ch) for dut, ch in mapping if dut == selected[0]]
-        else:
-            matches = [(dut, ch) for dut, ch in mapping if ch == channel]
+        matches = [(dut, ch) for dut, ch in mapping if ch == channel]
         if (len(matches) != 1
                 or any(p.test_overview.get('evidence_channels') != mapping for p in (project, detail.project))):
             raise ValueError('当前批次缺少目标的唯一通道映射，请核对运行快照。')
@@ -99,21 +84,6 @@ class AiChatController:
                 or not any(row['dut_id'] == dut for row in rows)):
             raise ValueError('当前批次缺少目标的唯一通道映射，请核对运行快照。')
         return EvidenceTarget(project.project_id, *binding, dut, number)
-
-    def open_evidence(self):
-        try:
-            target = self.evidence_target()
-        except ReviewRequired as error:
-            self.workspace.blocker_review.status(str(error), error.review.project_id, error.review)
-            return
-        except ValueError as error:
-            self.workspace.window.statusBar().showMessage(str(error), 8000)
-            return
-        if self.evidence_dialog is not None:
-            self.evidence_dialog.close()
-        dialog = _ChannelEvidenceDialog(self, target)
-        self.evidence_dialog = dialog
-        dialog.show()
 
     def open(self):
         project = self.workspace._current()
@@ -186,40 +156,53 @@ class AiChatController:
         return any(windows.get(identifier) is dialog for windows in (self.windows, self.report_windows, self.case_windows))
 
     def _chat_closed(self, dialog):
+        self.pending_channels = {key: pending for key, pending in self.pending_channels.items()
+                                 if key[0] != dialog.project_id}
         self.windows.pop(dialog.project_id, None)
         self._check_chat_evidence()
 
     def _log_chat_evidence(self, dialog, channel, message, target=None):
+        scope = f' DUT{channel:02d}' if 1 <= channel <= 16 else ''
         self.workspace.window.logs.append_batch((LogView(time.strftime('%H:%M:%S'), 'INFO',
-            dialog.project_id, dialog.project_name, f'[Ai助手 · 本地证据] CH{channel:02d} · {message}',
+            dialog.project_id, dialog.project_name, f'[Ai助手 · 本地证据]{scope} · {message}',
             run_id=target.job_id if target else '', job_id=target.job_id if target else '',
             batch_id=target.run_id if target else '', dut_id=target.dut_id if target else '',
             channel=channel if 1 <= channel <= 16 else None),))
 
-    def _send_chat_evidence(self, dialog, session, question, channel):
+    def _send_chat_evidence(self, dialog, session, question, channel, *, review_channels=(), resume=False,
+                            reference=None, asked_at=None, historical=False):
         question = question.strip()
         try:
             target = self.evidence_target(channel=channel, project_id=dialog.project_id)
+            targets = ((target,) + tuple(self.evidence_target(channel=n, project_id=dialog.project_id)
+                                        for n in review_channels[1:])) if review_channels else ()
         except ValueError as error:
             self._log_chat_evidence(dialog, channel, '跳过查询：' + str(error))
             dialog.show_local_evidence(question, '本地查询 · 未开始\n目标核对失败。' + str(error),
                 ChatActivityView(session, 'local_evidence', '', 'not_started', str(error)))
         else:
+            if self.chat_evidence is not None:
+                self._cancel_chat_evidence(self.chat_evidence, '已开始新的本地排查。')
             stop = threading.Event()
-            identifier = self.workspace.submit('channel_evidence', target.project_id, target, stop, True)
+            options = (session, targets, resume) if targets else (('history',) if historical else (True,))
+            if reference is not None:
+                options += (reference,)
+            elif targets and not resume:
+                options += (dict(incident_range(question), at=asked_at if asked_at is not None else time.time()),)
+            identifier = self.workspace.submit('channel_evidence', target.project_id, target, stop, *options)
             if identifier is None:
                 dialog.show_local_evidence(question, '本地查询 · 未受理\n本地证据查询未受理，请重试。',
                     ChatActivityView(session, 'local_evidence', '', 'rejected', '查询未受理'), target)
                 self._log_chat_evidence(dialog, channel, '查询未受理', target)
             else:
-                self.chat_evidence = _ChatEvidenceRequest(identifier, dialog, session, question, target, stop)
+                self.chat_evidence = _ChatEvidenceRequest(identifier, dialog, session, question, target, stop, targets,
+                                                         dialog.composer.toPlainText(), historical)
                 dialog.set_local_evidence_pending(True)
                 dialog.show_local_evidence(question, f'本地查询 #{identifier} · 已受理\n'
-                    f'正在核对 CH{channel:02d} 的冻结映射及本批次观测…',
+                    f'正在核对 DUT{channel:02d} 的冻结映射及本批次观测…',
                     ChatActivityView(session, 'local_evidence', str(identifier), 'accepted', '等待冻结目标与只读观测回执'), target)
                 self._log_chat_evidence(dialog, channel, f'请求 #{identifier} 开始核对批次与通道观测', target)
         dialog.feedback.clear()
-        dialog.composer.clear()
         return True
 
     def _cancel_chat_evidence(self, request, reason):
@@ -241,7 +224,8 @@ class AiChatController:
         opened = self._is_open(dialog)
         if opened and dialog.view is not None and dialog.view.selected == request.session:
             try:
-                if self.evidence_target(channel=target.channel, project_id=target.project_id) == target:
+                if all(self.evidence_target(channel=t.channel, project_id=t.project_id) == t
+                       for t in (request.review_targets or (target,))):
                     return
             except ValueError:
                 pass
@@ -256,9 +240,53 @@ class AiChatController:
                 self._cancel_chat_evidence(request, '已请求停止本地查询，结果作废。')
                 return True
             return False
-        if (operation == 'ai_chat_send' and dialog.view is not None
+        if (operation == 'ai_chat_send' and not is_operator_command(args[1]) and dialog.view is not None
                 and dialog.view.ordinary_chat and not dialog.view.running):
             session, question = args
+            if session == dialog.view.selected:
+                asked_at = time.time()
+                resume = question.strip() == RESUME
+                reference = observation_reference(question)
+                key = (dialog.project_id, session)
+                pending = self.pending_channels.pop(key, None)
+                try:
+                    raw = historical_evidence_channels(question) if not (resume or reference) else None
+                    historical = raw is not None
+                    channels = (raw if historical else
+                                dialog.view.incident_channels if resume or reference else incident_goal(question, dialog.project_name))
+                    if (resume or reference) and not channels:
+                        raise ValueError('当前会话没有可继续的掉线排查。')
+                    if pending and channels is None:
+                        try:
+                            channels = clarified_channels(question)
+                        except ValueError:
+                            self.pending_channels[key] = pending
+                            raise
+                        if channels:
+                            historical = pending.historical
+                            if historical and len(channels) != 1:
+                                self.pending_channels[key] = pending
+                                raise ValueError('原始证据查询一次仅核对一个 DUT，请回复单个编号。')
+                            current = self.workspace._current()
+                            if not current or (current.project_id, current.run_id) != (pending.project_id, pending.run_id):
+                                raise ValueError('澄清期间项目或运行批次已变化，请重新发起排查。')
+                            asked_at = pending.asked_at
+                            question = pending.question + '\n指定通道：' + question.strip()
+                    if channels == ():
+                        current = self.workspace._current()
+                        if current and current.project_id == dialog.project_id:
+                            self.pending_channels[key] = _PendingHistoryQuestion(current.project_id, current.run_id, question, asked_at, historical)
+                        raise ValueError('要查看哪个 DUT 的掉线证据？请回复 3 或 DUT03。' if historical else
+                                         '要核对哪些通道？请回复 3、DUT03 或 DUT03、DUT04。')
+                except ValueError as error:
+                    dialog.feedback.setText(str(error))
+                    self._log_chat_evidence(dialog, 0, '未开始：' + str(error))
+                    return True
+                if channels:
+                    if historical:
+                        return self._send_chat_evidence(dialog, session, question, channels[0], historical=True)
+                    return self._send_chat_evidence(dialog, session, question, channels[0],
+                        review_channels=channels, resume=resume or bool(reference), reference=reference, asked_at=asked_at)
             channel = disconnect_question_channel(question)
             if channel is not None and session == dialog.view.selected:
                 return self._send_chat_evidence(dialog, session, question, channel)
@@ -266,11 +294,21 @@ class AiChatController:
         if identifier is None:
             return False
         self.requests[identifier] = dialog
+        if operation == 'ai_chat_send':
+            self.submitted_inputs[identifier] = args
+        elif operation == 'ai_chat_monitor_apply' and getattr(dialog, 'authorization_input', None) and args[0] == dialog.authorization_input[0]:
+            self.submitted_inputs[identifier] = dialog.authorization_input[1]
+        elif operation == 'ai_chat_operator_confirm':
+            self.submitted_inputs[identifier] = (args[0], dialog.review_input)
+        if operation == 'ai_chat_commands':
+            return True
         if operation == 'ai_chat_poll':
             self.polling.add(dialog.project_id)
         else:
             dialog.set_busy(True)
             dialog.feedback.clear()
+            if operation == 'ai_chat_monitor_apply' and identifier in self.submitted_inputs:
+                dialog.feedback.setText('正在确认授权并继续原消息')
         return True
 
     def handle_result(self, result):
@@ -285,26 +323,31 @@ class AiChatController:
                 dialog, target = request.dialog, request.target
                 payload = result.payload
                 error = result.error
-                if result.project_id != target.project_id or (not error and (
-                        not isinstance(payload, ChatEvidenceResult) or payload.target != target)):
+                if request.review_targets:
+                    matches = isinstance(payload, IncidentReviewResult) and payload.targets == request.review_targets
+                else:
+                    matches = (isinstance(payload, ChatEvidenceResult) and payload.target == target
+                               and payload.historical == request.historical)
+                if result.project_id != target.project_id or (not error and not matches):
                     error = '返回的目标不一致或缺少核对回执，已丢弃结果。'
                 dialog.set_local_evidence_pending(False)
                 if error:
                     answer = f'本地查询 #{request.identifier} · 未完成\n' + error
                     log = f'请求 #{request.identifier} 查询失败：' + error
                 else:
+                    dialog.acknowledge_input(request.session, request.submitted)
                     answer = payload.render(request.identifier)
-                    log = (f'请求 #{request.identifier} 查询完成：目标核对通过，候选 {payload.candidates} 条，'
-                           f'符合时效 {payload.valid} 条，引用 {len(payload.cited_ids)} 条；' + payload.outcome)
+                    log = (f'请求 #{request.identifier} 查询完成：' + payload.outcome if request.review_targets else
+                           f'请求 #{request.identifier} 查询完成：目标核对通过，候选 {payload.candidates} 条，' +
+                           (f'展示历史观测 {len(payload.cited_ids)} 条；' if request.historical else
+                            f'符合时效 {payload.valid} 条，引用 {len(payload.cited_ids)} 条；') + payload.outcome)
                 activity = ChatActivityView(request.session, 'local_evidence', str(request.identifier),
                     'failed' if error else 'completed', error or payload.outcome)
                 dialog.show_local_evidence(request.question, answer, activity, target)
                 self._log_chat_evidence(dialog, target.channel, log, target)
                 return True
-            dialog = self.evidence_dialog
-            if dialog is not None and result.identifier == dialog.request_id:
-                dialog.finish(result)
             return True
+        submitted = self.submitted_inputs.pop(result.identifier, None)
         dialog = self.requests.pop(result.identifier, None)
         if dialog is None:
             return False
@@ -317,6 +360,10 @@ class AiChatController:
             if not result.error and result.payload is not None:
                 dialog.show_view(result.payload)
             return True
+        if result.operation == 'ai_chat_commands':
+            if not result.error:
+                dialog.show_commands(*result.payload)
+            return True
         dialog.set_busy(False)
         if result.error:
             if hasattr(dialog.feedback, 'show_review'):
@@ -327,8 +374,17 @@ class AiChatController:
                 dialog.manager.feedback.setText(result.error)
         elif result.operation == 'ai_chat_progress':
             dialog.show_progress(*result.payload)
-        elif result.operation == 'ai_chat_monitor_settings':
+        elif (result.operation == 'ai_chat_monitor_settings' or
+              (result.operation == 'ai_chat_set_permission' and isinstance(result.payload, dict))):
             dialog.show_monitor(result.payload)
+        elif result.operation == 'ai_chat_send' and isinstance(result.payload, ChatAuthorizationReview):
+            dialog.show_monitor(result.payload.settings, submitted=submitted)
+        elif result.operation == 'ai_chat_cancel_authorization':
+            dialog.show_view(result.payload)
+            dialog.feedback.setText('已取消授权，原消息仍可编辑或重新发送')
+        elif result.operation == 'ai_chat_send' and isinstance(result.payload, ChatOperationReview):
+            dialog.review_input = submitted[1] if submitted else ''
+            dialog.confirm_operator_action(result.payload)
         elif result.operation == 'ai_chat_monitor_review':
             dialog.review_action_result('', result.payload, monitor=True)
         elif result.operation == 'ai_chat_permissions':
@@ -350,16 +406,17 @@ class AiChatController:
                     dialog.feedback.setText('已转入排查会话，可继续分析留存材料')
                     self._show_chat(project, result.payload)
         else:
-            if result.operation == 'ai_chat_send' and dialog.accepts_view(result.payload):
-                dialog.clear_local_evidence()
-                dialog.composer.clear()
+            if submitted:
+                dialog.acknowledge_input(*submitted)
+                if result.operation in ('ai_chat_send', 'ai_chat_monitor_apply') and not is_operator_command(submitted[1]):
+                    dialog.track_reply(submitted, result.payload)
+                if dialog.view and dialog.view.selected == submitted[0]:
+                    dialog.clear_local_evidence()
             dialog.show_view(result.payload)
         return True
 
     def poll(self, opened):
         self._check_chat_evidence()
-        if self.evidence_dialog is not None:
-            self.evidence_dialog.check_context()
         now = time.monotonic()
         refresh = now >= self.next_poll
         if refresh:
@@ -375,94 +432,3 @@ class AiChatController:
         for identifier, dialog in tuple(self.case_windows.items()):
             if identifier not in opened or (self.workspace.closing and self.workspace.adapter.closed.is_set()):
                 dialog.close_for_project()
-
-
-class _ChannelEvidenceDialog(QDialog):
-    def __init__(self, controller, target):
-        super().__init__(controller.workspace.window)
-        self.controller, self.target = controller, target
-        self.request_id = self.stop_event = None
-        self.project_name = controller.workspace.window.detail.project.name
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle('Ai助手 · 为什么反复掉线？')
-        form = QFormLayout(self)
-        for name, value in (('项目 ID', target.project_id), ('任务', target.job_id), ('批次', target.run_id),
-                            ('DUT', target.dut_id), ('通道', f'CH{target.channel:02d}')):
-            field = QLabel()
-            field.setTextFormat(Qt.TextFormat.PlainText)
-            field.setText(value)
-            form.addRow(name, field)
-        self.output = QPlainTextEdit()
-        self.output.setReadOnly(True)
-        form.addRow(self.output)
-        actions = QHBoxLayout()
-        self.read = QPushButton('查询证据')
-        self.stop = QPushButton('停止本次查询')
-        self.stop.setEnabled(False)
-        actions.addWidget(self.read)
-        actions.addWidget(self.stop)
-        form.addRow(actions)
-        self.resize(590, 390)
-        self.read.clicked.connect(self.start)
-        self.stop.clicked.connect(self.cancel)
-        self.finished.connect(self._closed)
-
-    def check_context(self):
-        try:
-            matches = self.controller.evidence_target() == self.target
-        except ValueError:
-            matches = False
-        if not matches:
-            self.cancel()
-            self.output.setPlainText('上下文不一致，请关闭此窗口并从目标项目重新查询。')
-            self.read.setEnabled(False)
-        return matches
-
-    def log(self, message):
-        target = self.target
-        self.controller.workspace.window.logs.append_batch((LogView(time.strftime('%H:%M:%S'), 'INFO',
-            target.project_id, self.project_name, f'[本地只读] CH{target.channel:02d} · {message}',
-            run_id=target.job_id, job_id=target.job_id, batch_id=target.run_id, dut_id=target.dut_id,
-            channel=target.channel),))
-
-    def start(self):
-        if self.request_id is not None or not self.check_context():
-            return
-        self.stop_event = threading.Event()
-        self.request_id = self.controller.workspace.submit('channel_evidence', self.target.project_id,
-                                                          self.target, self.stop_event)
-        if self.request_id is None:
-            self.output.setPlainText('查询未受理，请重试。')
-            return
-        self.read.setEnabled(False)
-        self.stop.setEnabled(True)
-        self.output.setPlainText(f'正在核对 CH{self.target.channel:02d} 的冻结映射并读取本批次观测…')
-        self.log('开始核对批次与通道观测')
-
-    def cancel(self):
-        if self.stop_event is not None:
-            self.stop_event.set()
-            if self.request_id is not None:
-                self.log('查询已停止')
-        self.request_id = self.stop_event = None
-        self.stop.setEnabled(False)
-        self.read.setText('重新查询')
-        self.read.setEnabled(True)
-        self.output.setPlainText('已停止本次查询。')
-
-    def finish(self, result):
-        if result.project_id != self.target.project_id or not self.check_context():
-            self.cancel()
-            self.output.setPlainText('上下文不一致，已丢弃返回的结果。')
-            return
-        self.request_id = self.stop_event = None
-        self.stop.setEnabled(False)
-        self.read.setText('重新查询')
-        self.read.setEnabled(True)
-        self.output.setPlainText(result.error or result.payload)
-        self.log('查询失败：' + result.error if result.error else '本批次查询完成')
-
-    def _closed(self):
-        self.cancel()
-        if self.controller.evidence_dialog is self:
-            self.controller.evidence_dialog = None

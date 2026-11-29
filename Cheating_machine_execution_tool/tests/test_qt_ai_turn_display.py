@@ -6,9 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.models.qt_ai_chat import ChatActivityView, ChatMessageView, is_model_identity_question
+from src.models.ai_diagnostics import MonitorStatus
 from src.services.ai_store import DiagnosticStore
 from src.services.qt_ai_chat import (QtAiChat, QtLocalConversation, _display_model,
-                                     _saved_context_text, _saved_empty_cancel_activity)
+                                     _saved_context_text, _saved_empty_cancel_activity, _usage_view)
 from src.utils.ai_redaction import DiagnosticRedactor
 
 
@@ -89,6 +90,41 @@ class TurnDisplayTests(unittest.TestCase):
         view.cursor = 1
         self.assertEqual(QtAiChat._context_text(view, saved), '')
 
+    def test_context_card_uses_validated_single_request_receipts_on_every_page(self):
+        stop, previous = threading.Event(), threading.Event()
+        conversation = SimpleNamespace(lock=threading.RLock(), reply_display={}, running={})
+        view = SimpleNamespace(cursor=1, _intent=None, selected='a', conversation=conversation)
+        saved = dict(identity=dict(capacity=10000), state='completed', basis='reply',
+                     source='api', input_tokens=7000, output_tokens=1100, total_tokens=8100)
+        session = dict(id='a', context_usage=saved)
+        usage = QtAiChat._context_view(view, session)
+        self.assertEqual((usage.heading, usage.used, usage.basis_points), ('上次请求', 8100, 8100))
+        self.assertIsNone(QtAiChat._context_view(view, dict(session, id='b')).used)
+        conversation.running['a'] = stop
+        conversation.reply_display['a'] = (previous, 'old receipt', saved)
+        self.assertIsNone(QtAiChat._context_view(view, session, True).used)
+        pending = dict(saved, state='requesting', basis='input', source='estimate',
+                       input_tokens=9000, output_tokens=None, total_tokens=9000)
+        conversation.reply_display['a'] = (stop, 'current receipt', pending)
+        usage = QtAiChat._context_view(view, session, True)
+        self.assertEqual((usage.heading, usage.used, usage.basis_points, usage.estimated),
+                         ('预计输入', 9000, 9000, True))
+        stop.set()
+        self.assertIsNone(QtAiChat._context_view(view, session, True).used)
+        conversation.running.clear()
+        for state in ('failed', 'cancelled'):
+            usage = QtAiChat._context_view(view, dict(session, context_usage=dict(saved, state=state)))
+            self.assertIn('用量未核实', usage.heading)
+            self.assertIsNone(usage.used)
+            self.assertIn('用量未核实', _usage_view(dict(state=state), 'detail').heading)
+        unknown = _usage_view(dict(saved, identity=dict(capacity=0)), 'detail')
+        self.assertEqual(unknown.used, 8100)
+        self.assertIsNone(unknown.basis_points)
+        for invalid in (None, dict(saved, total_tokens=8101), dict(saved, input_tokens=True)):
+            self.assertIsNone(_usage_view(invalid, 'detail').used)
+        above = _usage_view(dict(saved, identity=dict(capacity=1000)), 'detail')
+        self.assertEqual(above.basis_points, 81000)
+
     def test_ordinary_event_uses_real_receipts_and_leaves_identity_unassigned_before_reply(self):
         session = {'id': 'session-a'}
         user = ChatMessageView('user', 'question', '', 'text')
@@ -147,7 +183,11 @@ class TurnDisplayTests(unittest.TestCase):
         chat = object.__new__(QtAiChat)
         chat.store, chat.conversation, chat.selected = store, conversation, identifier
         chat.titles = SimpleNamespace(chat_entries=lambda rows: rows)
-        chat.diagnostic = SimpleNamespace(redactor=conversation.redactor, monitor_status=lambda: None)
+        chat.diagnostic = SimpleNamespace(redactor=conversation.redactor, monitor_status=MonitorStatus,
+                                          monitor=SimpleNamespace(mode='ask'))
+        chat.handoff = SimpleNamespace(configured_targets=lambda: ())
+        chat.access = SimpleNamespace(permission_revision='', permission_mode='auto_review')
+        chat.operator_actions = SimpleNamespace(current_review=lambda sid: None)
         chat.cursor, chat._intent, chat._route_errors, chat._identity_messages = None, None, {}, []
         return chat
 

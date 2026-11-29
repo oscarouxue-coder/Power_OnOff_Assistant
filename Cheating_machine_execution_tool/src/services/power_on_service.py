@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterable
 
+from src.models.ai_session_scope import dut_label
 from line_check_assistant.network_ops import CommandResult
 from src.core.power_supply import (
     POWER_CYCLE_OFF_DELAY_SECONDS,
@@ -40,7 +41,7 @@ def set_mapped_channels_power(bindings, *, powered_on, on_output=None,
                 raise RuntimeError('已停止，未继续下发后续电源指令')
             router.write_channel(channel, powered_on)
         return CommandResult(True, f'程控电源已{action}：' + '、'.join(
-            f'项目 CH{binding.project_channel:02d}→{binding.port}/CH{binding.physical_channel}'
+            f'{dut_label(binding.project_channel)}→{binding.port}/CH{binding.physical_channel}'
             for binding in indexed.values()))
     except Exception as exc:
         message = f'程控电源{action}失败或停止：{exc}'

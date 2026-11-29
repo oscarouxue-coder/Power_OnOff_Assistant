@@ -26,6 +26,8 @@ def complete_new_dialog(test, parent, name, test_type='power_cycle'):
     dialog.test_type.setCurrentIndex(dialog.test_type.findData(test_type))
     destination = Path(dialog.final_path.toPlainText())
     dialog.forward.click()
+    dialog.skip.click()
+    dialog.skip.click()
     test.assertEqual(dialog.pages.currentIndex(), dialog.REVIEW)
     dialog.forward.click()
     test.wait_for(lambda: wizard.dialog is None and test.window.selected_project)
@@ -84,9 +86,15 @@ class ProjectWizardTests(unittest.TestCase):
         dialog.test_type.setCurrentIndex(dialog.test_type.findData(kind))
         return dialog
 
-    def reach_review(self, dialog):
-        self.assertEqual(dialog.pages.count(), 2)
+    def reach_review(self, dialog, *, apply_test=False):
+        self.assertEqual(dialog.pages.count(), 4)
         dialog.forward.click()
+        dialog.skip.click()
+        if apply_test:
+            dialog.forward.click()
+            self.wait_for(lambda: not dialog.busy)
+        else:
+            dialog.skip.click()
         self.assertEqual(dialog.pages.currentIndex(), dialog.REVIEW, dialog.feedback.text())
 
     def assert_creation_feedback(self, dialog, expected):
@@ -173,7 +181,7 @@ class ProjectWizardTests(unittest.TestCase):
                         assert_context(b)
                         observed = window.detail.test_type_panel.table.item(0, 13).text()
                         self.assertEqual(observed == '—', stamp == 1e15)
-                        self.assertEqual(window.detail.aging_metrics.cards[-1].value_label.text(), observed)
+                        self.assertEqual(window.detail.last_observation.text(), "最近有效观测  " + observed)
                         click(a)
                         assert_context(a)
             set_scope = window.logs.set_scope
@@ -220,21 +228,22 @@ class ProjectWizardTests(unittest.TestCase):
                 dialog.model.setText('fixture-private-value')
                 number = getattr(dialog, field)
                 number.setText('0')
-                self.reach_review(dialog)
-                caption = '计划目标轮数' if kind == 'power_cycle' else '目标时长（小时）'
-                self.assertIn(caption + '：0', dialog.review.toPlainText().splitlines())
+                dialog.forward.click()
+                dialog.skip.click()
+                dialog.forward.click()
+                self.wait_for(lambda: not dialog.busy)
+                self.assertEqual(dialog.pages.currentIndex(), 2)
+                self.assertIn(reason, dialog.feedback.text())
                 target = Path(dialog.final_path.toPlainText())
                 self.assertFalse(target.exists())
-                dialog.forward.click()
-                archive = self.assert_creation_feedback(dialog, reason)
-                attempt = archive.rsplit('开始项目操作：wizard_create', 1)[1]
-                self.assertIn('核对新项目目标目录', attempt)
-                self.assertNotIn('正在创建项目', attempt)
-                self.assertFalse(target.exists())
                 self.assertEqual(dialog.model.text(), 'fixture-private-value')
+                dialog.skip.click()
+                self.assertIn('目标时长（小时）：未填写', dialog.review.toPlainText())
                 dialog.back.click()
+                self.assertEqual(number.text(), '0')
                 number.setText('1')
                 dialog.forward.click()
+                self.wait_for(lambda: not dialog.busy)
                 dialog.forward.click()
                 self.wait_for(lambda: wizard.dialog is None)
                 self.assertTrue((target / 'project.linecheck.json').is_file())
@@ -469,7 +478,7 @@ class ProjectWizardTests(unittest.TestCase):
         dialog.duts.append(dict(dut_id=dut_id, channel=1, label='DUT A', adb_serial='Emulator-A:5555'))
         dialog.legacy_environment = dict(channels=dict(device_ip='', power_serial_port='', rows=[
             dict(number=n, enabled=n == 1, vlan_name='', serial_port='') for n in range(1, 17)]))
-        self.reach_review(dialog)
+        self.reach_review(dialog, apply_test=True)
         dialog.save_draft.click()
         self.wait_for(lambda: not dialog.busy)
         self.assertFalse(destination.exists())
@@ -478,7 +487,7 @@ class ProjectWizardTests(unittest.TestCase):
         workspace.new_project()
         self.wait_for(lambda: wizard.dialog is not None and not wizard.dialog.busy)
         dialog = wizard.dialog
-        self.assertEqual(dialog.pages.count(), 2)
+        self.assertEqual(dialog.pages.count(), 4)
         self.assertEqual(dialog.pages.currentIndex(), dialog.REVIEW)
         self.assertEqual(dialog.profile()['duts'][0]['dut_id'], dut_id)
         self.assertEqual(dialog.profile()['duts'][0]['adb_serial'], 'Emulator-A:5555')
@@ -576,7 +585,7 @@ class ProjectWizardTests(unittest.TestCase):
         self.wait_for(lambda: wizard.dialog is not None and not wizard.dialog.busy)
         dialog = wizard.dialog
         self.assertEqual(dialog.profile()['type_config'], expected)
-        dialog.forward.click()
+        self.reach_review(dialog, apply_test=True)
         self.assertIn('现场采集：IPTV 视频、VOICE 连续通话、DUT 在线与启动状态', dialog.review.toPlainText())
         dialog.forward.click()
         self.wait_for(lambda: wizard.dialog is None)
@@ -588,6 +597,140 @@ class ProjectWizardTests(unittest.TestCase):
         self.assertEqual(committed['duts'], [])
         self.assertTrue(committed['environment_channels'])
         self.assertEqual(self.window.projects[0].active_task_count, 0)
+
+    def test_environment_layout_keeps_two_duts_visible_in_default_wizard(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+
+        wizard = self.open_new_wizard('布局核对', 'power_cycle')
+        wizard.directory.setText(str(self.root))
+        wizard.resize(810, 560)
+        wizard.forward.click()
+        editor = wizard.environment
+        editor.device_ip.setText('192.168.100.1')
+        for number in (1, 2):
+            editor.add_button.click()
+            row = editor.rows[-1]
+            row.vlan.setEditText(f'VLAN{115 + number}')
+            row.port.setEditText(f'COM{15 + number}')
+            row.power_port.setEditText('COM102')
+            row.power_channel.setCurrentIndex(row.power_channel.findData(str(number)))
+        for width, mode in ((810, 'default'), (550, 'narrow')):
+            wizard.resize(width, 560)
+            editor.scroll.verticalScrollBar().setValue(0)
+            QTest.qWait(45)
+            output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+            if output:
+                self.assertTrue(wizard.grab().save(str(Path(output) / f'wizard-environment-{mode}.png')))
+            self.assertEqual(editor.column_header.isVisible(), mode == 'default')
+            self.assertEqual(editor.scroll.horizontalScrollBar().maximum(), 0)
+            self.assertEqual(wizard.width(), width)
+            self.assertTrue(wizard.pages.rect().contains(editor.geometry()))
+            for row in editor.rows:
+                fields = (row.vlan, row.port, row.source, row.power_port, row.power_channel)
+                positions = [field.mapTo(row, QPoint()).y() for field in fields]
+                self.assertEqual(len(set(positions)), 1 if mode == 'default' else 2)
+                self.assertEqual(row.source.text(), f'192.168.100.{115 + row.number}')
+                self.assertTrue(row.source.isReadOnly())
+                self.assertGreaterEqual(row.source.width(), row.source.fontMetrics().horizontalAdvance('255.255.255.255') + 20)
+                for field in fields:
+                    for corner in (field.rect().topLeft(), field.rect().bottomRight()):
+                        viewport = editor.scroll.viewport()
+                        self.assertTrue(viewport.rect().contains(field.mapTo(viewport, corner)))
+                if mode == 'default':
+                    self.assertLessEqual(row.height(), 44)
+                else:
+                    self.assertEqual(positions, [positions[0]] * 2 + [positions[-1]] * 3)
+            if mode == 'default':
+                self.assertAlmostEqual(editor.device_ip.mapTo(editor, editor.device_ip.rect().center()).y(),
+                                       editor.show_all_resources.mapTo(editor, editor.show_all_resources.rect().center()).y(),
+                                       delta=1)
+        editor.set_service_aging(True)
+        QTest.qWait(30)
+        self.assertTrue(editor.column_header.isVisible())
+        self.assertTrue(all(not row.power_port.isVisible() for row in editor.rows))
+        editor.set_service_aging(False)
+        QTest.qWait(30)
+        self.assertFalse(editor.column_header.isVisible())
+        self.assertEqual(editor.rows[1].power_channel.currentData(), '2')
+
+    def test_creation_optional_pages_preserve_inputs_and_commit_first_revision(self):
+        from src.services.project_profile_store import configured_power_cycles, read_project_profile
+        from src.services.qt_channel_configuration import channel_environment
+
+        # An isolated, valid runtime template for the shared six-tab editor.
+        config = self.root / 'fixture-source/Auto_power_on_off_tool/config/config.ini'
+        with config.open('a', encoding='utf-8') as stream:
+            stream.write('\n[ui_defaults]\ncommunication_method=telnet\ntelnet_enable=0\nbaud_rate=115200\n'
+                         'selected_profile=fixture\nstartup_time=30\ninterval_time=5\nnumber_of_tests=9\nwait_command_done=1\n')
+        dialog = self.open_new_wizard('可选步骤', 'power_cycle')
+        dialog.directory.setText(str(self.root))
+        dialog.forward.click()
+        dialog.environment.add_button.click()
+        row = dialog.environment.rows[0]
+        row.vlan.setEditText('VLAN116')
+        row.port.setEditText('invalid')
+        dialog.forward.click()
+        self.wait_for(lambda: not dialog.busy)
+        self.assertEqual(dialog.pages.currentIndex(), 1)
+        dialog.skip.click()
+        dialog.back.click()
+        self.assertEqual(dialog.environment.rows[0].port.currentText(), 'invalid')
+        dialog.back.click()
+        dialog.test_type.setCurrentIndex(dialog.test_type.findData('service_aging'))
+        dialog.forward.click()
+        self.assertTrue(dialog.environment.service_aging)
+        self.assertFalse(dialog.environment.rows)
+        dialog.back.click()
+        dialog.test_type.setCurrentIndex(dialog.test_type.findData('power_cycle'))
+        dialog.forward.click()
+        row = dialog.environment.rows[0]
+        self.assertEqual(row.port.currentText(), 'invalid')
+        row.port.setEditText('COM16')
+        row.power_port.setEditText('COM101')
+        row.power_channel.setCurrentIndex(row.power_channel.findData('2'))
+        dialog.environment.dut_edits[1] = {'label': '台架 A'}
+        dialog.environment.device_ip.setText('192.168.1.1')
+        dialog.forward.click()
+        self.wait_for(lambda: not dialog.busy)
+        self.assertEqual(dialog.pages.currentIndex(), 2, dialog.feedback.text())
+        self.assertFalse(dialog.power_editor.isWindow())
+        self.assertTrue(dialog.power_editor.isVisibleTo(dialog))
+        self.assertFalse(dialog.power_editor.pretest_button.isVisibleTo(dialog.power_editor))
+        cycles = dialog.power_editor.fields['runtime']['number_of_tests']
+        cycles.setText('17')
+        dialog.save_draft.click()
+        self.wait_for(lambda: not dialog.busy)
+        dialog.reject()
+        self.controller.new_project()
+        self.wait_for(lambda: self.controller.project_wizard.dialog is not None and not self.controller.project_wizard.dialog.busy)
+        dialog = self.controller.project_wizard.dialog
+        self.assertEqual(dialog.pages.currentIndex(), 2)
+        self.assertEqual(dialog.power_editor.fields['runtime']['number_of_tests'].text(), '17')
+        dialog.skip.click()
+        self.assertIn('测试循环次数  9', dialog.review.toPlainText())
+        dialog.back.click()
+        dialog.forward.click()
+        self.wait_for(lambda: not dialog.busy)
+        self.assertEqual(dialog.pages.currentIndex(), dialog.REVIEW, dialog.feedback.text())
+        self.assertIn('测试循环次数  17', dialog.review.toPlainText())
+        self.assertIn('DUT01 · VLAN116 · COM16 · 电源 COM101/CH2', dialog.review.toPlainText())
+        dialog.forward.click()
+        self.wait_for(lambda: self.controller.project_wizard.dialog is None)
+        project = self.controller.adapter._service.projects.opened[self.window.selected_project]
+        saved = project.saved_root / 'Auto_power_on_off_tool/config'
+        self.assertEqual(configured_power_cycles(saved), 17)
+        dut = read_project_profile(saved)['duts'][0]
+        self.assertEqual((dut['channel'], dut['label']), (1, '台架 A'))
+        self.assertEqual(len(list((project.root / 'revisions').iterdir())), 1)
+        row = channel_environment(saved)['channels'][0]
+        self.assertEqual((row['vlan_name'], row['serial_port'], row['power_com'], row['power_channel']),
+                         ('VLAN116', 'COM16', 'COM101', '2'))
+        self.controller.open_configuration()
+        self.wait_for(lambda: project.identity.project_id in self.controller.configuration_editors)
+        editor = self.controller.configuration_editors[project.identity.project_id]
+        self.assertEqual(editor.fields['runtime']['number_of_tests'].text(), '17')
+        editor.close()
 
     def test_main_channel_entry_reuses_saved_configuration_and_keeps_old_dut_history(self):
         from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
@@ -645,7 +788,7 @@ class ProjectWizardTests(unittest.TestCase):
             review = dialog.save_review
             details = review.findChild(QPlainTextEdit)
             self.assertIs(review.findChild(QTabWidget).currentWidget(), details)
-            self.assertIn('旧 DUT → CH07', details.toPlainText())
+            self.assertIn('旧 DUT → DUT07', details.toPlainText())
             approve = next(b for b in review.findChildren(QPushButton) if b.text() == '确认保存')
             QTest.mouseClick(approve, Qt.LeftButton)
             self.wait_for(lambda: not dialog.busy and not dialog.dirty)
@@ -657,7 +800,7 @@ class ProjectWizardTests(unittest.TestCase):
         self.assertEqual(by_channel[7]['hardware_id'], 'LEGACY')
         self.assertEqual(by_channel[7]['adb_serial'], 'Legacy-ADB')
         self.assertEqual(evidence.read_bytes(), b'legacy history')
-        self.assertEqual({n: by_channel[n]['label'] for n in (1, 2)}, {1: 'CH01', 2: 'CH02'})
+        self.assertEqual({n: by_channel[n]['label'] for n in (1, 2)}, {1: 'DUT01', 2: 'DUT02'})
         self.assertEqual([row.section for row in store.load()], ['channel_1', 'channel_2', 'channel_7'])
         self.assertEqual(self.window.projects[0].active_task_count, 0)
 
@@ -752,7 +895,9 @@ class ProjectWizardTests(unittest.TestCase):
         self.assertTrue(dialog.preset_error.isVisible())
         self.assertFalse(dialog.preset_choice.isEnabled())
         self.assertTrue(dialog.forward.isEnabled())
-        dialog.forward.click()
+        dialog.hours.setText('2')
+        self.reach_review(dialog)
+        self.assertIn('目标时长（小时）：168', dialog.review.toPlainText())
         dialog.forward.click()
         self.wait_for(lambda: wizard.dialog is None)
         from src.services.project_profile_store import read_project_profile
@@ -872,7 +1017,8 @@ class ProjectWizardTests(unittest.TestCase):
         view.latest.click()
         self.wait_for(lambda: not view.busy and len(view.logs.entries) == 100)
         text = view.logs.text.toPlainText()
-        for expected in ('分页记录-100', 'Job job-A', '批次 run-A', first.project_id):
+        self.assertEqual(view.event_channel.currentText(), 'DUT02')
+        for expected in ('分页记录-100', '样机记录 ID DUT-A', '样机 DUT02', 'Job job-A', '批次 run-A', first.project_id):
             self.assertIn(expected, text)
         for excluded in ('分页记录-000', '另一个 DUT', '另一通道', '另一等级', '同名第二项目', '旧版无结构字段的独立原文'):
             self.assertNotIn(excluded, text)

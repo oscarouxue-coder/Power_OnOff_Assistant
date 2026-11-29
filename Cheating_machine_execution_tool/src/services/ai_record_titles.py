@@ -1,6 +1,6 @@
 """会话/报告的本地显示名称；不改正文、上下文或诊断任务。"""
 import re
-from src.models.ai_session_scope import target_label
+from src.models.ai_session_scope import DUT_QUERY, DUT_REFERENCE, dut_label, target_label
 
 
 def clean_title(value):
@@ -23,8 +23,10 @@ class AiRecordTitles:
         for row in rows:
             identifier = row["id"]
             title = names.get(identifier) or clean_title(row.get("title"))
-            if not names.get(identifier) and (not title or re.fullmatch(r"通道\d+排障", title)
-                                              or title in ("本机电脑排障", "普通问答", "多样机任务")):
+            if not names.get(identifier) and (not title or re.fullmatch(r"(?:通道\d+|DUT\d+)排障", title)
+                                              or title in ("新会话", "本机电脑排障", "普通问答", "多样机任务")
+                                              or re.fullmatch(r"(?:本地业务 · DUT\d+(?:、DUT\d+)*|DUT\d+(?:、DUT\d+)* · 多样机任务)", title)):
+                default = title if re.fullmatch(r"DUT\d+排障", title) or title.startswith('本地业务 · ') or title.endswith(' · 多样机任务') else "新会话"
                 title = ""
                 source = row.get("source_report_id")
                 if source:
@@ -32,7 +34,15 @@ class AiRecordTitles:
                         title = report_names.get(source) or report_theme(self.store.report(source))
                     except ValueError:
                         pass  # 来源报告可独立删除，仍允许查看会话。
-                title = title or clean_title(self.store.first_chat_question(identifier)) or "新会话"
+                if not title:
+                    title = clean_title(self.store.first_chat_question(identifier)) or default
+                    match = DUT_QUERY.match(title)
+                    if match:
+                        channels = {(row.get("target") or {}).get("channel"),
+                                    *(t["channel"] for t in row.get("batch_targets", []))}
+                        normalized = re.sub(DUT_REFERENCE, lambda m: dut_label(int(m[1]))
+                                            if int(m[1]) in channels else m[0], match["targets"], flags=re.I)
+                        title = title[:match.start("targets")] + normalized + title[match.end("targets"):]
             profile = row.get("profile") or {}
             entries.append(dict(id=identifier, title=clean_title(title), created=row.get("created", ""),
                                 channel=(row.get("target") or {}).get("channel", ""), target_label=target_label(row),

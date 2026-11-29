@@ -5,6 +5,9 @@ from typing import Tuple
 from src.models.ai_diagnostics import ProviderProfile
 
 
+QT_DEFAULT_MAX_OUTPUT = 8192
+
+
 @dataclass(frozen=True)
 class ModelSettingsView:
     profiles: Tuple[ProviderProfile, ...]
@@ -15,3 +18,6 @@ class ModelSettingsView:
     notice: str = ''
     model_ids: Tuple[str, ...] = ()
     review_field: str = ''
+    zcode_path: str = ''
+    zcode_follow_project: bool = True
+    zcode_project_model: str = ''

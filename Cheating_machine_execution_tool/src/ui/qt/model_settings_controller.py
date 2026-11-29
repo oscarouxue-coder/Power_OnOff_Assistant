@@ -47,11 +47,17 @@ class ModelSettingsController:
             return True
         dialog.set_busy(False)
         if result.error:
+            if result.operation == 'ai_model_zcode_follow' and dialog.view is not None:
+                dialog.show_cli(dialog.view)
             self.workspace.blocker_review.inline(dialog, result, dialog.project_id)
             if result.operation == 'ai_model_open':
                 self.workspace.blocker_review.finish(dialog.project_id, 'model', None)
         elif result.operation == 'ai_model_sources':
             self._choose_source(dialog, result.payload)
+        elif result.operation in ('ai_model_zcode_path', 'ai_model_zcode_test', 'ai_model_zcode_follow'):
+            view = result.payload
+            dialog.show_cli(view, saved_path=result.operation == 'ai_model_zcode_path')
+            dialog.feedback.setText(view.notice)
         elif result.operation == 'ai_model_source_check':
             dialog.set_source(result.payload)
             dialog.feedback.setText('出口 IP 草稿已更新，保存并选择后生效')

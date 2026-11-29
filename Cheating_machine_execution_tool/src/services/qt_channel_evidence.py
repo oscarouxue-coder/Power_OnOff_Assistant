@@ -36,24 +36,44 @@ class ChatEvidenceResult:
     cited_ids: tuple
     outcome: str
     observation_text: str
+    historical: bool = False
 
     def render(self, identifier=None):
         target = self.target
         title = '本地查询' if identifier is None else f'本地查询 #{identifier}'
+        counts = (f'历史候选 {self.candidates} 条，时间无效 {self.invalid_time} 条，'
+                  f'展示 {len(self.cited_ids)} 条（含已过有效期的记录）。' if self.historical else
+                  f'最近候选 {self.candidates} 条，过期 {self.expired} 条，'
+                  f'时间无效 {self.invalid_time} 条。符合时效 {self.valid} 条，引用 {len(self.cited_ids)} 条，'
+                  f'其余 {self.valid - len(self.cited_ids)} 条未展开。')
         return '\n\n'.join((
             title + ' · 已完成',
-            f'目标核对通过 · CH{target.channel:02d}\n项目 {target.project_id}\n任务 {target.job_id}\n'
-            f'批次 {target.run_id}\n版本 {target.revision}\nDUT {target.dut_id}',
-            f'只读取证完成 · 核对时间 {self.checked_at}\n最近候选 {self.candidates} 条，过期 {self.expired} 条，'
-            f'时间无效 {self.invalid_time} 条。符合时效 {self.valid} 条，引用 {len(self.cited_ids)} 条，'
-            f'其余 {self.valid - len(self.cited_ids)} 条未展开。',
+            f'目标核对通过 · DUT{target.channel:02d}\n项目 {target.project_id}\n任务 {target.job_id}\n'
+            f'批次 {target.run_id}\n版本 {target.revision}\n设备记录 ID {target.dut_id}',
+            f'只读取证完成 · 核对时间 {self.checked_at}\n' + counts,
             '分析结果 · ' + self.outcome, self.observation_text))
 
 
 def disconnect_question_channel(text):
-    question = re.fullmatch(r'CH[ \t]*([0-9]{1,8})[ \t]*为什么(?:会)?(?:反复|频繁)掉线[?？]?',
+    question = re.fullmatch(r'(?:DUT|CH|通道)[ \t]*([0-9]{1,8})[ \t]*为什么(?:会)?(?:反复|频繁)掉线[?？]?',
                             text.strip(), re.IGNORECASE | re.ASCII)
     return int(question[1]) if question else None
+
+
+def historical_evidence_channels(text):
+    """Recognize an explicit local history request, never a device command."""
+    match = re.fullmatch(
+        r'(?:请)?\s*(?:帮我)?\s*(?:查看|查询|查一下|查|看看)\s*'
+        r'(?:(?P<channel>(?:DUT|CH|通道)\s*[0-9]{1,8}|[0-9]{1,8}\s*号通道)\s*(?:的)?\s*)?'
+        r'掉线证据[？?。]?', text.strip(), re.I)
+    if not match:
+        return None
+    if not match['channel']:
+        return ()
+    channel = int(re.search(r'[0-9]+', match['channel'])[0])
+    if not 1 <= channel <= 16:
+        raise ValueError('目标无效：DUT 必须在 DUT01 到 DUT16 之间。')
+    return (channel,)
 
 
 def _json(path):
@@ -109,7 +129,7 @@ def _verify_binding(target, context, record):
         raise ValueError('该批次的通道与所选 DUT 不一致，未读取观测')
 
 
-def _report(target, rows, run, now, *, for_chat=False):
+def _report(target, rows, run, now, *, for_chat=False, historical_chat=False):
     if for_chat and (type(run['freshness']) not in (int, float) or not math.isfinite(run['freshness'])
                      or run['freshness'] <= 0):
         raise ValueError('当前批次缺少有效的观测时效，无法判断掉线原因')
@@ -130,9 +150,10 @@ def _report(target, rows, run, now, *, for_chat=False):
             continue
         age = 86400 if row['source'] == 'manual' else run['freshness']
         stale = now - at > age
-        if for_chat and stale:
+        if stale:
             expired += 1
-            continue
+            if for_chat:
+                continue
         valid += 1
         if for_chat and len(cited_ids) >= 6:
             continue
@@ -175,10 +196,16 @@ def _report(target, rows, run, now, *, for_chat=False):
             outcome = '发现明确离线观测，掉线原因未知'
         if recurrent:
             outcome = '发现离线、在线后再次离线的观测，掉线原因未知'
-        text = '\n\n'.join([f'CH{target.channel:02d} · {summary}', description, *lines])
+        text = '\n\n'.join([f'DUT{target.channel:02d} · {summary}', description, *lines])
         return ChatEvidenceResult(target, datetime.fromtimestamp(now, timezone.utc).isoformat(timespec='seconds'),
                                   len(rows), expired, invalid_time, valid, tuple(cited_ids), outcome, text)
-    return '\n\n'.join([f'CH{target.channel:02d} · {summary}', description, *lines])
+    text = '\n\n'.join([f'DUT{target.channel:02d} · {summary}', description, *lines])
+    if historical_chat:
+        return ChatEvidenceResult(target, datetime.fromtimestamp(now, timezone.utc).isoformat(timespec='seconds'),
+                                  len(rows), expired, invalid_time, valid, tuple(cited_ids),
+                                  '历史证据已读取，掉线原因未知' if lines else '证据不足，掉线原因未知',
+                                  text, historical=True)
+    return text
 
 
 def _read(args, request):
@@ -189,10 +216,10 @@ def _read(args, request):
     _verify_binding(target, context, record)
     history = ServiceAgingHistory(context, clock)
     rows, run = history.channel_observations(target.job_id, target.revision, target.dut_id, stop,
-                                            current_only=for_chat)
+                                            current_only=for_chat is True or for_chat == "history")
     if stop.is_set():
         raise InterruptedError()
-    return _report(target, rows, run, clock(), for_chat=for_chat)
+    return _report(target, rows, run, clock(), for_chat=for_chat is True, historical_chat=for_chat == "history")
 
 
 # Only this in-process reader is reachable from the offline entry. Initializing
@@ -219,3 +246,28 @@ def read_channel_evidence(context, record, target, stop, clock=time.time, *, for
 
 def read_chat_channel_evidence(context, record, target, stop, clock=time.time):
     return _query(context, record, target, stop, clock, True)
+
+
+def read_historical_chat_channel_evidence(context, record, target, stop, clock=time.time):
+    return _query(context, record, target, stop, clock, 'history')
+
+
+def _incident_channel(args, request):
+    context, record, stop, clock, verify_only, snapshot = request
+    target = EvidenceTarget(**args)
+    _verify_binding(target, context, record)
+    history = ServiceAgingHistory(context, clock)
+    data, _ = history.channel_observations(target.job_id, target.revision, target.dut_id, stop,
+        current_only=True, incident_mode='verify' if verify_only else 'review', snapshot=snapshot)
+    return data
+
+
+INCIDENT_CAPABILITY = 'service_aging.incident_review'
+_REGISTRY.register(CapabilitySpec(INCIDENT_CAPABILITY, '核对最近三次掉线', '从已核对的批次按离线区间关联业务观测',
+    object_schema(_FIELDS, tuple(_FIELDS)), _incident_channel, sources=('local', 'gui')))
+
+
+def incident_channel(context, record, target, stop, clock, *, verify_only=False, snapshot=None):
+    args = asdict(target)
+    spec = _REGISTRY.validate(INCIDENT_CAPABILITY, args)
+    return spec.handler(args, (context, record, stop, clock, verify_only, snapshot))

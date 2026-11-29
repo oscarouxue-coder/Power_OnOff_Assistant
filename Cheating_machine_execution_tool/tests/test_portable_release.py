@@ -290,6 +290,93 @@ class PortableReleaseBuildScriptTests(unittest.TestCase):
                     self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep existing files")
                     self.assertEqual(sorted(p.name for p in outside.iterdir()), ["keep.txt"])
 
+    @unittest.skipUnless(os.name == "nt", "Windows packaging entry")
+    def test_build_requires_committed_clean_checkout_but_checkonly_does_not(self):
+        # Exercise the real PowerShell entry in a disposable Git repository.
+        # Stub environment preparation, and stop before PyInstaller at the
+        # missing icon; neither the real baseline nor packaging is invoked.
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "工程 with spaces"
+            project = repo / "Cheating_machine_execution_tool"
+            scripts = project / "scripts"
+            scripts.mkdir(parents=True)
+            build = project / "build_line_check_assistant.ps1"
+            build.write_bytes((PROJECT_ROOT / build.name).read_bytes())
+            (scripts / "prepare_build_environment.ps1").write_text(
+                'Write-Host "FIXTURE_ENV_PREPARED"\nexit 0\n', encoding="utf-8")
+            (scripts / "check_build_environment.py").write_text(
+                'print(\'{"excluded_modules": []}\')\n', encoding="utf-8")
+            (scripts / "verify_baseline.py").write_text(
+                'print("UNEXPECTED_BASELINE")\nraise SystemExit(99)\n', encoding="utf-8")
+            tracked = repo / "tracked.txt"
+            tracked.write_text("original", encoding="utf-8")
+            (repo / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+
+            def git(*args):
+                result = subprocess.run(["git", "-C", str(repo), *args], env=env,
+                                        capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
+
+            def invoke(*options):
+                result = subprocess.run(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     str(build), "-PythonExecutable", sys.executable, *options],
+                    cwd=project, env=env, capture_output=True, timeout=30,
+                )
+                output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
+                self.assertNotIn("UNEXPECTED_BASELINE", output)
+                return result.returncode, output
+
+            code, output = invoke()
+            self.assertNotEqual(code, 0)
+            self.assertIn("requires the project Git checkout", output)
+            self.assertNotIn("FIXTURE_ENV_PREPARED", output)
+            code, output = invoke("-CheckOnly")
+            self.assertEqual(code, 0, output)
+            self.assertIn("STANDARD_BUILD_CHECK_OK", output)
+            git("init", "--template=")
+            code, output = invoke()
+            self.assertNotEqual(code, 0)
+            self.assertIn("requires an existing Git commit", output)
+            self.assertNotIn("FIXTURE_ENV_PREPARED", output)
+            code, output = invoke("-CheckOnly")
+            self.assertEqual(code, 0, output)
+            self.assertIn("STANDARD_BUILD_CHECK_OK", output)
+
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "core.hooksPath=.git/empty-hooks", "-c", "commit.gpgsign=false",
+                "commit", "-m", "fixture")
+            (repo / "ignored.txt").write_text("local artifact", encoding="utf-8")
+            code, output = invoke()
+            self.assertNotEqual(code, 0)
+            self.assertIn("Packaging committed source:", output)
+            self.assertIn("FIXTURE_ENV_PREPARED", output)
+            self.assertIn("Application icon is missing", output)
+
+            for state in ("unstaged", "staged", "untracked"):
+                with self.subTest(state=state):
+                    if state == "untracked":
+                        (repo / "untracked.txt").write_text("new", encoding="utf-8")
+                    else:
+                        tracked.write_text(state, encoding="utf-8")
+                        if state == "staged":
+                            git("add", "tracked.txt")
+                    code, output = invoke()
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("requires a clean Git workspace", output)
+                    self.assertNotIn("FIXTURE_ENV_PREPARED", output)
+                    code, output = invoke("-CheckOnly")
+                    self.assertEqual(code, 0, output)
+                    self.assertIn("STANDARD_BUILD_CHECK_OK", output)
+                    self.assertIn("FIXTURE_ENV_PREPARED", output)
+                    self.assertNotIn("Packaging committed source:", output)
+                    if state != "untracked":
+                        git("restore", "--staged", "--worktree", "tracked.txt")
+            self.assertFalse((project / "build").exists())
+            self.assertFalse((project / "dist").exists())
+
     def test_excel_and_real_legacy_imports_work_without_optional_heavy_packages(self):
         # Run fresh so the full suite's cached imports cannot hide a dependency.
         # Neither hardware constructors nor the old GUI are invoked.
@@ -388,7 +475,8 @@ class PortableReleaseBuildScriptTests(unittest.TestCase):
         self.assertIn("DUTPilot-01.ico", script)
         self.assertIn("$specPath", script)
         self.assertIn("prepare_build_environment.ps1", script)
-        self.assertLess(script.index('"scripts\\verify_baseline.py"'), script.index("-m PyInstaller"))
+        self.assertNotIn("verify_baseline.py", script)
+        self.assertLess(script.index("$buildCommit = Assert-CommittedBuildSource"), script.index("-m PyInstaller"))
         self.assertIn("DUTPilot_portable", script)
         self.assertIn("create_portable_config.py", script)
         self.assertIn("-m zipfile -c $pendingZip $portableDir", script)

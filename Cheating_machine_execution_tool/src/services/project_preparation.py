@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import uuid
 
+from src.models.ai_session_scope import dut_label
 from src.services.project_profile_store import active_project_duts, configured_power_cycles, read_project_profile
 from src.services.project_store import ProjectStore, configuration_digest
 
@@ -264,7 +265,7 @@ class ProjectPreparation:
             targets = []
             for number in channels:
                 if number not in by_channel:
-                    raise ValueError(f'CH{number:02d} 未映射到已保存的 DUT，请核对项目档案')
+                    raise ValueError(f'{dut_label(number)} 未映射到已保存的 DUT，请核对项目档案')
                 targets.append(by_channel[number])
         if not targets:
             raise ValueError('请先在环境配置启用并保存测试通道' if view.get('environment_channels') else
@@ -274,7 +275,9 @@ class ProjectPreparation:
         for dut in targets:
             name = dut['label'] or dut['dut_id']
             if dut['channel'] is not None:
-                name = f"CH{dut['channel']:02d} · {name}"
+                identifier = dut_label(dut['channel'])
+                if name != identifier:
+                    name = f'{identifier} · {name}'
             if not dut['identity_confirmed']:
                 raise ValueError(f'{name} 缺少 DUT 实物标识，请填写并保存')
             for step in dut['steps']:

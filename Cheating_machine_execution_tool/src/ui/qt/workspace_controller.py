@@ -20,6 +20,7 @@ from src.ui.qt.blocker_review import BlockerReview, show_warning
 from src.ui.qt.log_presentation import project_live_log
 from src.ui.qt.showcase_components import semantic_icon
 from src.ui.qt.theme import assert_gui_thread
+from src.ui.qt.layout_preferences import window_ratios
 from src.ui.qt.window_placement import current_placement, restore_placement
 
 
@@ -528,8 +529,14 @@ class WorkspaceController(QObject):
         if history is not None and history.target[0] == identifier:
             self.adapter.remember_window_placement(identifier, 'power_test_channel_history', current_placement(history))
 
+    def _place_project_window(self, dialog, identifier, module, placement):
+        dialog.setProperty('layoutRole', f'projects/{identifier}/{module}')
+        reference = self.window if module == 'serial' else None
+        restore_placement(dialog, placement, reference_window=reference, ratios=window_ratios(dialog))
+        dialog.setProperty('layoutPrepared', True)
+
     def bind_module_window(self, dialog, identifier, module):
-        restore_placement(dialog, self.adapter.module_window_placement(identifier, module))
+        self._place_project_window(dialog, identifier, module, self.adapter.module_window_placement(identifier, module))
         dialog.finished.connect(lambda _: self.adapter.remember_window_placement(identifier, module, current_placement(dialog)))
 
     def _dut_submit(self, identifier, suffix, arguments):
@@ -571,7 +578,7 @@ class WorkspaceController(QObject):
                     self.parameter_writer.sync_login_editability(identifier)
                 dialog.deleteLater()
             dialog.finished.connect(finished)
-            restore_placement(dialog, result.payload['placement'])
+            self._place_project_window(dialog, identifier, 'dut', result.payload['placement'])
             dialog.show()
             self.blocker_review.finish(identifier, 'dut', dialog)
         if dialog is None:
@@ -648,7 +655,7 @@ class WorkspaceController(QObject):
                 self.adapter.record_serial_window_state(key, name, state))
             self.serial_windows[identifier] = dialog
             dialog.finished.connect(lambda _, key=identifier, view=dialog: self._serial_finished(key, view))
-            restore_placement(dialog, result.payload['placement'], reference_window=self.window)
+            self._place_project_window(dialog, identifier, 'serial', result.payload['placement'])
             dialog.show()
             self.blocker_review.finish(identifier, 'serial', dialog)
         if dialog is None:
@@ -763,6 +770,9 @@ class WorkspaceController(QObject):
         self._inventory_request = None
         if self.closing:
             return
+        wizard = self.project_wizard.dialog
+        if wizard is not None and not wizard.project_id:
+            wizard.environment.finish_resources(result.payload, result.error)
         for editor in self.configuration_editors.values():
             if editor.editor_kind == 'channels':
                 editor.finish_resources(result.payload, result.error)
@@ -907,11 +917,14 @@ class WorkspaceController(QObject):
                 dialog.set_wifi_interfaces(result.payload)
             elif operation == 'channels_editor_cancel':
                 dialog.feedback.setText('已取消保存，界面输入保留，未写入文件')
+            elif operation == 'channels_editor_save':
+                dialog.set_draft(result.payload, keep_rows=True)
+                dialog.feedback.setText('保存成功，项目版本已更新')
             else:
                 dialog.set_draft(result.payload)
                 if operation == 'configuration_reload':
                     self.blocker_review.finish(identifier, kind, dialog)
-                dialog.feedback.setText('保存成功，项目版本已更新' if operation in ('configuration_save', 'channels_editor_save') else '已重新加载磁盘配置')
+                dialog.feedback.setText('保存成功，项目版本已更新' if operation == 'configuration_save' else '已重新加载磁盘配置')
 
     def _adapter_rename_result(self, identifier, dialog, operation, payload):
         if operation == 'preview':
@@ -1134,7 +1147,7 @@ class WorkspaceController(QObject):
         project = self._current()
         if project is None or not project.can_stop or self.closing:
             return
-        queued = ('\n取消等待续跑的通道：' + '、'.join(f'CH{number:02d}' for number in project.resume_waiting)
+        queued = ('\n取消等待续跑的通道：' + '、'.join(f'DUT{number:02d}' for number in project.resume_waiting)
             if project.resume_waiting else '')
         answer = QMessageBox.question(self.window, '停止测试',
             '请求项目“' + project.name + '”的当前任务安全停止？\n任务：' + project.run_id + queued + '\n将等待原业务收尾完成。',
@@ -1324,8 +1337,12 @@ class WorkspaceController(QObject):
             self._gui_gap_peak = max(self._gui_gap_peak or 0, (now - self._last_gui_poll) * 1000)
         self._last_gui_poll = now
         projects, logs, results = self.adapter.take_updates()
-        if self.configuration_editors:
+        wizard = self.project_wizard.dialog
+        creating = wizard is not None and not wizard.project_id
+        if self.configuration_editors or creating:
             _, leases = self.adapter.device_inventory_snapshot()
+            if creating:
+                wizard.environment.set_power_claims(leases.entries)
             for dialog in tuple(self.configuration_editors.values()):
                 if getattr(dialog, 'editor_kind', '') == 'channels':
                     dialog.set_power_claims(leases.entries)

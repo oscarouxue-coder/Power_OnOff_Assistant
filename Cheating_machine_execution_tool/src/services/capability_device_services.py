@@ -143,7 +143,9 @@ class DeviceCapabilities:
             "tasks": dict(type="array", minItems=1, maxItems=3, uniqueItems=True,
                           items=dict(type="string", enum=["env_check", "serial_terminal", "legacy_power_test"]))})
         self._add("aging.resume", "失败轮次续跑", self._resume, {"parent_job_id": dict(type="string", minLength=1)})
-        self._add("device.version", "查询当前样机版本", self._version, risk="modify")
+        # The requested values are read-only. Login can execute a configured
+        # post-login command, so the existing action approval still applies.
+        self._add("device.version", "查询当前样机版本", self._version, risk="active_read")
         self._add("pretest.start", "执行已配置预备测试命令", self._pretest)
         self._add("dut.telnet.enable", "开启DUT Telnet", lambda a, auth: self._dut(a, auth, "telnet", False))
         self._add("dut.wan.query", "查询DUT WAN", lambda a, auth: self._dut(a, auth, "wan", True), risk="modify")

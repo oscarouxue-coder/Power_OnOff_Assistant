@@ -1,11 +1,14 @@
 """Qt demo and real workspace launchers."""
+import logging
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import QEvent, QObject, Qt, QTranslator
 from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox
+from src.ui.qt.column_widths import install_column_width_preferences
 from src.ui.qt.demo_data import logs, projects
+from src.ui.qt.layout_preferences import install_window_layout
 from src.ui.qt.main_window import MainWindow
 from src.ui.qt.theme import apply_theme
 
@@ -23,13 +26,24 @@ class FormWheelFilter(QObject):
         return False
 
 
-def _create_application():
+def install_scrollbar_translation(app, assets):
+    translator = QTranslator(app)
+    catalog = assets / 'assets/translations/scrollbar_zh_CN.qm'
+    if not translator.load(str(catalog)) or not app.installTranslator(translator):
+        logging.getLogger(__name__).warning('无法加载滚动条简体中文菜单：%s', catalog)
+    return translator
+
+
+def _create_application(*, column_width_file=None):
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication([])
+    if column_width_file is not None:
+        install_window_layout(app, install_column_width_preferences(app, column_width_file))
     app.installEventFilter(FormWheelFilter(app))
     app.setApplicationName('DUTPilot')
     app.setApplicationVersion('1.3.0')
     assets = Path(getattr(sys, '_MEIPASS', runtime_root()))
+    install_scrollbar_translation(app, assets)
     app.setWindowIcon(QIcon(str(assets / 'assets/icons/DUTPilot-01.ico')))
     apply_theme(app)
     return app
@@ -78,7 +92,7 @@ def run_workspace(project_path=None):
     try:
         if not instance.start(project_path):
             return 0
-        app = _create_application()
+        app = _create_application(column_width_file=workspace_data_dir().parent / 'qt-column-widths.ini')
         window = MainWindow(demo=False)
         safe_to_release = False
         controller = WorkspaceController(window, source_root, start_configured_gateway=True)

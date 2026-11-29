@@ -3,6 +3,8 @@ from pathlib import Path
 import os
 import tempfile
 
+from src.models.ai_session_scope import dut_label
+
 
 def export_log_snapshot(destination, scope, entries):
     path = Path(destination)
@@ -26,7 +28,7 @@ def export_log_snapshot(destination, scope, entries):
                 if row.run_id:
                     origin += ' 任务=' + row.run_id
                 if row.channel is not None:
-                    origin += f' 通道=CH{row.channel:02d}'
+                    origin += f' 样机={dut_label(row.channel)}'
                 output.write(f'{row.time}   {row.level:<5}   [{row.project_name}] [{origin}]  {row.message}\n')
         if os.name == 'nt':
             pending.rename(path)

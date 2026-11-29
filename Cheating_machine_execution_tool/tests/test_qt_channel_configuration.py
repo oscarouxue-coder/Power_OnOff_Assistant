@@ -72,9 +72,22 @@ class QtChannelConfigurationTests(unittest.TestCase):
         with patch('serial.Serial', side_effect=AssertionError('physical serial forbidden')):
             draft = self.open()
         self.assertEqual(len(draft.values['channels']), 16)
+        self.assertEqual(draft.values['configured_channel_numbers'], ())
         self.assertEqual(path.read_bytes(), original)
         self.assertNotIn('values=', repr(draft))
         self.assertFalse(self.adapter._executions[self.identifier].jobs)
+
+    def test_old_configuration_loads_real_bindings_and_ignores_empty_disabled_slots(self):
+        store = ChannelConfigStore(self.context.config_dir / 'network_card_ip.ini')
+        store.save([ChannelConfig('channel_1', vlan_name='VLAN116'),
+                    ChannelConfig('channel_2', enabled=False),
+                    ChannelConfig('channel_7', serial_port='COM17', enabled=False)], 'COM102')
+        original = store.config_path.read_bytes()
+        draft = self.open()
+        self.assertEqual(draft.values['configured_channel_numbers'], (1, 7))
+        self.assertFalse(draft.values['channels'][6]['enabled'])
+        self.assertEqual(draft.values['channels'][6]['serial_port'], 'COM17')
+        self.assertEqual(store.config_path.read_bytes(), original)
 
     def test_selected_only_save_matches_original_serializer_and_derives_ips(self):
         draft = self.open()
@@ -120,8 +133,8 @@ class QtChannelConfigurationTests(unittest.TestCase):
             self.preview(draft, invalid, expected_error=True)
             self.assertEqual(store.config_path.read_bytes(), before)
         preview = self.preview(draft, args)
-        self.assertIn('CH01 → COM101/CH3', preview.payload['summary'])
-        self.assertIn('CH02 → COM102/CH2', preview.payload['summary'])
+        self.assertIn('DUT01 → COM101/CH3', preview.payload['summary'])
+        self.assertIn('DUT02 → COM102/CH2', preview.payload['summary'])
         self.commit(draft, preview)
         self.assertTrue(store.has_independent_power_mapping())
         self.assertEqual([(b.project_channel, b.port, b.physical_channel) for b in store.load_power_bindings()],
@@ -143,6 +156,7 @@ class QtChannelConfigurationTests(unittest.TestCase):
         self.command('channels_editor_close', self.identifier, dict(token=draft.token))
         reopened = self.open()
         self.assertEqual(reopened.values['channels'][1]['serial_port'], 'COM18')
+        self.assertEqual(reopened.values['configured_channel_numbers'], (1,))
 
     def test_clear_selection_and_empty_power_stay_empty_without_fallback(self):
         draft = self.open()

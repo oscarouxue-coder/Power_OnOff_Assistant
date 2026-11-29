@@ -2,7 +2,7 @@
 from datetime import datetime
 from html import escape
 
-from PySide6.QtCore import Qt, QRectF, Signal
+from PySide6.QtCore import Qt, QRectF, Signal, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat, QTextOption
 from PySide6.QtWidgets import QLabel, QPlainTextEdit, QSizePolicy, QTextEdit
 
@@ -167,6 +167,55 @@ class AiChatTranscript(QTextEdit):
         self._draft = ''
         self._tail = 0
         self._layout_width = max(1, self.viewport().width())
+        self._page_cursor = None
+        self._following = True
+        self._scroll_changes = 0
+        self._follow_timer = QTimer(self)
+        self._follow_timer.setSingleShot(True)
+        self._follow_timer.timeout.connect(self._settle_latest)
+        scroll = self.verticalScrollBar()
+        scroll.rangeChanged.connect(self._schedule_latest)
+        scroll.valueChanged.connect(self._scroll_position_changed)
+        scroll.actionTriggered.connect(self._scroll_action)
+
+    def _schedule_latest(self, *args):
+        if self._following:
+            self._follow_timer.start(0)
+
+    def _settle_latest(self):
+        if self._following:
+            self._set_scroll(self.verticalScrollBar().maximum())
+
+    def _set_scroll(self, position):
+        self._scroll_changes += 1
+        try:
+            self.verticalScrollBar().setValue(position)
+        finally:
+            self._scroll_changes -= 1
+
+    def follow_latest(self):
+        self._following = True
+        self._settle_latest()
+        self._schedule_latest()
+
+    def _manual_position(self, position):
+        scroll = self.verticalScrollBar()
+        self._following = self._page_cursor is None and position >= scroll.maximum()
+        if self._following:
+            self._schedule_latest()
+        else:
+            self._follow_timer.stop()
+
+    def _scroll_position_changed(self, position):
+        # Ignore transient positions emitted by document changes and deferred
+        # layout. Scrollbar actions below still take precedence over a pending
+        # bottom alignment, including when the user scrolls during streaming.
+        if not self._scroll_changes and not self._follow_timer.isActive():
+            self._manual_position(position)
+
+    def _scroll_action(self, action):
+        if not self._scroll_changes:
+            self._manual_position(self.verticalScrollBar().sliderPosition())
 
     def paintEvent(self, event):
         # The viewport already has its normal widget background. Paint message
@@ -191,17 +240,21 @@ class AiChatTranscript(QTextEdit):
 
     def resizeEvent(self, event):
         ready = hasattr(self, '_layout_width')
-        if ready:
-            scroll = self.verticalScrollBar()
-            position, stick = scroll.value(), scroll.value() >= scroll.maximum()
-        super().resizeEvent(event)
         if not ready:
+            super().resizeEvent(event)
             return
-        width = max(1, self.viewport().width())
-        if width == self._layout_width:
-            return
-        self._reflow_message_blocks(width)
-        scroll.setValue(scroll.maximum() if stick else min(position, scroll.maximum()))
+        scroll = self.verticalScrollBar()
+        position = scroll.value()
+        self._scroll_changes += 1
+        try:
+            super().resizeEvent(event)
+            width = max(1, self.viewport().width())
+            if width != self._layout_width:
+                self._reflow_message_blocks(width)
+            scroll.setValue(scroll.maximum() if self._following else min(position, scroll.maximum()))
+        finally:
+            self._scroll_changes -= 1
+        self._schedule_latest()
 
     def _reflow_message_blocks(self, width):
         self._layout_width = width
@@ -226,14 +279,26 @@ class AiChatTranscript(QTextEdit):
         finally:
             cursor.endEditBlock()
 
-    def show_messages(self, session, messages, draft):
+    def show_messages(self, session, messages, draft, page_cursor=None):
         messages = tuple(message for message in messages if message.role != 'system')
-        same_page = (session, messages) == (self._session, self._messages)
-        if same_page and draft == self._draft:
+        page_changed = (session, page_cursor) != (self._session, self._page_cursor)
+        if page_changed:
+            self._page_cursor = page_cursor
+            self._following = page_cursor is None
+            self._follow_timer.stop()
+        if not page_changed and messages == self._messages and draft == self._draft:
             return
         scroll = self.verticalScrollBar()
-        position = scroll.value()
-        stick = session != self._session or position >= scroll.maximum()
+        position = 0 if page_changed else scroll.value()
+        self._scroll_changes += 1
+        try:
+            self._render_messages(session, messages, draft)
+            scroll.setValue(scroll.maximum() if self._following else min(position, scroll.maximum()))
+        finally:
+            self._scroll_changes -= 1
+        self._schedule_latest()
+
+    def _render_messages(self, session, messages, draft):
         retained = len(self._messages)
         if session == self._session and messages[:retained] == self._messages:
             cursor = QTextCursor(self.document())
@@ -250,7 +315,6 @@ class AiChatTranscript(QTextEdit):
         if draft:
             self._insert_message(cursor, 'assistant', '正在生成', draft, 'text')
         self._session, self._messages, self._draft = session, messages, draft
-        scroll.setValue(scroll.maximum() if stick else min(position, scroll.maximum()))
 
     def _insert_message(self, cursor, role, stamp, text, kind):
         heading = QTextCharFormat()

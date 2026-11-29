@@ -2,6 +2,7 @@
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QDialog, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
+from src.models.ai_session_scope import dut_label
 from src.models.workbench_presentation import LogView
 from src.ui.qt.log_panel import LogPanel
 from src.ui.qt.theme import button, label
@@ -48,7 +49,7 @@ class ArchivedLogsDialog(QDialog):
             self.event_project.addItem(f'{entry.name} · {entry.project_id[:8]}', entry.project_id)
             self.event_project.setItemData(self.event_project.count() - 1, entry.project_id, Qt.ItemDataRole.ToolTipRole)
         self.event_project.setCurrentIndex(max(0, self.event_project.findData(self.project_id)))
-        self.event_dut = self._identity_box('全部 DUT', '选择 DUT 或输入历史 DUT ID')
+        self.event_dut = self._identity_box('全部样机记录', '选择样机记录或输入历史记录 ID')
         identities = {}
         for entry in projects:
             for dut in (entry.test_overview or {}).get('rows', ()):
@@ -57,15 +58,15 @@ class ArchivedLogsDialog(QDialog):
         for identifier, name in identities.items():
             self.event_dut.addItem(f'{name} · {identifier[:8]}', identifier)
         self.event_channel = QComboBox()
-        self.event_channel.addItem('全部通道', None)
+        self.event_channel.addItem('全部样机', None)
         for channel in range(1, 17):
-            self.event_channel.addItem(f'CH{channel:02d}', channel)
+            self.event_channel.addItem(dut_label(channel), channel)
         self.event_level = QComboBox()
         self.event_level.addItem('全部等级', None)
         for level in ('INFO', 'SUCCESS', 'WARN', 'ERROR', 'DEBUG'):
             self.event_level.addItem(level, level)
-        for i, (title, control) in enumerate((('项目', self.event_project), ('DUT', self.event_dut),
-                                              ('通道', self.event_channel), ('等级', self.event_level))):
+        for i, (title, control) in enumerate((('项目', self.event_project), ('样机记录 ID', self.event_dut),
+                                              ('样机', self.event_channel), ('等级', self.event_level))):
             row, col = divmod(i, 2)
             control.setAccessibleName('结构化事件' + title)
             filters.addWidget(label(title), row, col * 2)
@@ -199,11 +200,11 @@ class ArchivedLogsDialog(QDialog):
         entries = []
         for row in reversed(page):
             parts = [row['observed'], row['level']]
-            for key, title in (('project_name', ''), ('project_id', '项目 ID '), ('dut_id', 'DUT '),
-                               ('channel', '通道 '), ('step', '步骤 '), ('job_id', 'Job '), ('run_id', '批次 ')):
+            for key, title in (('project_name', ''), ('project_id', '项目 ID '), ('dut_id', '样机记录 ID '),
+                               ('channel', '样机 '), ('step', '步骤 '), ('job_id', 'Job '), ('run_id', '批次 ')):
                 value = row[key]
                 if value is not None and value != '':
-                    parts.append(title + str(value))
+                    parts.append(title + (dut_label(value) if key == 'channel' else str(value)))
             text = ' · '.join(parts) + '\n' + row['message']
             entries.append(LogView(row['time'], row['level'], row['project_id'], row['project_name'], text,
                                    channel=row['channel'], raw=True, dut_id=row['dut_id'], step=row['step'],

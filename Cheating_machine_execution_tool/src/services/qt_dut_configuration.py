@@ -11,6 +11,7 @@ import time
 import uuid
 import re
 
+from src.models.ai_session_scope import dut_label
 from line_check_assistant.network_ops import adapter_alias_from_display
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
 from src.models.project_review import ReviewRequired
@@ -104,7 +105,7 @@ class QtDutConfiguration:
             rows = deepcopy(list(self.rows.values()))
             cache = deepcopy(self.wan_cache)
         targets = [{
-                'number': int(c['section'].rsplit('_', 1)[1]), 'label': c['section'].replace('channel_', '通道 '), 'vlan': c['vlan_name'],
+                'number': int(c['section'].rsplit('_', 1)[1]), 'label': dut_label(c['section']), 'vlan': c['vlan_name'],
                 'source': c['network_card_ip'], 'host': c['device_manage_ip'], 'adapter': c['adapter_alias']
             } for c in self._targets()]
         return dict(token=self.token, project_id=self.execution.context.identity.project_id,
@@ -173,8 +174,8 @@ class QtDutConfiguration:
         title = self._title(arguments['action'])
         summary = self.execution.context.identity.name + '\n' + title + '；并行数 ' + str(arguments['parallel_count']) + '\n'
         ubus = arguments['action'].startswith(('wan_', 'wifi_', 'voice_', 'tr069_'))
-        summary += '\n'.join(f'{r.channel} / {r.vlan} / {"UBUS" if ubus else "TCP"} '
-            f'{r.bind_ip} → {r.device_host}:{r.ubus_port if ubus else 23}' for r in requests)
+        summary += '\n'.join(f'{dut_label(number)} / {r.vlan} / {"UBUS" if ubus else "TCP"} '
+            f'{r.bind_ip} → {r.device_host}:{r.ubus_port if ubus else 23}' for number, r in zip(arguments['channel_ids'], requests))
         if isinstance(settings, DutWanSettings):
             operation_name = {'add':'新增', 'modify':'修改', 'delete':'删除'}[settings.operation]
             summary += (f'\nWAN操作={operation_name}，连接={settings.connection_index or "新增"}，'

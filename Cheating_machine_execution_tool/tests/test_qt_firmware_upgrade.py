@@ -188,7 +188,7 @@ class QtFirmwareUpgradeTests(unittest.TestCase):
             with self.subTest(method=method):
                 pending = self.preview(method, channels=(7,))
                 self.assertTrue(pending['manual_restart'])
-                self.assertIn('CH07', pending['summary'])
+                self.assertIn('DUT07', pending['summary'])
                 self.assertIn('已重启，继续升级', pending['summary'])
                 self.assertIn('SHA256', pending['summary'])
                 prior_calls = len(self.harness.calls)
@@ -334,7 +334,8 @@ class QtFirmwareUpgradeTests(unittest.TestCase):
         self.assertTrue(self.harness.entered.wait(3))
         batch = pending['confirmation']
         self.assertEqual(self.execution.upgrade.observation.serial.log_id, batch)
-        self.assertEqual(self.command('poll')['items'][0]['state'], 'running')
+        row, = self.command('poll')['items']
+        self.assertEqual((row['number'], row['vlan'], row['state']), (7, 'vlan107', 'running'))
         self.command('detach')
         active = self.execution.upgrade_command('logs', dict(batch=batch, active='vlan107'))
         self.assertFalse(active['closed'])

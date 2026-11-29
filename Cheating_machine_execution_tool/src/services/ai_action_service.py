@@ -27,7 +27,7 @@ ordinary自动执行；dangerous或unknown须操作员批准具体操作。不�
 
 TERMINAL_STATES = ("succeeded", "failed", "unknown", "rejected", "cancelled", "blocked")
 INCOMPLETE_STATES = ("reviewing", "waiting_approval", "approved", "executing")
-DEVICE_TOOLS = ("read_dut_state", "capture_packets", "follow_logs", "kernel_debug", "run_dut_command")
+DEVICE_TOOLS = ("read_dut_state", "read_serial_system", "capture_packets", "follow_logs", "kernel_debug", "run_dut_command")
 _DANGEROUS = re.compile(
     r"(?i)\b(reboot|shutdown|poweroff|halt|sysupgrade|firstboot|jffs2reset|mtd|flash_erase|"
     r"insmod|rmmod|modprobe|ifconfig|iptables|nft|uci\s+(?:set|delete|commit)|"
@@ -211,7 +211,12 @@ class AiActionService:
             raise ValueError("设备或共享资源正在使用，跳过本机通用修改操作")
         permission = self._permission(identifier)
         if name in DEVICE_TOOLS and self.owner.diagnostic.busy(target):
-            raise ValueError("目标正在执行设备操作，不抢占连接")
+            explain = getattr(self.owner.diagnostic, 'busy_reason', None)
+            if callable(explain):
+                reason = explain(target) or "目标当前未通过主动采集准入保护，不抢占连接"
+            else:
+                reason = "目标正在执行设备操作，不抢占连接"
+            raise ValueError(reason)
         if name == "read_serial_status":
             normalize_action(name, params)
             self.owner.emit(f"开始只读串口诊断：{target.port}")

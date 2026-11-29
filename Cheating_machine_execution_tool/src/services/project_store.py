@@ -154,7 +154,7 @@ class ProjectStore:
         self.emit("[项目管理] 已创建项目：" + name)
         return self.open(root)
 
-    def create_in_parent(self, parent, name, profile, *, environment=None):
+    def create_in_parent(self, parent, name, profile, *, environment=None, test_settings=None):
         """Create a named child for the Qt wizard and keep every existing target intact."""
         if not isinstance(profile, dict):
             raise WizardCreateError('项目档案字段不受支持，请重新核对向导草稿')
@@ -169,11 +169,12 @@ class ProjectStore:
         if os.path.lexists(root):
             raise WizardCreateError(_WIZARD_DESTINATION_EXISTS, 'name')
         try:
-            return self._create_typed(root, name.strip(), profile, new_destination=True, environment=environment)
+            return self._create_typed(root, name.strip(), profile, new_destination=True, environment=environment,
+                                      test_settings=test_settings)
         except HostResourceBusy as error:
             raise WizardCreateError('目标目录正在使用或无法取得创建保护，请稍后重试') from error
 
-    def _create_typed(self, root, name, profile, *, new_destination=False, environment=None):
+    def _create_typed(self, root, name, profile, *, new_destination=False, environment=None, test_settings=None):
         from scripts.create_portable_config import create_portable_config
         from src.models.project_profile import normalize_project_profile
         from src.services.project_profile_store import write_project_profile
@@ -181,7 +182,8 @@ class ProjectStore:
         try:
             if environment is not None:
                 from src.services.qt_channel_configuration import profile_with_environment
-                profile = profile_with_environment(profile, environment, environment['assignments'])
+                profile = profile_with_environment(profile, environment, environment['assignments'],
+                                                   details=environment.get('dut_details', ()))
             profile = normalize_project_profile(profile)
         except ValueError as error:
             if new_destination:
@@ -202,6 +204,12 @@ class ProjectStore:
                 failure_hint = '初始化项目配置失败，请核对程序配置模板是否完整、格式是否正确'
                 create_portable_config(self.source_root / "Auto_power_on_off_tool/config", context.config_dir)
                 failure_hint = '保存项目初始版本失败，请检查保存位置和可用空间'
+                if test_settings is not None:
+                    from src.services.qt_configuration_service import QtConfigurationService
+                    try:
+                        QtConfigurationService.write_initial_settings(context.config_dir, test_settings)
+                    except (ValueError, KeyError, TypeError, OSError) as error:
+                        raise WizardCreateError('测试配置保存失败，请返回测试配置核对参数后重试', 'test_settings') from error
                 self._set_name(context.config_dir, name)
                 if environment is not None:
                     from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
@@ -213,18 +221,28 @@ class ProjectStore:
                 context.history.mkdir()
                 lease = HostResourceLock(["project:" + identity.project_id], reentrant=False).acquire()
                 failure_hint = '发布项目目录失败，请检查最终路径、目录占用和可用空间'
+                registered = set()
                 try:
+                    if environment is not None:
+                        try:
+                            registered, _ = self._register_power(context, context.config_dir)
+                        except (HostResourceBusy, ValueError) as error:
+                            raise WizardCreateError('环境配置中的电源输出已被占用，请返回核对', 'environment') from error
                     if new_destination:
                         self._publish_exclusive_project(stage, root)
                     else:
                         self._publish_new_project(stage, root)
                 except BaseException:
-                    lease.close()
+                    try:
+                        self._release_power(context, registered)
+                    finally:
+                        lease.close()
                     raise
                 context.root = root
                 self.opened[identity.project_id], self.leases[identity.project_id] = context, lease
                 try:
-                    self._register_power(context, context.saved_root / 'Auto_power_on_off_tool/config', allow_conflicts=True)
+                    if environment is None:
+                        self._register_power(context, context.saved_root / 'Auto_power_on_off_tool/config', allow_conflicts=True)
                 except BaseException:
                     self.close(context)
                     raise

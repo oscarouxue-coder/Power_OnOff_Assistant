@@ -371,13 +371,15 @@ class AiDiagnosticService:
             snapshot["dut_analysis"] = prepared["dut_analysis"]
             knowledge_query = job.question + " " + (job.event.detail if job.event else "") + " " + " ".join(
                 item["quote"] for item in prepared["dut_analysis"]["timeline"][:8])
+            from src.models.ai_session_scope import dut_label, dut_mapping, DUT_DISPLAY_INSTRUCTIONS
             content = {"question": job.question, "run_id": job.run_id,
+                       "dut_mapping": dut_mapping([job.target.channel]),
                        "channel": job.target.channel, "level": job.level,
                        "event": asdict(job.event) if job.event else None,
                        "recent_log": excerpt_evidence(job.evidence, job.question, 65536)["text"], "snapshot": evidence,
                        "dut_analysis": prepared["dut_analysis"], "selection": prepared["selection"],
                        "knowledge": self._knowledge(knowledge_query), **content_permission}
-            history = [{"role": "system", "content": MONITOR_INSTRUCTIONS + DUT_INSTRUCTIONS if automatic else SYSTEM_INSTRUCTIONS},
+            history = [{"role": "system", "content": (MONITOR_INSTRUCTIONS + DUT_INSTRUCTIONS if automatic else SYSTEM_INSTRUCTIONS) + "\n" + DUT_DISPLAY_INSTRUCTIONS},
                        {"role": "user", "content": self.redactor.dumps(content)}]
             answer = "达到模型交互上限，请根据已有证据继续人工核对。"
             monitor_used = executor.used
@@ -422,7 +424,7 @@ class AiDiagnosticService:
                     snapshot["dut_analysis"] = prepared["dut_analysis"]
                     history.append(client.tool_result(call, dict(result, dut_analysis=prepared["dut_analysis"])))
             snapshot.update(status="完成", evidence=self.redactor.dumps(evidence) + "\n" + job.evidence,
-                            report=self.redactor.text(answer) + "\n\n本地恢复状态：" + executor.recovery_state)
+                            report=dut_label(job.target.channel) + " · 诊断报告\n\n" + self.redactor.text(answer) + "\n\n本地恢复状态：" + executor.recovery_state)
             self.store.save_report(job.id, self.redactor.object(snapshot))
             self.notify("report", (job.id, snapshot))
             self.emit("[Ai助手] 完成，报告已保存；AI原因假设尚未人工确认")

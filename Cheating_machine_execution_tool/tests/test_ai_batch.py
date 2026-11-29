@@ -58,8 +58,8 @@ class BatchTests(unittest.TestCase):
         self.assertEqual([ip for _, ip, _ in self.seen], [t.bind_ip for t in self.targets])
         self.assertEqual(len(session["batch_children"]), 3)
         text = "\n".join(m["text"] for m in self.store.chat_items(identifier))
-        self.assertIn("【通道7】", text)
-        self.assertIn("| 1 | 通道2 | Ping可达 |", text)
+        self.assertIn("【DUT07】", text)
+        self.assertIn("| 1 | DUT02 | Ping可达 |", text)
         self.assertEqual(conversation_tools(True, True, "batch"), [])
         self.assertIn("7", target_label(session))
 
@@ -118,7 +118,7 @@ class BatchTests(unittest.TestCase):
         self.assertFalse(self.service.running)
         self.assertIn("数量", result["notice"])
         with patch("src.services.ai_conversation_service.probe_connectivity", side_effect=self.ping):
-            result = self.service.router.send("通道1、2、7", self.profile)
+            result = self.service.router.send("DUT01、dut2、CH07", self.profile)
             self.service.jobs.join()
         self.assertTrue(result["submitted"])
         self.assertEqual(len(self.seen), 3)
@@ -324,7 +324,7 @@ class BatchTests(unittest.TestCase):
             identifier = self.route()
         evidence = self.store.chat_evidence(identifier)
         self.assertEqual({e["channel"] for e in evidence}, {1, 2, 7})
-        self.assertTrue(all("通道" in e["source"] for e in evidence))
+        self.assertTrue(all("DUT" in e["source"] for e in evidence))
 
     def test_plain_inspection_cannot_gain_mutation_tools_from_bad_planner(self):
         self.responses.append(chat(json.dumps(dict(stages=[stage(read_only=False)]))))

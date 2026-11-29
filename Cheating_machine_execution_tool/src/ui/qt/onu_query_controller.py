@@ -7,6 +7,7 @@ from src.ui.qt.theme import button, label
 
 def confirm_onu_delete(parent, payload):
     dialog = QDialog(parent)
+    dialog.setProperty('layoutRole', 'onu/delete-review')
     dialog.setWindowTitle('确认删除已注册 ONU')
     dialog.resize(620, 400)
     layout = QVBoxLayout(dialog)

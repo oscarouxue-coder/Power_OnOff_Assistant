@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from src.models.ai_session_scope import dut_label
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
 from src.ui.qt.theme import button, label
 
@@ -65,10 +66,10 @@ class ParameterWriterDialog(QDialog):
         choices.addStretch()
         form.addRow('工厂模式选项', choices)
         content.addLayout(form)
-        content.addWidget(label('目标通道', 'section'))
+        content.addWidget(label('目标样机', 'section'))
         self.targets = {}
         for target in snapshot['targets']:
-            title = f"CH{target['number']:02d} · {target['vlan']} · {target['port'] or '按 VLAN 映射'}"
+            title = f"{dut_label(target['number'])} · {target['vlan']} · {target['port'] or '按 VLAN 映射'}"
             check = QCheckBox(title)
             check.setChecked(True)
             check.toggled.connect(self._update_controls)
@@ -174,7 +175,7 @@ class ParameterWriterDialog(QDialog):
         lines = ['预检通过' if snapshot['ok'] else '预检未通过']
         lines += snapshot['errors']
         lines += ['提示：' + item for item in snapshot['warnings']]
-        lines += [f"{item['vlan']} / {item['port']} / 第 {item['row']} 行 / MAC {item['mac']}"
+        lines += [f"{dut_label(item['number'])} · {item['vlan']} / {item['port']} / 第 {item['row']} 行 / MAC {item['mac']}"
                   for item in snapshot['targets']]
         self.results.setPlainText('\n'.join(lines))
         if snapshot['ok']:
@@ -195,7 +196,7 @@ class ParameterWriterDialog(QDialog):
             lines = []
             for item in snapshot['items']:
                 condition = '已停止' if item['cancelled'] else '成功' if item['ok'] else '失败'
-                lines.append(f"{item['vlan']} · {condition} · 已写 {item['written_count']} 项 · {item['message']}")
+                lines.append(f"{dut_label(item['number'])} · {item['vlan']} · {condition} · 已写 {item['written_count']} 项 · {item['message']}")
             self.results.setPlainText('\n'.join(lines) if lines else title)
         self._update_controls()
 

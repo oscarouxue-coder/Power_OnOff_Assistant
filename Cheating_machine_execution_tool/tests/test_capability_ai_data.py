@@ -23,6 +23,17 @@ class AiDataCapabilityTests(unittest.TestCase):
             time.sleep(.005)
         self.assertTrue(self.runtime.jobs.idle)
 
+    def test_select_targets_requires_current_identity_and_scoped_channels(self):
+        channel = next(iter(self.diag.targets))
+        result = self.runtime.execute('ai.sessions.targets', dict(channel_ids=[channel]), self.auth)
+        self.assertEqual(result['session_id'], self.id)
+        self.assertEqual(tuple(self.store.chat(self.id)['dut_selection']), (str(channel),))
+        with self.assertRaises(CapabilityError):
+            self.runtime.execute('ai.sessions.targets', dict(channel_ids=[channel]), replace(self.auth, channels=()))
+        with self.assertRaises(CapabilityError):
+            self.runtime.execute('ai.sessions.targets', dict(channel_ids=[]), replace(self.auth, principal='other'))
+        self.assertFalse(self.service.running)
+
     def test_session_list_read_and_rename_share_gui_store_with_source_isolation(self):
         other = self.service.create_session(next(iter(self.diag.targets.values())), self.profile,
             source=dict(kind='feishu', robot='app', corp='tenant', group='group', sender='other'))

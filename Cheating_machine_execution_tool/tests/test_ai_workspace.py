@@ -134,7 +134,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(session["target"], asdict(target))
         self.assertEqual(session["source_report_id"], "r1")
         self.assertEqual(session["run_id"], "run1")
-        self.assertEqual(self.dialog.chat_panel.current_target.cget("text"), "通道2")
+        self.assertEqual(self.dialog.chat_panel.current_target.cget("text"), "DUT02")
         self.assertEqual(self.dialog.book.select(), str(self.dialog.workspace))
         self.assertTrue(self.service.authorized(identifier))
         self.assertIn("故障时证据", self.store.chat_evidence(identifier)[-1]["text"])

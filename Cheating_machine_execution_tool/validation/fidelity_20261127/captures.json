@@ -1,0 +1,24 @@
+{
+  "recycled": 951,
+  "retained": [
+    "after/aging.png",
+    "after/ai-approval.png",
+    "after/ai-waiting.png",
+    "after/configuration-review.png",
+    "after/configuration-wide.png",
+    "after/overview.png",
+    "after/power.png",
+    "before/aging.png",
+    "before/ai-waiting.png",
+    "before/configuration-review.png",
+    "before/configuration-wide.png",
+    "before/overview.png",
+    "before/power.png",
+    "design/01_DUTPilot_Overview.png",
+    "design/02_DUTPilot_Power_Cycle.png",
+    "design/03_DUTPilot_Service_Aging.png",
+    "design/04_DUTPilot_AI_Assistant.png",
+    "design/05_DUTPilot_Config_Review.png",
+    "targeted/1.5/channel-editor-620.png"
+  ]
+}

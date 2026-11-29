@@ -29,6 +29,9 @@ def canonical_url(value):
 
 
 def profile_fingerprint(profile):
+    if profile.protocol == 'zcode':
+        return hashlib.sha256(repr((profile.id, profile.base_url, profile.model,
+            profile.protocol, profile.credential_revision, profile.timeout)).encode()).hexdigest()
     payload = (profile.id, canonical_url(profile.base_url), profile.protocol, profile.model,
                profile.timeout, profile.max_output, profile.credential_revision)
     source_ip = normalize_source_ip(profile.source_ip)
@@ -39,6 +42,13 @@ def profile_fingerprint(profile):
 
 def default_ai_data_dir():
     return Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "LineCheckAssistant" / "ai"
+
+
+def current_profile(store, frozen):
+    if frozen.protocol == 'zcode':
+        from src.services.zcode_model_binding import frozen_zcode_profile
+        return frozen_zcode_profile(store, frozen)
+    return next((p for p in store.profiles() if p.id == frozen.id), None)
 
 
 class DiagnosticStore:
@@ -174,12 +184,16 @@ class DiagnosticStore:
                              json.dumps(title, ensure_ascii=False)))
 
     def first_chat_question(self, identifier):
-        # 索引按会话和消息ID读取，到首条用户提问即停止，不加载整个历史。
+        # 与 Qt 合并会话正文使用相同的根/执行记录范围，按消息 ID 取最早提问。
+        # 批量内部子任务不是独立用户提问，不参与标题。
         with self.lock:
-            for row in self.db.execute("SELECT payload FROM chat_messages WHERE session_id=? ORDER BY id",
-                                       (identifier,)):
+            for row in self.db.execute("SELECT payload FROM chat_messages WHERE session_id IN ("
+                                       "SELECT id FROM chat_sessions WHERE id=? OR "
+                                       "(json_extract(payload,'$.thread_root')=? AND "
+                                       "COALESCE(json_extract(payload,'$.batch_parent'),'')='')) ORDER BY id",
+                                       (identifier, identifier)):
                 message = json.loads(row[0])
-                if message.get("role") == "user" and str(message.get("text", "")).strip():
+                if message.get("role") == "user" and str(message.get("text", "")).replace('`', '').strip():
                     return message["text"]
         return ""
 
@@ -312,6 +326,24 @@ class DiagnosticStore:
                             (json.dumps(payload, ensure_ascii=False), identifier))
             self.db.commit()
             return payload
+
+    def bind_chat_execution(self, root_id, identifier, changes):
+        with self.lock, self.db:
+            root = self.chat(root_id)
+            if identifier != root_id:
+                child = self.chat(identifier)
+                if child.get('thread_root', root_id) != root_id:
+                    raise ValueError('任务已关联其他会话')
+                child['thread_root'] = root_id
+                self.db.execute("UPDATE chat_sessions SET payload=? WHERE id=?",
+                                (json.dumps(child, ensure_ascii=False), identifier))
+            root.update(changes)
+            self.db.execute("UPDATE chat_sessions SET payload=? WHERE id=?",
+                            (json.dumps(root, ensure_ascii=False), root_id))
+
+    def thread_records(self, identifiers):
+        ids = set(identifiers)
+        return tuple(dict.fromkeys((*identifiers, *(r['id'] for r in self.chats() if r.get('thread_root') in ids))))
 
     def delete_chats(self, identifiers):
         """仅删除指定会话的数据；整批校验与关联记录删除共用一次事务。"""

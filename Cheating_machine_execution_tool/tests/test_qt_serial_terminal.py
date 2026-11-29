@@ -241,6 +241,56 @@ class QtSerialTerminalTests(unittest.TestCase):
                 self.call('directory', dict(path=str(self.root / 'cannot-save')))
         self.assertEqual(self.terminal.log_dir, previous)
 
+    def test_target_folder_uses_actual_shared_and_stopped_log_paths(self):
+        first = dict(target='vlan116', port='COM216')
+        second = dict(target='vlan122', port='COM222')
+        original = self.terminal.log_dir
+        shared_dir = self.root / 'shared-log'
+        shared_dir.mkdir()
+        shared_file = shared_dir / 'shared.log'
+        with patch('src.services.qt_serial_terminal.os.startfile') as open_folder:
+            self.call('folder', first)
+            open_folder.assert_called_once_with(str(original))
+            self.assertTrue(original.is_dir())
+            self.assertFalse(self.harness.sessions)
+            self.manager.acquire_monitor('other-monitor', SerialSettings('COM216'), shared_file)
+            self.call('open_all')
+            self.call('directory', dict(path=str(self.root / 'new-parent')))
+            current = self.terminal.log_dir
+            for arguments, expected in ((first, shared_dir), (second, original), ({}, current)):
+                open_folder.reset_mock()
+                self.call('folder', arguments)
+                open_folder.assert_called_once_with(str(expected))
+            self.assertTrue(all(not driver.writes for driver in self.harness.drivers.values()))
+            self.call('stop_all')
+            self.wait(lambda: all(tab['state'] == '已停止' for tab in self.poll()['tabs']))
+            open_folder.reset_mock()
+            self.call('folder', second)
+            open_folder.assert_called_once_with(str(original))
+            # A moved/deleted actual directory must not silently resolve to the new configuration.
+            original.rename(self.root / 'moved-logs')
+            open_folder.reset_mock()
+            with self.assertRaisesRegex(CapabilityError, '目标实际日志目录不存在'):
+                self.call('folder', second)
+            for invalid in (dict(first, port='COM222'), dict(first, target='vlan999'),
+                            dict(target='vlan116'), dict(port='COM216'), dict(first, token='f' * 32)):
+                with self.assertRaises(CapabilityError):
+                    self.call('folder', invalid)
+            open_folder.assert_not_called()
+            self.assertFalse(original.exists())
+
+    def test_target_folder_shared_session_without_log_uses_configured_directory(self):
+        self.manager.acquire_monitor('no-log-monitor', SerialSettings('COM216'))
+        self.call('open_all')
+        self.assertFalse(self.poll()['tabs'][0]['path'])
+        with patch('src.services.qt_serial_terminal.os.startfile') as open_folder:
+            self.call('folder', dict(target='vlan116', port='COM216'))
+            open_folder.assert_called_once_with(str(self.terminal.log_dir))
+        self.assertTrue(any('无实际日志文件' in line for line in self.logs))
+        with patch('src.services.qt_serial_terminal.os.startfile', side_effect=OSError('fixture failed')):
+            with self.assertRaisesRegex(CapabilityError, '无法打开日志目录'):
+                self.call('folder', dict(target='vlan116', port='COM216'))
+
     def test_detach_releases_sessions_when_window_preferences_are_unwritable(self):
         self.call('open_all')
         with patch.object(self.terminal, '_save_state', side_effect=PermissionError('fixture')):
@@ -305,6 +355,10 @@ class QtSerialTerminalTests(unittest.TestCase):
                 CapabilityService.validate(self.service, 'serial.terminal.diagnostics',
                     dict(token=self.token, target='vlan116', port='COM216'), authority)
             self.assertEqual(rejected_read.exception.code, 'source_forbidden')
+            with self.assertRaises(CapabilityError) as rejected_folder:
+                CapabilityService.validate(self.service, 'serial.terminal.folder',
+                    dict(token=self.token, target='vlan116', port='COM216'), authority)
+            self.assertEqual(rejected_folder.exception.code, 'source_forbidden')
         self.assertEqual(self.service.registry.get('serial.terminal.diagnostics').risk, 'read')
         self.assertEqual(self.service.registry.get('serial.terminal.preview_send').risk, 'modify')
         self.assertEqual(self.service.registry.get('serial.terminal.send').risk, 'dangerous')

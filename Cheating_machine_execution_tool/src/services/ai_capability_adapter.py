@@ -115,9 +115,12 @@ class AiCapabilityAdapter:
         risk = "dangerous" if spec is None else spec.risk
         scope = spec.resource_scope(arguments) if spec is not None and spec.resource_scope is not None else None
         needs_scope = scope is not None and not self.service.scopes.allowed(authority.principal, scope)
+        unknown = (self.service.jobs.unknown_retries(capability, arguments.get("channel_ids", ()))
+                   if spec and spec.execution_mode == 'job' and authority.source == 'local'
+                   and not getattr(self.service, 'require_job_review', True) else ())
         if spec is not None and authority.source not in spec.sources:
             raise CapabilityError("source_forbidden", "当前来源不能执行此控制面操作")
-        if risk == "read" and not needs_scope:
+        if risk == "read" and not needs_scope and not unknown:
             return self.service.execute(capability, arguments, replace(authority,
                 operation_id=self._operation(identifier, capability, arguments)))
         # Close only this conversation's transport before a job preflight checks COM
@@ -138,9 +141,13 @@ class AiCapabilityAdapter:
         self.owner.store.change_action(action["id"], ("reviewing",), "reviewing", **{
             k: action[k] for k in ("permission_mode", "authorization_id", "authorization_source", "principal", "fingerprint", "local_only", "scope_extension") if k in action})
         approved = False
-        if authority.mode != FULL or needs_scope:
+        if authority.mode != FULL or needs_scope or unknown:
             assessment = ActionAssessment("dangerous", "本地负责人审阅新增资源范围：" + str(scope)) if needs_scope else (
-                ActionAssessment("dangerous", "受控业务操作：" + (spec.name if spec else "停止业务任务")) if risk == "dangerous" else review(action))
+                ActionAssessment("dangerous", "受控业务操作：" + (spec.name if spec else "停止业务任务"))
+                if risk == "dangerous" or (unknown and authority.mode == FULL) else review(action))
+            if unknown:
+                assessment = ActionAssessment("blocked" if assessment.risk == "blocked" else "dangerous",
+                    assessment.reason + "；先前任务结果待核实，请确认是否重试：" + "、".join(unknown))
             action["assessment"] = asdict(assessment)
             self.owner.store.change_action(action["id"], ("reviewing",), "reviewing", assessment=action["assessment"])
             if authority.mode == ASK or assessment.risk != "ordinary":
@@ -165,7 +172,7 @@ class AiCapabilityAdapter:
         try:
             # Use the host turn identity + immutable request for retries, not a model-created id.
             operation = self._operation(identifier, capability, arguments)
-            current = replace(current, operation_id=operation)
+            current = replace(current, operation_id=operation, reviewed_unknown_jobs=unknown)
             result = self.service.jobs.cancel(params["job_id"], current) if name == "cancel_job" else self.service.execute(capability, arguments, current)
             return self.owner.actions._finish(action, "succeeded", dict(result, dispatched=True))
         except CapabilityError as exc:

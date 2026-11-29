@@ -2,6 +2,7 @@
 from dataclasses import asdict, replace
 from pathlib import Path
 import queue
+import json
 from types import SimpleNamespace
 import threading
 import time
@@ -30,7 +31,13 @@ class VersionRouteTests(unittest.TestCase):
         examples = {"当前3台样机的系统软件版本分别是？": [1, 2, 3],
                     "顺序查询一下当前3台样机的系统软件版本": [1, 2, 3],
                     "查询一下通道1样机的系统软件版本": [1],
+                    "查询通道1的版本": [1],
+                    "查一下DUT01的软版本": [1],
+                    "查一下 Dut01 的版本": [1],
+                    "查询 DUT01 和 DUT03 的版本": [1, 3],
+                    "查询 DUT 03 和 dut1 的版本": [3, 1],
                     "读取通道3、1的软件版本": [3, 1],
+                    "帮我查CH03、CH01样机的软件版本": [3, 1],
                     "查看所有样机版本": [1, 2, 3], "查询已勾选设备固件版本": [1, 2, 3]}
         for text, channels in examples.items():
             with self.subTest(text=text):
@@ -40,13 +47,13 @@ class VersionRouteTests(unittest.TestCase):
                 self.assertEqual(version_route(text, None, self.targets)["workflow"], "business")
 
     def test_ambiguous_counts_invalid_duplicates_and_missing_targets_clarify(self):
-        for text in ("查询2台样机版本", "查询通道4版本", "查询通道1、1版本", "查询版本"):
+        for text in ("查询2台样机版本", "查询通道4版本", "查询CH04版本", "查询 DUT17 的版本", "查询 DUT04 的版本", "查询通道1、1版本", "查询版本"):
             with self.subTest(text=text):
                 self.assertEqual(version_route(text, None, self.targets)["intent"], "clarify")
         self.assertEqual(version_route("查询所有设备版本", None, ())["intent"], "clarify")
 
     def test_compound_historical_and_unrelated_text_never_shortcuts(self):
-        for text in ("不要查询版本", "查询版本后重启", "分析昨天的版本日志", "版本为什么不一致", "通道123版本",
+        for text in ("不要查询版本", "不要查DUT01的软版本", "查询版本后重启", "分析昨天的版本日志", "版本为什么不一致", "通道123版本",
                      "执行 cat /etc/config/deviceinfo 查询版本", "升级全部样机版本", "这三台是不是同一个版本", "版本为什么？"):
             with self.subTest(text=text):
                 self.assertIsNone(version_route(text, None, self.targets))
@@ -110,6 +117,8 @@ class VersionQueryTests(unittest.TestCase):
         self.assertFalse(self.requests[0].get("tools"))
         self.assertNotIn("login-only-secret", str(self.requests[0]))
         self.assertLess(len(str(self.requests[0])), 4000)
+        payload = json.loads(self.requests[0]["messages"][-1]["content"])
+        self.assertEqual(payload["dut_mapping"], [{"dut": f"DUT{n:02d}", "channel": n} for n in (1, 2, 3)])
         messages = self.store.chat_items(identifier)
         result_index = next(i for i,m in enumerate(messages) if m.get("kind", "").endswith(":result"))
         self.assertTrue(any(m["role"] == "assistant" for m in messages[result_index+1:]))
@@ -230,6 +239,25 @@ class VersionQueryTests(unittest.TestCase):
                 self.assertEqual(self.store.chat(identifier)["source"]["kind"], kind)
                 job = self.capabilities.jobs.status(self.record(identifier)["job_id"], self.service.capabilities.authority(identifier))
                 self.assertEqual(job["request"]["arguments"]["channel_ids"], [1, 3])
+
+    def test_remote_thread_dispatches_default_and_temporary_version_queries(self):
+        for platform in ('feishu', 'dingtalk'):
+            source = dict(kind=platform, robot='bot', corp='corp', group='group', sender='member', chat_type='group')
+            with self.subTest(platform=platform), patch(MODULE+'query_device_project_info', side_effect=self.device), patch.object(
+                    self.service, '_review_action', return_value=ActionAssessment('ordinary', 'version query')):
+                router = self.service.router
+                root = router.send('切到 DUT01', self.profile, source=source)['conversation_id']
+                self.assertEqual(router.send('加上 DUT03', self.profile, source=source)['conversation_id'], root)
+                for text, channels in [('查一下版本', [1, 3]), ('这次只查 DUT03 的版本', [3])]:
+                    result = router.send(text, self.profile, source=source)
+                    self.service.jobs.join()
+                    sid = result['identifier']
+                    self.assertEqual(result['conversation_id'], root)
+                    self.assertEqual(self.record(sid)['state'], 'completed')
+                    job = self.capabilities.jobs.status(self.record(sid)['job_id'], self.service.capabilities.authority(sid))
+                    self.assertEqual(job['request']['arguments']['channel_ids'], channels)
+                    self.assertEqual(tuple(self.store.chat(root)['dut_selection']), ('1', '3'))
+                    self.assertIn(text, [m['text'] for m in self.store.chat_items(sid) if m['role'] == 'user'])
 
     def test_ask_mode_requires_approval_before_any_device_call(self):
         self.store.set_setting("chat_permission_mode", "ask")

@@ -60,6 +60,39 @@ class ProjectProfileTests(unittest.TestCase):
         self.assertEqual(read_project_profile(original_run), original)
         self.assertFalse(self.store.dirty(context))
 
+    def test_initial_test_settings_are_atomic_and_keep_project_identity(self):
+        from src.services.project_profile_store import configured_power_cycles
+        from src.services.qt_configuration_service import QtConfigurationService
+        from src.services.project_store import WizardCreateError
+
+        profile = dict(test_type='power_cycle', type_config={'target_cycles': 11})
+        with patch.object(QtConfigurationService, 'write_initial_settings', side_effect=OSError('fixture')):
+            with self.assertRaisesRegex(WizardCreateError, '测试配置保存失败'):
+                self.store.create_in_parent(self.root, '初版', profile, test_settings={'cycles': 11})
+        self.assertEqual(list(self.root.iterdir()), [])
+        context = self.store.create_in_parent(self.root, '初版', profile, test_settings={'cycles': 11})
+        saved = context.saved_root / 'Auto_power_on_off_tool/config'
+        self.assertEqual(configured_power_cycles(saved), 11)
+        self.assertEqual(QtConfigurationService.read_values(saved)['project_info']['project_name'], '初版')
+        self.assertFalse(self.store.dirty(context))
+
+    def test_initial_environment_releases_reserved_power_if_publication_fails(self):
+        from src.services.project_store import WizardCreateError
+        from src.services.qt_channel_configuration import channel_environment
+
+        profile = dict(test_type='power_cycle')
+        environment = dict(channel_environment(), assignments={})
+        environment['channels'][0].update(enabled=True, power_com='COM101', power_channel='2')
+        reserved = {'fixture-registration'}
+        with patch.object(self.store, '_register_power', return_value=(reserved, set())), \
+                patch.object(self.store, '_publish_exclusive_project', side_effect=OSError('fixture')), \
+                patch.object(self.store, '_release_power') as release:
+            with self.assertRaisesRegex(WizardCreateError, '发布项目目录失败'):
+                self.store.create_in_parent(self.root, '电源登记', profile, environment=environment)
+            self.assertEqual(release.call_args.args[1], reserved)
+        self.assertFalse(self.store.opened)
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_reading_legacy_profile_and_cancelling_an_edit_do_not_type_the_project(self):
         context = self.store.create(self.root / '旧工程', '旧工程')
         previous = configuration_digest(context.config_dir)

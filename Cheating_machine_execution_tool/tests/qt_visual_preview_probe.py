@@ -6,6 +6,7 @@ from pathlib import Path
 import unittest
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QTextDocumentFragment
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel
 from qt_test_guard import install_qt_test_scope
@@ -54,7 +55,8 @@ class VisualPreviewTests(unittest.TestCase):
                         self.assertEqual(workbench.logs.scope_id, identifier)
                         if identifier == POWER:
                             detail = workbench.detail
-                            self.assertIn('320 / 500', detail.progress_text.text())
+                            caption = QTextDocumentFragment.fromHtml(detail.progress_text.text()).toPlainText()
+                            self.assertIn('320 / 500', caption)
                             self.assertEqual(detail.test_type_panel.ring.value, 64)
                             self.assertEqual(detail.test_type_panel.table.item(2, 7).text(), '2')
                             self.assertIn('异常', detail.channels.tiles[2].text())
@@ -235,7 +237,7 @@ class ProjectOverviewTests(unittest.TestCase):
         self.assertIn('成功详情', dialog.windowTitle())
         self.assertLessEqual(dialog.width(), dialog.screen().availableGeometry().width())
         self.assertEqual(dialog.table.rowCount(), 8)
-        self.assertEqual(dialog.table.item(0, 1).text(), 'CH01')
+        self.assertEqual(dialog.table.item(0, 1).text(), 'DUT01')
         self.assertEqual(dialog.table.item(0, 2).text(), '324')
         self.assertEqual(dialog.record_text.toPlainText(), '等待启动完成')
         QTest.keyClick(dialog, Qt.Key.Key_Escape)
@@ -246,7 +248,7 @@ class ProjectOverviewTests(unittest.TestCase):
         self.assertTrue(dialog.isVisible())
         self.assertIn('失败详情', dialog.windowTitle())
         self.assertEqual(dialog.table.rowCount(), 1)
-        self.assertEqual([dialog.table.item(0, col).text() for col in range(1, 4)], ['CH03', '1', '321'])
+        self.assertEqual([dialog.table.item(0, col).text() for col in range(1, 4)], ['DUT03', '1', '321'])
         self.assertEqual(dialog.record_text.toPlainText(), 'PON 注册超时')
         close = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Close)
         QTest.mouseClick(close, Qt.MouseButton.LeftButton)
@@ -256,7 +258,7 @@ class ProjectOverviewTests(unittest.TestCase):
         dialog = detail._metric_dialog
         self.assertIn('当前异常详情', dialog.windowTitle())
         self.assertEqual(dialog.table.rowCount(), 1)
-        self.assertEqual(dialog.table.item(0, 1).text(), 'CH03')
+        self.assertEqual(dialog.table.item(0, 1).text(), 'DUT03')
         self.assertIn('PON 注册超时', dialog.record_text.toPlainText())
         self.assertEqual(dialog.table.horizontalHeaderItem(3).text(), '异常事件')
         self.assertIn('第321轮验证失败', dialog.table.item(0, 3).text())
@@ -278,7 +280,7 @@ class ProjectOverviewTests(unittest.TestCase):
         QTest.mouseClick(success, Qt.MouseButton.LeftButton)
         self.assertEqual(detail._metric_dialog.table.rowCount(), 8)
         QTest.mouseClick(failure, Qt.MouseButton.LeftButton)
-        self.assertEqual(detail._metric_dialog.table.item(0, 1).text(), 'CH03')
+        self.assertEqual(detail._metric_dialog.table.item(0, 1).text(), 'DUT03')
         self.assertEqual(detail._metric_dialog.record_text.toPlainText(), 'PON 注册超时')
         QTest.mouseClick(attention, Qt.MouseButton.LeftButton)
         self.assertEqual(detail._metric_dialog.table.rowCount(), 0)
@@ -337,8 +339,8 @@ class ProjectOverviewTests(unittest.TestCase):
                 detail.execution_scroll.verticalScrollBar().setValue(0)
                 QTest.qWait(100)
                 self.assertIs(self.window.pages.currentWidget(), detail)
-                self.assertEqual(detail.config_scroll.isVisible(), detail.width() >= 1100)
-                self.assertEqual(self.window.logs.expanded, self.window.height() >= 850)
+                self.assertEqual(detail.config_scroll.isVisible(), name != 'aging-running' and detail.width() >= 1100)
+                self.assertEqual(self.window.logs.expanded, name != 'aging-running' and self.window.height() >= 850)
                 self.assertEqual(detail.execution_scroll.horizontalScrollBar().maximum(), 0)
                 self.assertLessEqual(detail.execution.width(), detail.execution_scroll.viewport().width())
                 labels = {widget.text() for widget in detail.execution.findChildren(QLabel)}
@@ -358,9 +360,14 @@ class ProjectOverviewTests(unittest.TestCase):
                 elif name == 'power-running':
                     self.assertEqual(self._values(detail.cycle_metrics), ('06:21:38', self.power.success_text, '1 轮', '1'))
                     self.assertEqual(detail.progress.value(), detail.test_type_panel.ring.value)
-                    self.assertIn('320 / 500', detail.progress_text.text())
-                    self.assertIn('CH03 PON 注册超时', detail.stage.text())
+                    caption = detail.progress_text
+                    self.assertEqual(QTextDocumentFragment.fromHtml(caption.text()).toPlainText(), self.power.progress_text)
+                    self.assertEqual(caption.accessibleName(), self.power.progress_text)
+                    self.assertIn('font-size: 20px', caption.text())
+                    self.assertIn('DUT03 PON 注册超时', detail.stage.text())
                     self.assertEqual(panel.table.rowCount(), 8)
+                    self.assertEqual([panel.table.horizontalHeaderItem(i).text() for i in (0, 1)], ['样机名称', '样机编号'])
+                    self.assertEqual([panel.table.item(2, i).text() for i in (0, 1)], ['DUT-03', 'DUT03'])
                     self.assertEqual(panel.table.item(2, 7).text(), '2')
                 else:
                     self.assertTrue(panel.title.isVisible())
@@ -369,14 +376,13 @@ class ProjectOverviewTests(unittest.TestCase):
                     self.assertTrue(panel.history_button.isVisible())
                     metrics = self._values(detail.aging_metrics)
                     self.assertEqual(metrics[:5], ('1 天 03:46:00', '3', '1', '1', '1'))
-                    self.assertNotEqual(metrics[-1], '—')
+                    self.assertEqual(metrics[-1], '1')
                     self.assertEqual(detail.aging_plan.text(), '计划 168 小时')
-                    self.assertEqual(detail.unavailable.text(), '未接入 1 项')
                     self.assertTrue(detail.cycle_metrics.isHidden())
                     self.assertTrue(detail.test_type_panel.ring.isHidden())
                     self.assertTrue(detail.progress.isHidden())
-                    self.assertTrue(detail.aging_trend.isVisible())
-                    self.assertIn('暂无', detail.aging_trend.text())
+                    self.assertTrue(detail.last_observation.isVisible())
+                    self.assertEqual(detail.last_observation.text(), '最近有效观测  ' + panel.table.item(0, 13).text())
                     self.assertEqual(detail.test_type_panel.presence.rowCount(), 4)
                     self.assertEqual(detail.test_type_panel.table.rowCount(), 4)
                 metrics = detail.aging_metrics if name == 'aging-running' else detail.cycle_metrics
@@ -411,7 +417,7 @@ class ProjectOverviewTests(unittest.TestCase):
                                                                  run_id='', test_overview={})))
         self.assertEqual(self._values(detail.aging_metrics), ('—',) * 6)
         self.assertTrue(detail.aging_plan.isHidden())
-        self.assertTrue(detail.unavailable.isHidden())
+        self.assertEqual(detail.last_observation.text(), '最近有效观测  —')
         self.assertTrue(detail.aging_empty.isVisible())
         self.assertFalse(detail.test_type_panel.health_cards.isVisible())
         self.assertTrue(detail.summary.isHidden())
@@ -607,7 +613,7 @@ class DashboardPriorityTests(unittest.TestCase):
         self.assertIn('320 / 500 轮', current_power.headline)
         self.assertIn('PON 注册超时', current_power.detail)
         self.assertIn('64%', self._index_for(POWER, 4).data())
-        self.assertIn('CH04 正在重试', self._index_for(POWER, 4).data())
+        self.assertIn('DUT04 正在重试', self._index_for(POWER, 4).data())
         self.assertIsNone(self._index_for(self.idle.project_id).data(_RUN_ROLE).progress)
 
         aging = self._index_for(AGING).data(_RUN_ROLE)

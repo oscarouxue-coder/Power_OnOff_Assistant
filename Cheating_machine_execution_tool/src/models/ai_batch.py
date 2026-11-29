@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 READ_ONLY_TOOLS = frozenset(("ask_user", "read_test_evidence", "read_pc_environment",
     "read_network_state", "read_serial_log", "read_serial_status", "read_local_file",
-    "read_dut_state", "probe_connectivity"))
+    "read_dut_state", "probe_connectivity", "read_disconnect_history", "read_serial_system"))
 LABELS = {"pending": "未执行", "completed": "已取得证据", "reachable": "Ping可达",
           "unreachable": "Ping不通", "failed": "检查/执行失败", "unknown": "结果待核实",
           "waiting": "等待回复", "stopped": "已停止", "skipped": "跳过"}

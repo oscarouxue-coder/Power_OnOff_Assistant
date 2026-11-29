@@ -271,6 +271,30 @@ class RemoteConversationTests(unittest.TestCase):
         self.addCleanup(self.close_remote)
         self.message = RemoteMessage.parse(incoming())
 
+    def test_dut_choices_and_requests_share_one_platform_conversation(self):
+        self.diag.configure(self.profile, (TARGET, replace(TARGET, channel=3, port='COM103')))
+        message = self.message
+        def send(text):
+            self.remote._dispatch(replace(message, text=text))
+            return self.remote._existing(message, self.remote._selected(message))
+        with patch.object(self.remote, 'reply') as reply, patch.object(self.service, 'send') as single, \
+                patch.object(self.service.batch, 'submit') as batch:
+            root = send('切到 DUT01')
+            self.assertEqual(send('加上 DUT03'), root)
+            self.assertIn('DUT01、DUT03', reply.call_args.args[1])
+            batch.assert_not_called()
+            single.assert_not_called()
+            worker = send('读取设备系统状态')
+            self.assertEqual([r['channel'] for r in self.store.chat(worker)['batch_targets']], [1, 3])
+            self.assertEqual(self.store.chat(worker)['thread_root'], root)
+            batch.assert_called_once()
+            self.assertEqual(send('移除 DUT01'), worker)
+            one = send('读取设备系统状态')
+            self.assertEqual(self.store.chat(one)['target']['channel'], 3)
+            self.assertEqual(self.store.chat(one)['thread_root'], root)
+            self.assertEqual(single.call_args.args[:2], (one, '读取设备系统状态'))
+            self.assertEqual(tuple(self.store.chat(root)['dut_selection']), ('3',))
+
     def close_remote(self):
         self.remote.begin_close()
         for thread in (self.remote.worker, self.remote.sender_thread):
@@ -373,7 +397,7 @@ class RemoteConversationTests(unittest.TestCase):
         self.remote.reply(self.message, "model-secret app-secret sign-secret " + TARGET.password, 1)
         _, text = self.remote.outbox.get_nowait()
         self.assertIn("项目A", text)
-        self.assertIn("通道1", text)
+        self.assertIn("DUT01", text)
         for value in ("model-secret", "app-secret", "sign-secret", TARGET.password):
             if value:
                 self.assertNotIn(value, text)

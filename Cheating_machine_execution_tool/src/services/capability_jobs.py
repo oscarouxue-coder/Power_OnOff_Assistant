@@ -122,6 +122,25 @@ class CapabilityJobs:
             return self._start(capability, arguments, authority, resources, runner, risk=risk,
                                recheck=recheck, observational=observational)
 
+    def unknown_retries(self, capability, channels):
+        """Return unresolved last outcomes for this business on each requested DUT."""
+        remaining = set(channels)
+        unknown = []
+        with self.lock:
+            if not remaining or not self.db.execute(
+                    "SELECT 1 FROM jobs WHERE capability=? AND state='unknown' LIMIT 1", (capability,)).fetchone():
+                return ()
+            for job, state, payload in self.db.execute(
+                    "SELECT id,state,payload FROM jobs WHERE capability=? AND state IN ('unknown','succeeded') "
+                    "ORDER BY created DESC,rowid DESC", (capability,)):
+                affected = remaining.intersection(json.loads(payload)['arguments'].get('channel_ids', ()))
+                if affected and state == 'unknown':
+                    unknown.append(job)
+                remaining.difference_update(affected)
+                if not remaining:
+                    break
+        return tuple(unknown)
+
     def _start(self, capability, arguments, authority, resources, runner, *, risk, recheck, observational):
         authority.check(arguments.get("channel_ids", ()), risk)
         digest = fingerprint(dict(capability=capability, arguments=arguments))
@@ -138,6 +157,11 @@ class CapabilityJobs:
                 "AND state NOT IN ('succeeded','failed','stopped','skipped','unknown')", (digest, authority.principal)).fetchone()
             if active:
                 return dict(job_id=active[0], state=active[1], reused=True)
+            if (not self.require_job_review and authority.source == 'local'
+                    and authority.mode in ('full_access', 'auto_review')):
+                unknown = self.unknown_retries(capability, arguments.get('channel_ids', ()))
+                if unknown and not (authority.approved and unknown == authority.reviewed_unknown_jobs):
+                    raise CapabilityError("previous_result_unknown", "上次同类业务结果待核实，请重新核对本次操作")
             if self.require_job_review and not observational:
                 for payload, in self.db.execute("SELECT payload FROM jobs WHERE state='unknown'"):
                     affected = {r for r in json.loads(payload).get("resources", ()) if r.startswith(
@@ -230,6 +254,13 @@ class CapabilityJobs:
         from src.services.power_worker_lifetime import power_worker_notice
 
         return capability in POWER_JOB_IDS and bool(power_worker_notice(self.project_context))
+
+    def operator_summaries(self):
+        with self.lock:
+            rows = self.db.execute("SELECT id,capability,state,json_extract(payload,'$.arguments.channel_ids') "
+                                   "FROM jobs ORDER BY updated DESC")
+            return [(job, capability, state, json.loads(channels) if channels else [])
+                    for job, capability, state, channels in rows]
 
     def runtime_states(self):
         """Host-local summary, without request arguments, credentials or principals."""

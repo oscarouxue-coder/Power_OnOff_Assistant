@@ -35,7 +35,7 @@ class DiagnosticTransport:
         if not cleanup and (self.stop.is_set() or (self.serial_cancel is not None and self.serial_cancel.is_set())):
             raise InterruptedError("诊断采集已取消")
         if self.busy(self.target):
-            raise RuntimeError("目标正在执行设备操作，跳过主动采集")
+            raise RuntimeError("目标当前未通过主动采集准入保护，跳过主动采集")
 
     def _invalidate(self, reason, dispatched=False):
         self.invalid_reason = reason
