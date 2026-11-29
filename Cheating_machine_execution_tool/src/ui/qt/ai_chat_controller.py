@@ -357,6 +357,12 @@ class AiChatController:
         if self.workspace.closing or not self._is_open(dialog):
             return True
         if polling:
+            if isinstance(result.payload, ChatAuthorizationReview):
+                if dialog.view and dialog.view.selected == result.payload.submitted[0]:
+                    if not dialog.composer.toPlainText():
+                        dialog.composer.setPlainText(result.payload.submitted[1])
+                    dialog.show_monitor(result.payload.settings, submitted=result.payload.submitted)
+                return True
             if not result.error and result.payload is not None:
                 dialog.show_view(result.payload)
             return True

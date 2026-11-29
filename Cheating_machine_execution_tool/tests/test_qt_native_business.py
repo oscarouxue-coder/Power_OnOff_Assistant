@@ -1,5 +1,7 @@
 """Qt local requests through the existing approval and durable job paths, with Fake devices."""
 from types import SimpleNamespace
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import json
 from functools import partial
 from threading import Event
@@ -12,7 +14,7 @@ from test_ai_core import call, chat
 from src.models.capabilities import CapabilityAuthority, CapabilityError
 from src.services.qt_ai_chat import QtAiChat, QtLocalConversation
 from src.services.qt_device_diagnostics import QtDevicePermissions, QtDiagnosticToolExecutor
-from src.services.qt_native_business import local_business_request
+from src.services.qt_native_business import business_list_entry, local_business_request
 from src.services.project_diagnostic_transport import ProjectDiagnosticTransport
 
 
@@ -48,6 +50,256 @@ class NativeBusinessTests(unittest.TestCase):
                 return actions[0]
             time.sleep(.01)
         self.fail('no approval: ' + str(self.logs[-8:]))
+
+    def enable_natural_routing(self):
+        self.route_replies = deque()
+        self.native.closing = False
+        self.native._route_errors = {}
+        self.service.route_display = {}
+        self.service.local_display = Mock()
+        self.service.resolve_intent = QtLocalConversation.resolve_intent.__get__(self.service)
+        self.native._intent_worker = ThreadPoolExecutor(max_workers=1)
+        self.addCleanup(self.native._intent_worker.shutdown)
+
+    def natural(self, text, action, operation='', arguments=None, *, usage=None, **overrides):
+        result = dict(intent='switch', scope='device', channel=1, question=text, clarification='',
+                      workflow='business', business_action=action, operation=operation, arguments=arguments or {})
+        result.update(overrides)
+        response = chat(json.dumps(result, ensure_ascii=False))
+        if usage is not None:
+            response['usage'] = usage
+        self.route_replies.append(response)
+        self.native._send(self.native.selected, text)
+        self.native._intent.future.result(timeout=5)
+        self.native.finish_intent()
+        self.assertFalse(self.native._route_errors)
+
+    def test_natural_version_upgrade_and_bare_path_keep_target_and_approval(self):
+        self.enable_natural_routing()
+        root = self.native.selected
+        with patch(version_fixture.MODULE + 'query_device_project_info', side_effect=self.device):
+            self.native._send(root, '帮我查询DUT01的软件版本')
+            action = self.pending()
+            self.service.actions.decide(self.native.selected, action['id'], action['fingerprint'], True)
+            self.service.jobs.join()
+        with patch.object(self.capabilities, 'execute') as engine, patch.object(self.capabilities, 'validate'):
+            self.natural('帮我升级一下DUT01的软件版本，你需要什么信息可以问我', 'start', 'start_firmware_upgrade',
+                         {'firmware_path': 'guessed.bin', 'upgrade_type': '全包升级'})
+            self.assertIn('固件的本机路径', self.store.chat(root)['business_draft']['question'])
+            self.assertFalse(self.store.chat(root)['business_draft']['arguments'])
+            self.natural('页面升级', 'supplement', arguments={'upgrade_type': '页面升级'})
+            self.assertEqual(self.store.chat(root)['business_draft']['arguments'], {'upgrade_type': '页面升级'})
+            self.natural('sample.bin', 'supplement', arguments={'firmware_path': 'sample.bin'})
+            action = self.pending()
+            self.assertEqual(action['params'], dict(channel_ids=[1], firmware_path='sample.bin', upgrade_type='页面升级'))
+            self.assertEqual(self.store.chat(self.native.selected)['thread_root'], root)
+            engine.assert_not_called()
+            self.service.actions.decide(self.native.selected, action['id'], action['fingerprint'], False)
+            self.service.jobs.join()
+            self.natural('升级怎么样了？', 'status', 'start_firmware_upgrade')
+            self.assertIn('未获得具体业务批准', self.store.chat_items(self.native.selected)[-1]['text'])
+            engine.assert_not_called()
+
+    def test_natural_wan_changes_and_progress_read_original_jobs(self):
+        from src.models.ai_actions import ActionAssessment
+        self.enable_natural_routing()
+        root = self.native.selected
+        self.native._send(root, '切到 DUT01')
+        def record(capability, args, authority):
+            return self.capabilities.jobs.start(capability, args, authority, (), lambda _: {'state': 'succeeded'})
+        with patch.object(self.capabilities, 'execute', side_effect=record) as engine, patch.object(
+                self.service, '_review_action', return_value=ActionAssessment('ordinary', 'Fake review')):
+            self.natural('看看它的 WAN', 'start', 'query_wan')
+            action = self.pending()
+            self.service.actions.decide(self.native.selected, action['id'], action['fingerprint'], True)
+            self.service.jobs.join()
+            self.natural('帮我改一下 WAN', 'start', 'configure_wan', {'settings': {'operation': 'modify'}})
+            self.assertIn('WAN 连接编号', self.store.chat(root)['business_draft']['question'])
+            self.natural('连接 2 的 VLAN 改为 230', 'supplement', arguments={
+                'settings': {'connection_index': '2', 'vlan_id': '230'}})
+            action = self.pending()
+            self.assertEqual(engine.call_count, 1)
+            self.assertEqual(action['params'], {'channel_ids': [1], 'preserve_existing': True, 'settings': {
+                'operation': 'modify', 'connection_index': '2', 'vlan_id': '230'}})
+            self.service.actions.decide(self.native.selected, action['id'], action['fingerprint'], True)
+            self.service.jobs.join()
+            self.natural('任务怎么样了？', 'status')
+            self.assertEqual(len(self.store.chat(root)['qt_receipt_choices']), 2)
+            self.native._send(self.native.selected, '1')
+            self.assertIn('原任务', self.store.chat_items(self.native.selected)[-1]['text'])
+            self.assertEqual(engine.call_count, 2)
+
+    def test_natural_upgrade_corrects_failed_preflight_and_consumes_confirmation_once(self):
+        self.enable_natural_routing()
+        root = self.native.selected
+        confirmation = '确认固件适配 abcd1234'
+        results = [CapabilityError('firmware_not_found', '未找到固件'),
+            CapabilityError('compatibility_confirmation_required', '请核对固件',
+                firmware={'path': 'new.bin', 'sha256': 'fixture-hash'}, confirmation=confirmation), {'ok': True}]
+        with patch.object(self.capabilities, 'validate', side_effect=results), patch.object(
+                self.capabilities.upgrades, 'confirm') as confirm, patch.object(
+                self.capabilities, 'execute', return_value={'job_id': 'fixture'}) as execute:
+            self.natural('给 DUT01 页面升级，用 old.bin', 'start', 'start_firmware_upgrade',
+                         {'firmware_path': 'old.bin', 'upgrade_type': '页面升级'})
+            self.service.jobs.join()
+            self.assertEqual(self.store.chat(root)['business_draft']['arguments'], {'upgrade_type': '页面升级'})
+            def entry():
+                return business_list_entry(self.store.chat(root), self.store.chat(self.native.selected))
+            self.assertEqual(entry(), ('DUT01 · 固件升级', '等待补充参数'))
+            self.natural('new.bin', 'supplement', arguments={'firmware_path': 'new.bin'},
+                         usage=dict(prompt_tokens=210, completion_tokens=14))
+            self.service.jobs.join()
+            route = self.store.chat(root)['qt_route_usage']
+            self.assertEqual((route['request_kind'], route['source'], route['total_tokens']),
+                             ('intent_route', 'api', 224))
+            calls_before_confirmation = len(self.requests)
+            self.assertIn('fixture-hash', self.store.chat_items(self.native.selected)[-1]['text'])
+            self.assertEqual(entry(), ('DUT01 · 固件升级', '等待固件适配确认'))
+            with self.assertRaisesRegex(ValueError, '没有对应'):
+                self.native._send(self.native.selected, '确认固件适配 12345678')
+            self.assertEqual(entry()[1], '等待固件适配确认')
+            execute.assert_not_called()
+            self.native._send(self.native.selected, confirmation)
+            action = self.pending()
+            execute.assert_not_called()
+            self.assertEqual(action['params']['firmware_path'], 'new.bin')
+            self.service.reply_display = {}
+            usage = self.native._context_view(self.store.chat(self.native.selected), True,
+                                              members=self.store.chats())
+            self.assertEqual(usage.heading, '本步未调用模型\n上次请求 · 目标识别')
+            self.assertEqual(usage.used, 224)
+            self.service.actions.decide(self.native.selected, action['id'], action['fingerprint'], True)
+            self.service.jobs.join()
+            self.assertEqual(entry()[1], '已受理')
+            adapter = self.service.local_business_adapter
+            sid = self.native.selected
+            def reply():
+                rows = [m for m in self.store.chat_items(sid) if m['kind'] == 'native_job:fixture']
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]['role'], 'assistant')
+                return rows[0]
+            self.assertIn('已接到DUT01 的页面升级任务', reply()['text'])
+            stamp = reply()['created']
+            for state, stage, expected, message in [
+                    ('queued', 'preparing', '排队中', '正在准备执行'), ('running', 'preparing', '执行中', '正在准备升级'),
+                    ('running', 'transferring', '执行中', '正在传输固件'), ('running', 'waiting_reboot', '执行中', '正在等待设备重启'),
+                    ('stop_requested', 'waiting_reboot', '正在停止', '正在等待安全停止'), ('succeeded', 'succeeded', '已完成', '已完成')]:
+                row = dict(job_id='fixture', state=state, stage=stage, capability_id='firmware.upgrade')
+                with patch.object(adapter, 'receipt', return_value=row):
+                    self.assertTrue(adapter.publish_terminal(self.native.selected))
+                    if state != 'succeeded':
+                        self.assertFalse(adapter.publish_terminal(self.native.selected))
+                self.assertEqual(reply()['created'], stamp)
+                self.assertIn(message, reply()['text'])
+                self.assertEqual(entry()[1], expected)
+            self.assertFalse(self.store.save_job_reply(sid, 'fixture', '迟到的受理回执', initial=True))
+            self.assertIn('已完成', reply()['text'])
+            from test_qt_ai_turn_display import TurnDisplayTests
+            from src.services.ai_record_titles import AiRecordTitles
+            conversation, _ = TurnDisplayTests._cancel_conversation(self.store)
+            view = TurnDisplayTests._cancel_view(self.store, conversation, sid)
+            view.titles = AiRecordTitles(self.store, conversation.emit)
+            for cursor in (None, 1):
+                view.cursor = cursor
+                usage = view.snapshot().context_usage
+                self.assertEqual(usage.heading, '本步未调用模型\n上次请求 · 目标识别')
+                self.assertEqual(usage.used, 224)
+            for row in self.store.chats():
+                if row.get('qt_route_usage'):
+                    self.store.update_chat(row['id'], qt_route_usage=None)
+            legacy = view.snapshot().context_usage
+            self.assertEqual(legacy.heading, '本步未调用模型\n历史模型用量未记录')
+            self.assertIsNone(legacy.used)
+            self.assertEqual(len(self.requests), calls_before_confirmation)
+            with self.assertRaisesRegex(ValueError, '没有对应'):
+                self.native._send(self.native.selected, confirmation)
+            confirm.assert_called_once()
+            execute.assert_called_once()
+
+    def test_terminal_upgrade_bubble_recovers_original_job_without_dispatch(self):
+        from src.services.ai_store import DiagnosticStore
+        adapter = self.native._local_business_adapter()
+        reopened = DiagnosticStore(self.store.directory)
+        self.addCleanup(reopened.close)
+        for state, expected in [('failed', '失败'), ('unknown', '结果待核实'), ('stopped', '已停止')]:
+            sid = self.service.create_blank_session(self.profile)
+            self.store.update_chat(sid, qt_business_tool='start_firmware_upgrade', batch_targets=[dict(channel=1)])
+            args = dict(upgrade_type='全包升级', transfer_method='Tftp指令', channel_ids=[1])
+            row = dict(job_id='saved-job', capability_id='firmware.upgrade', state=state, stage=state,
+                       request=dict(arguments=args), result=dict(items=[dict(vlan='vlan116', message='原引擎原因')]))
+            with patch.object(adapter, 'receipt', return_value=row):
+                adapter.publish_terminal(sid)
+                adapter.publish_terminal(sid)
+            replies = [m for m in reopened.chat_items(sid) if m['kind'] == 'native_job:saved-job']
+            self.assertEqual(len(replies), 1)
+            self.assertIn('DUT01 的TFTP 指令全包升级 · ' + expected, replies[0]['text'])
+            self.assertIn('原引擎原因', replies[0]['text'])
+        self.assertFalse(any(m['kind'] == 'native_job:saved-job' for m in self.store.chat_items(self.native.selected)))
+
+    def test_full_access_upgrade_preflight_failure_waits_for_firmware_confirmation(self):
+        self.enable_natural_routing()
+        self.native.access.permission_mode = 'full_access'
+        receipt = CapabilityError('compatibility_confirmation_required', '请核对固件',
+                                  firmware={'path': 'test.bin', 'sha256': 'sample'}, confirmation='确认固件适配 12345678')
+        with patch.object(self.capabilities, 'execute', side_effect=receipt):
+            self.natural('给 DUT01 页面升级，用 test.bin', 'start', 'start_firmware_upgrade',
+                         {'firmware_path': 'test.bin', 'upgrade_type': '页面升级'})
+            self.service.jobs.join()
+        row = self.store.chat(self.native.selected)
+        self.assertEqual(row['native_terminal'], 'failed')
+        self.assertEqual(business_list_entry({}, row), ('DUT01 · 固件升级', '等待固件适配确认'))
+        self.assertFalse(self.capabilities.jobs.runtime_states())
+
+    def test_business_list_uses_saved_job_and_preflight_evidence(self):
+        base = dict(qt_business_tool='start_firmware_upgrade', batch_targets=[{'channel': 1}])
+        for fields, expected in [
+                (dict(native_terminal='failed', qt_firmware_confirmation='确认固件适配 00000012'), '等待固件适配确认'),
+                (dict(native_terminal='failed', qt_admission_code='resource_busy'), '资源占用'),
+                (dict(native_terminal='failed', qt_admission_code='previous_result_unknown'), '待核实'),
+                (dict(native_terminal='failed', qt_business_notice='预检错误'), '未启动'),
+                (dict(native_terminal='blocked'), '未获批准'), (dict(native_terminal='cancelled'), '已取消'),
+                (dict(native_terminal='failed', native_job_id='real-job', qt_firmware_confirmation='old'), '失败'),
+                (dict(native_terminal='unknown', native_job_id='real-job'), '待核实'),
+                (dict(native_terminal='skipped', native_job_id='real-job'), '已跳过'),
+                (dict(native_terminal='stopped', native_job_id='real-job'), '已停止')]:
+            with self.subTest(fields=fields):
+                self.assertEqual(business_list_entry({}, dict(base, **fields))[1], expected)
+        self.assertEqual(business_list_entry(dict(qt_receipt_choices=['a', 'b']), base)[1], '等待选择任务')
+        self.assertEqual(business_list_entry({}, dict(qt_operator_jobs={'job': '查询版本'})), ('查询版本', '等待任务回执'))
+        self.assertEqual(business_list_entry(dict(business_draft=dict(operation='power_off', targets={})), base),
+                         ('下电', '等待选择设备'))
+
+    def test_natural_ambiguity_cancel_consult_and_catalogue(self):
+        from src.services.qt_business_intent import available_operations, capability_id
+        from src.services.qt_native_business import BUSINESS_OPERATIONS
+        self.enable_natural_routing()
+        root = self.native.selected
+        self.native._send(root, '切到 DUT01、DUT02')
+        with patch.object(self.native, '_dispatch_local_business') as dispatch:
+            self.natural('给它上电', 'start', 'power_on')
+            self.assertIn('哪台', self.store.chat(root)['business_draft']['question'])
+            self.natural('好的', 'supplement', scope='batch', channel=None, channels=[1, 2])
+            self.assertFalse(self.store.chat(root)['business_draft']['targets'])
+            self.natural('先不办了', 'cancel')
+            self.assertIsNone(self.store.chat(root)['business_draft'])
+            self.natural('怎么升级？', 'consult', clarification='请先选择固件。')
+            self.natural('帮我做个未开放的业务', 'unsupported')
+            self.assertIn('尚未接入', self.store.chat_items(self.native.selected)[-1]['text'])
+            self.natural('给 DUT02 上电', 'start', 'power_on', channel=1)
+            self.assertIn('不一致', self.store.chat_items(self.native.selected)[-1]['text'])
+            dispatch.assert_not_called()
+            from src.services.capability_parameter_services import ParameterCapabilities
+            ParameterCapabilities(self.capabilities)
+            operations = available_operations(self.capabilities.registry)
+            for name, tool in BUSINESS_OPERATIONS.items():
+                with self.subTest(name=name):
+                    self.assertEqual(operations[tool]['label'], name)
+                    self.natural('请办理' + name + ' DUT01', 'start', tool)
+                    self.assertEqual(capability_id(tool), self.capabilities.registry.get(capability_id(tool)).capability_id)
+                    if (self.store.chat(root).get('business_draft') or {}).get('operation') == tool:
+                        self.natural('取消准备', 'cancel')
+                    else:
+                        self.assertEqual(dispatch.call_args.args[3], (tool, (1,)))
 
     def test_qt_send_requires_approval_then_reads_one_original_multichannel_job(self):
         with patch(version_fixture.MODULE + 'query_device_project_info', side_effect=self.device):
@@ -171,6 +423,8 @@ class NativeBusinessTests(unittest.TestCase):
             self.service.jobs.join()
             execute.assert_not_called()
             self.assertFalse(self.capabilities.jobs.runtime_states())
+            session = self.store.chat(self.native.selected)
+            self.assertEqual(business_list_entry({}, session), ('DUT02 · 下电', '已拒绝'))
         self.assertFalse(self.requests)
 
     def test_confirmed_full_access_dispatches_once_with_monitor_off(self):

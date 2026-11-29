@@ -12,7 +12,7 @@ from src.models.project_review import ReviewRequired
 from src.services.ai_context_budget import ContextCapacity, context_capacity, refresh_model_context
 from src.services.ai_store import profile_fingerprint
 from src.services.project_store import ProjectStore
-from src.services.zcode_model_binding import (follows_project_model, project_credentials,
+from src.services.zcode_model_binding import (configured_zcode_profile, follows_project_model, project_credentials,
     remember_verified_model, save_cli_path, selected_project_model)
 from src.utils.ai_redaction import DiagnosticRedactor
 
@@ -48,10 +48,38 @@ class QtModelSettings:
             capacity = ContextCapacity()
         cli = stored_profile(store)
         source = selected_project_model(store)
+        path = self.workspace.models.setting('qt_zcode_path', '') or (cli.base_url if cli else installed_cli())
+        follow = follows_project_model(store)
+        try:
+            zprofile = configured_zcode_profile(store, profile if follow else None) if path and not draft else None
+        except (ValueError, OSError) as error:
+            zprofile = None
+            cli_issue = '配置不可用：' + str(error)
+        else:
+            cli_issue = '未配置'
+        results = []
+        for engine, actual in (('原生 Agent', profile), ('ZCode CLI', zprofile)):
+            key = self._result_key(engine, profile, follow)
+            prior = store.models.setting(key, {}) if not draft else {}
+            model = actual.model if actual else (profile.model if follow else '')
+            if prior and actual and prior['fingerprint'] == profile_fingerprint(actual):
+                state = prior['detail']
+            elif prior:
+                state = '配置已变化，测试结果已过期' + (' · ' + cli_issue if not actual else '')
+            elif actual and actual.tested_fingerprint == profile_fingerprint(actual):
+                state = '问答通过 · 工具' + ('通过' if actual.capability == '可自动诊断' else '未通过')
+            elif engine == 'ZCode CLI' and not actual:
+                state = cli_issue
+            else:
+                state = '未测试'
+            results.append(' · '.join(filter(None, (engine, model, state))))
         return ModelSettingsView(profiles, profile, capacity.tokens, capacity.source, draft, notice, model_ids,
-                                 review_field, self.workspace.models.setting('qt_zcode_path', '') or
-                                 (cli.base_url if cli else installed_cli()), follows_project_model(store),
-                                 source.model if source else '')
+                                 review_field, path, follow, source.model if source else '', tuple(results))
+
+    @staticmethod
+    def _result_key(engine, profile, follow):
+        account = 'local' if engine == 'ZCode CLI' and not follow else profile.id
+        return 'qt_model_test:' + engine + ':' + account
 
     @staticmethod
     def _check_profile(store, base, draft=False):
@@ -140,6 +168,8 @@ class QtModelSettings:
         if self.probe is not None:
             raise ValueError('已有模型请求正在执行，请等待结束')
         store = self.store(context)
+        if operation == 'ai_model_test':
+            return self._start_engine_tests(identifier, context, store, self._save(store, *args))
         cli_test = operation == 'ai_model_zcode_test'
         source = credentials = None
         if cli_test:
@@ -159,8 +189,6 @@ class QtModelSettings:
             profile = self._save(store, *args)
         models = self.workspace.models
         try:
-            if operation == 'ai_model_test' and not profile.model:
-                raise ReviewRequired('configuration_incomplete', '请先选择或填写模型 ID', 'model', 'model')
             key = '' if cli_test else store.key(profile)
         except (ValueError, RuntimeError) as error:
             notice = DiagnosticRedactor((args[-1].strip(),)).text(error)
@@ -198,6 +226,91 @@ class QtModelSettings:
                       self.cli_path_generation, source)
         return None
 
+    def _start_engine_tests(self, identifier, context, store, profile):
+        follow = follows_project_model(store)
+        source = profile if follow else None
+        stop, replies = threading.Event(), queue.SimpleQueue()
+        try:
+            cli = configured_zcode_profile(store, source)
+            cli_issue = ''
+        except (OSError, ValueError) as error:
+            cli, cli_issue = None, '未配置或配置不可用：' + str(error)
+
+        def test(engine, actual):
+            if actual is None:
+                return None, cli_issue
+            client = None
+            redactor = DiagnosticRedactor()
+            try:
+                if engine == 'ZCode CLI':
+                    credentials = (lambda: project_credentials(store, actual, source=source)) if source else None
+                    if credentials:
+                        _, key = credentials()
+                        redactor = DiagnosticRedactor((key,))
+                    client = ZCodeClient(actual, redactor, self.emit, credentials=credentials)
+                    client.log_location = str(self.workspace.directory / 'workspace.log')
+                else:
+                    if not actual.model.strip():
+                        raise ValueError('请填写模型 ID')
+                    key = store.key(actual)
+                    redactor = DiagnosticRedactor((key,))
+                    client = DiagnosticModelClient(actual, key, redactor, emit=self.emit)
+                capability, detail = client.test_connection(stop)
+                detail = redactor.text(detail).replace('；主动采集禁用', '')
+                return capability, '问答通过 · 工具' + ('通过' if capability == '可自动诊断' else '未通过') + ' · ' + detail
+            except Exception as error:
+                return None, '问答未确认 · 工具未确认 · ' + redactor.text(error)
+            finally:
+                if client is not None:
+                    client.close()
+
+        def run():
+            outcomes = []
+            for engine, actual in (('原生 Agent', profile), ('ZCode CLI', cli)):
+                if stop.is_set():
+                    break
+                try:
+                    outcome = test(engine, actual)
+                except Exception:
+                    outcome = None, '连接关闭失败，请重新测试'
+                outcomes.append((engine, actual, *outcome))
+            replies.put(outcomes)
+
+        self.emit('[AI配置] 开始测试原生 Agent 和 ZCode CLI 的问答与工具能力')
+        thread = threading.Thread(target=run, name='qt-ai-engine-tests', daemon=True)
+        thread.start()
+        self.probe = (identifier, context, 'ai_model_test', profile, stop, replies, thread, None,
+                      self.cli_path_generation, source)
+
+    def _finish_engine_tests(self, store, base, outcomes, generation, source):
+        messages = []
+        for engine, actual, capability, detail in outcomes:
+            current = next((p for p in store.profiles() if p.id == base.id), None)
+            if engine == '原生 Agent':
+                valid = current and profile_fingerprint(current) == profile_fingerprint(base)
+            else:
+                valid = (actual and generation == self.cli_path_generation and
+                         self._unchanged_cli_test(store, actual, source))
+            if valid:
+                fingerprint = profile_fingerprint(actual)
+                store.models.set_setting(self._result_key(engine, base, source is not None),
+                                         dict(fingerprint=fingerprint, detail=detail))
+                if engine == '原生 Agent' and capability:
+                    store.save_profile(replace(current, capability=capability, tested_fingerprint=fingerprint))
+                elif engine == 'ZCode CLI' and capability == '可自动诊断':
+                    tested = replace(actual, capability=capability, tested_fingerprint=fingerprint)
+                    save_cli_path(store.models, actual.base_url)
+                    if source is None:
+                        store.models.set_setting('qt_zcode_connection', asdict(tested))
+                    else:
+                        remember_verified_model(store, source, tested)
+            elif actual:
+                detail = '配置已变化，已丢弃旧测试结果'
+            message = engine + ' · ' + (actual.model + ' · ' if actual else '') + detail
+            self.emit('[AI配置] ' + message)
+            messages.append(message)
+        return self._view(store, notice='\n'.join(messages))
+
     def take_result(self):
         if self.probe is None:
             return None
@@ -205,7 +318,7 @@ class QtModelSettings:
         if thread.is_alive():
             return None
         self.probe = None
-        result, problem = replies.get_nowait()
+        outcome = replies.get_nowait()
         project_id = context.identity.project_id
         if stop.is_set() or self.workspace.projects.opened.get(project_id) is not context:
             self.emit('[AI配置] 模型请求已取消，未应用迟到结果')
@@ -213,6 +326,10 @@ class QtModelSettings:
         try:
             store = self.store(context)
             with self.workspace.models.lock:
+                if operation == 'ai_model_test':
+                    view = self._finish_engine_tests(store, profile, outcome, generation, source)
+                    return identifier, operation, project_id, view, ''
+                result, problem = outcome
                 if operation == 'ai_model_zcode_test':
                     if generation != self.cli_path_generation:
                         notice = '测试期间已重新保存本机 CLI 路径，请测试当前路径'
@@ -234,16 +351,8 @@ class QtModelSettings:
                 if current is None or profile_fingerprint(current) != profile_fingerprint(profile):
                     self.emit('[AI配置] 共享配置已改变，跳过旧请求结果')
                     return identifier, operation, project_id, self._view(store, notice='共享配置已变化，请核对'), ''
-                model_ids = ()
-                if problem:
-                    notice = problem
-                elif operation == 'ai_model_refresh':
-                    notice, model_ids = '模型列表及容量已刷新', result
-                else:
-                    capability, detail = result
-                    current = store.save_profile(replace(current, capability=capability,
-                        tested_fingerprint=profile_fingerprint(current)))
-                    notice = redactor.text(capability + '：' + detail)
+                model_ids = () if problem else result
+                notice = problem or '模型列表及容量已刷新'
                 self.emit('[AI配置] ' + notice)
                 return identifier, operation, project_id, self._view(store, current, notice=notice, model_ids=model_ids), ''
         except Exception as error:
@@ -256,9 +365,9 @@ class QtModelSettings:
             return False
         try:
             if source is None:
-                return make_profile(profile.base_url) == profile
+                return profile_fingerprint(make_profile(profile.base_url)) == profile_fingerprint(profile)
             current = selected_project_model(store)
-            return current is not None and make_profile(profile.base_url, current) == profile
+            return current is not None and profile_fingerprint(make_profile(profile.base_url, current)) == profile_fingerprint(profile)
         except (OSError, ValueError):
             return False
 

@@ -106,6 +106,21 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(self.firmware.read_bytes(), request.firmware_path.read_bytes())
         self.assertIn("未额外", status["result"]["verification"])
 
+    def test_tftp_job_distinguishes_listening_from_serving_firmware(self):
+        messages = ['TFTPy 服务已监听：测试地址', 'TFTP 已收到固件请求，开始提供固件。', 'TFTP 传输完成，开始观察 boot 重启标记。']
+        def engine(requests, manager, on_output, **kwargs):
+            for line in messages:
+                on_output(requests[0].vlan, line)
+            return [SimpleNamespace(request=requests[0], result=CommandResult(True, '模拟完成'))]
+        self.engine.side_effect = engine
+        self.confirm()
+        job = self.start()
+        self.wait()
+        events = self.service.jobs.status(job['job_id'], self.authority)['events']
+        self.assertEqual([e['stage'] for e in events if any(e['message'].endswith(m) for m in messages)],
+                         ['waiting_tftp_request', 'transferring', 'waiting_reboot'])
+        self.engine.assert_called_once()
+
     def test_control_or_closing_blocks_without_engine_call(self):
         for state in (dict(control_owner="other"), dict(closing_in_program=True)):
             self.manager.diagnostic_state.return_value = state

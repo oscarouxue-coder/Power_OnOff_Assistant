@@ -75,20 +75,20 @@ class TurnDisplayTests(unittest.TestCase):
         view = SimpleNamespace(cursor=None, _intent=None, selected='a', conversation=conversation)
         saved = dict(id='a', context_usage=dict(state='completed', basis='reply', source='api',
             input_tokens=12, output_tokens=3, total_tokens=15, identity=dict(capacity=0)))
-        self.assertIn('合计 15', QtAiChat._context_text(view, saved))
-        self.assertIn('历史用量未知', QtAiChat._context_text(view, dict(saved, id='b')))
+        self.assertIn('合计 15', QtAiChat._context_view(view, saved).detail)
+        self.assertIsNone(QtAiChat._context_view(view, dict(saved, id='b')).used)
         conversation.running['a'] = stop
         conversation.reply_display['a'] = (old, '旧答复用量')
-        self.assertNotIn('15', QtAiChat._context_text(view, saved, True))
-        self.assertNotIn('旧答复', QtAiChat._context_text(view, saved, True))
-        conversation.reply_display['a'] = (stop, '当前可信用量')
-        self.assertIn('当前答复请求记录', QtAiChat._context_text(view, saved, True))
+        self.assertNotIn('15', QtAiChat._context_view(view, saved, True).detail)
+        self.assertNotIn('旧答复', QtAiChat._context_view(view, saved, True).detail)
+        conversation.reply_display['a'] = (stop, '当前可信用量', saved['context_usage'])
+        self.assertIn('当前答复请求记录', QtAiChat._context_view(view, saved, True).detail)
         stop.set()
-        self.assertIn('当前可信用量', QtAiChat._context_text(view, saved, True))
+        self.assertIsNone(QtAiChat._context_view(view, saved, True).used)
         conversation.running.clear()
-        self.assertIn('非当前请求', QtAiChat._context_text(view, saved))
+        self.assertIn('非当前请求', QtAiChat._context_view(view, saved).detail)
         view.cursor = 1
-        self.assertEqual(QtAiChat._context_text(view, saved), '')
+        self.assertEqual(QtAiChat._context_view(view, saved).used, 15)
 
     def test_context_card_uses_validated_single_request_receipts_on_every_page(self):
         stop, previous = threading.Event(), threading.Event()
@@ -98,7 +98,7 @@ class TurnDisplayTests(unittest.TestCase):
                      source='api', input_tokens=7000, output_tokens=1100, total_tokens=8100)
         session = dict(id='a', context_usage=saved)
         usage = QtAiChat._context_view(view, session)
-        self.assertEqual((usage.heading, usage.used, usage.basis_points), ('上次请求', 8100, 8100))
+        self.assertEqual((usage.heading, usage.used, usage.basis_points), ('上次请求 · 答复', 8100, 8100))
         self.assertIsNone(QtAiChat._context_view(view, dict(session, id='b')).used)
         conversation.running['a'] = stop
         conversation.reply_display['a'] = (previous, 'old receipt', saved)
@@ -108,7 +108,7 @@ class TurnDisplayTests(unittest.TestCase):
         conversation.reply_display['a'] = (stop, 'current receipt', pending)
         usage = QtAiChat._context_view(view, session, True)
         self.assertEqual((usage.heading, usage.used, usage.basis_points, usage.estimated),
-                         ('预计输入', 9000, 9000, True))
+                         ('预计输入 · 答复', 9000, 9000, True))
         stop.set()
         self.assertIsNone(QtAiChat._context_view(view, session, True).used)
         conversation.running.clear()

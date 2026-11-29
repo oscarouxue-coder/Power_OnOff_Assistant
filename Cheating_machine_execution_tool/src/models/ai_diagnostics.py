@@ -42,7 +42,7 @@ class ProviderProfile:
     timeout: int = 60
     max_output: int = 4096
     capability: str = "未验证"
-    # 只有经过该配置本次测试的能力才能启用工具；更改配置会清除此字段。
+    # 最近一次工具测试的配置身份。后台监控依此准入，Qt 本地聊天单独核对业务授权。
     tested_fingerprint: str = ""
     credential_revision: str = ""
     # 0 表示自动识别；仅影响上下文预算，不改变模型身份或工具授权。

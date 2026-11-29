@@ -1,5 +1,5 @@
 """Next module adapters: fake only; no subprocess, adapter, power or DUT access."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -126,6 +126,30 @@ class DeviceCapabilityTests(unittest.TestCase):
     def test_device_reported_capabilities_cannot_be_injected(self):
         with self.assertRaises(CapabilityError):
             self.service.execute("dut.wifi_5g.configure", dict(channel_ids=[1], settings=dict(supported_channels=["999"])), self.authority)
+
+    def test_sparse_wan_modify_preserves_live_fields_and_requires_unique_readback(self):
+        from src.models.dut_config_models import DutWanConnectionInfo, DutWanQueryResult
+        connection = DutWanConnectionInfo(name='2_INTERNET', index='2', mode='bridge',
+            service_type='OTHER', vlan_id='117', vlan_priority='4', mtu='1492', port_bind='3', nat_enabled=False)
+        changes = dict(operation='modify', connection_index='2', vlan_id='230')
+        def read(requests, **kwargs):
+            return [DutWanQueryResult(requests[0], True, 'query', '', connections=(connection,))]
+        def write(requests, **kwargs):
+            actual = requests[0].settings
+            self.assertEqual((actual.mode, actual.service_type, actual.vlan_id, actual.vlan_priority,
+                actual.mtu, actual.port_bind, actual.nat_enabled), ('bridge', 'OTHER', '230', '4', '1492', '3', False))
+            return [DutAdvancedConfigResult(requests[0], True, 'configured', 'fake')]
+        with patch(MODULE + 'run_dut_wan_query_batch', side_effect=read), patch(
+                MODULE + 'run_dut_advanced_config_batch', side_effect=write) as engine:
+            row = self.result('dut.wan.configure', preserve_existing=True, settings=changes)
+            self.assertEqual(row['state'], 'succeeded', row['result'])
+            engine.assert_called_once()
+        self.authority = replace(self.authority, operation_id='second-readback')
+        with patch(MODULE + 'run_dut_wan_query_batch', return_value=[]), patch(
+                MODULE + 'run_dut_advanced_config_batch') as engine:
+            row = self.result('dut.wan.configure', preserve_existing=True, settings=dict(changes, connection_index='3'))
+            self.assertFalse(row['result']['dispatched'])
+            engine.assert_not_called()
 
     def test_invalid_config_fails_before_any_device_modification(self):
         with patch(MODULE + "run_dut_advanced_config_batch") as engine:

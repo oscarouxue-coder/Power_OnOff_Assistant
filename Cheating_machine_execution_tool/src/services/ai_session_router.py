@@ -9,8 +9,11 @@ import time
 from src.models.ai_session_scope import (session_scope, source_identity, target_channel, target_label,
     DUT_PREFIX, DUT_REFERENCE, DUT_DISPLAY_INSTRUCTIONS, dut_label, dut_labels, invalid_dut_notice, named_dut_query)
 from src.models.dependency_repair import maintenance_operation
+from src.services.qt_business_intent import ROUTE_GUIDE
 from src.services.ai_store import profile_fingerprint
-from src.services.ai_chat_targets import ChatTargets, execution_channels, selected_channels, selection_command, same_thread, needs_device_selection
+from src.services.ai_context_usage import complete_without_tools
+from src.services.ai_chat_targets import (ChatTargets, execution_channels, explicit_batch_diagnostic,
+    selected_channels, selection_command, same_thread, needs_device_selection)
 
 
 ROUTE_INSTRUCTIONS = """你只识别用户本条消息的会话意图，不回答排障问题，不执行工具。
@@ -38,7 +41,7 @@ diagnose 是默认模式：检查现象、定位原因、继续取证、询问�
 仅当本条用户明确要求实际执行本机修复或修改时选 repair；历史中的修复建议、引用的命令、
 否定要求或不明确的意图不能作为执行修复请求。pc_mode 只是模式选择，不提供任何操作授权。
 非 pc 范围不要返回 pc_mode；普通电脑知识问答仍为 general。
-"""
+""" + ROUTE_GUIDE
 
 
 def scoped_targets(owner, source):
@@ -145,7 +148,7 @@ class AiSessionRouter:
             if retry and retry.get('selection') in ('failed', 'remaining'):
                 return retry
             current = self.chat_targets.for_resolution(current, targets, root)
-        if getattr(self.owner, 'capabilities', None) is not None:
+        if not local_pc_modes and getattr(self.owner, 'capabilities', None) is not None:
             from src.services.ai_version_query_service import version_route, version_available
             version = version_route(text, current, targets, fresh) if version_available(self.owner) else None
             if version:
@@ -158,7 +161,10 @@ class AiSessionRouter:
             if business:
                 return business
         batch = self.owner.batch.fast_route(text, current, targets, fresh)
-        if batch:
+        batch_question = (batch or {}).get('question', '')
+        needs_intent = (batch_question and batch_question != text and not batch.get('selection')
+                        and (local_pc_current or not explicit_batch_diagnostic(batch_question)))
+        if batch and not (local_pc_modes and (root.get('business_draft') or needs_intent)):
             if (current or {}).get('capability_business_batch') and batch['intent'] in ('continue', 'new'):
                 batch['workflow'] = 'business'
             pending = (current or {}).get('routing_pending') or {}
@@ -166,7 +172,7 @@ class AiSessionRouter:
                 batch['workflow'] = 'business'
             return batch
         # Explicit single-channel business requests avoid an extra intent-model round trip.
-        if not fresh and re.match(r"^(?:请|帮我|麻烦|给我)", text.strip()) and re.search(r"升级|固件|上电|下电|挂测|写入参数", text):
+        if not local_pc_modes and not fresh and re.match(r"^(?:请|帮我|麻烦|给我)", text.strip()) and re.search(r"升级|固件|上电|下电|挂测|写入参数", text):
             numbers = re.findall(r"通道\s*(\d{1,2})(?!\d)", text)
             if len(numbers) == 1 and int(numbers[0]) in {t.channel for t in targets}:
                 return dict(intent="switch", scope="device", channel=int(numbers[0]), question=text, clarification="")
@@ -175,7 +181,7 @@ class AiSessionRouter:
             if answer is not None:
                 return answer
         channel_route = explicit_channel_route(text, current)
-        if channel_route is not None:
+        if channel_route is not None and not (local_pc_modes and (root.get('business_draft') or channel_route['question'])):
             return channel_route
         if fresh and current:
             return dict(intent="new", scope=session_scope(current), channel=target_channel(current),
@@ -194,16 +200,25 @@ class AiSessionRouter:
             workflow='business' if current.get('capability_business_batch') or (current.get('routing_pending') or {}).get('workflow') == 'business' else 'diagnostic',
             channels=[t["channel"] for t in current.get("batch_targets", [])],
             clarifying_target=bool(current.get("routing_pending"))), targets=candidates, history=history)
+        if local_pc_modes and not local_pc_current:
+            draft = root.get('business_draft')
+            if not draft and current and current.get('pending') and current.get('qt_business_tool'):
+                draft = dict(operation=current['qt_business_tool'], question=current['pending']['question'])
+            payload.update(selected_duts=selected_channels(root), business_draft=draft,
+                           recent_business=self.owner.store.recent_business_turns(root['id']) if root else [],
+                           business_operations=root.get('business_operations', {}))
         client = self.owner.diagnostic.client_factory(profile, key, self.owner.redactor)
         route_started = time.monotonic()
         try:
             self.owner.emit("开始识别对话目标；仅发送目标标识和最近对话，不执行操作")
+            messages = [dict(role="system", content=LOCAL_PC_ROUTE_INSTRUCTIONS if local_pc_modes else ROUTE_INSTRUCTIONS),
+                        dict(role="user", content=self.owner.redactor.dumps(payload))]
             if observe_request is not None:
-                observe_request(None)
-            reply = client.complete([dict(role="system", content=LOCAL_PC_ROUTE_INSTRUCTIONS if local_pc_modes else ROUTE_INSTRUCTIONS),
-                dict(role="user", content=self.owner.redactor.dumps(payload))], [], stop)
-            if observe_request is not None:
-                observe_request(getattr(reply, 'usage', None))
+                reply = complete_without_tools(client, messages, stop, profile, self.owner.store,
+                                               self.owner.redactor.dumps, 'intent_route', observe_request,
+                                               current.get('qt_route_usage') if current else None)
+            else:
+                reply = client.complete(messages, [], stop)
             if reply.calls:
                 raise ValueError("目标识别不允许调用工具")
             try:
@@ -216,7 +231,7 @@ class AiSessionRouter:
             except (TypeError, ValueError):
                 raise ValueError("目标识别未返回有效JSON，本条未执行，请重新描述目标") from None
             required = {"intent", "scope", "channel", "question", "clarification"}
-            optional = {"channels", "selection", "workflow"} | ({"pc_mode"} if local_pc_modes else set())
+            optional = {"channels", "selection", "workflow"} | ({"pc_mode", "business_action", "operation", "arguments"} if local_pc_modes else set())
             if (not isinstance(result, dict) or not required <= set(result) or set(result) - required - optional
                     or result["intent"] not in ("continue", "switch", "new", "clarify")
                     or result["scope"] not in ("general", "pc", "device", "batch")
@@ -238,6 +253,12 @@ class AiSessionRouter:
                 raise ValueError("批量目标格式无效，本条未执行")
             if result["scope"] != "device" and result["channel"] is not None:
                 raise ValueError("目标识别范围不一致，本条未执行")
+            if set(result) & {'business_action', 'operation', 'arguments'}:
+                if (result.get('workflow') != 'business' or local_pc_current or result['scope'] == 'pc'
+                        or result.get('business_action') not in ('start', 'supplement', 'status', 'consult', 'cancel', 'unsupported')
+                        or not isinstance(result.get('operation', ''), str)
+                        or not isinstance(result.get('arguments', {}), dict)):
+                    raise ValueError('业务识别格式无效，请重新说明请求。')
             requested = named_dut_query(text)
             resolved = [result["channel"]] if result["scope"] == "device" else result.get("channels", [])
             if requested and result["intent"] != "clarify" and set(requested) != set(resolved):
@@ -330,7 +351,7 @@ class AiSessionRouter:
                 raise ValueError("本机目标识别来源已变化")
             result = local_intent
             if result.get("workflow") == "business":
-                raise ValueError("当前 Qt 本机会话尚未接入此批量或业务任务")
+                raise ValueError("此会话范围不支持办理设备业务，请在当前项目的本地设备会话提出请求。")
             diagnosis_only = bool(result["scope"] == "pc" and result["intent"] != "clarify"
                                   and result.get('pc_mode', 'diagnose') != 'repair')
             if (result['scope'] == 'pc' and result.get('pc_mode') == 'repair' and session_scope(current) == 'pc'

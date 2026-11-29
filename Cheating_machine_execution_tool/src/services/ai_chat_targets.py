@@ -35,6 +35,10 @@ def needs_device_selection(text):
     return bool(_VERSION.fullmatch(text.strip()) or _DEVICE_QUERY.fullmatch(text.strip()))
 
 
+def explicit_batch_diagnostic(question):
+    return bool(_DEVICE_QUERY.fullmatch(question.strip().removeprefix('逐台').strip()))
+
+
 def temporary_query(text):
     return bool(_TEMP.fullmatch(text.strip()))
 

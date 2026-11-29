@@ -5,7 +5,7 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -44,12 +44,15 @@ class TftpTransportTests(unittest.TestCase):
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
             probe.close()
-            server = TftpServerHandle("127.0.0.1", firmware, port=port)
+            observed = Mock(side_effect=RuntimeError("display offline"))
+            server = TftpServerHandle("127.0.0.1", firmware, port=port, on_file_requested=observed)
             server.start()
             try:
+                observed.assert_not_called()
                 target = root / "downloaded.img"
                 tftpy.TftpClient("127.0.0.1", port).download("tclinux_allinone", str(target), timeout=1, retries=3)
                 self.assertEqual(target.read_bytes(), b"firmware-data")
+                observed.assert_called_once_with()
             finally:
                 server.stop()
                 server.stop()

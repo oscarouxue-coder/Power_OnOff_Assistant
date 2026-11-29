@@ -125,17 +125,17 @@
 | service_aging.history | 查看及导出指定批次业务证据 | _export | ServiceAgingHistory | local_confirmation | manual_control：仅本机选择项目、批次和导出文件 | project/run/manual | test_service_aging.py, qt_project_wizard_probe.py；Windows/真实模型及设备待验收 |
 | service_aging.channel_evidence | 聊天查询指定 DUT 的掉线证据 | _send_chat_evidence | read_channel_evidence / ServiceAgingHistory | service_aging.channel_evidence | manual_control：仅本机 GUI 在冻结的项目、批次和通道内读取已有观测。普通聊天通过 _send_chat_evidence 核对明确 DUT 并读取历史或近期观测，带请求编号的结果仅当前窗口显示；停止本轮仅取消该本地读请求 | project/run/manual | test_qt_channel_evidence.py, qt_channel_evidence_probe.py；Windows/真实模型及设备待验收 |
 | service_aging.incident_review | 按次数或昨晚时段核对掉线及业务观测 | _send_chat_evidence | incident_channel / ServiceAgingHistory | service_aging.incident_review | connected：本地普通问答按冻结批次和明确通道读取，可恢复同一会话的检查点；已授权本地通道诊断可读取本通道的历史报告 | project/run/read | test_qt_channel_evidence.py, qt_channel_evidence_probe.py；Windows/真实模型及设备待验收 |
-| ai.zcode_connection | 选择 ZCode 模型来源并测试本机 CLI | _browse_zcode | QtModelSettings / ZCodeClient | local_confirmation | manual_control：仅本机操作员可选择程序和项目模型来源。项目模型复用已加密的连接配置和指定出口，验证后可用于新会话 | project/run/manual | test_qt_workspace_adapter.py, test_zcode_bridge.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
+| ai.zcode_connection | 选择 ZCode 模型来源并测试本机 CLI | _browse_zcode | QtModelSettings / ZCodeClient | local_confirmation | manual_control：仅本机操作员可选择程序和项目模型来源。项目模型复用加密配置与指定出口。双引擎测试分别记录结果，本地会话按创建时的引擎使用连接 | project/run/manual | test_qt_workspace_adapter.py, test_zcode_bridge.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | ai.chat_targets | 查看和选择当前会话的 DUT | _toggle_target | ChatTargets.control / AiSessionRouter | ai.sessions.targets | connected：操作员文字与 Qt 多选共用目标服务，仅更新当前会话选择。受控接口按可信身份与通道范围核对 | project/run/modify | test_ai_session_router.py, test_qt_native_business.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | ai.chat_operator | 本机会话手动发送串口、配置及任务操作 | confirm_operator_action | QtChatOperations / QtSerialTerminal / QtJobControl | local_confirmation | manual_control：斜杠候选只回填本机会话草稿，实际操作沿用原核对及审批。两种引擎按原任务编号显示回执 | project/run/manual | test_qt_workspace_adapter.py；Windows/真实模型及设备待验收 |
-| ai.native_business | Qt 本地明确通道的业务请求与原任务回执 | submit | QtNativeBusinessAdapter / CapabilityService | device.version / firmware.upgrade / dut.* / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | connected：原生和 ZCode 会话复用本地已确认通道和原服务审批。按原操作身份恢复任务结果，未知不重发 | project/run/dangerous | test_qt_native_business.py；Windows/真实模型及设备待验收 |
+| ai.native_business | Qt 本地明确通道的业务请求与原任务回执 | submit | QtNativeBusinessAdapter / CapabilityService | device.version / firmware.upgrade / dut.* / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | connected：原生和 ZCode 可在同一会话识别已开放业务、补参和核对原任务回执。沿用当前目标、聊天授权及业务审批，结果未知不重发 | project/run/dangerous | test_qt_native_business.py；Windows/真实模型及设备待验收 |
 | history.material_summary | 汇总选定批次通道的本地留存结果文件 | _request_summary | summarize_history_materials / summarize_history_materials_batch / qt_power_logs | history.material_summary | manual_control：仅本机 GUI 从同一已核对历史批次选择一至十六个原通道，逐通道复用既有有界只读能力；原文正文不展开，不提供模型或远端能力 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | history.material_report_save | 保存当前已生成的本地历史报告 | _request_save_report | save_material_report / qt_power_logs | history.material_report_save | manual_control：仅本机 GUI 明确保存已核对批次的生成回执，不接受任意正文、路径或重跑，不提供模型或远端能力 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | history.material_reports | 查看选定历史批次已保存报告 | _request_saved_reports | read_material_reports / qt_power_logs | history.material_reports | manual_control：仅本机 GUI 在所选项目任务及原运行范围中查看保存的历史报告，不读取原资料或执行任务 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 
 ## GUI动作审查
 
-当前审查快照包含 884 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
+当前审查快照包含 883 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
 界面辅助动作（窗口显隐/滚动/复制/显密/清屏等）不计业务覆盖；动态控件须结合运行测试复核。
 Qt 拦截提示的「前往确认」是本机定位动作，使用原请求项目与结构化目标打开配置、对象或任务视图。保存、执行和人工批准继续使用原业务入口及权限检查。
 
@@ -158,7 +158,7 @@ Qt选择导入的接入配置沿用 projects.imported_connection 本机人工控
 Qt任务历史保留原结果、事件和原有核实依据，可对本进程运行中的原任务请求安全停止。Tk 兼容入口保留 projects.resolve_unknown 和 jobs.resolve_unknown。
 Qt工作台、本机 AI 和项目群内明确发起的业务复用同一资源准入。程序确认旧进程已退出及相关锁已释放后自动清理旧占用。新请求继续走原权限、审批和业务确认，同一请求仍关联原任务。
 Qt任务历史可以分页查看旧工作台运行记录。只读取已打开项目的原 GUI 运行记录，历史页没有设备控制操作，业务任务和事件继续使用原项目 Job 库。
-Qt AI 模型连接复用 ai.profiles、ai.source_ip、ai.models_test 对应的原共享模型存储、项目选择、出口枚举与模型客户端。本机配置编辑及加密密钥写入只出现在人工控制面。连接测试仅调用原无项目资料样例，Qt 未扩大模型、DUT 或远程权限。
+Qt AI 模型连接复用 ai.profiles、ai.source_ip、ai.models_test 对应的原共享模型存储、项目选择、出口枚举与模型客户端。本机配置编辑及加密密钥写入只出现在人工控制面。模型连接页分别测试原生和 ZCode 的无项目资料样例。本地聊天按所选引擎直接请求，执行设备工具时核对原有授权。
 Qt Ai助手复用原 AiConversationService、项目会话持久化和证据服务。普通问答无工具，报告会话可分析留存材料。本机电脑连续诊断复用原只读工具、PcConversationExecutor 与原停止机制，沿用模型工具资格及项目会话约束。创建和切换会话是本机人工操作。Qt 本机通道诊断由 diagnostics.qt.configure 核对操作员、目标与策略，监控和多通道排查复用 AiMonitorService 和 AiBatchService。
 Qt 实时 AI 日志复用既有主界面摘要规则，在显示交接缓冲前压缩已知正常过程并保留可辨识异常。工作区归档仍保存原服务已过滤模型密钥的原文。显示处理不授予采集、执行或远程权限。
 Qt AI 会话与 Tk 共用原 Markdown 展示解析，链接和未支持标记保持为文字。会话状态与正文独立刷新。Enter / Ctrl+Enter 复用现有发送入口，Alt+Enter 插入换行；模型与设备权限沿用原入口。

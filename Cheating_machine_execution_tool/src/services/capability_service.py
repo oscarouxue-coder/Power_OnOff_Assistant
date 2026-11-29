@@ -174,7 +174,9 @@ class CapabilityService:
                     phase = 'entering_boot'
                 if '准备 TFTP 网卡' in line or '准备传输环境' in line:
                     phase = 'preparing_transfer'
-                if '服务已监听' in line or '上传固件到设备' in line:
+                if '服务已监听' in line:
+                    phase = 'waiting_tftp_request'
+                if 'TFTP 已收到固件请求' in line or 'TFTPy 上传：' in line or '上传固件到设备' in line:
                     phase = 'transferring'
                 if '触发 UBUS 升级命令' in line:
                     phase = 'flashing_requested'

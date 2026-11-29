@@ -1,5 +1,5 @@
 """Read models for local Qt conversation windows."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional, Tuple
 
 from src.models.ai_diagnostics import MonitorStatus
@@ -16,6 +16,7 @@ CHAT_OPERATIONS = frozenset(('ai_chat_open', 'ai_chat_poll', 'ai_chat_select', '
 class ChatAuthorizationReview:
     """Local operator must confirm the exact model and channels before admission."""
     settings: dict
+    submitted: Optional[Tuple[str, str]] = None
 
 
 def is_model_identity_question(text):
@@ -38,6 +39,19 @@ class ChatSessionView:
     busy: bool = False
     engine: str = 'native'
     job_label: str = ''
+    list_status: str = ''
+
+    def task_and_status(self):
+        task, separator, terminal = self.job_label.rpartition(' · ')
+        if not separator or terminal not in ('已完成', '失败', '已停止', '待核实', '已跳过'):
+            task, terminal = self.job_label, ''
+        if self.list_status:
+            return task, self.list_status
+        if self.busy:
+            return task, self.status if self.status in ('等待操作员批准', '等待你回复', '排队中') else '处理中'
+        if self.status in ('失败，可继续', '上次中断，可继续'):
+            return task, self.status
+        return task, terminal or self.status
 
 
 @dataclass(frozen=True)
@@ -109,6 +123,10 @@ class ChatContextUsageView:
     capacity: Optional[int] = None
     estimated: bool = False
     detail: str = ''
+
+    def for_local_step(self, detail):
+        history = self.heading.split('\n')[-1] if self.used is not None or '未核实' in self.heading else '历史模型用量未记录'
+        return replace(self, heading='本步未调用模型\n' + history, detail=detail + '\n' + self.detail)
 
     @property
     def basis_points(self):

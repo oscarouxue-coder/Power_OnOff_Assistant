@@ -14,6 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from src.core.ai_credentials import WindowsCredentialCipher
 from src.core.ai_source_ip import normalize_source_ip
+from src.models.ai_conversation import ConversationMessage
 from src.models.ai_diagnostics import ProviderProfile
 from src.services.ai_evidence_analysis import match_score, query_terms
 
@@ -42,6 +43,10 @@ def profile_fingerprint(profile):
 
 def default_ai_data_dir():
     return Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "LineCheckAssistant" / "ai"
+
+
+def same_model_connection(first, second):
+    return first is not None and second is not None and profile_fingerprint(first) == profile_fingerprint(second)
 
 
 def current_profile(store, frozen):
@@ -379,6 +384,28 @@ class DiagnosticStore:
                             (identifier, json.dumps(payload, ensure_ascii=False)))
             self.db.commit()
 
+    def save_job_reply(self, session, job, text, *, initial=False):
+        """Keep the original message position and timestamp throughout this job."""
+        kind = 'native_job:' + job
+        with self.lock, self.db:
+            row = self.db.execute(
+                "SELECT id,payload FROM chat_messages WHERE session_id=? AND "
+                "CASE WHEN json_valid(payload) THEN json_extract(payload,'$.kind')=? END",
+                (session, kind)).fetchone()
+            if row:
+                payload = json.loads(row[1])
+                # Polling may see the durable job before the submitter returns.
+                if initial or payload['text'] == text:
+                    return False
+                payload['text'] = text
+                self.db.execute('UPDATE chat_messages SET payload=? WHERE id=?',
+                                (json.dumps(payload, ensure_ascii=False), row[0]))
+            else:
+                payload = asdict(ConversationMessage('assistant', text, kind))
+                self.db.execute('INSERT INTO chat_messages(session_id,payload) VALUES(?,?)',
+                                (session, json.dumps(payload, ensure_ascii=False)))
+            return True
+
     def update_supplement_receipts(self, session, turn, identifiers, state, request_id=None):
         if state not in ('confirmed', 'cancelled', 'not_dispatched', 'unconfirmed') or (state == 'confirmed') != bool(request_id):
             raise ValueError('补充回执状态或请求编号无效')
@@ -463,6 +490,18 @@ class DiagnosticStore:
                             (state, json.dumps(action, ensure_ascii=False), action_id))
             self.db.commit()
             return action
+
+    def recent_business_turns(self, root_id):
+        """Task identities across one visible conversation, without device logs or arguments."""
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT json_extract(payload,'$.qt_business_tool'), json_extract(payload,'$.batch_targets'),
+                       json_extract(payload,'$.native_job_id')
+                FROM chat_sessions WHERE (id=? OR json_extract(payload,'$.thread_root')=?)
+                  AND json_extract(payload,'$.qt_business_tool') IS NOT NULL
+                ORDER BY created DESC, rowid DESC LIMIT 5""", (root_id, root_id)).fetchall()
+        return [dict(operation=name, channels=[t['channel'] for t in json.loads(targets or '[]')], job_id=job)
+                for name, targets, job in reversed(rows)]
 
     def chat_items(self, identifier, group=False):
         table = "chat_groups" if group else "chat_messages"

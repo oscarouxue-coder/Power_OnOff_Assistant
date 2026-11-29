@@ -28,10 +28,7 @@ SESSION_ROW_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 
 def session_list_parts(row):
     """Keep task receipts distinct from the conversation's continuability."""
-    task, separator, terminal = row.job_label.rpartition(' · ')
-    if not separator or terminal not in ('已完成', '失败', '已停止', '待核实', '已跳过'):
-        task, terminal = row.job_label, ''
-    status = '处理中' if row.busy else (row.status if row.status in ('失败，可继续', '上次中断，可继续') else terminal or row.status)
+    task, status = row.task_and_status()
     detail = task or row.target
     if task and row.target and not task.startswith('DUT') and row.target != '普通问答':
         detail = ' · '.join((row.target, task))
@@ -102,9 +99,16 @@ class AiSessionListDelegate(QStyledItemDelegate):
              title_font, title_metrics)
         y += title_metrics.height() + 3
         detail, status, model = session_list_parts(row)
-        colors = (palette.information if status == '处理中' else palette.success if status == '已完成' else
-                  palette.error if status in ('失败', '失败，可继续') else palette.warning if status in
-                  ('待核实', '上次中断，可继续') else palette.neutral)
+        if status in ('处理中', '识别中', '已受理', '排队中', '执行中', '正在停止', '等待任务回执'):
+            colors = palette.information
+        elif status == '已完成':
+            colors = palette.success
+        elif status in ('失败', '失败，可继续'):
+            colors = palette.error
+        elif status.startswith('等待') or status in ('待核实', '上次中断，可继续', '资源占用', '未启动'):
+            colors = palette.warning
+        else:
+            colors = palette.neutral
         status_width = min(width, metrics.horizontalAdvance(status) + 15) if status else 0
         detail_width = max(0, width - status_width - (6 if status else 0))
         draw(detail, QRect(x, y, detail_width, metrics.height()), palette.text, body_font, metrics)
@@ -699,8 +703,9 @@ class AiChatDialog(QDialog):
     def _show_transcript(self):
         view = self.view
         self.transcript.show_messages(view.selected, view.messages + self.local_evidence, view.draft, view.page_cursor)
-        usage = (ChatContextUsageView('本条未调用模型', detail='本条为本地证据查询')
-                 if self.local_evidence else view.context_usage or ChatContextUsageView(detail=view.context))
+        usage = view.context_usage or ChatContextUsageView(detail=view.context)
+        if self.local_evidence:
+            usage = usage.for_local_step('本条为本地证据查询')
         self._show_context_usage(usage)
 
     def _show_context_usage(self, usage):
@@ -826,7 +831,7 @@ class AiChatDialog(QDialog):
                     item.setData(SESSION_ROW_ROLE, row)
                     item.setToolTip('<qt>' + escape(' · '.join(value for value in (
                         row.title, row.target, 'ZCode CLI' if row.engine == 'zcode' else '原生 Agent',
-                        row.model, display_session_time(row.created), row.status, row.job_label, row.origin) if value)) + '</qt>')
+                        row.model, display_session_time(row.created), detail, status, row.origin) if value)) + '</qt>')
                     if not same_order:
                         self.sessions.addItem(item)
                 if not same_order or prior.selected != view.selected:

@@ -49,7 +49,6 @@ class ModelSettingsDialog(QDialog):
         self.zcode_follow.triggered.connect(lambda follow: self._request('ai_model_zcode_follow', follow))
         self.zcode_model = self.cli_menu.addAction('')
         self.zcode_model.setEnabled(False)
-        self.cli_menu.addAction('测试连接…', lambda: self._request('ai_model_zcode_test', self.zcode.text().strip()))
         menu_button = button('配置 ▾')
         menu_button.setMenu(self.account_menu)
         accounts.addWidget(menu_button)
@@ -108,6 +107,10 @@ class ModelSettingsDialog(QDialog):
         cli.addWidget(label('ZCode CLI 路径'))
         cli.addWidget(self.zcode, 1)
         body.addLayout(cli)
+        self.results = label('')
+        self.results.setTextFormat(Qt.TextFormat.PlainText)
+        self.results.setWordWrap(True)
+        body.addWidget(self.results)
         body.addStretch()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -196,6 +199,7 @@ class ModelSettingsDialog(QDialog):
     def show_cli(self, view, *, saved_path=False):
         if saved_path or not self.zcode.isModified():
             self.zcode.setText(view.zcode_path)
+        self.results.setText('\n'.join(view.engine_results) if not view.draft else '')
         self.zcode_follow.setChecked(view.zcode_follow_project)
         model = ((view.zcode_project_model or '请先保存并选择项目模型') if view.zcode_follow_project
                  else '本机 ZCode 默认模型')
@@ -229,7 +233,7 @@ class ModelSettingsDialog(QDialog):
         self.set_source(view.profile.source_ip)
         self._update_capacity()
         self.set_busy(False)
-        self.feedback.show_review(view.notice or view.profile.capability,
+        self.feedback.show_review(('双引擎测试已完成' if view.notice.startswith('原生 Agent · ') else view.notice),
                                   (lambda: focus_widget(self.fields[view.review_field])) if view.review_field else None)
 
     def focus_review(self, target):

@@ -1,5 +1,56 @@
 # 开发记录
 
+## 2026-11-30 - 修复 Qt 明确多通道诊断请求的路由
+
+- 提交阶段复现“通道7、9 Ping”在已有单设备会话中交由模型重新识别，模拟模型沿用旧通道，两个目标都没有收到预期的 Ping。
+- 修改 `Cheating_machine_execution_tool/src/services/ai_session_router.py`、`Cheating_machine_execution_tool/src/services/ai_chat_targets.py`。对已解析出明确目标列表的请求，复用现有只读诊断表达式识别 Ping、逐台读取设备系统状态等操作，交给原批量入口核对目标与权限。带额外条件的任务和待补充业务继续走原意图识别。
+- 用提交钩子指定的 Python 3.9.10 执行 `scripts/run_tests.py`，原失败用例及会话路由、Qt 原生业务、批量任务专项共 90 项通过。用模拟通道核对了双目标顺序、停止、继续剩余和仅重查失败通道。
+
+## 2026-11-30 - 修复 Qt AI 业务会话上下文用量
+
+- NP7287XGS 升级截图对应的主会话、预检和确认执行记录均缺少用量快照。Qt 目标识别现在按实际请求保存接口计数或带“约”的估算。批量任务分解和最终汇总也记录用量。同一会话按模型请求的开始时间选取最近一条，兼容没有新增字段的老记录。
+- 本地升级预检、等待批准、任务回执及本地证据查询保留历史数字。卡片区分本地步骤、请求用途、估算、失败/取消和未留存的历史计数。复现与验证使用临时数据库及 Fake 模型和设备。
+- 本轮文件（主源码目录）：`src/services/ai_context_usage.py`、`src/services/ai_session_router.py`、`src/services/ai_batch_service.py`、`src/services/qt_ai_chat.py`、`src/models/qt_ai_chat.py`、`src/ui/qt/ai_chat_dialog.py`；专项在 `tests/test_ai_context_usage.py`、`tests/test_ai_batch.py`、`tests/test_qt_ai_turn_display.py`、`tests/test_qt_native_business.py`、`tests/test_qt_workspace_adapter.py`、`tests/qt_workbench_probe.py`。同步操作员说明、根验收基线和 `.claude/plans/qt-thread-context-usage.md`。核对全部 883 条 GUI 动作及回调一致，仅刷新 `scripts/capability_gui_actions.json` 中聊天窗口的源码指纹。
+- 验证：局部编译、差异格式、能力覆盖复查通过。`scripts/run_tests.py` 运行用量、原生业务、路由、批量任务、ZCode 桥接、迟到识别与能力覆盖专项 126 项通过。升级回放验证假接口返回 224 Token，等待批准、完成、翻页仍显示 224，只有一次假升级执行；另以缺少历史计数的记录复验。Qt 私有桌面 100%、125%、150% 的普通问答和跨执行记录重开专项均通过，每档 13 个受管窗口。过程 PNG 生成和清理均为 0 张。
+- 扩大运行 Qt 工作区测试发现既有双通道 Ping 用例 `test_qt_active_diagnostics_and_serial_batch_use_confirmed_project_targets` 未触发预期的两次模拟探测。单独关闭本次目标识别用量记录可复现，保留为独立路由问题。真实模型、现场界面及样机待负责人复验。本轮未执行提交完整基线、提交或打包。
+
+## 2026-11-30 - 修正 Qt AI 助手会话列表的业务状态
+
+- 固件适配预检会返回失败动作和独立确认编号。左侧会话列表现在显示黄色「等待固件适配确认」。历史会话凭原有确认记录即可恢复这个状态。实际任务有失败回执时显示红色「失败」。
+- 会话列表与会话管理共用同一套显示逻辑。设备、参数、通道授权、操作批准、回执选择及结果待核实分别显示。已受理的任务从原任务记录读取排队、执行、停止及最终结果。
+- 涉及文件为主源码目录的 `src/services/qt_native_business.py`、`src/services/qt_ai_chat.py`、`src/models/qt_ai_chat.py`、`src/ui/qt/ai_chat_dialog.py`、`src/ui/qt/ai_session_manager_dialog.py`、`tests/test_qt_native_business.py`、`tests/test_qt_workspace_adapter.py`、`tests/qt_workbench_probe.py` 和 `line_check_assistant_README.md`。已核对能力覆盖并刷新清单。
+- 验证通过：局部编译，`scripts/run_tests.py` 本地业务及 Qt 工作区专项 25 项，能力覆盖更新及只读复查，Git 差异格式检查。Windows 私有桌面在 100%、125%、150% 缩放下通过会话列表原生测试，每档 4 个受管窗口，零隔离违规。覆盖原记录重开、完整访问下预检、错误确认编号、批准后执行、实际任务状态及列表状态颜色。本轮无过程 PNG，未执行真实刷写、完整基线或打包。
+
+## 2026-11-30 - 在 AI 聊天中持续显示原任务进度
+
+- 类型：优化。
+- 背景：确认 DUT01 的固件适配后，升级已经运行，原会话只有顶部任务编号，操作员需要打开串口窗口才能观察进度。
+- 完成内容：任务受理时创建 AI 回复，按原会话和任务编号在同一消息更新阶段及终态，保留消息位置和时间。沿用两秒回执轮询。TFTP 指令在服务监听及收到有效固件请求时分别记录阶段；进度回调异常不影响文件读取。失败、停止或待核实显示原任务结果和原因。
+- 修改文件（主源码目录）：
+  - 聊天回执和消息存储：`src/services/qt_native_business.py`、`src/services/ai_store.py`。
+  - 升级阶段：`src/services/capability_service.py`、`src/services/serial_upgrade_service.py`、`src/core/tftp_transport.py`。
+  - 专项回归：`tests/test_qt_native_business.py`、`tests/test_capabilities.py`、`tests/test_tftp_transport.py`、`tests/qt_workbench_probe.py`。
+  - 文档：`line_check_assistant_README.md`，以及根目录 `PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 和本记录。
+- 验证方法与结果：上述 Python 文件局部编译通过。`python scripts/run_tests.py test_qt_native_business test_tftp_transport test_serial_upgrade_service test_capabilities test_capability_upgrade_equivalence -q` 最终 133 项通过。模拟业务验证审批、单次下发、动态回复、切换会话、持久化和各终态；本机回环传输验证收到文件请求才通知，显示回调失败仍能完整下载。通过 `run_gui_child` 在 Windows 私有桌面运行 `qt_workbench_probe.QtWorkbenchTests.test_qt_chat_follows_latest_without_interrupting_history_reading`，100%、125%、150% 均通过，每档 4 个受管窗口、零违规。无过程 PNG。未增加 GUI 动作或能力接口。
+- 后续待办：真实 DUT 的阶段对应关系留待现场复验。本轮未运行完整基线，未提交或打包。
+
+## 2026-11-30 - 打通 Qt AI 同会话多业务办理
+
+- 类型：优化、BUG 修复。
+- 背景：DUT01 版本查询成功后，自然语言升级请求落入 Qt 路由的通用业务拒绝分支，操作员看到“目标识别失败”，无法继续补充升级参数。
+- 完成内容：原生 Agent 与 ZCode 共用当前项目开放的业务清单，沿用原目标快捷入口，在一次无工具识别中区分咨询、发起业务、补参、取消准备与查询回执。会话保存准备中的操作、目标指纹及参数，按能力定义核对。目标或对象数不明时追问，新业务沿用聊天范围授权和原任务审批。固件路径预检失败可在原会话纠正；固件适配回显路径、SHA256 和独立确认编号。按字段修改 WAN 时在原任务内逐台回读、合并并校验后下发。进度查询按原身份读取回执，多项匹配可按序号选择。
+- 修改文件（主源码目录）：新增 `src/services/qt_business_intent.py`；修改 `src/services/ai_session_router.py`、`src/services/ai_store.py`、`src/services/qt_ai_chat.py`、`src/services/qt_native_business.py`、`src/services/capability_device_services.py`、`src/services/capability_catalog.py`、`src/models/qt_ai_chat.py`、`src/ui/qt/ai_chat_controller.py`、`scripts/verify_baseline.py`、`scripts/capability_gui_actions.json`、`tests/test_qt_native_business.py`、`tests/test_capability_devices.py`、`tests/test_qt_workspace_adapter.py`、`tests/qt_workbench_probe.py`、`line_check_assistant_README.md`。根目录同步 `CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 和本记录。
+- 验证方法与结果：局部 py_compile 通过。通过 `scripts/run_tests.py` 运行 Qt 本地业务、设备能力、会话路由、版本、升级等价、能力覆盖、用量显示及 Qt 工作区四项定向用例，共 116 项通过。覆盖 20 项本地业务的表驱动路由、截图原话、固件补参与确认、WAN 查询到修改、拒绝或目标不明时零下发、ZCode 异步授权及回执去重。覆盖清单 `python scripts/verify_capability_coverage.py --update` 及只读复查通过。Windows 私有桌面以 100%、125%、150% 运行 `qt_workbench_probe.QtWorkbenchTests.test_qt_monitor_confirms_only_checked_project_channels`，三档均通过，每档 14 个受管窗口、零隔离违规。此次无过程 PNG。
+- 后续待办：真实模型对操作员日常说法的识别、真实固件适配与 DUT 执行、WAN 字段回读待现场复验。保留工作区原有修改。本轮未运行完整基线、提交、打包或发布。
+
+## 2026-11-30 - 分开 Qt 模型连接测试与聊天引擎选择
+
+- 类型：优化、Bug 修复。复现 NP7287XGS 在原生会话发送“帮我查询 DUT01 的软件版本”时被工具测试记录拦截。Qt 本地聊天按会话保存的引擎、模型和连接身份直接处理请求。测试状态与连接身份分别核对，取消、迟到确认、批次和资源保护沿用原流程。实际发送和识别失败时给出引擎、模型与原因。
+- 模型连接页一次用无项目资料的样例测试两路，各自显示实际模型、问答和工具回执。保留本机 ZCode 独立模型与旧验证记录，配置变更后可辨认过期结果。后台监控与远程接入继续按原有权限核对。
+- 修改文件（主源码相对路径）：模型及存储 `src/models/ai_diagnostics.py`、`src/models/qt_model_settings.py`、`src/services/ai_store.py`、`src/services/zcode_model_binding.py`；会话和授权 `src/services/ai_conversation_service.py`、`src/services/qt_ai_chat.py`、`src/services/qt_device_diagnostics.py`、`src/services/qt_workspace_adapter.py`；设置页 `src/services/qt_model_settings.py`、`src/ui/qt/model_settings_dialog.py`；回归 `tests/test_qt_workspace_adapter.py`、`tests/qt_workbench_probe.py`；能力覆盖 `src/services/capability_catalog.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json`。同步 `line_check_assistant_README.md` 及根目录 `CAPABILITY_COVERAGE.md`、`ACCEPTANCE_BASELINE.md`、`PROJECT_STATUS.md` 和本记录。
+- 验证：锁定 Qt 环境通过 `scripts/run_tests.py` 执行工作区模型与授权专项、原生业务、ZCode 桥接、对话、路由、权限及能力覆盖，共 156 项通过。覆盖两路未测试、仅 ZCode 成功时的原生查询、单边失败或缺少 CLI、独立本机模型及原生密钥缺失、凭据变更和重复授权。通过 `run_gui_child` 在 Windows 私有桌面按 100%、125%、150% 各运行四项原生专项（模型连接、会话历史、切换目标、已打开串口只读），每档 23 个受管窗口，违规 0。变更 Python 文件编译、能力覆盖更新与复查、差异格式检查通过。本轮生成过程 PNG 0 张，清理 0 张。
+- 现场：真实模型、DUT 和长期挂测待负责人复验。本轮未提交 Git、未运行提交完整基线，未构建 EXE。
+
 ## 2026-11-30 - 增加最大输出 Token 快捷档位
 
 - 类型：优化。

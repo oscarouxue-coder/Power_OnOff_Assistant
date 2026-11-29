@@ -2035,6 +2035,8 @@ class QtWorkspaceAdapter:
                         error_text = (str(error) if isinstance(error, (CapabilityError, MissingFeishuSdkError)) or
                             isinstance(error, ValueError) and not operation.startswith(('configuration_', 'channels_editor_', 'dut_', 'upgrade_', 'parameter_', 'onu_')) else
                             type(error).__name__ + '：项目操作未完成，原文件和当前草稿保留，请核对输入与目录')
+                    if operation == 'ai_chat_send' and isinstance(error, ValueError):
+                        detail = error_text
                     context = self._service.projects.opened.get(project_id)
                     if context is None:
                         self._emit('[项目管理] ' + operation + '失败：' + detail, level='ERROR')

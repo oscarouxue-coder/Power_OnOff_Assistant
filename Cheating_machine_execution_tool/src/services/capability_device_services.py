@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from dataclasses import asdict, fields, is_dataclass, MISSING
 from pathlib import Path
 import json
+import re
 import threading
 import time
 
@@ -70,6 +71,29 @@ def settings_schema(model):
         else:
             properties[item.name] = dict(type="string", maxLength=4096)
     return object_schema(properties)
+
+
+def merge_live_wan_settings(requests, changes, reads):
+    """The device expects a complete WAN form even for a one-field modification."""
+    index = changes.get('connection_index', '').split('_', 1)[0]
+    if changes.get('operation') != 'modify' or not index.isdigit():
+        raise CapabilityError('invalid_parameters', '按字段修改 WAN 需要有效的连接编号。')
+    result = []
+    by_request = {row.request: row for row in reads if row.ok}
+    for request in requests:
+        row = by_request.get(request)
+        matches = [item for item in row.connections if item.index == index] if row else []
+        if len(matches) != 1:
+            raise CapabilityError('wan_readback', f'{request.channel} 无法唯一核实 WAN 连接 {index}，未修改。')
+        current = asdict(matches[0])
+        del current['name'], current['index']
+        current.update(changes)
+        if current['nat_enabled'] is None:
+            raise CapabilityError('wan_readback', f'{request.channel} 未读到 NAT 状态，请明确该值。')
+        if current['access_type'] == 'PPPoE' and re.fullmatch(r'[*•]+', current['pppoe_password']):
+            raise CapabilityError('wan_readback', f'{request.channel} PPPoE 密码已遮盖，无法沿用。')
+        result.append(DutAdvancedConfigRequest(**asdict(request), feature='wan', settings=DutWanSettings(**current)))
+    return result
 
 
 class PipelineProjection:
@@ -153,7 +177,8 @@ class DeviceCapabilities:
                                ("wifi_2g", DutWifiSettings), ("wifi_5g", DutWifiSettings)):
             self._add("dut." + feature + ".configure", "配置DUT " + feature,
                 lambda a, auth, f=feature: self._dut(a, auth, f, False),
-                {"settings": settings_schema(model), "parallel_count": dict(type="integer", minimum=1, maximum=8)})
+                {"settings": settings_schema(model), "parallel_count": dict(type="integer", minimum=1, maximum=8),
+                 **({"preserve_existing": dict(type="boolean")} if feature == "wan" else {})})
         for feature in ("telnet", "voice", "tr069", "wifi_2g", "wifi_5g"):
             self._add("dut." + feature + ".query", "查询DUT " + feature,
                 lambda a, auth, f=feature: self._dut(a, auth, f, True),
@@ -447,7 +472,11 @@ class DeviceCapabilities:
                     settings["band"] = "2.4G" if feature == "wifi_2g" else "5G"
                     if "peer_radio" in settings:
                         settings["peer_radio"] = DutWifiRadioSettings(**settings["peer_radio"])
-                advanced = [DutAdvancedConfigRequest(**asdict(r), feature=feature, settings=model(**settings)) for r in requests]
+                if feature == 'wan' and arguments.get('preserve_existing'):
+                    context.event('dut', '回读各目标现有 WAN，仅合并本次明确修改的字段')
+                    advanced = merge_live_wan_settings(requests, settings, run_dut_wan_query_batch(requests, **kwargs))
+                else:
+                    advanced = [DutAdvancedConfigRequest(**asdict(r), feature=feature, settings=model(**settings)) for r in requests]
                 errors = [e for request in advanced for e in validate_dut_advanced_request(request)]
                 if errors:
                     raise CapabilityError("invalid_parameters", "; ".join(errors))

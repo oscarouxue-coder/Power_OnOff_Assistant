@@ -64,6 +64,27 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.wait_for(lambda: (0, 'ready') in self.results)
         return self.results[0, 'ready'].project_id
 
+    def test_chat_restores_firmware_confirmation_from_existing_history(self):
+        from src.models.ai_diagnostics import ProviderProfile
+        project = self.command('create', self.root / 'firmware-history', '升级记录').project_id
+        profile = self.adapter._service.models.save_profile(ProviderProfile(model='fixture'), 'fixture-key')
+        self.command('ai_model_select', project, profile.id)
+        self.command('ai_chat_open', project)
+        root = self.command('ai_chat_new', project).payload.selected
+        child = self.command('ai_chat_new', project).payload.selected
+        store = self.adapter._ai_chats[project].store
+        store.update_chat(child, thread_root=root, qt_business_tool='start_firmware_upgrade',
+                          batch_targets=[dict(channel=1)], native_terminal='failed',
+                          qt_firmware_confirmation='确认固件适配 12345678')
+        store.update_chat(root, thread_execution=child)
+        def check(view):
+            row = next(row for row in view.sessions if row.identifier == root)
+            self.assertEqual(row.task_and_status(), ('DUT01 · 固件升级', '等待固件适配确认'))
+        check(self.command('ai_chat_new', project).payload)
+        check(self.command('ai_chat_select', project, root).payload)
+        self.restart_workspace(project)
+        check(self.command('ai_chat_open', project).payload)
+
     def test_local_business_authorization_resumes_only_original_request_once(self):
         from dataclasses import replace
         from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
@@ -80,7 +101,6 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
                     device_manage_ip='192.0.2.1') for n in (1, 3)]
         config.save(rows)
         profile = service.models.save_profile(ProviderProfile(model='fixture'), 'fixture-key')
-        service.models.save_profile(replace(profile, capability='可自动诊断', tested_fingerprint=profile_fingerprint(profile)))
         self.command('ai_model_select', project, profile.id)
         self.command('ai_chat_open', project)
         origin = self.command('ai_chat_new', project).payload.selected
@@ -132,23 +152,19 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             service.models.save_profile(replace(changed_model, capability='可自动诊断',
                                                 tested_fingerprint=profile_fingerprint(changed_model)))
             self.command('ai_model_select', project, changed_model.id)
-            mismatch = prepare()
-            self.assertIn('模型', mismatch['reason'])
-            self.assertEqual(mismatch['active'], [1])
-            self.command('ai_model_select', project, profile.id)
-            confirm(mismatch, expected_error=True)
-            self.assertEqual(dispatch.call_count, 2)
-            self.command('ai_chat_send', project, origin, '你是什么模型')
-            self.assertEqual(dispatch.call_count, 2)
+            self.command('ai_chat_send', project, origin, question)
+            self.assertEqual(dispatch.call_count, 3)
+            self.assertEqual(dispatch.call_args.args[4].id, profile.id)
+            mismatch = prepare('查询 DUT03 的版本')
+            self.assertEqual(mismatch['model'], profile.model)
+            service.models.save_profile(profile, 'rotated-fixture-key')
+            confirm(mismatch, channels=(1, 3), expected_error=True)
+            self.assertEqual(dispatch.call_count, 3)
 
-            untested = service.models.save_profile(ProviderProfile(model='untested'), 'fixture-key-3')
-            self.command('ai_model_select', project, untested.id)
-            failure = self.command('ai_chat_send', project, origin, question, expected_error=True)
-            self.assertEqual(failure.review.page, 'model')
-            self.assertEqual(dispatch.call_count, 2)
-
-        # Exercise the actual session construction and original send boundary, with no device/model transport.
-        self.command('ai_model_select', project, changed_model.id)
+        # A new, untested account reaches the original send boundary exactly once.
+        untested = service.models.save_profile(ProviderProfile(model='untested'), 'fixture-key-3')
+        self.command('ai_model_select', project, untested.id)
+        origin = self.command('ai_chat_new', project).payload.selected
         actual = prepare()
         with patch.object(chat.conversation, 'send') as send:
             confirm(actual)
@@ -156,6 +172,8 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             sid, text = send.call_args.args
             self.assertEqual(text, question)
             self.assertEqual(send.call_args.kwargs['_user_text'], question)
+            self.assertTrue(chat.conversation.collection_status(sid)['enabled'])
+            self.assertEqual(chat.store.chat(sid)['profile']['id'], untested.id)
             self.assertEqual(chat.store.chat(sid)['qt_business_tool'], 'query_device_version')
             self.assertEqual([target['channel'] for target in chat.store.chat(sid)['batch_targets']], [1])
             confirm(actual, expected_error=True)
@@ -276,7 +294,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             ChannelConfig('channel_7', enabled=True, serial_port='COM797', vlan_name='vlan107',
                           network_card_ip='192.0.2.7', device_manage_ip='192.0.2.1')])
         self.command('ai_chat_open', first)
-        self.command('ai_chat_new', first, 'zcode', expected_error=True)
+        self.assertTrue(self.command('ai_chat_new', first, 'zcode').payload.selected)
 
         tested = []
         def probe(client, stop):
@@ -320,7 +338,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.assertEqual(selected_zcode_profile(chat.store).model, 'model-b')
         model_b = models.save_profile(replace(model_b, source_ip='127.0.0.1'))
         self.assertIsNone(selected_zcode_profile(chat.store))
-        self.command('ai_chat_new', first, 'zcode', expected_error=True)
+        self.assertTrue(self.command('ai_chat_new', first, 'zcode').payload.selected)
         with patch('src.services.qt_model_settings.ZCodeClient.test_connection', autospec=True, side_effect=probe):
             self.assertIn('MCP 工具验证通过', self.command('ai_model_zcode_test', first, str(cli)).payload.notice)
         self.assertEqual(selected_zcode_profile(chat.store).model, 'model-b')
@@ -328,12 +346,158 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.assertIsNone(selected_zcode_profile(chat.store))
         self.assertNotIn('fake-key', str(self.logs))
 
+    def test_dual_engine_probe_and_chat_bindings_are_independent(self):
+        from dataclasses import replace
+        from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
+        from src.models.ai_diagnostics import ProviderProfile
+        from src.models.qt_ai_chat import ChatAuthorizationReview
+
+        project = self.command('create', self.root / 'engines', '双引擎').project_id
+        ctx = self.adapter._service.projects.opened[project]
+        ChannelConfigStore(ctx.config_dir / 'network_card_ip.ini').save([
+            ChannelConfig('channel_1', enabled=True, serial_port='COM791', vlan_name='vlan101',
+                          network_card_ip='192.0.2.1', device_manage_ip='192.0.2.2')])
+        cli = self.root / 'fixture.exe'
+        cli.touch()
+        self.command('ai_model_zcode_path', project, str(cli))
+        values = dict(name='测试', provider='DeepSeek', base_url='https://models.example.invalid',
+                      protocol='chat_completions', model='deepseek-flash', timeout='60', max_output='4096',
+                      context_tokens='', source_ip='')
+        view = self.command('ai_model_save', project, ProviderProfile(), True, values, 'fixture-key').payload
+        self.command('ai_chat_open', project)
+        question = '帮我查询DUT01的软件版本'
+        with patch('src.services.qt_model_settings.DiagnosticModelClient.test_connection',
+                   side_effect=ValueError('fixture-key 连接失败')) as native, patch(
+                   'src.services.qt_model_settings.ZCodeClient.test_connection',
+                   return_value=('可自动诊断', '模拟回执')) as zcode:
+            origins = {}
+            for engine in ('native', 'zcode'):
+                engine_args = () if engine == 'native' else (engine,)
+                sid = self.command('ai_chat_new', project, *engine_args).payload.selected
+                origins[engine] = sid
+                review = self.command('ai_chat_send', project, sid, question).payload
+                self.assertIsInstance(review, ChatAuthorizationReview)
+                self.assertEqual((review.settings['engine'], review.settings['required_channels']), (engine, (1,)))
+                self.command('ai_chat_cancel_authorization', project, review.settings['token'])
+            native.assert_not_called()
+            zcode.assert_not_called()
+            result = self.command('ai_model_test', project, view.profile, False, values, '').payload
+            native.assert_called_once()
+            zcode.assert_called_once()
+            self.assertIn('连接失败', result.engine_results[0])
+            self.assertIn('工具通过', result.engine_results[1])
+            self.assertNotIn('fixture-key', str(result))
+            self.assertEqual(self.command('ai_model_open', project).payload.engine_results, result.engine_results)
+            self.command('ai_chat_select', project, origins['native'])
+            review = self.command('ai_chat_send', project, origins['native'], question).payload
+            self.assertEqual(review.settings['engine'], 'native')
+            self.command('ai_chat_cancel_authorization', project, review.settings['token'])
+            native.assert_called_once()
+            zcode.assert_called_once()
+            cli.unlink()
+            native.side_effect = None
+            native.return_value = '可自动诊断', '模拟原生回执'
+            changed = self.command('ai_model_test', project, result.profile, False, values, '').payload
+            self.assertIn('工具通过', changed.engine_results[0])
+            self.assertIn('配置不可用', changed.engine_results[1])
+            zcode.assert_called_once()
+        self.adapter._service.models.save_profile(replace(changed.profile, timeout=61))
+        self.assertIn('已过期', self.command('ai_model_open', project).payload.engine_results[0])
+        failure = self.command('ai_chat_send', project, origins['native'], question, expected_error=True)
+        self.assertIn('原生 Agent · deepseek-flash', failure.error)
+        self.assertIn('模型配置已变更', failure.error)
+
+    def test_dual_engine_probe_uses_independent_zcode_model_without_native_key(self):
+        from src.models.ai_diagnostics import ProviderProfile
+
+        project = self.command('create', self.root / 'independent', '本机模型').project_id
+        cli, provider = self.root / 'fixture.exe', self.root / 'provider.json'
+        cli.touch()
+        provider.write_text('{"config":{"defaultModelSelection":{"modelId":"local-model"}}}')
+        self.command('ai_model_zcode_path', project, str(cli))
+        values = dict(name='项目模型', provider='DeepSeek', base_url='https://models.example.invalid',
+                      protocol='chat_completions', model='project-model', timeout='60', max_output='4096',
+                      context_tokens='', source_ip='')
+        with patch('src.core.zcode_client.provider_file', return_value=provider), patch(
+                'src.services.zcode_model_binding.provider_file', return_value=provider), patch(
+                'src.services.qt_model_settings.ZCodeClient.test_connection', autospec=True,
+                return_value=('可自动诊断', '模拟回执')) as probe:
+            self.command('ai_model_zcode_follow', project, False)
+            result = self.command('ai_model_test', project, ProviderProfile(), True, values, '').payload
+            self.assertEqual(probe.call_args.args[0].profile.model, 'local-model')
+            self.assertIsNone(probe.call_args.args[0].credentials)
+            self.assertIn('project-model', result.engine_results[0])
+            self.assertIn('尚未配置密钥', result.engine_results[0])
+            self.assertIn('ZCode CLI · local-model · 问答通过 · 工具通过', result.engine_results[1])
+            self.assertEqual(self.command('ai_model_open', project).payload.engine_results, result.engine_results)
+
+    def test_natural_zcode_power_waits_for_async_chat_authorization(self):
+        from dataclasses import asdict, replace
+        from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
+        from src.core.zcode_client import make_profile
+        from src.models.ai_diagnostics import ModelReply
+        from src.models.qt_ai_chat import ChatAuthorizationReview
+        from src.services.ai_store import profile_fingerprint
+
+        project = self.command('create', self.root / 'zcode-business', '自然语言业务').project_id
+        ctx = self.adapter._service.projects.opened[project]
+        ChannelConfigStore(ctx.config_dir / 'network_card_ip.ini').save([
+            ChannelConfig('channel_7', enabled=True, serial_port='COM797', vlan_name='vlan107',
+                          network_card_ip='192.0.2.7', device_manage_ip='192.0.2.1')])
+        cli = self.root / 'fixture.exe'
+        cli.touch()
+        provider = self.root / 'provider.json'
+        provider.write_text('{"config":{"defaultModelSelection":{"modelId":"fixture"}}}')
+        text = '请给 DUT07 上电'
+        decision = dict(intent='switch', scope='device', channel=7, question=text, clarification='',
+                        workflow='business', business_action='start', operation='power_on', arguments={})
+        with patch('src.core.zcode_client.provider_file', return_value=provider), patch(
+                'src.services.zcode_model_binding.provider_file', return_value=provider), patch(
+                'src.core.zcode_client.ZCodeClient.complete', return_value=ModelReply(json.dumps(decision), [], [])) as model:
+            profile = make_profile(str(cli))
+            tested = replace(profile, capability='可自动诊断', tested_fingerprint=profile_fingerprint(profile))
+            self.adapter._service.models.set_setting('qt_zcode_connection', asdict(tested))
+            self.command('ai_chat_open', project)
+            sid = self.command('ai_chat_new', project, 'zcode').payload.selected
+            backend = self.adapter._ai_chats[project]
+            self.command('ai_chat_send', project, sid, text)
+            self.wait_for(lambda: backend._intent is None)
+            review = self.command('ai_chat_poll', project).payload
+            self.assertIsInstance(review, ChatAuthorizationReview)
+            self.assertEqual(review.submitted, (sid, text))
+            thread = next(row for row in backend.snapshot().sessions if row.identifier == sid)
+            self.assertEqual(thread.task_and_status(), ('DUT07 · 上电', '等待通道授权'))
+            self.assertEqual(review.settings['required_channels'], (7,))
+            self.assertFalse(backend.store.actions(sid))
+            model.assert_called_once()
+            self.assertEqual(model.call_args.args[1], [])
+            runtime = backend.conversation.execution.capabilities
+            original = runtime.execute
+            execute = Mock(return_value={'job_id': 'fake'})
+            def admit(capability, *args):
+                return execute(capability, *args) if capability == 'power.on' else original(capability, *args)
+            with patch.object(runtime, 'execute', side_effect=admit):
+                token = review.settings['token']
+                self.command('ai_chat_monitor_apply', project, token, (7,), ('telnet',),
+                             3, 60, (), (), False, 'ask', 'zcode')
+                self.wait_for(lambda: backend.store.actions(backend.selected, ('waiting_approval',)))
+                action = backend.store.actions(backend.selected, ('waiting_approval',))[0]
+                thread = next(row for row in backend.snapshot().sessions if row.identifier == sid)
+                self.assertEqual(thread.task_and_status(), ('DUT07 · 上电', '等待操作员批准'))
+                execute.assert_not_called()
+                self.assertEqual(action['params'], {'channel_ids': [7]})
+                backend.conversation.actions.decide(backend.selected, action['id'], action['fingerprint'], True)
+                self.wait_for(lambda: backend.store.chat(backend.selected).get('native_job_id') == 'fake')
+                execute.assert_called_once()
+                self.command('ai_chat_monitor_apply', project, token, (7,), ('telnet',),
+                             3, 60, (), (), False, 'ask', 'zcode', expected_error=True)
+                execute.assert_called_once()
+
     def test_zcode_session_uses_only_operator_confirmed_serial_target(self):
         from dataclasses import asdict, replace
         from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
         from qt_serial_fakes import SerialHarness
-        from src.core.zcode_client import PROFILE_ID
-        from src.models.ai_diagnostics import ProviderProfile
+        from src.core.zcode_client import make_profile
         from src.services.ai_store import profile_fingerprint
 
         project = self.command('create', self.root / 'serial', '模拟串口').project_id
@@ -341,8 +505,17 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         ChannelConfigStore(ctx.config_dir / 'network_card_ip.ini').save([
             ChannelConfig('channel_7', enabled=True, serial_port='COM797', vlan_name='vlan107',
                           network_card_ip='192.0.2.7', device_manage_ip='192.0.2.1')])
-        profile = ProviderProfile(id=PROFILE_ID, provider='ZCode CLI', protocol='zcode', model='fixture',
-                                  base_url=str(self.root / 'fixture.exe'), credential_revision='fixture')
+        cli = self.root / 'fixture.exe'
+        cli.touch()
+        provider = self.root / 'provider.json'
+        provider.write_text('{"config":{"defaultModelSelection":{"modelId":"fixture"}}}')
+        local_provider = patch('src.core.zcode_client.provider_file', return_value=provider)
+        local_provider.start()
+        self.addCleanup(local_provider.stop)
+        binding_provider = patch('src.services.zcode_model_binding.provider_file', return_value=provider)
+        binding_provider.start()
+        self.addCleanup(binding_provider.stop)
+        profile = make_profile(str(cli))
         tested = replace(profile, capability='可自动诊断', tested_fingerprint=profile_fingerprint(profile))
         self.adapter._service.models.set_setting('qt_zcode_connection', asdict(tested))
         fake = SerialHarness().start()
@@ -363,7 +536,9 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.assertFalse(fake.drivers)
         accepted = self.command('ai_chat_send', project, sid, '/串口 DUT07 fixture').payload
         self.assertIn('COM797', accepted.summary)
-        self.assertEqual(self.command('ai_chat_open', project).payload.operator_review, accepted)
+        view = self.command('ai_chat_open', project).payload
+        self.assertEqual(view.operator_review, accepted)
+        self.assertEqual(next(row.list_status for row in view.sessions if row.identifier == sid), '等待操作确认')
         self.command('ai_chat_operator_confirm', project, sid, rejected.token, True, expected_error=True)
         self.assertEqual(self.command('ai_chat_open', project).payload.operator_review, accepted)
         self.command('ai_chat_operator_confirm', project, sid, accepted.token, True)
@@ -2111,6 +2286,8 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             finish()
             self.assertEqual(chat.selected, origin)
             self.assertEqual(len(chat.store.chats()), 1)
+            self.assertEqual(chat.store.chat(origin)['qt_route_usage']['state'], 'cancelled')
+            self.assertIsNone(chat.snapshot().context_usage.used)
 
             begin()
             config.save([replace(channel, serial_port='COM7964')])
@@ -2124,6 +2301,8 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             finish()
             self.assertEqual(chat.selected, new)
             self.assertEqual(len(chat.store.chats()), 2)
+            self.assertIsNone(chat.snapshot().context_usage.used)
+            self.assertNotIn('qt_route_usage', chat.store.chat(new))
             self.command('ai_chat_select', project, origin)
 
             begin()
@@ -2144,7 +2323,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             decision.update(scope='batch', channel=None, channels=[7], workflow='business')
             begin()
             finish()
-            self.assertIn('尚未接入', self.command('ai_chat_open', project).payload.messages[-1].text)
+            self.assertIn('具体业务', self.command('ai_chat_open', project).payload.messages[-1].text)
             self.assertEqual(self.command('ai_chat_open', project).payload.selected, origin)
             self.assertEqual(len(chat.store.chats()), 3)
             submit.assert_not_called()

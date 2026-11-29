@@ -87,12 +87,14 @@ class TftpServerHandle:
         port: int = 69,
         *,
         allow_any_fallback: bool = True,
+        on_file_requested: Callable[[], None] | None = None,
     ) -> None:
         self.bind_ip = bind_ip
         self.firmware_path = Path(firmware_path)
         self.alias = alias
         self.port = port
         self.allow_any_fallback = allow_any_fallback
+        self._on_file_requested = on_file_requested
         self._temporary_root: tempfile.TemporaryDirectory | None = None
         self._server = None
         self._thread: threading.Thread | None = None
@@ -114,7 +116,13 @@ class TftpServerHandle:
             normalized = requested_path.replace("\\", "/").strip("/")
             if normalized != self.alias:
                 return None
-            return self.firmware_path.open("rb")
+            stream = self.firmware_path.open("rb")
+            if self._on_file_requested:
+                try:
+                    self._on_file_requested()
+                except Exception:
+                    pass  # Progress reporting must not fail a firmware download.
+            return stream
 
         self._server = tftpy.TftpServer(self._temporary_root.name, dyn_file_func=only_selected_file, flock=False)
 

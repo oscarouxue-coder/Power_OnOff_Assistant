@@ -407,8 +407,11 @@ class BatchTests(unittest.TestCase):
             restarted.worker.join(4)
 
     def test_cross_device_summary_uses_current_tool_results_without_tools(self):
-        self.responses.extend([chat(json.dumps(dict(stages=[stage("读取版本并比较")]))), chat("通道2版本不同，需结合基准核实。")])
+        summary = dict(chat("通道2版本不同，需结合基准核实。"), usage=dict(prompt_tokens=25, completion_tokens=12))
+        self.responses.extend([chat(json.dumps(dict(stages=[stage("读取版本并比较")]))), summary])
         def run(child, *_args):
+            plan = self.store.chat(self.store.chat(child)['batch_parent'])['context_usage']
+            self.assertEqual((plan['request_kind'], plan['source']), ('batch_plan', 'estimate'))
             channel = self.store.chat(child)["target"]["channel"]
             self.service.batch.record_tool(child, "read_dut_state", dict(version="different" if channel == 2 else "same"))
         with patch.object(self.service, "_run", side_effect=run):
@@ -420,6 +423,8 @@ class BatchTests(unittest.TestCase):
         self.assertIn("same", payload)
         self.assertIn('"channel": 7', payload)
         self.assertIn("版本不同", self.store.chat_items(identifier)[-1]["text"])
+        usage = self.store.chat(identifier)['context_usage']
+        self.assertEqual((usage['request_kind'], usage['source'], usage['total_tokens']), ('batch_summary', 'api', 37))
 
     def test_unknown_result_excluded_from_retry_failures(self):
         self.assertEqual(observed_status([], [dict(state="unknown")]), "unknown")

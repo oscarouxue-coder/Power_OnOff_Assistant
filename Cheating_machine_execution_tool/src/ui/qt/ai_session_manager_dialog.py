@@ -108,7 +108,7 @@ class AiSessionManagerDialog(QDialog):
                 self.table.clearSelection()
                 self.table.setRowCount(len(self.rows))
                 for number, row in enumerate(view.sessions):
-                    status = ' · '.join(part for part in (row.job_label, '处理中' if row.busy else row.status) if part)
+                    status = ' · '.join(part for part in row.task_and_status() if part)
                     engine = 'ZCode CLI' if row.engine == 'zcode' else '原生 Agent'
                     values = (display_session_time(row.created), row.title, engine, row.model, status)
                     for column, value in enumerate(values):

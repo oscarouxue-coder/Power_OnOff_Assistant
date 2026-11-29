@@ -21,3 +21,4 @@ class ModelSettingsView:
     zcode_path: str = ''
     zcode_follow_project: bool = True
     zcode_project_model: str = ''
+    engine_results: Tuple[str, ...] = ()

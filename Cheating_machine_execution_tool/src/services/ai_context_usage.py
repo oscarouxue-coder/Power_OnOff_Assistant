@@ -1,7 +1,9 @@
 """最近模型请求的上下文用量快照；不累计账单、不修改预算。"""
 from math import ceil
+import time
 
 from src.models.ai_conversation import timestamp
+from src.services.ai_context_budget import context_capacity
 from src.services.ai_store import profile_fingerprint
 
 
@@ -17,7 +19,7 @@ def request_usage(profile, capacity, estimated, skipped, previous=None):
     return {"identity": usage_identity(profile, capacity), "state": "requesting", "basis": "input",
             "source": "estimate", "input_tokens": estimated, "output_tokens": None,
             "total_tokens": estimated, "skipped": skipped, "updated": timestamp(),
-            "previous_valid": valid}
+            "previous_valid": valid, "started_ns": time.time_ns()}
 
 
 def reply_usage(snapshot, usage, protocol, output, dumps):
@@ -37,14 +39,36 @@ def failed_usage(snapshot, state):
     snapshot = snapshot or {}
     result = dict(snapshot.get("previous_valid") or snapshot)
     result.pop("previous_valid", None)
+    if "started_ns" in snapshot:
+        result["started_ns"] = snapshot["started_ns"]
     result.update(state=state, status_updated=timestamp())
     return result
+
+
+def complete_without_tools(client, messages, stop, profile, store, dumps, kind, save, previous=None):
+    """Measure one routing, planning or summary call using its actual protocol envelope."""
+    if stop.is_set():
+        raise InterruptedError("模型请求已取消")
+    estimate = len(dumps(client.request_payload(messages, [])).encode("utf-8"))
+    snapshot = request_usage(profile, context_capacity(store, profile), estimate, 0, previous)
+    snapshot["request_kind"] = kind
+    save(snapshot)
+    try:
+        reply = client.complete(messages, [], stop)
+        if stop.is_set():
+            raise InterruptedError("模型请求已取消")
+        output = reply.history[len(messages):] or [dict(role="assistant", content=reply.text)]
+        completed = reply_usage(snapshot, reply.usage, profile.protocol, output, dumps)
+    except Exception:
+        save(failed_usage(snapshot, "cancelled" if stop.is_set() else "failed"))
+        raise
+    save(completed)
+    return reply
 
 
 def context_usage_status(store, session):
     """只读取配置及缓存；UI刷新不出网，不重新估算历史或草稿。"""
     from src.models.ai_diagnostics import ProviderProfile
-    from src.services.ai_context_budget import context_capacity
 
     frozen = ProviderProfile(**session["profile"])
     current = next((p for p in store.profiles() if p.id == frozen.id), None)

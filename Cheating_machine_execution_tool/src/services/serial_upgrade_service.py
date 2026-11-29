@@ -804,6 +804,7 @@ def _run_tftp_command_with_power_supply(
         request.tftp_server_ip,
         request.firmware_path,
         allow_any_fallback=not strict_tftp_bind,
+        on_file_requested=lambda: emit("TFTP 已收到固件请求，开始提供固件。"),
     )
     try:
         server.start()

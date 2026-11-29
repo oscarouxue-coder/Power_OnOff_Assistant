@@ -4,15 +4,18 @@ import gc
 import json
 from pathlib import Path
 import sys
+import threading
 import tkinter as tk
 from tkinter import ttk
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.models.ai_diagnostics import ProviderProfile
+from src.models.ai_diagnostics import ModelReply, ProviderProfile
+from src.core.zcode_client import ZCodeClient
+from src.utils.ai_redaction import DiagnosticRedactor
 from src.services.ai_context_budget import ContextCapacity
-from src.services.ai_context_usage import request_usage, reply_usage, failed_usage
+from src.services.ai_context_usage import complete_without_tools, request_usage, reply_usage, failed_usage
 from src.services.ai_conversation_service import AiConversationService
 from src.services.ai_store import DiagnosticStore, profile_fingerprint
 from src.ui.ai_context_status import AiContextStatus
@@ -63,6 +66,25 @@ class UsageMathTests(unittest.TestCase):
         self.assertEqual(result["source"], "api")
         self.assertEqual(self.request["total_tokens"], 12000)
         self.assertEqual(self.request["identity"]["max_output"], self.profile.max_output)
+
+    def test_zcode_route_estimates_the_request_and_new_reply_without_another_cli_call(self):
+        profile = replace(self.profile, protocol="zcode", context_tokens=64000)
+        client = ZCodeClient(profile, DiagnosticRedactor())
+        messages = [dict(role="user", content="你好")]
+        output = [dict(role="assistant", content="识别结果")]
+        reply = ModelReply("识别结果", [], messages + output)
+        receipts = []
+        stop = threading.Event()
+        with patch.object(client, "complete", return_value=reply) as complete:
+            self.assertIs(complete_without_tools(client, messages, stop, profile, None, dumps, "intent_route",
+                                                 receipts.append), reply)
+            complete.assert_called_once_with(messages, [], stop)
+        expected = len(dumps(client.request_payload(messages)).encode()) + len(dumps(output).encode())
+        self.assertEqual([row["state"] for row in receipts], ["requesting", "completed"])
+        self.assertEqual((receipts[-1]["source"], receipts[-1]["total_tokens"]), ("estimate", expected))
+        with patch.object(client, "complete", side_effect=ValueError("fixture unavailable")), self.assertRaises(ValueError):
+            complete_without_tools(client, messages, stop, profile, None, dumps, "intent_route", receipts.append)
+        self.assertEqual(receipts[-1]["state"], "failed")
 
     def test_failed_retries_keep_one_previous_completed_snapshot(self):
         completed = reply_usage(self.request, {"input_tokens": 3000, "output_tokens": 100}, "responses", [], dumps)

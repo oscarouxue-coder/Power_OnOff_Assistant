@@ -676,6 +676,14 @@ class QtWorkbenchTests(unittest.TestCase):
                                                        payload=replace(target_view, running=False)))
         self.assertEqual(dialog.composer.toPlainText(), '')
         dialog.action_requested.disconnect(submit_authorization)
+        controller.polling = {dialog.project_id}
+        controller.requests[3] = dialog
+        controller.handle_result(ProjectCommandResult(3, 'ai_chat_poll', dialog.project_id,
+            payload=ChatAuthorizationReview(authorization, ('thread-a', question))))
+        self.assertEqual(dialog.composer.toPlainText(), question)
+        self.assertEqual(dialog.authorization_input, ('send-fixture', ('thread-a', question)))
+        dialog.monitor_dialog.reject()
+        self.assertEqual(dialog.composer.toPlainText(), question)
         from PySide6.QtWidgets import QPushButton
         pending = dict(id='pending-monitor', name='read_dut_state', fingerprint='fixture',
             target=dict(channel=7, vlan='vlan107', port='COM7', bind_ip='192.0.2.7', host='192.0.2.1', telnet_port=23),
@@ -864,7 +872,8 @@ class QtWorkbenchTests(unittest.TestCase):
         second = replace(first, identifier='s1', title='另外的排查', target='DUT02', engine='zcode',
                          job_label='', status='失败，可继续')
         blank = replace(first, identifier='s2', title='新会话', target='普通问答', job_label='')
-        rows = (first, second, blank, *(replace(blank, identifier=f's{i}') for i in range(3, 24)))
+        waiting = replace(first, identifier='s3', job_label='DUT01 · 固件升级', list_status='等待固件适配确认')
+        rows = (first, second, blank, waiting, *(replace(blank, identifier=f's{i}') for i in range(4, 24)))
         view = ChatWorkspaceView(rows, 's0', (), writable=True)
         dialog.show_view(view)
         dialog.resize(1000, 620)
@@ -875,6 +884,10 @@ class QtWorkbenchTests(unittest.TestCase):
         self.assertEqual(session_list_parts(second), ('DUT02', '失败，可继续', 'ZCode · deepseek-flash'))
         self.assertEqual(session_list_parts(blank)[1], '可继续')
         self.assertEqual(session_list_parts(replace(first, busy=True))[1], '处理中')
+        self.assertEqual(session_list_parts(replace(blank, busy=True, status='等待操作员批准'))[1], '等待操作员批准')
+        self.assertEqual(session_list_parts(waiting)[:2], ('DUT01 · 固件升级', '等待固件适配确认'))
+        self.assertIn(waiting.list_status, listing.item(3).toolTip())
+        self.assertIn(waiting.list_status, listing.item(3).text())
         item = listing.item(0)
         self.assertEqual(item.data(SESSION_ROW_ROLE), first)
         self.assertIn(first.title, item.toolTip())
@@ -885,6 +898,16 @@ class QtWorkbenchTests(unittest.TestCase):
         self.assertGreater(area.height(), listing.fontMetrics().height() * 3)
         self.assertGreater(area.width(), 100)
         image = listing.viewport().grab().toImage()
+        for i, color in [(0, V13_PALETTE.success.symbol), (1, V13_PALETTE.error.symbol), (3, V13_PALETTE.warning.symbol)]:
+            listing.scrollToItem(listing.item(i))
+            QTest.qWait(20)
+            bounds = listing.visualItemRect(listing.item(i)).intersected(listing.viewport().rect())
+            pixels = listing.viewport().grab().toImage()
+            scale = pixels.devicePixelRatio()
+            self.assertTrue(any(pixels.pixelColor(int(x * scale), int(y * scale)).name() == QColor(color).name()
+                                for x in range(bounds.left(), bounds.right())
+                                for y in range(bounds.top(), bounds.bottom())), (i, bounds, color))
+        self.assertGreater(area.width() - listing.fontMetrics().horizontalAdvance(waiting.list_status), 30)
         self.assertIn(QColor(V13_PALETTE.brand).name(),
                       [image.pixelColor(int((area.x() + x) * image.devicePixelRatio()),
                                         int((area.y() + area.height() // 2) * image.devicePixelRatio())).name()
@@ -937,6 +960,13 @@ class QtWorkbenchTests(unittest.TestCase):
         bottom()
         # Repeated long draft reflows and viewport size changes may expand the
         # scrollbar range after show_view/resizeEvent has returned.
+        pending = ChatMessageView('assistant', 'DUT01 正在等待设备请求固件', stamp, 'native_job:fixture')
+        dialog.show_view(replace(view, messages=messages + (pending,)))
+        self.assertIn(pending.text, dialog.transcript.toPlainText())
+        transferring = replace(pending, text='DUT01 正在传输固件')
+        dialog.show_view(replace(view, messages=messages + (transferring,)))
+        self.assertNotIn(pending.text, dialog.transcript.toPlainText())
+        self.assertEqual(dialog.transcript.toPlainText().count(transferring.text), 1)
         for draft in ('生成中\n' * 20, '继续生成\n' * 75):
             dialog.show_view(replace(view, draft=draft, running=True))
             bottom()
@@ -3061,7 +3091,10 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 self.wait_for(lambda: not dialog.busy and dialog.view.selected_targets == (7,))
                 self.assertEqual(dialog.view.selected, general)
                 self.assertIn('DUT07', dialog.status.text().replace(' ', ''))
-                self.assertIn('仅分析留存材料', dialog.status.text())
+                self.assertIn('可读取已打开串口', dialog.status.text())
+                self.assertTrue(dialog.view.passive_serial)
+                self.assertFalse(backend.conversation.collection_status(backend.selected)['enabled'])
+                self.assertFalse(backend.access.permission_revision)
                 self.assertEqual(dialog.composer.toPlainText(), '')
                 self.assertFalse(dialog.stop_button.isEnabled())
                 self.assertTrue(dialog.view.writable)
@@ -3276,7 +3309,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 source='estimate', input_tokens=27, output_tokens=None, total_tokens=27,
                 updated='2026-11-25T10:01:00+08:00')
             sessions = []
-            for value in (snapshot, estimated, None):
+            for value in (snapshot, estimated, None, None):
                 previous = dialog.view.selected
                 dialog.new_button.click()
                 self.wait_for(lambda: dialog.view.selected and dialog.view.selected != previous and not dialog.busy)
@@ -3284,6 +3317,12 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 sessions.append(identifier)
                 if value is not None:
                     store.update_chat(identifier, context_usage=value)
+            child = dict(store.chat(sessions[3]), id='fixture-upgrade-execution')
+            store.create_chat(child)
+            store.bind_chat_execution(sessions[3], child['id'], dict(thread_execution=child['id']))
+            store.update_chat(sessions[3], qt_route_usage=dict(snapshot, request_kind='intent_route',
+                              model='fixture-context', input_tokens=200, output_tokens=24, total_tokens=224))
+            store.save_job_reply(child['id'], 'fixture-job', '固件升级已完成')
             dialog.close()
             self.wait_for(lambda: project not in chat.windows)
             self.controller.submit('close', project, 'discard')
@@ -3305,7 +3344,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.assertIn('已保存历史用量（非当前请求）', dialog.usage.toolTip())
             self.assertIn('接口返回：输入 12，输出 3，合计 15 Token', dialog.usage.toolTip())
             self.assertIn('记录当时上限 65,536', dialog.usage.toolTip())
-            self.assertEqual(dialog.usage.text(), '上次请求 · 0.02%')
+            self.assertEqual(dialog.usage.text(), '上次请求 · 答复 · 0.02%')
             self.assertEqual(dialog.usage_value.text(), '15 / 65,536 Token')
             self.assertEqual(dialog.usage_progress.value(), 2)
             self.assertFalse(dialog.usage_progress.isHidden())
@@ -3320,6 +3359,11 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.assertTrue(dialog.usage_progress.isHidden())
             self.assertTrue(dialog.usage_value.isHidden())
             self.assertNotIn('合计 15', dialog.usage.toolTip())
+            select(sessions[3])
+            self.assertIn('固件升级已完成', dialog.transcript.toPlainText())
+            self.assertEqual(dialog.usage.text(), '本步未调用模型\n上次请求 · 目标识别 · 0.34%')
+            self.assertEqual(dialog.usage_value.text(), '224 / 65,536 Token')
+            self.assertEqual(dialog.usage_progress.value(), 34)
             select(sessions[2])
             self.assertIn('已保存历史用量未知', dialog.usage.toolTip())
             dialog.show_view(historical)
@@ -3895,7 +3939,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
             def test_connection(self, stop):
                 self.calls.append(('test', self.profile.source_ip, self.key))
-                return '支持工具调用', '模拟验证通过'
+                return '可自动诊断', '模拟验证通过'
 
             def close(self):
                 pass
@@ -3903,6 +3947,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         with patch('src.services.ai_project_store.default_ai_data_dir', return_value=self.root / 'legacy-ai'), \
                 patch('src.services.ai_case_store.open_shared_cases',
                    side_effect=lambda emit: open_shared_cases(emit, root=self.root / 'case-fixture')), \
+                patch('src.services.qt_model_settings.ZCodeClient.test_connection', return_value=('可问答', '模拟工具不兼容')), \
                 patch('src.services.qt_model_settings.DiagnosticModelClient', Client), \
                 patch('src.services.qt_model_settings.list_source_ips', return_value=(
                     dict(name='模拟网卡', ip='192.0.2.25', available=True),)), \
@@ -3942,7 +3987,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.wait_for(lambda: not form.busy and
                           self.controller.adapter._service.models.setting('qt_zcode_path') == str(alternate.resolve()))
             self.assertIn(form.cli_menu.menuAction(), form.account_menu.actions())
-            self.assertIn('测试连接…', [a.text() for a in form.cli_menu.actions()])
+            self.assertNotIn('测试连接…', [a.text() for a in form.cli_menu.actions()])
             self.assertTrue(form.zcode_follow.isChecked())
             form.zcode_follow.trigger()
             self.wait_for(lambda: not form.busy and not form.view.zcode_follow_project)
@@ -3967,9 +4012,11 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             QTest.keyClicks(output_tokens.lineEdit(), '12345')
             self.assertEqual(output_tokens.currentText(), '12345')
             QTest.mouseClick(form.test_button, Qt.MouseButton.LeftButton)
-            self.wait_for(lambda: not form.busy and '模拟验证通过' in form.feedback.text())
+            self.wait_for(lambda: not form.busy and '模拟验证通过' in form.results.text())
             self.assertEqual(Client.calls, [('models', '192.0.2.25', 'synthetic-model-key'),
                                            ('test', '192.0.2.25', 'synthetic-model-key')])
+            self.assertIn('原生 Agent · fixture-model · 问答通过 · 工具通过', form.results.text())
+            self.assertIn('ZCode CLI · fixture-model · 问答通过 · 工具未通过', form.results.text())
             saved = form.base
             self.assertTrue(saved.tested_fingerprint)
             self.assertEqual(saved.max_output, 12345)

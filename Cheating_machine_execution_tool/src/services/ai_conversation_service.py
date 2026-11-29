@@ -292,6 +292,10 @@ class AiConversationService:
     def capabilities_for(self, identifier):
         return getattr(self, "capabilities", None)
 
+    def _tools_available(self, session, profile):
+        return (profile.capability == "可自动诊断" and
+                profile.tested_fingerprint == profile_fingerprint(profile))
+
     def collection_status(self, identifier):
         """实时资格，不持久化授权；UI、每次请求和执行前使用同一规则。"""
         if self.shutdown.is_set():
@@ -308,9 +312,7 @@ class AiConversationService:
         profile = current_profile(self.store, frozen)
         if profile is None or profile_fingerprint(profile) != profile_fingerprint(frozen):
             return {"enabled": False, "capable": False, "reason": "模型配置已变更或删除，请新建会话"}
-        capable = (profile.capability == "可自动诊断" and
-                   profile.tested_fingerprint == profile_fingerprint(profile))
-        if not capable:
+        if not self._tools_available(session, profile):
             return {"enabled": False, "capable": False, "reason": "模型未通过工具能力验证，仅分析已有材料"}
         if session_scope(session) == "general":
             return {"enabled": False, "capable": True, "reason": "普通问答未绑定排查目标，不执行工具"}
@@ -597,8 +599,10 @@ class AiConversationService:
                 self._abort_draft(identifier, "cancelled" if isinstance(exc, InterruptedError) else "failed")
                 self._fail_usage(identifier, "cancelled" if isinstance(exc, InterruptedError) else "failed")
                 self.store.update_chat(identifier, status=status)
-                self.message(identifier, "system", self.redactor.text(str(exc)), "error")
-                self.emit(f"会话{identifier[:8]}{status}：{exc}")
+                engine = "ZCode CLI" if profile.protocol == "zcode" else "原生 Agent"
+                detail = self.redactor.text(f"{engine} · {profile.model} · 回复{status}：{exc}")
+                self.message(identifier, "system", detail, "error")
+                self.emit(f"会话{identifier[:8]}{status}：{detail}")
             finally:
                 capability_runtime = self.capabilities_for(identifier)
                 if capability_runtime is not None:

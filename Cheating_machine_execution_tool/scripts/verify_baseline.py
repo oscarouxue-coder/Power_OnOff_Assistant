@@ -169,6 +169,7 @@ PY_COMPILE_FILES: tuple[str, ...] = (
     'src/services/qt_channel_evidence.py',
     'src/services/qt_incident_review.py',
     'src/services/qt_native_business.py',
+    'src/services/qt_business_intent.py',
     'src/services/qt_device_diagnostics.py',
     'src/ui/qt/ai_monitor_dialog.py',
     'src/ui/qt/ai_session_manager_dialog.py',

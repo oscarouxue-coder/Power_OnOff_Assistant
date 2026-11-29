@@ -16,7 +16,7 @@ from src.models.serial_models import SerialSettings
 from src.services.ai_debug_service import DiagnosticToolExecutor
 from src.services.ai_monitor_service import AiMonitorService
 from src.services.ai_permission_service import AiPermissionService
-from src.services.ai_store import current_profile, profile_fingerprint
+from src.services.ai_store import current_profile, profile_fingerprint, same_model_connection
 from src.services.project_diagnostic_transport import ProjectDiagnosticTransport
 
 
@@ -151,12 +151,16 @@ class QtDeviceDiagnostics:
         profile = self.chat._profile() if selected == 'native' else self.chat._engine_profile(selected)
         return profile, self.chat.handoff.configured_targets(), self.chat.conversation.context.run_id
 
+    def bound_profile(self, frozen):
+        current = current_profile(self.store, frozen) if frozen else None
+        if same_model_connection(current, frozen):
+            return frozen
+        return None
+
     def current_profile(self):
-        if self.chat_engine == 'native':
-            return self.chat._profile()
-        from src.services.zcode_model_binding import frozen_zcode_profile, selected_zcode_profile
-        return (frozen_zcode_profile(self.store, self.profile) if self.profile else
-                selected_zcode_profile(self.store))
+        if self.profile is not None:
+            return self.bound_profile(self.profile)
+        return self._binding(self.chat_engine)[0]
 
     def active(self, target):
         return (target in self.targets and self.profile == self.current_profile()
@@ -263,19 +267,28 @@ class QtDeviceDiagnostics:
             raise ValueError('取得串口后目标已失效，本次跳过')
         return session, release, stop
 
-    def view(self, *, chat_scope=False, requested_engine=None):
+    def view(self, *, chat_scope=False, requested_engine=None, session_profile=None):
         engine = requested_engine or (self.chat_engine if chat_scope else self.engine)
-        from src.services.zcode_model_binding import selected_zcode_profile
-        cli = selected_zcode_profile(self.store)
-        profile = self.current_profile() if chat_scope and requested_engine is None else (cli if engine == 'zcode' else self.chat._profile())
+        from src.services.zcode_model_binding import chat_zcode_profile, selected_zcode_profile
+        if session_profile is not None:
+            # An authorization request is pinned to one session and cannot switch engines.
+            native = session_profile if engine == 'native' else None
+            cli = session_profile if engine == 'zcode' else None
+        else:
+            native = self.chat._profile()
+            try:
+                cli = chat_zcode_profile(self.store) if chat_scope else selected_zcode_profile(self.store)
+            except (OSError, ValueError):
+                cli = None
+        profile = cli if engine == 'zcode' else native
         targets = self.chat.handoff.configured_targets()
         run = self.chat.conversation.context.run_id
         token = uuid4().hex
-        self.pending = (token, monotonic() + 300, self.chat._profile(), targets, run, cli, chat_scope)
+        self.pending = (token, monotonic() + 300, native, targets, run, cli, chat_scope, session_profile)
         d = self.chat.diagnostic
         policy = self.store.setting('trigger_policy', {}) or asdict(d.trigger.policy)
         return dict(token=token, engine=engine, chat_scope=chat_scope, zcode_model=cli.model if cli else '',
-            native_model=self.chat._profile().model if self.chat._profile() else '',
+            native_model=native.model if native else '',
             model=profile.model if profile else '', provider=profile.base_url if profile else '',
             targets=[(t.channel, f'DUT{t.channel:02d} · {t.vlan} · {t.port} · {t.bind_ip} → {t.host}:{t.telnet_port}') for t in targets],
             policy=policy, active=([t.channel for t in targets if self.active(t)] if chat_scope else
@@ -297,7 +310,7 @@ class QtDeviceDiagnostics:
             return dict(view, permission=mode)
         channels = tuple(target.channel for target in self.targets)
         if (not channels or set(view['active']) != set(channels)
-                or self._binding(self.chat_engine)[0] != self.profile):
+                or not same_model_connection(self._binding(self.chat_engine)[0], self.profile)):
             return dict(view, permission=mode)
         policy = self.chat.diagnostic.trigger.policy
         self.confirm(view['token'], channels, policy.features, policy.threshold, policy.cooldown, policy.keywords,
@@ -350,11 +363,19 @@ class QtDeviceDiagnostics:
         engine = args.get('engine', 'native')
         if not pending or token != pending[0] or monotonic() > pending[1]:
             raise ValueError('诊断设置已失效，请重新打开')
-        profile, targets, run = self._binding(engine)
+        if pending[7] is not None:
+            profile = self.bound_profile(pending[7])
+            targets, run = self.chat.handoff.configured_targets(), self.chat.conversation.context.run_id
+        else:
+            profile, targets, run = self._binding(engine)
         expected = pending[2] if engine == 'native' else pending[5]
-        if (profile, targets, run) != (expected, pending[3], pending[4]):
+        if ((targets, run) != (pending[3], pending[4]) or
+                (profile != expected and not same_model_connection(profile, expected))):
             raise ValueError('确认期间项目通道、模型或批次已变化，请重新打开设置')
-        if not profile or profile.capability != '可自动诊断' or profile.tested_fingerprint != profile_fingerprint(profile):
+        if not profile or not profile.model.strip():
+            raise ValueError('请先配置所选引擎的模型')
+        if not pending[6] and (profile.capability != '可自动诊断' or
+                               profile.tested_fingerprint != profile_fingerprint(profile)):
             raise ValueError('请先选择已通过工具验证的模型')
         if not set(channels) <= {t.channel for t in targets} or (monitor and not features):
             raise ValueError('请核对诊断通道、监控条件、阈值和冷却时间')
