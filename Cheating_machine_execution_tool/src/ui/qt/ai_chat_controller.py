@@ -2,17 +2,23 @@
 import time
 import threading
 from dataclasses import dataclass
+from types import SimpleNamespace
+from PySide6.QtCore import QSignalBlocker, Qt
 
-from src.models.qt_ai_chat import CHAT_MANAGEMENT, ChatActivityView, ChatAuthorizationReview
+from src.models.qt_ai_chat import (CHAT_MANAGEMENT, ChatActivityView, ChatAuthorizationReview, LegacyChatManagement,
+                                   WorkspaceChatDeletion, WorkspaceChatRoute)
 from src.models.workbench_presentation import LogView
 from src.services.qt_channel_evidence import (ChatEvidenceResult, EvidenceTarget, disconnect_question_channel,
                                                historical_evidence_channels)
+from src.services.qt_workspace_chat import project_match, zcode_workspace_operation
 from src.services.qt_chat_operations import ChatOperationReview, is_operator_command
-from src.services.qt_incident_review import IncidentReviewResult, RESUME, clarified_channels, incident_goal, incident_range, observation_reference
+from src.services.qt_incident_review import (IncidentReviewResult, RESUME, clarified_channels, comparison_goal,
+                                            incident_goal, incident_range, observation_reference)
 from src.models.qt_ai_reports import REPORT_HANDOFF_OPERATIONS, ReportHandoffPreview
 from src.ui.qt.ai_case_dialog import AiCaseDialog
 from src.ui.qt.ai_chat_dialog import AiChatDialog
 from src.ui.qt.ai_report_dialog import AiReportDialog
+from src.ui.qt.workspace_ai_window import WorkspaceAiWindow
 
 
 @dataclass(frozen=True)
@@ -44,11 +50,31 @@ class AiChatController:
         self.report_windows = {}
         self.case_windows = {}
         self.requests = {}
+        self.report_presentations = {}
         self.submitted_inputs = {}
         self.polling = set()
         self.next_poll = 0.0
         self.chat_evidence = None
         self.pending_channels = {}
+        self.host = None
+        self.presentation_generation = 0
+        self.dismissed_entry_generation = None
+        self.pending_workspace_entry = None
+        self.entry_project = ''
+        self.new_chat_project = ''
+        self.workspace_requests = {}
+        self.workspace_send_previews = {}
+        self.management_requests = {}
+        self.target_draft = None
+        self.project_index = {}
+        self.workspace_links = {}
+        self.next_index = 0.0
+        self.index_pending = False
+        self.pending_selection = {}
+        self.pending_new = {}
+        self.power_requests = {}
+        self.workspace_link_input = None
+        self.preferred_engine = 'native'
         workspace.window.project_context_updated.connect(self._check_chat_evidence)
 
     def evidence_target(self, *, channel, project_id=None):
@@ -86,38 +112,331 @@ class AiChatController:
         return EvidenceTarget(project.project_id, *binding, dut, number)
 
     def open(self):
-        project = self.workspace._current()
-        if project is None or not self.workspace.ready or self.workspace.closing:
+        if not self.workspace.ready or self.workspace.closing:
             return
-        self._show_chat(project)
+        project = self.workspace._current()
+        self.new_chat_project = project.project_id if project else ''
+        generation = self._advance_presentation()
+        self._request_scope(self.new_chat_project, generation, reveal=True)
 
-    def _show_chat(self, project, view=None):
+    def _request_scope(self, project, generation, preferred=None, *, reveal=False):
+        self.entry_project = project
+        self.entry_reveal = reveal
+        self.entry_session = preferred or ''
+        self.pending_workspace_entry = generation
+        dialog = self.windows.get('') or self._show_chat(self._workspace_project(), activate=False)
+        if dialog is not None:
+            self._finish_workspace_selection(dialog)
+        else:
+            self.pending_workspace_entry = None
+
+    def _advance_presentation(self):
+        self.presentation_generation += 1
+        self.pending_workspace_entry = None
+        self.pending_selection.clear()
+        return self.presentation_generation
+
+    @staticmethod
+    def _workspace_project():
+        return SimpleNamespace(project_id='', name='工作台')
+
+    def _show_chat(self, project, view=None, *, activate=True, reveal=True):
         identifier = project.project_id
+        if self.host is None:
+            self.host = WorkspaceAiWindow(self.workspace.window)
+            self.host.window_state_changed.connect(self.workspace.adapter.record_ai_window_state)
+            self.host.finished.connect(self._dismiss_workspace_entry)
         dialog = self.windows.get(identifier)
         created = dialog is None
         if created:
             dialog = AiChatDialog(project, self.workspace.window)
+            dialog.configure_workspace_panel()
+            self.host.add_panel(dialog)
             self.windows[identifier] = dialog
             dialog.action_requested.connect(lambda operation, args: self.submit(dialog, operation, args))
-            dialog.model_settings_requested.connect(lambda: self.workspace.model_settings.open_for(project))
-            dialog.reports_requested.connect(lambda: self.open_reports(project))
-            dialog.cases_requested.connect(lambda: self.open_cases(project))
+            dialog.model_settings_requested.connect(lambda: self.workspace.model_settings.open_workspace(owner=self.host))
+            if identifier:
+                dialog.reports_requested.connect(lambda: self.open_reports(project))
+                dialog.cases_requested.connect(lambda: self.open_cases(project))
+                dialog.monitor_model_requested.connect(lambda: self.workspace.model_settings.open_for(project, owner=self.host))
+            dialog.workspace_selection_requested.connect(self.select_workspace_session)
+            dialog.workspace_project_requested.connect(lambda key: self.choose_workspace_target(dialog, key))
+            dialog.workspace_new_requested.connect(self.new_workspace_session)
+            dialog.setup_editor_requested.connect(self.open_setup_editor)
+            dialog.engine.currentIndexChanged.connect(lambda _index: self._set_engine(dialog.engine.currentData()))
+            with QSignalBlocker(dialog.engine):
+                dialog.engine.setCurrentIndex(dialog.engine.findData(self.preferred_engine))
             dialog.finished.connect(lambda _: self._chat_closed(dialog))
             if view is None and not self.submit(dialog, 'ai_chat_open', ()):
+                self._chat_closed(dialog)
                 dialog.close()
                 return
         if view is not None:
             dialog.show_view(view)
             if created:
                 dialog.set_busy(False)
-        dialog.showNormal()
-        dialog.raise_()
+        if activate:
+            self.host.activate(dialog, reveal=reveal)
+        if identifier and '' not in self.windows:
+            self._show_chat(self._workspace_project(), activate=False)
+        self._update_workspace_index()
+        return dialog
+
+    def _set_engine(self, engine):
+        if engine not in ('native', 'zcode'):
+            return
+        self.preferred_engine = engine
+        for panel in self.windows.values():
+            with QSignalBlocker(panel.engine):
+                panel.engine.setCurrentIndex(panel.engine.findData(engine))
+
+    def select_workspace_project(self, identifier, *, reveal=True):
+        if self.workspace.closing:
+            return
+        self._advance_presentation()
+        if not identifier:
+            return self._show_chat(self._workspace_project(), reveal=reveal)
+        project = next((p for p in self.workspace.window.projects if p.project_id == identifier), None)
+        if project is None:
+            active = self.host.stack.currentWidget() if self.host else None
+            if active is not None:
+                active.feedback.setText('项目已关闭，请先重新打开原项目。')
+            return
+        return self._show_chat(project, reveal=reveal)
+
+    def select_workspace_session(self, project_id, session_id):
+        if project_id:
+            self._request_scope(project_id, self._advance_presentation(), session_id)
+            return
+        self._advance_presentation()
+        dialog = self._show_chat(self._workspace_project(), activate=False)
+        if dialog is None:
+            self._update_workspace_index()
+            return
+        if dialog.view is None or dialog.busy:
+            self.pending_selection[project_id] = (session_id, self.presentation_generation)
+        elif not project_id or dialog.view.selected != session_id:
+            self.submit(dialog, 'ai_chat_select', (session_id,))
+
+    def choose_workspace_target(self, dialog, identifier):
+        if not self._is_open(dialog) or self.workspace.closing:
+            return
+        target = self.windows.get('')
+        if target is None:
+            return
+        key = dialog.workspace_selection
+        root = key[1] if key and not key[0] else ''
+        self._advance_presentation()
+        self.target_draft = (root, self.presentation_generation, dialog.composer.toPlainText()) if root else None
+        if not root:
+            self._submit_workspace(target, 'workspace_chat_new', (identifier, self.preferred_engine))
+        elif identifier:
+            self._submit_workspace(target, 'workspace_chat_link', (root, '切换项目 ' + identifier))
+        else:
+            self._submit_workspace(target, 'workspace_chat_unbind', (root,))
+
+    def new_workspace_session(self, engine):
+        target = self.new_chat_project
+        if engine == 'zcode' and not target and self.host is not None:
+            target = self.host.current_project_id()
+        generation = self._advance_presentation()
+        dialog = self._show_chat(self._workspace_project(), activate=False)
+        if dialog is not None:
+            if dialog.view is None or dialog.busy:
+                self.pending_new[''] = (('new', target, engine), generation)
+            else:
+                self._submit_workspace(dialog, 'workspace_chat_new', (target, engine))
+
+    def open_setup(self, project_id='', initial='', from_workspace=False, root='', source=None):
+        generation = self._advance_presentation()
+        dialog = self._show_chat(self._workspace_project())
+        if dialog is not None:
+            if source is not None:
+                self.workspace_setup_input = source
+                source[0].set_busy(True)
+            # Reuse the same composer and transcript; submitting remains explicit.
+            if dialog.view is not None and not dialog.busy:
+                if not self._submit_workspace(dialog, 'workspace_chat_setup', (project_id, initial, root)):
+                    if source is not None:
+                        source[0].set_busy(False)
+                        self.workspace_setup_input = None
+                    return False
+            else:
+                self.pending_new[''] = (('setup', project_id, initial, root), generation)
+            return True
+        return False
+
+    def open_setup_editor(self, key, kind):
+        dialog = self.windows.get('')
+        setup = dialog.view.setup_view if dialog and dialog.view else None
+        if not setup or setup.get('project') != key or setup.get('locked'):
+            return
+        if any(p.project_id == key for p in self.workspace.window.projects):
+            self.workspace.window.select_project(key)
+            if self.workspace.window.selected_project == key:
+                self.workspace._open_editor(kind)
+
+    def _update_workspace_index(self):
+        projects = tuple((p.project_id, p.name) for p in self.workspace.window.projects)
+        workspace_panel = self.windows.get('')
+        workspace_view = workspace_panel.view if workspace_panel else None
+        if workspace_view and workspace_view.workspace_links is not None:
+            self.workspace_links = {(p, child): root for p, child, root in workspace_view.workspace_links}
+        names = dict(projects)
+        rows = {}
+        for (key, sid), (name, row) in self.project_index.items():
+            rows[key, sid] = (key, names.get(key, name + '（已关闭）'), row)
+        for key, dialog in self.windows.items():
+            if dialog.view is not None:
+                for item in tuple(rows):
+                    if item[0] == key:
+                        rows.pop(item)
+                for row in dialog.view.sessions:
+                    rows[key, row.identifier] = (key, names.get(key, ''), row)
+        rows = {key: value for key, value in rows.items() if key not in self.workspace_links}
+        index = tuple(sorted(rows.values(), key=lambda item: item[2].created, reverse=True))
+        for dialog in self.windows.values():
+            selection = (dialog.project_id, dialog.view.selected) if dialog.view else None
+            root = self.workspace_links.get(selection)
+            dialog.workspace_selection = ('', root) if root else selection
+            dialog.workspace_local_ids = {root: session for (scope, session), root in self.workspace_links.items()
+                                          if scope == dialog.project_id}
+            dialog.show_workspace_index(index, projects)
+            active_root = root or (selection[1] if selection and not selection[0] else '')
+            global_view = workspace_panel.view if workspace_panel is not None else None
+            if global_view and global_view.permission_revision and active_root == global_view.selected:
+                dialog.show_global_permission(global_view)
+                if dialog.project_id and dialog.view and not global_view.running:
+                    prefix = tuple(m for m in global_view.messages if m.stored_in_project != dialog.project_id)
+                    if prefix != dialog.workspace_prefix_messages:
+                        dialog.workspace_prefix_messages = prefix
+                        dialog._show_transcript()
+            else:
+                dialog.global_permission = None
+        if self.host is not None:
+            self.host.update_project_names(projects)
+
+    def _submit_workspace(self, dialog, operation, args, *, presentation_generation=None, preview_source=None, manager=None):
+        if operation in ('workspace_chat_delete', 'workspace_chat_delete_selected'):
+            # These requests are owned by the presentation controller, outside the chat worker.
+            protected = {context[3]: '正在等待启动预览或操作确认' for context in self.power_requests.values()}
+            evidence = self.chat_evidence
+            if evidence:
+                root = self.workspace_links.get((evidence.dialog.project_id, evidence.session))
+                if root:
+                    protected[root] = '正在读取会话证据'
+            submitted = (*args, protected)
+        elif operation in ('workspace_chat_poll', 'workspace_chat_send'):
+            generation = self.presentation_generation if presentation_generation is None else presentation_generation
+            submitted = (*args, generation)
+            if operation == 'workspace_chat_send' and not args[0] and self.new_chat_project:
+                submitted += (self.new_chat_project,)
+        else:
+            submitted = args
+        request = self.workspace.submit(operation, *submitted)
+        if request is None:
+            return False
+        if manager is not None:
+            manager.set_busy(True)
+            self.management_requests[request] = manager
+        generation = self.presentation_generation if presentation_generation is None else presentation_generation
+        self.workspace_requests[request] = (dialog, operation, args, generation)
+        if operation == 'workspace_chat_send':
+            dialog.begin_send_preview(request, *args)
+            if preview_source:
+                source, session, text = preview_source
+                source.begin_send_preview(request, session, text)
+                self.workspace_send_previews[request] = source
+        elif operation == 'workspace_chat_project_send':
+            self.windows[args[0]].begin_send_preview(request, args[1], args[2])
+        if operation == 'workspace_chat_index':
+            self.index_pending = True
+        elif operation != 'workspace_chat_poll':
+            dialog.set_busy(True, selecting=operation in ('workspace_chat_select', 'workspace_chat_open_scope'))
+            if operation != 'workspace_chat_open_scope':
+                dialog.feedback.clear()
+        else:
+            self.polling.add('')
+        return True
+
+    def _workspace_operation(self, dialog, operation, args, *, presentation_generation=None):
+        mapping = {'ai_chat_open': 'workspace_chat_open', 'ai_chat_poll': 'workspace_chat_poll',
+                   'ai_chat_select': 'workspace_chat_select', 'ai_chat_send': 'workspace_chat_send',
+                   'ai_chat_stop': 'workspace_chat_stop', 'ai_chat_rename': 'workspace_chat_rename',
+                   'ai_chat_manage_rename': 'workspace_chat_rename'}
+        if operation == 'ai_chat_manage':
+            return True
+        if operation == 'ai_chat_stop':
+            args = args[:1]
+        if operation in ('workspace_chat_setup_action', 'workspace_chat_new', 'workspace_chat_setup', 'workspace_chat_delete'):
+            return self._submit_workspace(dialog, operation, args, presentation_generation=presentation_generation)
+        if operation not in mapping:
+            dialog.feedback.setText('请选择明确的项目会话以使用该功能。')
+            return False
+        return self._submit_workspace(dialog, mapping[operation], args, presentation_generation=presentation_generation)
+
+    def power_request_current(self, request):
+        context = self.power_requests.get(request)
+        if context is None:
+            return True
+        panel, session, generation, _, _ = context
+        return (generation == self.presentation_generation and self._is_open(panel)
+                and panel.view is not None and panel.view.selected == session
+                and self.host.stack.currentWidget() is panel)
+
+    def power_preview_opened(self, request):
+        context = self.power_requests.get(request)
+        if context and context[4]:
+            self.workspace.submit('workspace_chat_feedback', context[3], context[4], '已打开原挂测启动预览，等待操作员确认。')
+
+    def power_request_feedback(self, request, message, *, next_request=None):
+        current = self.power_request_current(request)
+        context = self.power_requests.pop(request, None)
+        if context is None:
+            return
+        if context[4]:
+            self.workspace.submit('workspace_chat_feedback', context[3], context[4], message)
+        if next_request is not None:
+            self.power_requests[next_request] = context
+        if current:
+            context[0].feedback.setText(message)
+
+    def _dismiss_workspace_entry(self, _result):
+        # A late scope selection may finish, but only a current open request may reveal the host.
+        self.dismissed_entry_generation = self.presentation_generation
+        self._advance_presentation()
+        self.pending_workspace_entry = None
+
+    def _finish_workspace_selection(self, dialog):
+        key = dialog.project_id
+        if dialog.busy or dialog.view is None:
+            return
+        if key in self.pending_selection:
+            session, generation = self.pending_selection.pop(key)
+            self.submit(dialog, 'ai_chat_select', (session,), presentation_generation=generation)
+        elif key in self.pending_new:
+            engine, generation = self.pending_new.pop(key)
+            if isinstance(engine, tuple) and engine[0] == 'setup':
+                self._submit_workspace(dialog, 'workspace_chat_setup', engine[1:], presentation_generation=generation)
+            elif isinstance(engine, tuple) and engine[0] == 'new':
+                self._submit_workspace(dialog, 'workspace_chat_new', engine[1:], presentation_generation=generation)
+            elif key:
+                self.submit(dialog, 'ai_chat_new', (() if engine == 'native' else (engine,)))
+            else:
+                self._submit_workspace(dialog, 'workspace_chat_new', ('', engine), presentation_generation=generation)
+        elif not key and self.pending_workspace_entry == self.presentation_generation:
+            generation = self.pending_workspace_entry
+            self.pending_workspace_entry = None
+            project = self.entry_project
+            args = (project, self.entry_session) if project else ()
+            if not self._submit_workspace(dialog, 'workspace_chat_open_scope', args, presentation_generation=generation):
+                self.workspace.window.statusBar().showMessage('无法打开全局会话，请重试', 5000)
 
     def open_reports(self, project):
         identifier = project.project_id
         dialog = self.report_windows.get(identifier)
         if dialog is None:
-            dialog = AiReportDialog(project, self.workspace.window)
+            dialog = AiReportDialog(project, self.host or self.workspace.window)
             self.report_windows[identifier] = dialog
             dialog.action_requested.connect(lambda operation, args: self.submit(dialog, operation, args))
             dialog.case_requested.connect(lambda report_id: self.open_cases(project, report_id))
@@ -133,7 +452,7 @@ class AiChatController:
         dialog = self.case_windows.get(identifier)
         created = dialog is None
         if created:
-            dialog = AiCaseDialog(project, self.workspace.window)
+            dialog = AiCaseDialog(project, self.host or self.workspace.window)
             self.case_windows[identifier] = dialog
             dialog.action_requested.connect(lambda operation, args: self.submit(dialog, operation, args))
             dialog.finished.connect(lambda _: self.case_windows.pop(identifier, None))
@@ -156,9 +475,15 @@ class AiChatController:
         return any(windows.get(identifier) is dialog for windows in (self.windows, self.report_windows, self.case_windows))
 
     def _chat_closed(self, dialog):
+        if self.windows.get(dialog.project_id) is not dialog:
+            return
         self.pending_channels = {key: pending for key, pending in self.pending_channels.items()
                                  if key[0] != dialog.project_id}
         self.windows.pop(dialog.project_id, None)
+        if self.host:
+            self.host.stack.removeWidget(dialog)
+        self.pending_new.pop(dialog.project_id, None)
+        self.pending_selection.pop(dialog.project_id, None)
         self._check_chat_evidence()
 
     def _log_chat_evidence(self, dialog, channel, message, target=None):
@@ -170,7 +495,7 @@ class AiChatController:
             channel=channel if 1 <= channel <= 16 else None),))
 
     def _send_chat_evidence(self, dialog, session, question, channel, *, review_channels=(), resume=False,
-                            reference=None, asked_at=None, historical=False):
+                            reference=None, asked_at=None, historical=False, compare=False):
         question = question.strip()
         try:
             target = self.evidence_target(channel=channel, project_id=dialog.project_id)
@@ -188,7 +513,8 @@ class AiChatController:
             if reference is not None:
                 options += (reference,)
             elif targets and not resume:
-                options += (dict(incident_range(question), at=asked_at if asked_at is not None else time.time()),)
+                options += (dict(incident_range(question, compare=compare), compare=compare,
+                                 at=asked_at if asked_at is not None else time.time()),)
             identifier = self.workspace.submit('channel_evidence', target.project_id, target, stop, *options)
             if identifier is None:
                 dialog.show_local_evidence(question, '本地查询 · 未受理\n本地证据查询未受理，请重试。',
@@ -231,8 +557,100 @@ class AiChatController:
                 pass
         self._cancel_chat_evidence(request, '上下文已变化，结果作废。请在当前项目与批次重新提问。')
 
-    def submit(self, dialog, operation, args):
+    def submit(self, dialog, operation, args, *, presentation_generation=None, model_reviewed=False):
         if self.workspace.closing or not self._is_open(dialog):
+            return False
+        panel = self.windows.get('')
+        selected = getattr(dialog, 'workspace_selection', None)
+        manager = getattr(dialog, 'manager', None)
+        if manager is not None and manager.global_directory and panel:
+            if operation == 'ai_chat_manage':
+                return self._submit_workspace(panel, 'workspace_chat_index', (), manager=manager)
+            if operation in ('workspace_chat_delete', 'workspace_chat_delete_selected'):
+                return self._submit_workspace(panel, operation, args, manager=manager)
+            if operation == 'workspace_manage_rename':
+                project, key, title = args
+                if not project:
+                    return self._submit_workspace(panel, 'workspace_chat_rename', (key, title), manager=manager)
+                return self._submit_workspace(panel, 'workspace_chat_manage_legacy', (project, 'rename', (key,), title), manager=manager)
+            if operation == 'workspace_manage_legacy_delete':
+                return self._submit_workspace(panel, 'workspace_chat_manage_legacy', (args[0], 'delete', args[1]), manager=manager)
+        if operation == 'workspace_chat_set_permission':
+            if (not panel or not panel.view or selected != ('', args[0])
+                    or (panel.view.selected, panel.view.permission_revision) != args[:2]):
+                dialog.feedback.setText('当前会话或权限已变化，请重新选择。')
+                return False
+            return self._submit_workspace(panel, operation, args)
+        if (panel and panel.view and selected == ('', panel.view.selected)
+                and panel.view.selected and panel.view.permission_revision):
+            root = panel.view.selected
+            if operation == 'ai_chat_permissions':
+                from src.models.ai_permissions import PERMISSION_DESCRIPTIONS, PERMISSION_LABELS
+                mode = panel.view.project_permission
+                dialog.show_session_details(dialog.view.selected, '会话权限',
+                    f'当前会话权限：{PERMISSION_LABELS[mode]}\n{PERMISSION_DESCRIPTIONS[mode]}')
+                return True
+            if operation == 'ai_chat_send' and not model_reviewed and dialog.project_id:
+                from src.services.workspace_public_tools import public_request
+                explicit, projects = project_match(args[1], self.workspace.window.projects)
+                if explicit or any(p.project_id != dialog.project_id for p in projects) or public_request(args[1]) is not None:
+                    if self._submit_workspace(panel, 'workspace_chat_send', (root, args[1]),
+                                              preview_source=(dialog, args[0], args[1])):
+                        self.workspace_link_input = (dialog, args[0], args[1])
+                        return True
+                    return False
+        if not dialog.project_id and dialog is self.windows.get(''):
+            return self._workspace_operation(dialog, operation, args, presentation_generation=presentation_generation)
+        root_panel = self.windows.get('')
+        if root_panel and root_panel.view and root_panel.view.running and dialog.view:
+            root = self.workspace_links.get((dialog.project_id, dialog.view.selected))
+            if root and root_panel.view.selected == root:
+                if operation == 'ai_chat_poll':
+                    return True  # The workspace poll projects this same model turn onto its source panel.
+                if operation == 'ai_chat_stop':
+                    return self._submit_workspace(root_panel, 'workspace_chat_stop', (root,))
+        if (operation == 'ai_chat_send' and not model_reviewed and dialog.view is not None
+                and dialog.view.ordinary_chat and not is_operator_command(args[1])
+                and any(row.identifier == args[0] and row.engine == 'native' for row in dialog.view.sessions)):
+            if dialog.view.running or dialog.view.routing or dialog.view.operator_review or dialog.view.session_approval:
+                dialog.feedback.setText('请先处理本轮回复或确认。')
+                return False
+            target = self.windows.get('') or self._show_chat(self._workspace_project(), activate=False)
+            if target is None or self.workspace_link_input is not None:
+                return False
+            request = (dialog.project_id, args[0], args[1], self.presentation_generation)
+            if not self._submit_workspace(target, 'workspace_chat_project_send', request):
+                return False
+            self.workspace_link_input = (dialog, args[0], args[1])
+            dialog.set_busy(True)
+            return True
+        if operation == 'ai_chat_send' and dialog.view and any(
+                row.identifier == args[0] and row.engine == 'zcode' for row in dialog.view.sessions):
+            root = self.workspace_links.get((dialog.project_id, args[0]))
+            target = self.windows.get('')
+            shortcut = zcode_workspace_operation(args[1]) if root else ''
+            if shortcut in ('power', 'consult'):
+                shortcut = 'workspace_chat_send' if dialog.view.ordinary_chat and not dialog.view.running else ''
+            if shortcut and target and not target.busy:
+                if self._submit_workspace(target, shortcut, (root, args[1])):
+                    dialog.set_busy(True)
+                    self.workspace_link_input = (dialog, args[0], args[1])
+                    return True
+            if root and any(p.project_id != dialog.project_id and (p.project_id in args[1] or '项目' in args[1])
+                            for p in project_match(args[1], self.workspace.window.projects)[1]):
+                dialog.feedback.setText('请先通过「目标项目」明确切换后再发送。')
+                return False
+        if operation == 'ai_chat_rename' and dialog.view is not None:
+            root = self.workspace_links.get((dialog.project_id, args[0]))
+            target = self.windows.get('')
+            if root and target is not None:
+                return self._submit_workspace(target, 'workspace_chat_rename', (root, args[1]))
+        if operation == 'workspace_chat_delete' and dialog.view is not None:
+            root = self.workspace_links.get((dialog.project_id, dialog.view.selected))
+            target = self.windows.get('')
+            if root and args == ((root,),) and target is not None and not target.busy:
+                return self._submit_workspace(target, operation, args)
+            dialog.feedback.setText('当前会话已变化或助手正忙，请重新选择。')
             return False
         if operation == 'ai_chat_cancel_local_evidence':
             request = self.chat_evidence
@@ -250,10 +668,13 @@ class AiChatController:
                 key = (dialog.project_id, session)
                 pending = self.pending_channels.pop(key, None)
                 try:
+                    native = any(row.identifier == session and row.engine == 'native' for row in dialog.view.sessions)
+                    compare = comparison_goal(question) if native and not (resume or reference) else None
                     raw = historical_evidence_channels(question) if not (resume or reference) else None
                     historical = raw is not None
                     channels = (raw if historical else
-                                dialog.view.incident_channels if resume or reference else incident_goal(question, dialog.project_name))
+                                dialog.view.incident_channels if resume or reference else
+                                incident_goal(compare or question, dialog.project_name))
                     if (resume or reference) and not channels:
                         raise ValueError('当前会话没有可继续的掉线排查。')
                     if pending and channels is None:
@@ -272,6 +693,7 @@ class AiChatController:
                                 raise ValueError('澄清期间项目或运行批次已变化，请重新发起排查。')
                             asked_at = pending.asked_at
                             question = pending.question + '\n指定通道：' + question.strip()
+                            compare = comparison_goal(question) if native and not historical else None
                     if channels == ():
                         current = self.workspace._current()
                         if current and current.project_id == dialog.project_id:
@@ -285,17 +707,27 @@ class AiChatController:
                 if channels:
                     if historical:
                         return self._send_chat_evidence(dialog, session, question, channels[0], historical=True)
+                    if compare:
+                        mapping = self.workspace.window.detail.test_type_panel._data.get('evidence_channels', ())
+                        peers = set(dialog.view.incident_peer_channels) & {channel for _, channel in mapping}
+                        channels += tuple(sorted(peers.difference(channels)))
                     return self._send_chat_evidence(dialog, session, question, channels[0],
-                        review_channels=channels, resume=resume or bool(reference), reference=reference, asked_at=asked_at)
+                        review_channels=channels, resume=resume or bool(reference), reference=reference,
+                        asked_at=asked_at, compare=bool(compare))
             channel = disconnect_question_channel(question)
             if channel is not None and session == dialog.view.selected:
                 return self._send_chat_evidence(dialog, session, question, channel)
+        if operation in ('ai_chat_new', 'ai_chat_new_pc') and getattr(dialog, 'workspace_panel', False):
+            args = (*args, 'workspace-model')
         identifier = self.workspace.submit(operation, dialog.project_id, *args)
         if identifier is None:
             return False
         self.requests[identifier] = dialog
+        if operation in REPORT_HANDOFF_OPERATIONS:
+            self.report_presentations[identifier] = self.presentation_generation
         if operation == 'ai_chat_send':
             self.submitted_inputs[identifier] = args
+            dialog.begin_send_preview(identifier, *args)
         elif operation == 'ai_chat_monitor_apply' and getattr(dialog, 'authorization_input', None) and args[0] == dialog.authorization_input[0]:
             self.submitted_inputs[identifier] = dialog.authorization_input[1]
         elif operation == 'ai_chat_operator_confirm':
@@ -305,13 +737,194 @@ class AiChatController:
         if operation == 'ai_chat_poll':
             self.polling.add(dialog.project_id)
         else:
-            dialog.set_busy(True)
+            if operation in ('ai_chat_select', 'ai_chat_page', 'ai_chat_manage'):
+                dialog.set_busy(True, selecting=True)
+            elif operation in ('ai_report_select', 'ai_report_open', 'ai_case_open'):
+                dialog.set_busy(True, transient=True)
+            else:
+                dialog.set_busy(True)
             dialog.feedback.clear()
             if operation == 'ai_chat_monitor_apply' and identifier in self.submitted_inputs:
                 dialog.feedback.setText('正在确认授权并继续原消息')
         return True
 
     def handle_result(self, result):
+        request = getattr(self, 'workspace_requests', {}).pop(result.identifier, None)
+        if request is not None:
+            dialog, operation, args, generation = request
+            manager = self.management_requests.pop(result.identifier, None)
+            if manager is not None and any(p.manager is manager for p in self.windows.values()):
+                manager.set_busy(False)
+                if result.error:
+                    manager.feedback.setText(result.error)
+                elif isinstance(result.payload, (WorkspaceChatDeletion, LegacyChatManagement)):
+                    manager.feedback.setText(result.payload.notice)
+            present = generation == self.presentation_generation
+            if operation == 'workspace_chat_open_scope':
+                present = present and generation != self.dismissed_entry_generation
+            if operation == 'workspace_chat_index':
+                self.index_pending = False
+                if not result.error and result.payload is not None:
+                    entries, links = result.payload
+                    self.workspace_links = links
+                    self.project_index = {(key, row.identifier): (name, row) for key, name, row in entries}
+                    self._update_workspace_index()
+                return True
+            if operation == 'workspace_chat_poll':
+                self.polling.discard('')
+            if self.workspace.closing or self.windows.get('') is not dialog:
+                return True
+            if operation == 'workspace_chat_send':
+                dialog.finish_send_preview(result.identifier)
+                source = self.workspace_send_previews.pop(result.identifier, None)
+                if source is not None and self._is_open(source):
+                    source.finish_send_preview(result.identifier)
+            elif operation == 'workspace_chat_project_send':
+                source = self.windows.get(args[0])
+                if source is not None:
+                    source.finish_send_preview(result.identifier)
+            if operation != 'workspace_chat_poll':
+                dialog.set_busy(False)
+            if operation in ('workspace_chat_open_scope', 'workspace_chat_select') and not present:
+                self._finish_workspace_selection(dialog)
+                return True
+            if result.error:
+                if self.target_draft and self.target_draft[1] == generation and operation in ('workspace_chat_link', 'workspace_chat_unbind'):
+                    self.target_draft = None
+                if operation != 'workspace_chat_poll':
+                    dialog.feedback.setText(result.error)
+                if operation == 'workspace_chat_delete' and dialog.manager is not None:
+                    dialog.manager.feedback.setText(result.error)
+                if present and operation == 'workspace_chat_open_scope':
+                    self.workspace.window.statusBar().showMessage('打开全局会话失败：' + result.error, 5000)
+                if operation in ('workspace_chat_link', 'workspace_chat_local', 'workspace_chat_unbind', 'workspace_chat_send', 'workspace_chat_project_send'):
+                    submitted = getattr(self, 'workspace_link_input', None)
+                    self.workspace_link_input = None
+                    if submitted is not None and self._is_open(submitted[0]):
+                        submitted[0].set_busy(False)
+                        submitted[0].feedback.setText(result.error)
+                if operation == 'workspace_chat_setup':
+                    submitted = getattr(self, 'workspace_setup_input', None)
+                    self.workspace_setup_input = None
+                    if submitted is not None and self._is_open(submitted[0]):
+                        submitted[0].set_busy(False)
+                        submitted[0].feedback.setText(result.error)
+                if self.pending_workspace_entry == self.presentation_generation:
+                    if dialog.view is None:
+                        self.pending_workspace_entry = None
+                        self.workspace.window.statusBar().showMessage('打开全局会话失败：' + result.error, 5000)
+                    else:
+                        self._finish_workspace_selection(dialog)
+            elif result.payload is not None:
+                if operation == 'workspace_chat_send':
+                    dialog.acknowledge_input(*args)
+                if isinstance(result.payload, WorkspaceChatDeletion):
+                    deletion = result.payload
+                    active = self.host.stack.currentWidget()
+                    restore = (self.host.current_project_id() if active and active.workspace_selection
+                               and active.workspace_selection[1] in deletion.removed else None)
+                    dialog.show_view(deletion.view)
+                    for key in deletion.removed_links:
+                        self.project_index.pop(key, None)
+                        self.workspace_links.pop(key, None)
+                    for project, view in deletion.project_views.items():
+                        self.project_index = {pair: value for pair, value in self.project_index.items() if pair[0] != project}
+                        name = next((p.name for p in self.workspace.window.projects if p.project_id == project), project)
+                        for row in view.sessions:
+                            self.project_index[project, row.identifier] = (name, row)
+                        if project in self.windows:
+                            self.windows[project].show_view(view)
+                    dialog.feedback.setText(deletion.notice)
+                    if dialog.manager is not None:
+                        dialog.manager.feedback.setText(deletion.notice)
+                    if present:
+                        active = self.host.stack.currentWidget()
+                        if active is not None:
+                            active.feedback.setText(deletion.notice)
+                        if restore:
+                            self._request_scope(restore, self._advance_presentation())
+                elif isinstance(result.payload, LegacyChatManagement):
+                    project = result.payload.project
+                    self.project_index = {pair: value for pair, value in self.project_index.items() if pair[0] != project}
+                    name = next((p.name for p in self.workspace.window.projects if p.project_id == project), project)
+                    for row in result.payload.view.sessions:
+                        self.project_index[project, row.identifier] = (name, row)
+                    if project in self.windows:
+                        self.windows[project].show_view(result.payload.view)
+                elif isinstance(result.payload, WorkspaceChatRoute):
+                    route = result.payload
+                    dialog.show_view(route.workspace_view)
+                    if route.root:
+                        self.workspace_links[route.project, route.project_view.selected] = route.root
+                    project = next((p for p in self.workspace.window.projects if p.project_id == route.project), None)
+                    if project:
+                        if operation == 'workspace_chat_poll':
+                            active = self.host.stack.currentWidget()
+                            present = present and active is not None and active.workspace_selection == ('', route.root)
+                        reveal = operation == 'workspace_chat_open_scope' and self.entry_reveal and (
+                            not self.host.isVisible() or self.host.isMinimized())
+                        if route.current_project_view is not None:
+                            original = self.windows.get(route.workspace_view.workspace_project_id)
+                            if (original and original.workspace_selection == ('', route.root)
+                                    and original.view.selected == route.current_project_view.selected):
+                                original.show_view(route.current_project_view)
+                        panel = self._show_chat(project, route.project_view, activate=present and not route.temporary_target,
+                                                reveal=reveal)
+                        if panel:
+                            panel.workspace_prefix_messages = route.prior_messages
+                            panel._show_transcript()
+                            if present and route.power_preview:
+                                self.workspace.window.select_project(route.project)
+                                request = self.workspace.prepare_project_test(project, 'aging.start', route.power_channels, inspect_blockers=True)
+                                if request is None:
+                                    notice = '当前无法准备挂测，请核对项目配置、任务状态及环境配置。'
+                                    panel.feedback.setText(notice)
+                                    if route.workspace_view.activity.request_id:
+                                        self.workspace.submit('workspace_chat_feedback', route.root, route.workspace_view.activity.request_id, notice)
+                                else:
+                                    self.power_requests[request] = (panel, route.project_view.selected, self.presentation_generation,
+                                                                    route.root, route.workspace_view.activity.request_id)
+                            elif present and route.forward_text:
+                                if not self.submit(panel, 'ai_chat_send', (route.project_view.selected, route.forward_text), model_reviewed=True):
+                                    panel.feedback.setText('项目会话暂不可发送，请核对后重试。')
+                else:
+                    previous = dialog.view
+                    dialog.show_view(result.payload)
+                    if (present and operation == 'workspace_chat_poll' and previous and previous.running
+                            and not result.payload.running and result.payload.activity and result.payload.activity.state != 'cancelled'
+                            and previous.selected == result.payload.selected
+                            and self.host and self.host.stack.currentWidget() is not dialog
+                            and self.host.stack.currentWidget().workspace_selection == ('', previous.selected)):
+                        self.host.activate(dialog, reveal=False)
+                    if operation == 'workspace_chat_open' and result.payload.default_engine:
+                        self._set_engine(result.payload.default_engine)
+                    if present and operation == 'workspace_chat_open_scope':
+                        self.host.activate(dialog, reveal=self.entry_reveal)
+                    elif present and operation in ('workspace_chat_select', 'workspace_chat_new', 'workspace_chat_link', 'workspace_chat_local', 'workspace_chat_unbind', 'workspace_chat_send', 'workspace_chat_project_send'):
+                        self.host.activate(dialog, reveal=False)
+                if operation in ('workspace_chat_link', 'workspace_chat_local', 'workspace_chat_unbind', 'workspace_chat_send', 'workspace_chat_project_send'):
+                    submitted = getattr(self, 'workspace_link_input', None)
+                    self.workspace_link_input = None
+                    if submitted is not None and self._is_open(submitted[0]):
+                        submitted[0].set_busy(False)
+                        if submitted[1]:
+                            submitted[0].acknowledge_input(submitted[1], submitted[2])
+                if operation == 'workspace_chat_setup':
+                    submitted = getattr(self, 'workspace_setup_input', None)
+                    self.workspace_setup_input = None
+                    if submitted is not None and self._is_open(submitted[0]):
+                        submitted[0].set_busy(False)
+                        submitted[0].acknowledge_input(submitted[1], submitted[2])
+                self._update_workspace_index()
+                if self.target_draft and operation in ('workspace_chat_link', 'workspace_chat_unbind'):
+                    root, draft_generation, draft = self.target_draft
+                    if draft_generation == generation:
+                        self.target_draft = None
+                        target = self.host.stack.currentWidget()
+                        if present and target is not None and target.workspace_selection == ('', root):
+                            target.composer.setPlainText(draft)
+                self._finish_workspace_selection(dialog)
+            return True
         if result.operation == 'channel_evidence':
             self._check_chat_evidence()
             request = self.chat_evidence
@@ -349,6 +962,7 @@ class AiChatController:
             return True
         submitted = self.submitted_inputs.pop(result.identifier, None)
         dialog = self.requests.pop(result.identifier, None)
+        report_generation = self.report_presentations.pop(result.identifier, self.presentation_generation)
         if dialog is None:
             return False
         polling = result.operation == 'ai_chat_poll'
@@ -356,6 +970,8 @@ class AiChatController:
             self.polling.discard(dialog.project_id)
         if self.workspace.closing or not self._is_open(dialog):
             return True
+        if result.operation == 'ai_chat_send':
+            dialog.finish_send_preview(result.identifier)
         if polling:
             if isinstance(result.payload, ChatAuthorizationReview):
                 if dialog.view and dialog.view.selected == result.payload.submitted[0]:
@@ -364,7 +980,15 @@ class AiChatController:
                     dialog.show_monitor(result.payload.settings, submitted=result.payload.submitted)
                 return True
             if not result.error and result.payload is not None:
+                workspace_panel = self.windows.get('')
+                workspace_view = workspace_panel.view if workspace_panel else None
+                if (workspace_view and workspace_view.running and workspace_view.workspace_project_id == dialog.project_id
+                        and self.workspace_links.get((dialog.project_id, result.payload.selected)) == workspace_view.selected):
+                    # The workspace poll carries this project's snapshot plus
+                    # the current model turn. A project-only poll lacks that turn.
+                    return True
                 dialog.show_view(result.payload)
+                self._update_workspace_index()
             return True
         if result.operation == 'ai_chat_commands':
             if not result.error:
@@ -410,7 +1034,7 @@ class AiChatController:
                 project = next((p for p in self.workspace.window.projects if p.project_id == dialog.project_id), None)
                 if project is not None:
                     dialog.feedback.setText('已转入排查会话，可继续分析留存材料')
-                    self._show_chat(project, result.payload)
+                    self._show_chat(project, result.payload, activate=report_generation == self.presentation_generation)
         else:
             if submitted:
                 dialog.acknowledge_input(*submitted)
@@ -418,20 +1042,54 @@ class AiChatController:
                     dialog.track_reply(submitted, result.payload)
                 if dialog.view and dialog.view.selected == submitted[0]:
                     dialog.clear_local_evidence()
+            removed_selection = (result.operation in ('ai_chat_delete', 'ai_chat_delete_many')
+                                 and self.host and self.host.stack.currentWidget() is dialog and dialog.view
+                                 and dialog.view.selected and all(row.identifier != dialog.view.selected
+                                                                 for row in result.payload.sessions))
+            previous = dialog.view.selected if removed_selection else ''
             dialog.show_view(result.payload)
+            if removed_selection:
+                self._request_scope(dialog.project_id, self._advance_presentation(), previous)
+        if getattr(self, 'host', None):
+            self._update_workspace_index()
+        if getattr(self, 'host', None) and dialog in self.windows.values() and not result.error:
+            self._finish_workspace_selection(dialog)
         return True
 
     def poll(self, opened):
         self._check_chat_evidence()
+        active = self.host.stack.currentWidget() if self.host else None
+        scope = active.project_id if active else ''
         now = time.monotonic()
         refresh = now >= self.next_poll
         if refresh:
             self.next_poll = now + .3
         for identifier, dialog in tuple(self.windows.items()):
-            if self.workspace.closing or identifier not in opened:
+            if self.workspace.closing or (identifier and identifier not in opened):
+                if dialog.view and identifier:
+                    self.project_index.update({(identifier, row.identifier): (dialog.project_name, row) for row in dialog.view.sessions})
+                # A QDialog embedded in a stack can be deleted on close without
+                # emitting finished. Release the panel before requesting deletion.
+                self._chat_closed(dialog)
                 dialog.close()
             elif refresh and dialog.view is not None and not dialog.busy and identifier not in self.polling:
                 self.submit(dialog, 'ai_chat_poll', ())
+        if self.host and self.workspace.closing:
+            self.host.hide()
+            if self.workspace.adapter.closed.is_set():
+                # The assistant is ownerless while running for its own taskbar entry.
+                # Restore QObject ownership only on terminal shutdown so the main
+                # window's disposal also releases this hidden native window.
+                self.host.setParent(self.workspace.window, Qt.WindowType.Widget)
+                self.host = None
+        elif self.host:
+            if scope and scope not in opened and self.pending_workspace_entry is None and not any(
+                    request[1] == 'workspace_chat_open_scope' for request in self.workspace_requests.values()):
+                self._request_scope('', self._advance_presentation())
+            if now >= self.next_index and not self.index_pending:
+                self.next_index = now + 2.0
+                self._submit_workspace(self.windows.get(''), 'workspace_chat_index', ())
+            self._update_workspace_index()
         for identifier, dialog in tuple(self.report_windows.items()):
             if self.workspace.closing or identifier not in opened:
                 dialog.close()

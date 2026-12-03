@@ -87,7 +87,7 @@ class LogPanel(QFrame):
         self.scope.setAccessibleName('日志范围')
         self.scope.setVisible(False)
         header.addWidget(self.scope)
-        self.level = QComboBox()
+        self.level = QComboBox(self)
         self.level.addItems(('全部级别', 'INFO', 'WARN', 'ERROR', 'SUCCESS'))
         self.level.setVisible(not raw)
         header.addWidget(self.level)
@@ -108,7 +108,7 @@ class LogPanel(QFrame):
         self.export_button.setToolTip('将当前历史页的筛选日志保存到新的文本文件' if history
                                       else '将当前显示缓冲的筛选日志保存到新的文本文件')
         header.addWidget(self.export_button)
-        self.fold_button = button('收起', self.toggle_expanded)
+        self.fold_button = button('收起', self.toggle_expanded, parent=self)
         self.fold_button.setVisible(not history)
         header.addWidget(self.fold_button)
         layout.addLayout(header)

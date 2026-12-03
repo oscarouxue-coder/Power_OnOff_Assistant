@@ -12,9 +12,10 @@ from src.models.qt_log_history import (HistoryEventFilter, HistoryMaterialBatchS
                                       SavedMaterialReports)
 from src.services.qt_power_logs import POWER_HISTORY_CAPABILITIES
 from src.services.workbench_status_service import TASK_NAMES
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.log_panel import LogPanel
 from src.ui.qt.column_widths import resizable_columns
-from src.ui.qt.theme import button, label
+from src.ui.qt.theme import BusyButtonAppearance, button, label
 
 
 JOB_STATES = {'queued': '记录为等待', 'running': '记录为运行中', 'stop_requested': '记录为停止中', 'succeeded': '已完成',
@@ -40,6 +41,7 @@ class HistoryResultFilesDialog(QDialog):
         available = self.screen().availableGeometry()
         self.resize(min(760, int(available.width() * .94)), min(390, int(available.height() * .90)))
         layout = QVBoxLayout(self)
+        layout.addWidget(ModuleHeader(self, 'projects'))
         batch = label('任务 ' + job[:8], 'section')
         batch.setToolTip(job)
         layout.addWidget(batch)
@@ -183,6 +185,7 @@ class SavedMaterialReportsDialog(QDialog):
         available = self.screen().availableGeometry()
         self.resize(min(850, int(available.width() * .94)), min(660, int(available.height() * .90)))
         layout = QVBoxLayout(self)
+        layout.addWidget(ModuleHeader(self, 'projects'))
         self.reports = QListWidget()
         self.reports.setAccessibleName('已保存留存报告')
         self.body = QPlainTextEdit()
@@ -218,12 +221,13 @@ class LogHistoryDialog(QDialog):
     def __init__(self, project, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle(project.name + ' · 任务历史')
+        self.setWindowTitle('任务历史 · ' + project.name)
         self.project_id, self.project_name = project.project_id, project.name
         self.jobs_cursor = self.events_cursor = self.legacy_cursor = None
         self.source_generation = 0
         self.page_filter = HistoryEventFilter()
         self.busy = False
+        self._busy_appearance = BusyButtonAppearance(self)
         self.result_files_dialog = None
         self.saved_reports_dialog = None
         self.setMinimumSize(650, 390)
@@ -231,15 +235,15 @@ class LogHistoryDialog(QDialog):
         self.resize(min(1050, int(available.width() * .94)), min(680, int(available.height() * .90)))
 
         layout = QVBoxLayout(self)
-        heading = QHBoxLayout()
-        heading.addWidget(label('任务历史 · ' + project.name, 'title'), 1)
+        bar = ModuleHeader(self, 'clock')
+        heading = bar.actions
         heading.addWidget(label('来源'))
         self.source = QComboBox()
         self.source.setAccessibleName('历史来源')
         self.source.addItem('业务任务', 'jobs')
         self.source.addItem('旧工作台运行记录', 'legacy')
         heading.addWidget(self.source)
-        layout.addLayout(heading)
+        layout.addWidget(bar)
 
         self.pages = QStackedWidget()
         layout.addWidget(self.pages, 1)
@@ -375,6 +379,8 @@ class LogHistoryDialog(QDialog):
         return f'{job.created} · {capability} · {JOB_STATES.get(state, "状态未知")} · {job.job_id[:8]}'
 
     def set_busy(self, busy, *, reading=False):
+        self._busy_appearance.update(busy, self.latest_legacy, self.older_legacy, self.newest_jobs,
+                                     self.older_jobs, self.newest_logs, self.older_logs, transient=reading)
         self.busy = busy
         self.source.setEnabled((not busy or reading) and self.result_files_dialog is None)
         self.latest_legacy.setEnabled(not busy)

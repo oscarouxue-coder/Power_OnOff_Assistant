@@ -19,6 +19,11 @@ _GOAL = re.compile(
     r'(?:情况|记录|原因|有没有共同原因|是否有共同原因|有无共同原因)?[？?。.]?'
     r'(?:[，,。；;\s]*(?:挂测继续跑|保持挂测|不要停止挂测|查完告诉我依据|给出依据|列出证据))*[。.!！]?$', re.I)
 RESUME = '继续掉线排查'
+_COMPARE = re.compile(
+    r'^(?P<goal>.+?)[，,。；;]\s*(?:请)?(?:帮我)?(?:查一下|看看|查查|判断|确认|核对|对比)'
+    r'(?:一下)?(?:是(?:不是|否)(?:它|这台)(?:自己|本身)的问题|(?:同批(?:次)?(?:其他)?(?:DUT|样机|通道))'
+    r'(?:是否|有没有|有无)(?:也|同时|一起|同期)?(?:掉线|离线))[？?。！!]?$', re.I)
+_NIGHT_COUNT = re.compile(r'昨晚\s*掉线(?:了)?(?:[0-9]+|[零一二两三四五六七八九十]+)\s*次')
 HISTORY_TOOL = dict(name='read_disconnect_history', description='核对当前授权通道持续老化批次最近三次离线区间及同时段业务观测。返回历史证据编号，实时查询不能反推历史根因。',
                     parameters=dict(type='object', properties={}, additionalProperties=False))
 
@@ -48,8 +53,17 @@ def _match_question(text):
     return _GOAL.fullmatch(question)
 
 
-def incident_range(text):
-    match = _match_question(text.partition('\n')[0])
+def comparison_goal(text):
+    match = _COMPARE.fullmatch(text.partition('\n')[0].strip())
+    if not match:
+        return None
+    goal = _NIGHT_COUNT.sub('昨晚掉线', match['goal'])
+    return goal if _match_question(goal) else None
+
+
+def incident_range(text, *, compare=False):
+    goal = comparison_goal(text) if compare else text.partition('\n')[0]
+    match = _match_question(goal) if goal is not None else None
     if not match:
         return {}
     if match['night']:
@@ -178,7 +192,7 @@ def read_episodes(db, query, job, dut, run, now, snapshot=None):
         boot_changed = None
         if prior and online and prior['boot'] and online['boot']:
             boot_changed = prior['boot'] != online['boot']
-        events.append(dict(at=first['at'], first=first['id'], last=last['id'],
+        events.append(dict(at=first['at'], first=first['id'], last=last['id'], last_at=last['at'],
             recovery=online['id'] if online else None, recovered_at=online['at'] if online else None,
             prior=prior['id'] if prior else None, boot_changed=boot_changed, evidence=evidence))
         if prior is None:
@@ -211,6 +225,48 @@ def read_episodes(db, query, job, dut, run, now, snapshot=None):
         data['coverage'] = dict(first=first_at, last=previous, complete=complete and
                                 requested_end - previous <= (run['freshness'] or 0) and start >= run['started'])
     return data
+
+
+def compare_episodes(db, query, job, dut, run, snapshot):
+    """Match actual peer samples to frozen target episodes under the reader's budget."""
+    freshness = run['freshness'] or 0
+    comparison = []
+    for interval in snapshot['compare_windows']:
+        start, end = interval['at'], interval['recovered_at'] or interval['last_at']
+        rows = db.execute('SELECT at,MIN(outcome) AS low,MAX(outcome) AS high,MIN(id) AS ref FROM (' + query +
+            ") WHERE dut_id=? AND kind='sample' AND collector='dut_presence' AND source='jsonl' "
+            'AND event_id IS NOT NULL AND id<=? AND at BETWEEN ? AND ? GROUP BY at ORDER BY at',
+            (job, dut, snapshot['through'], start - freshness, end + freshness))
+        prior, first_online, following, abnormal = None, None, None, None
+        for point in rows:
+            stamp = point['at']
+            healthy = point['low'] == point['high'] == 'healthy'
+            if stamp < start:
+                prior = point if healthy else None
+                first_online = prior
+            elif stamp > end:
+                if healthy and prior is not None and stamp - prior['at'] <= freshness:
+                    following = point
+                break
+            else:
+                if point['low'] == point['high'] == 'abnormal':
+                    abnormal = point
+                    break
+                if healthy and (stamp == start or (prior is not None and stamp - prior['at'] <= freshness)):
+                    prior = point
+                    first_online = first_online or point
+                    if stamp == end:
+                        following = point
+                else:
+                    prior = None
+        if abnormal is not None:
+            state, refs = '有同期离线观测', [abnormal['ref']]
+        elif following is not None:
+            state, refs = '有效在线观测覆盖该区间', list(dict.fromkeys((first_online['ref'], following['ref'])))
+        else:
+            state, refs = '观测不足', []
+        comparison.append(dict(target_ref=interval['first'], state=state, refs=refs))
+    return dict(comparison=comparison)
 
 
 def channel_report(channel, data):
@@ -268,6 +324,7 @@ class IncidentReviewResult:
     targets: tuple
     observations: tuple
     original: str = ''
+    cases: tuple = ()
 
     @property
     def target(self):
@@ -286,13 +343,41 @@ class IncidentReviewResult:
             return '\n\n'.join([*parts, self.original])
         times = {}
         for target, data in zip(self.targets, self.observations):
+            if 'comparison' in data:
+                lines = [f'DUT{target.channel:02d} · 同批对照']
+                for row in data['comparison']:
+                    refs = ' · ' + '、'.join(f'观测 #{ref}' for ref in row['refs']) if row['refs'] else ''
+                    lines.append(f"目标离线观测 #{row['target_ref']} · {row['state']}{refs}")
+                parts.append('\n'.join(lines))
+                continue
             parts.append(channel_report(target.channel, data) + f'\n设备记录 ID {target.dut_id}')
             for event in data['events']:
                 times.setdefault(event['at'], []).append(f"DUT{target.channel:02d} #{event['first']}")
-        if len(self.targets) > 1:
+        if self.observations and self.observations[0]['snapshot'].get('compare'):
+            primary = self.observations[0]
+            comparisons = [data['comparison'] for data in self.observations[1:]]
+            states = {row['state'] for peer in comparisons for row in peer}
+            if len(self.targets) == 1:
+                parts.append('无符合当前授权范围的同批对照 DUT。')
+            elif not primary['events']:
+                parts.append('缺少已核实的离线区间，无法按区间对照。')
+            elif states == {'有效在线观测覆盖该区间'}:
+                parts.append('有覆盖的同批对照 DUT 在上述区间保持在线；现有证据支持掉线集中于目标 DUT。')
+            elif '有同期离线观测' in states:
+                parts.append('至少一个已核实区间有同批 DUT 同期离线，应结合共享链路和各 DUT 证据继续核对。')
+            else:
+                parts.append('同批对照观测不足，无法判断影响是否仅限目标 DUT。')
+            if len(primary['events']) > 48 and comparisons:
+                parts.append('本次按最近 48 个离线区间完成同批对照。')
+            parts.append('故障根因仍需结合其他证据核实。')
+        elif len(self.targets) > 1:
             overlap = [f'{_stamp(at)} · ' + '、'.join(refs) for at, refs in sorted(times.items()) if len(refs) > 1]
             parts.append('跨通道核对 · ' + ('同一测量时间记录离线：\n' + '\n'.join(overlap)
                          if overlap else '各通道引用的离线起始观测没有相同测量时间。') + '\n无法据此确认共同根因。')
+        if self.cases:
+            parts.append('已确认案例参考 · 本次仍需按上方证据核实\n' + '\n'.join(
+                f"案例 {case['id']} · {case['title']}\n适用范围：{case['scope']}\n案例复测记录：{case['verification']}"
+                for case in self.cases))
         parts.append('可发送“查看观测 #编号”核对本会话引用的原记录。')
         return '\n\n'.join(parts)
 
@@ -319,40 +404,65 @@ def start_review(store, session, targets, resume, query_range=None):
         return state
 
 
-def read_reference(context, record, targets, stop, checkpoint, reference, clock):
+def read_reference(context, record, targets, stop, checkpoint, reference, clock, guard=None):
     from src.services.qt_channel_evidence import _verify_binding
     from src.services.service_aging_history import ServiceAgingHistory
+    if guard is not None:
+        guard()
     for target, data in zip(targets, checkpoint['observations']):
-        for event in data['events']:
-            ids = {event['first'], event['last'], event['prior'], event['recovery']}
+        ids = {ref for row in data.get('comparison', ()) for ref in row['refs']}
+        for event in data.get('events', ()):
+            ids.update((event['first'], event['last'], event['prior'], event['recovery']))
             ids.update(r['ref'] for r in event['evidence'])
-            if reference in ids:
-                _verify_binding(target, context, record)
-                history = ServiceAgingHistory(context, clock)
-                row, _ = history.channel_observations(target.job_id, target.revision, target.dut_id, stop,
-                    current_only=True, reference=reference)
-                if row is None:
-                    raise ValueError('原观测已无法读取。')
-                original = (f"DUT{target.channel:02d} · 设备记录 ID {target.dut_id}\n观测 #{reference} · {_stamp(row['at'])} · "
-                            f"{row['collector']} · {row['source']} · {row['outcome']}\n原文（最多 512 字符）：\n{row['evidence']}")
-                return IncidentReviewResult(targets, (), original)
+        if reference in ids:
+            _verify_binding(target, context, record)
+            history = ServiceAgingHistory(context, clock)
+            row, _ = history.channel_observations(target.job_id, target.revision, target.dut_id, stop,
+                current_only=True, reference=reference)
+            if row is None:
+                raise ValueError('原观测已无法读取。')
+            if guard is not None:
+                guard()
+            original = (f"DUT{target.channel:02d} · 设备记录 ID {target.dut_id}\n观测 #{reference} · {_stamp(row['at'])} · "
+                        f"{row['collector']} · {row['source']} · {row['outcome']}\n原文（最多 512 字符）：\n{row['evidence']}")
+            return IncidentReviewResult(targets, (), original)
     raise ValueError('该编号不在本会话已核实的引用中。')
 
 
-def run_review(context, record, targets, stop, store, session, checkpoint, clock):
-    from src.services.qt_channel_evidence import incident_channel
+def run_review(context, record, targets, stop, store, session, checkpoint, clock, guard=None):
+    from src.services.ai_case_store import related_incident_cases
+    from src.services.qt_channel_evidence import incident_case_scope, incident_channel
     observations = list(checkpoint['observations'])
     for index, target in enumerate(targets):
         if stop.is_set():
             raise InterruptedError()
+        if guard is not None:
+            guard()
         # Recheck even completed sections against the current run on resume.
         snapshot = observations[0]['snapshot'] if observations else checkpoint.get('range')
+        if index and snapshot.get('compare'):
+            events = observations[0]['events'][:48]
+            snapshot = dict(snapshot, compare_windows=events)
         rows = incident_channel(context, record, target, stop, clock, verify_only=index < len(observations), snapshot=snapshot)
         if index >= len(observations):
             observations.append(rows)
+        if guard is not None:
+            guard()
         with store.lock:
             saved = store.chat(session).get('qt_incident_review') or {}
             if stop.is_set() or saved.get('token') != checkpoint['token']:
                 raise InterruptedError()
             store.update_chat(session, qt_incident_review=dict(checkpoint, observations=list(observations)))
-    return IncidentReviewResult(targets, tuple(observations))
+    cases = ()
+    if observations and observations[0]['snapshot'].get('compare') and observations[0]['events']:
+        events = observations[0]['events']
+        symptoms = '掉线 离线' + (' 重启' if any(event['boot_changed'] is True for event in events) else '')
+        scope = incident_case_scope(context, record, targets[0])
+        cases = tuple({key: str(row[key])[:limit] for key, limit in
+                       (('id', 64), ('title', 120), ('scope', 180), ('verification', 400))}
+                      for row in related_incident_cases(store.cases(), symptoms, scope))
+    if stop.is_set():
+        raise InterruptedError()
+    if guard is not None:
+        guard()
+    return IncidentReviewResult(targets, tuple(observations), cases=cases)

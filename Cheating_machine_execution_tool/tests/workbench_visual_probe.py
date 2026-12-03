@@ -43,7 +43,6 @@ def main():
         for name in ('list_adapter_display_names', 'list_prolific_ports', 'list_serial_port_names'):
             stack.enter_context(patch('line_check_assistant.app.' + name, return_value=[]))
         stack.enter_context(patch('line_check_assistant.app.LineCheckAssistant._show_startup_warnings'))
-        stack.enter_context(patch('src.services.remote_instance_management.selected_gateway_slot', return_value=None))
         stack.enter_context(patch('src.services.transport_history_monitor.TransportHistoryMonitor'))
         service = WorkspaceService(source, Path(temporary) / 'workspace')
         mark('construct workspace')

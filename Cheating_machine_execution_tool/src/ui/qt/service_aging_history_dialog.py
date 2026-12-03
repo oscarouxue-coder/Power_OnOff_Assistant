@@ -7,9 +7,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialo
                                QPlainTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from src.models.project_profile import COLLECTOR_LABELS
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
 from .test_type_panel import HEALTH, RECORD
-from .theme import button, label
+from .theme import BusyButtonAppearance, button, label
 
 
 KINDS = {'sample': '自动采样', **RECORD}
@@ -36,7 +37,10 @@ class AgingHistoryDialog(QDialog):
         self.runs_cursor = self.page_cursor = None
         self.wanted_job = ''
         self.requests = {}
+        self._runs_appearance = BusyButtonAppearance(self)
+        self._page_appearance = BusyButtonAppearance(self)
         body = QVBoxLayout(self)
+        body.addWidget(ModuleHeader(self, 'clock'))
         header = QHBoxLayout()
         header.addWidget(label('批次'))
         self.runs = QComboBox()
@@ -97,6 +101,8 @@ class AgingHistoryDialog(QDialog):
     def update_actions(self):
         batch = bool(self.runs.currentData())
         runs_busy, page_busy = 'runs' in self.requests, 'page' in self.requests
+        self._runs_appearance.update(runs_busy, self.new_runs, self.old_runs)
+        self._page_appearance.update(page_busy, self.new_page, self.old_page)
         self.new_runs.setEnabled(not runs_busy)
         self.old_runs.setEnabled(not runs_busy and self.runs_cursor is not None)
         self.new_page.setEnabled(batch and not page_busy)

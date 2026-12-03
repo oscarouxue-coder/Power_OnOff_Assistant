@@ -2,6 +2,7 @@
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QDialog, QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget
 
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.theme import BACKGROUND, assert_gui_thread, label
 
 
@@ -9,12 +10,12 @@ class SerialObservationDialog(QDialog):
     def __init__(self, project, batch, title, parent=None):
         super().__init__(parent)
         self.batch = batch
-        self.setWindowTitle(f'{project} · {title}串口日志')
+        self.setWindowTitle(f'{title}串口日志 · {project}')
         self.setStyleSheet(f'QDialog {{ background: {BACKGROUND}; }}')
         self.resize(940, 530)
         self.views = {}
         layout = QVBoxLayout(self)
-        layout.addWidget(label(self.windowTitle(), 'title'))
+        layout.addWidget(ModuleHeader(self, 'terminal'))
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)
         layout.addWidget(self.tabs, 1)
@@ -35,6 +36,7 @@ class SerialObservationDialog(QDialog):
             view = self.views.get(vlan)
             if view is None:
                 page = QWidget()
+                page.setProperty('moduleSurface', True)
                 layout = QVBoxLayout(page)
                 path = label(item['path'] or '原引擎未提供落盘文件', 'muted')
                 path.setWordWrap(True)

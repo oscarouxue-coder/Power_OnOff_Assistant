@@ -5,7 +5,8 @@ from datetime import datetime
 TASK_NAMES = {'_on_start': '开关机挂测', 'aging.start': '开关机挂测',
               '_launch_power_on': '电源控制', '_run_checks': '环境检查',
               '_start_page_upgrade': '页面升级', '_start_full_package_upgrade': '全包升级',
-              '_start_sample_parameter_write': '写样机参数', 'pipeline.start': '全流程测试'}
+              '_start_sample_parameter_write': '写样机参数', 'pipeline.start': '全流程测试',
+              'property.editor.capture': '挂测前属性基准采集'}
 
 
 def run_channel_snapshot(progress, states, channel_ids):

@@ -8,7 +8,8 @@ from PySide6.QtWidgets import (
 from src.models.ai_session_scope import dut_label
 from src.models.boot_entry import BOOT_ENTRY_OPTIONS
 from src.services.web_gateway_upgrade_service import TRANSFER_WEB_GATEWAY
-from src.ui.qt.theme import button, label
+from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
+from src.ui.qt.theme import button, card, label
 
 
 def confirm_manual_restart(parent, summary):
@@ -49,11 +50,19 @@ class FirmwareUpgradeDialog(QDialog):
         self.setWindowTitle('样机升级 · ' + snapshot['project'])
         self.resize(780, 680)
         layout = QVBoxLayout(self)
-        layout.addWidget(label(self.windowTitle(), 'title'))
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addWidget(ModuleHeader(self, 'upload'))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         body = QWidget()
         fields = QVBoxLayout(body)
+        fields.setContentsMargins(12, 2, 12, 0)
+        settings = card()
+        options = QVBoxLayout(settings)
+        options.setContentsMargins(12, 8, 12, 10)
+        options.addWidget(label('固件与升级设置', 'section'))
+        fields.addWidget(settings)
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         defaults = snapshot['defaults']
@@ -87,17 +96,22 @@ class FirmwareUpgradeDialog(QDialog):
         form.addRow('程控电源', self.power_label)
         self.username = QLineEdit(snapshot['username'])
         self.password = QLineEdit(snapshot['password'])
-        self.password.setEchoMode(QLineEdit.EchoMode.Password)
-        show_password = QCheckBox('显示升级密码')
-        show_password.toggled.connect(lambda visible: self.password.setEchoMode(
-            QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password))
+        configure_password_field(self.password)
         self.saved_credentials = (snapshot['username'], snapshot['password'])
         form.addRow('项目升级账号', self.username)
         form.addRow('项目升级密码', self.password)
-        form.addRow(show_password)
         form.addRow(self.restore)
-        fields.addLayout(form)
-        fields.addWidget(label('目标样机', 'section'))
+        for group in (form, full):
+            for row in range(group.rowCount()):
+                item = group.itemAt(row, QFormLayout.ItemRole.LabelRole)
+                if item is not None:
+                    item.widget().setMinimumWidth(84)
+        options.addLayout(form)
+        targets = card()
+        target_box = QVBoxLayout(targets)
+        target_box.setContentsMargins(12, 8, 12, 10)
+        target_box.addWidget(label('目标样机', 'section'))
+        fields.addWidget(targets)
         self.targets = {}
         for target in snapshot['targets']:
             power_mapping = ' · ' + target['power_mapping'] if target.get('power_mapping') else ''
@@ -105,21 +119,27 @@ class FirmwareUpgradeDialog(QDialog):
             check.setChecked(True)
             check.toggled.connect(self._update_controls)
             self.targets[target['number']] = check
-            fields.addWidget(check)
+            target_box.addWidget(check)
         if not self.targets:
-            fields.addWidget(label('项目未选中通道', 'muted'))
+            target_box.addWidget(label('项目未选中通道', 'muted'))
+        fields.addWidget(label('逐台升级结果', 'section'))
         self.results = QPlainTextEdit()
+        self.results.setProperty('moduleSurface', True)
         self.results.setReadOnly(True)
         self.results.setMinimumHeight(100)
         self.results.setPlaceholderText('逐台结果')
         fields.addWidget(self.results)
+        body.setProperty('moduleWorkspace', True)
         scroll.setWidget(body)
         self.body = body
         layout.addWidget(scroll, 1)
         self.feedback = label('')
+        self.feedback.setContentsMargins(14, 0, 12, 0)
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
-        actions = QHBoxLayout()
+        footer = card()
+        actions = QHBoxLayout(footer)
+        actions.setContentsMargins(9, 5, 9, 5)
         actions.addStretch(1)
         self.preview_button = button('预检并确认…', self._preview, kind='primary')
         self.save_button = button('保存项目设置', self._save)
@@ -128,7 +148,7 @@ class FirmwareUpgradeDialog(QDialog):
         for control in (self.save_button, self.preview_button, self.stop_button, self.close_button):
             control.setAutoDefault(False)
             actions.addWidget(control)
-        layout.addLayout(actions)
+        layout.addWidget(footer)
         self.mode.currentTextChanged.connect(self._mode_changed)
         self.transfer.currentTextChanged.connect(self._update_controls)
         self.boot.currentTextChanged.connect(self._update_controls)

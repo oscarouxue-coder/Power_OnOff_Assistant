@@ -74,6 +74,35 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertTrue(self.engine.started.wait(3))
         return identifier
 
+    def test_global_chat_full_power_checks_real_plan_and_recovers_original_job(self):
+        from types import SimpleNamespace
+        from src.services.qt_ai_chat import QtAiChat
+        self.save_target_profile()
+        self.save_enabled_channels((1,))
+        self.adapter.instance_registry()
+        grant = ['global-root', 'full_access', 'session-grant']
+        child = 'project-chat'
+        selected = dict(id=child)
+        chat = SimpleNamespace(_managed_session=lambda sid: selected if sid == child else None,
+            conversation=SimpleNamespace(execution=self.adapter,
+                global_access=SimpleNamespace(permission=lambda _: tuple(grant))))
+        submit = lambda text, channels=(1,): QtAiChat.start_global_power(chat, child, 'request-1', channels, text)
+        with self.assertRaises(CapabilityError):
+            submit('怎么启动挂测？')
+        with self.assertRaises(ValueError):
+            submit('启动开关机挂测', (1, 2))
+        self.assertFalse(self.engine.started.is_set())
+        job = submit('启动开关机挂测')
+        self.assertTrue(self.engine.started.wait(3))
+        self.assertEqual(submit('启动开关机挂测'), job)
+        self.assertEqual(len(self.engine.calls), 1)
+        authority = self.adapter.jobs[job]['authority']
+        self.assertEqual((authority.source, authority.session_id, authority.operation_id),
+                         ('local', child, 'request-1'))
+        grant[1] = 'ask'
+        with self.assertRaises(CapabilityError):
+            submit('启动开关机挂测')
+
     def save_enabled_channels(self, numbers):
         from line_check_assistant.config_store import ChannelConfigStore
         store = ChannelConfigStore(self.context.config_dir / 'network_card_ip.ini')
@@ -152,6 +181,9 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.save_enabled_channels({1, 7})
         with self.assertRaisesRegex(CapabilityError, '重新确认'):
             self.adapter.confirm(preview.token)
+        with self.assertRaisesRegex(CapabilityError, '参测通道发生变化'):
+            self.adapter.prepare('aging.start', (1,))
+        self.assertEqual(self.adapter.prepare('aging.start', (1, 7)).channel_ids, (1, 7))
         self.assertEqual(self.adapter.prepare('aging.start').channel_ids, (1, 7))
         self.record_target_steps(1)
         self.preparation.invalidate(self.profile['duts'][0]['dut_id'], 'telnet', '模拟变更', 'fixture')
@@ -351,6 +383,27 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.wait_for(lambda: self.adapter.idle)
         self.adapter.poll()
         self.assertEqual(self.adapter.jobs[identifier]['status']['state'], 'succeeded')
+
+    def test_chat_continuous_monitor_uses_confirmed_full_batch_and_original_job(self):
+        from src.models.capabilities import CapabilityAuthority
+        from src.services.project_profile_store import write_project_profile
+        write_project_profile(self.context.config_dir, {
+            'test_type': 'service_aging', 'type_config': {'target_hours': 1, 'collectors': ['voice']},
+            'duts': [{'label': '业务样机', 'hardware_id': 'fixture', 'channel': 1}]})
+        self.workspace.projects.save(self.context)
+        spec = self.adapter.instance_registry().get('service_aging.monitor')
+        with self.assertRaisesRegex(CapabilityError, '全部通道'):
+            spec.resource_scope(dict(channel_ids=[2]))
+        service = self.adapter.capabilities
+        args = dict(channel_ids=[1])
+        auth = CapabilityAuthority('operator', 'session', 'start', (1,), approved=True)
+        service.scopes.grant(auth.principal, spec.resource_scope(args), 'operator')
+        result = service.execute(spec.capability_id, args, auth)
+        self.wait_for(lambda: self.adapter.aging_monitor().service.snapshot().get('state') == 'running')
+        service.jobs.cancel(result['job_id'], auth)
+        self.wait_for(lambda: service.jobs.idle)
+        history = service.execute('service_aging.history.read', {}, auth)
+        self.assertEqual(history['rows'][0]['job_id'], result['job_id'])
 
     def test_continuous_monitor_confirm_stop_and_history_use_the_selected_project_job(self):
         from src.services.project_profile_store import write_project_profile
@@ -1538,6 +1591,83 @@ class QtExecutionAdapterTests(unittest.TestCase):
         telnet = dict(draft.values['telnet'], login_success_flag=prompt,
             login_after_input_str='fixture shell', password='version-private-fixture', port=2323)
         return dict(token=draft.token, revision=draft.revision, channel=channel, telnet=telnet)
+
+    def test_property_capture_uses_saved_scope_and_confirmation_then_configuration_save(self):
+        from src.models.property_consistency import FILE_NAME, defaults, template_item
+        from src.services.property_consistency_history import PropertyHistory
+        from src.services.property_consistency_run import pretest_pairs, baseline_scope, check_pretest_baselines
+        from src.services.project_store import atomic_json
+        from src.services.property_consistency_history import timestamp
+        self.save_target_profile()
+        config = defaults()
+        config.update(enabled=True, items=[dict(template_item('lan_mac'), enabled=True, baseline_source='pretest_capture')])
+        atomic_json(self.context.config_dir / FILE_NAME, config)
+        self.workspace.projects.save(self.context)
+        with self.assertRaisesRegex(CapabilityError, 'UBUS'):
+            self.adapter.prepare('aging.start')
+        draft = self.adapter.configuration_command('open', {})
+        with self.assertRaisesRegex(CapabilityError, 'UBUS'):
+            self.adapter.configuration_command('property_capture', dict(token=draft.token, revision=draft.revision))
+        with self.assertRaisesRegex(CapabilityError, 'UBUS'):
+            self.adapter.configuration_command('save', dict(token=draft.token, revision=draft.revision, values=draft.values))
+        self.adapter.configuration_command('close', dict(token=draft.token))
+        config['ubus_credentials'] = dict(username='fixture-property-user', password='fixture-property-secret')
+        atomic_json(self.context.config_dir / FILE_NAME, config)
+        self.workspace.projects.save(self.context)
+        with self.assertRaisesRegex(CapabilityError, '挂测前手动基准缺失'):
+            self.adapter.prepare('aging.start')
+        self.assertFalse(self.engine.calls)
+        draft = self.adapter.configuration_command('open', {})
+        store = PropertyHistory(self.context.identity.project_id, self.context.history)
+
+        def fake_capture(project, directory, numbers, stop, emit):
+            rows = []
+            for target, item, channel in pretest_pairs(directory, numbers)[1]:
+                scope = baseline_scope(project, target, item, channel)
+                protected = store._protected('02:01:02:03:04:05', item, scope)
+                rows.append(dict(dut_id=target['dut_id'], dut=target['label'], item_id=item['id'], label=item['label'],
+                    scope=scope, protected=protected, actual=protected['display'], state='BASELINE_CAPTURED',
+                    reason='', finished_at=timestamp(time.time()), comparison=item['comparison']))
+            return rows
+
+        with patch('src.services.qt_property_capture.capture_baseline_rows', side_effect=fake_capture) as capture:
+            view = self.adapter.configuration_command('property_capture', dict(token=draft.token, revision=draft.revision))
+            self.wait_for(lambda: self.adapter.idle)
+            self.adapter.poll()
+            capture.assert_called_once()
+        self.assertEqual(self.adapter.property_capture.snapshot()['state'], 'succeeded')
+        self.assertEqual(len(self.adapter.property_capture.snapshot()['rows']), 2)
+        self.assertEqual([row['actual'] for row in self.adapter.property_capture.snapshot()['rows']],
+                         ['02:01:02:03:04:05'] * 2)
+        self.assertEqual(store.page()['rows'], [])
+        confirmed = self.adapter.configuration_command('property_confirm', dict(token=draft.token))
+        self.assertEqual(confirmed['batch'], view['job_id'])
+        self.assertEqual(store.page()['attempted'], 0)
+        self.assertEqual([row['actual'] for row in store.page()['rows']], ['02:01:02:03:04:05'] * 2)
+        with self.assertRaisesRegex(ValueError, '缺失'):
+            check_pretest_baselines(self.context.identity.project_id, self.context.history, self.context.config_dir, [1, 7])
+        draft.values['property_consistency']['items'][0]['history_run'] = confirmed['batch']
+        saved = self.adapter.configuration_command('save', dict(token=draft.token, revision=draft.revision, values=draft.values))
+        check_pretest_baselines(self.context.identity.project_id, self.context.history, self.context.config_dir, [1, 7])
+        entered = Event()
+        def cancelled_capture(project, directory, numbers, stop, emit):
+            entered.set()
+            if not stop.event.wait(3):
+                raise AssertionError('fixture cancellation not received')
+            return []
+        with patch('src.services.qt_property_capture.capture_baseline_rows', side_effect=cancelled_capture):
+            self.adapter.configuration_command('property_capture', dict(token=saved.token, revision=saved.revision))
+            self.assertTrue(entered.wait(2))
+            with self.assertRaisesRegex(CapabilityError, '仍在收尾'):
+                self.adapter.configuration_command('close', dict(token=saved.token))
+            self.adapter.configuration_command('property_stop', dict(token=saved.token))
+            self.wait_for(lambda: self.adapter.idle)
+            self.adapter.poll()
+        self.assertEqual(self.adapter.property_capture.snapshot()['state'], 'stopped')
+        self.assertEqual(len(store.page()['rows']), 2)
+        check_pretest_baselines(self.context.identity.project_id, self.context.history, self.context.config_dir, [1, 7])
+        self.adapter.configuration_command('close', dict(token=draft.token))
+        self.assertEqual(self.adapter.prepare('aging.start').channel_ids, (1, 7))
 
     def test_version_uses_original_query_on_one_frozen_draft_target(self):
         from test_device_project_info_service import _FakeTelnetSession

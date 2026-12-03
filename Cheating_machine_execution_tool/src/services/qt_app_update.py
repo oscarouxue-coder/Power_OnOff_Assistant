@@ -2,6 +2,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from src.services.portable_update import PortableUpdate, installed_root
 import re
 import sys
 import threading
@@ -46,6 +47,8 @@ class QtAppUpdate:
         self._write_log = log
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='qt-app-update')
         self._last_action_log = None
+        root = installed_root()
+        self.portable = PortableUpdate(root) if root else None
         self.service_factory = service_factory
         self.task = None
 
@@ -93,20 +96,34 @@ class QtAppUpdate:
     def _run(self, task, arguments):
         service = None
         try:
-            service = self.service_factory()
-            if task.kind == 'check':
+            if task.kind in ('check', 'download', 'cache'):
+                service = self.service_factory()
+            if task.kind == 'prepare':
+                record, = arguments
+                self._write_log('[检查更新] 开始复核缓存并准备新版运行目录。')
+                value = self.portable.prepare(record, qt_release_version(self.source_root), task.cancel)
+                summary = '新版运行目录已准备，等待工作台安全退出'
+            elif task.kind == 'export':
+                value = self.portable.export(*arguments, task.cancel)
+                summary = f'更新包已校验并另存至 {value}'
+            elif task.kind == 'check':
                 version = qt_release_version(self.source_root)
                 self._write_log(f'[检查更新] 开始手动检查，当前版本 {version}。')
                 value = service.check_for_update(version, task.cancel, log=self._write_log)
                 summary = f'发现新版 {value.latest_version}' if value.update_available else '当前已是最新版本'
             else:
                 update, destination, overwrite = arguments
+                if task.kind == 'cache':
+                    destination = self.portable.cache_path(update.latest_version)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
                 self._write_log(f'[检查更新] 开始下载 {update.latest_version}。')
                 value = service.download_update(update, destination, task.cancel, task.report, overwrite=overwrite, log=self._write_log)
+                if task.kind == 'cache':
+                    self.portable.remember(update)
                 summary = f'下载成功，SHA256 校验通过：{value}'
             self._write_log(f'[检查更新] {summary}。')
             task.result = ('success', value)
-        except AppUpdateCancelled as error:
+        except (AppUpdateCancelled, InterruptedError) as error:
             self._write_log(f'[检查更新] 操作已取消：{error}')
             task.result = ('cancelled', str(error))
         except Exception as error:

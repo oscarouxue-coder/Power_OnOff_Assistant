@@ -1,5 +1,6 @@
 """Read the real history format using disposable projects with colliding display identities."""
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import hashlib
 import json
@@ -146,6 +147,79 @@ class ChannelEvidenceTests(unittest.TestCase):
             f.row('dut_presence', 'abnormal', 'offline', at=t)
         self.assertIn('核实 2 次', report(window))
         self.assertIn('核实 4/5', report(dict(count=5, at=1300)))
+
+    def test_native_comparison_checks_a_frozen_interval_and_cites_its_peer(self):
+        from src.services.qt_incident_review import comparison_goal, incident_range, read_reference
+
+        question = 'DUT03 昨晚掉线三次，看看是不是它自己的问题。'
+        self.assertIsNone(incident_goal(question, 'A'))
+        self.assertEqual(incident_goal(comparison_goal(question), 'A'), (3,))
+        self.assertEqual(incident_range(question, compare=True), {'night': True})
+        self.assertIsNone(comparison_goal(question + '然后重启它'))
+        f = self.fixture
+        f.row('dut_presence', 'abnormal', 'primary', at=1120)
+        f.row('dut_presence', 'healthy', 'recovery', at=1140)
+        peer = replace(f.target, channel=4, dut_id=f.other)
+        ref = f.row('dut_presence', 'abnormal', 'late by 7 seconds', at=1127, dut=f.other)
+        store = DiagnosticStore(self.root / 'compare_chat')
+        self.addCleanup(store.close)
+        store.create_chat(dict(id='session', created='now'))
+        store.confirm_case(None, '掉线已确认案例', '历史原因', '历史处理', '核对同批复测', '测试类型：持续老化')
+        targets = (f.target, peer)
+        checkpoint = start_review(store, 'session', targets, False, dict(compare=True, start=1100, at=1200))
+        late_write = None
+        def write_observation():
+            f.history.tick(f.target.job_id, 1200)
+            return f.row('dut_presence', 'healthy', 'arrived after cutoff', at=1127, dut=f.other)
+
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            def check_scope():
+                nonlocal late_write
+                progress = store.chat('session')['qt_incident_review']['observations']
+                if progress and late_write is None:
+                    late_write = writer.submit(write_observation).result(timeout=2)
+            result = run_review(f.context, f.record, targets, Event(), store, 'session', checkpoint,
+                                lambda: 1200, check_scope)
+        self.assertGreater(late_write, ref)
+        self.assertEqual(f.history.snapshot(f.target.job_id)['state'], 'running')
+        self.assertIn('DUT04 · 同批对照', result.render(1))
+        self.assertIn(f'有同期离线观测 · 观测 #{ref}', result.render(1))
+        self.assertIn('案例复测记录：核对同批复测', result.render(1))
+
+        saved = start_review(store, 'session', targets, True)
+        resumed = run_review(f.context, f.record, targets, Event(), store, 'session', saved, lambda: 1300)
+        self.assertEqual(resumed, result)
+        original = read_reference(f.context, f.record, targets, Event(), saved, ref, lambda: 1300)
+        self.assertIn('late by 7 seconds', original.render(2))
+        self.assertIn('DUT04', original.render(2))
+
+    def test_native_comparison_distinguishes_online_coverage_and_gaps(self):
+        f = self.fixture
+        f.row('dut_presence', 'abnormal', 'primary', at=1120)
+        f.row('dut_presence', 'abnormal', 'still offline', at=1140)
+        peer = replace(f.target, channel=4, dut_id=f.other)
+        def verify():
+            primary = incident_channel(f.context, f.record, f.target, Event(), lambda: 1200)
+            snapshot = dict(primary['snapshot'], compare_windows=primary['events'])
+            data = incident_channel(f.context, f.record, peer, Event(), lambda: 1200, snapshot=snapshot)
+            return data['comparison'][0]
+
+        early = f.row('dut_presence', 'healthy', 'before', at=1100, dut=f.other)
+        self.assertEqual(verify()['state'], '观测不足')
+        late = f.row('dut_presence', 'healthy', 'after', at=1150, dut=f.other)
+        self.assertEqual(verify()['refs'], [early, late])
+        f.row('dut_presence', 'healthy', 'one view', at=1130, dut=f.other)
+        f.row('dut_presence', 'abnormal', 'conflicting view', at=1130, dut=f.other)
+        self.assertEqual(verify()['state'], '观测不足')
+
+    def test_related_cases_rank_scope_and_exclude_disabled_or_conflicting_records(self):
+        from src.services.ai_case_store import related_incident_cases
+
+        cases = [dict(id=index, active=active, title='掉线复测', scope=scope) for index, active, scope in (
+            (1, 1, '旧案例的适用范围'), (2, 1, '型号：ABC；固件：V2；测试类型：持续老化'),
+            (3, 1, '型号：XYZ'), (4, 0, '型号：ABC'), (5, 1, '固件：V1'))]
+        results = related_incident_cases(cases, '掉线', {'型号': 'abc', '固件': 'V2', '测试类型': '持续老化'})
+        self.assertEqual([row['id'] for row in results], [2, 1])
 
     def test_last_three_episodes_use_recoveries_not_number_of_samples(self):
         f = self.fixture

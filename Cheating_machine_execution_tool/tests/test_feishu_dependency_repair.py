@@ -119,17 +119,17 @@ class GateAndRepairTests(unittest.TestCase):
         notice.assert_called_once()
         main.assert_not_called()
 
-    def test_source_entry_keeps_gateway_arguments_and_calls_main_when_not_repairing(self):
+    def test_source_entry_keeps_project_peer_arguments_and_calls_main_when_not_repairing(self):
         main = Mock(return_value=0)
         project = '工程 副本/project.linecheck.json'
-        with patch.object(sys, 'argv', [QT_ENTRY.name, project, '--gateway-slot', '5']), \
+        with patch.object(sys, 'argv', [QT_ENTRY.name, project, '--project-peers', '5']), \
                 patch.dict(os.environ, {}, clear=False), \
                 patch('scripts.source_environment_guard.ensure_source_environment_available') as available, \
                 patch.dict(sys.modules, {'src.ui.qt.application': Mock(run_workspace=main)}):
             with self.assertRaises(SystemExit) as caught:
                 runpy.run_path(str(QT_ENTRY), run_name='__main__')
             self.assertEqual(caught.exception.code, 0)
-            self.assertEqual(os.environ['LINECHECK_GATEWAY_SLOT'], '5')
+            self.assertEqual(os.environ['DUTPILOT_PROJECT_PEERS'], str(Path('5').resolve()))
         available.assert_called_once()
         main.assert_called_once_with(str(Path.cwd() / project))
 
@@ -517,7 +517,7 @@ class RestartTests(unittest.TestCase):
     def test_app_handoff_runs_only_after_mainloop_returns(self):
         import line_check_assistant.app as module
         events = []
-        repair = SimpleNamespace(restart_requested=True, arguments=['--gateway-slot', '3'], cwd=str(ROOT))
+        repair = SimpleNamespace(restart_requested=True, arguments=['--project-peers', '3'], cwd=str(ROOT))
         app = SimpleNamespace(_feishu_dependency_controller=repair, mainloop=lambda: events.append('mainloop_return'))
         helper = Mock(side_effect=lambda *a, **kw: events.append('helper'))
         with patch.dict(os.environ, {'LINECHECK_LEGACY_SINGLE_PROJECT': '1'}), patch.object(module, 'LineCheckAssistant', return_value=app), patch.object(restart, 'launch_restart_helper', helper):
@@ -558,12 +558,12 @@ class RestartTests(unittest.TestCase):
                 restart.launch_restart_helper(root, popen=popen)
             popen.assert_not_called()
             entry.touch()
-            with patch.object(sys, 'argv', [QT_ENTRY.name, '--gateway-slot', '4']), \
+            with patch.object(sys, 'argv', [QT_ENTRY.name, '--project-peers', '4']), \
                     patch.dict(os.environ, {'PYTHONPATH': 'debugpy', 'PYTHONHOME': 'wrong'}):
                 restart.launch_restart_helper(root, popen=popen)
             args = popen.call_args.args[0]
             self.assertEqual(args[0], sys.executable)
-            self.assertEqual(args[-4:], [sys.executable, str(entry), '--gateway-slot', '4'])
+            self.assertEqual(args[-4:], [sys.executable, str(entry), '--project-peers', '4'])
             self.assertEqual(args[5], os.getcwd())
             self.assertNotIn('PYTHONPATH', popen.call_args.kwargs['env'])
 
@@ -573,7 +573,7 @@ class RestartTests(unittest.TestCase):
         previous.create_time.return_value = 1.0
         previous.wait.side_effect = lambda **kw: events.append('exited')
         popen = Mock(side_effect=lambda *a, **kw: events.append('spawned'))
-        command = [sys.executable, str(QT_ENTRY), '--gateway-slot', '2']
+        command = [sys.executable, str(QT_ENTRY), '--project-peers', '2']
         restart.wait_and_restart(123, 1.0, str(ROOT), command, Mock(return_value=previous), popen)
         self.assertEqual(events, ['exited', 'spawned'])
         popen.assert_called_once()

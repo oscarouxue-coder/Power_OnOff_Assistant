@@ -19,6 +19,7 @@ from src.services.adapter_rename_service import validate_adapter_name, AdapterRe
 class ChannelCapabilities:
     def __init__(self, service, tool_root, commit_callback=None):
         self.service, self.commit_callback = service, commit_callback
+        self.project_apply = None
         self.rename_service = AdapterRenameService()
         self.store = ChannelConfigStore(resolve_config_dir(Path(tool_root)) / 'network_card_ip.ini')
         revision = dict(type='string', minLength=64, maxLength=64)
@@ -191,6 +192,8 @@ class ChannelCapabilities:
         return self._apply(arguments, authority, selecting=True)
 
     def _apply(self, arguments, authority, selecting=False):
+        if self.project_apply is not None:
+            return self.project_apply(arguments, authority, selecting)
         owner = 'configuration:' + uuid.uuid4().hex
         with self.service.resources.lease(owner, ('device-business', 'configuration')):
             prepared = self.prepare(arguments, selecting)

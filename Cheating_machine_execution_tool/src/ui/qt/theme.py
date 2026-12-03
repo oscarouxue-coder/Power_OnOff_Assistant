@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 from typing import NamedTuple
 
-from PySide6.QtCore import QThread, Qt
+from PySide6.QtCore import QThread, QTimer, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton
 
@@ -61,6 +61,101 @@ TEXT = V13_PALETTE.text
 MUTED = V13_PALETTE.muted
 BORDER = V13_PALETTE.border
 
+_WORKBENCH_ICONS = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[3])) / 'assets/icons'
+_SPIN_UP = (_WORKBENCH_ICONS / 'spin-up.svg').as_posix()
+_SPIN_DOWN = (_WORKBENCH_ICONS / 'spin-down.svg').as_posix()
+_SPIN_UP_DISABLED = (_WORKBENCH_ICONS / 'spin-up-disabled.svg').as_posix()
+_SPIN_DOWN_DISABLED = (_WORKBENCH_ICONS / 'spin-down-disabled.svg').as_posix()
+_MENU_CHEVRON = (_WORKBENCH_ICONS / 'menu-chevron.svg').as_posix()
+_MENU_CHEVRON_DISABLED = (_WORKBENCH_ICONS / 'menu-chevron-disabled.svg').as_posix()
+
+# Menu indicator state selectors must follow the subcontrol. Qt can otherwise
+# paint the indicator image over the entire button, including buttons without menus.
+MENU_INDICATOR_QSS = f'''
+QPushButton:has-menu {{ padding-right: 26px; }}
+QPushButton::menu-indicator, QToolButton::menu-indicator {{
+    subcontrol-origin: border; subcontrol-position: right center;
+    position: absolute; right: 7px; width: 12px; height: 12px;
+}}
+QToolButton[popupMode="2"] {{ padding-right: 26px; }}
+QToolButton::menu-button {{ width: 24px; }}
+QComboBox::drop-down {{
+    subcontrol-origin: border; subcontrol-position: right center;
+    width: 24px; border: none; background: transparent;
+}}
+QPushButton::menu-indicator, QToolButton::menu-indicator,
+QToolButton::menu-arrow, QComboBox::down-arrow {{
+    image: url("{_SPIN_DOWN}"); width: 12px; height: 12px;
+}}
+QPushButton::menu-indicator:disabled, QToolButton::menu-indicator:disabled,
+QToolButton::menu-arrow:disabled, QComboBox::down-arrow:disabled {{
+    image: url("{_SPIN_DOWN_DISABLED}");
+}}
+QPushButton[kind="primary"]::menu-indicator, QPushButton::menu-indicator:checked,
+QToolButton[kind="primary"]::menu-indicator, QToolButton[kind="primary"]::menu-arrow {{
+    image: url("{_MENU_CHEVRON}");
+}}
+QPushButton[kind="primary"]::menu-indicator:disabled, QPushButton::menu-indicator:checked:disabled,
+QToolButton[kind="primary"]::menu-indicator:disabled, QToolButton[kind="primary"]::menu-arrow:disabled {{
+    image: url("{_SPIN_DOWN_DISABLED}");
+}}
+QPushButton[busyGrace="true"]::menu-indicator:disabled,
+QToolButton[busyGrace="true"]::menu-indicator:disabled, QToolButton[busyGrace="true"]::menu-arrow:disabled {{
+    image: url("{_SPIN_DOWN}");
+}}
+'''
+
+DARK_MENU_INDICATOR_QSS = f'''
+QWidget#GlobalHeader QPushButton:has-menu, QWidget#Sidebar QPushButton:has-menu,
+QWidget#GlobalHeader QToolButton[popupMode="2"], QWidget#WorkbenchHeader QToolButton[popupMode="2"] {{
+    padding-right: 24px;
+}}
+QWidget#GlobalHeader QPushButton::menu-indicator, QWidget#Sidebar QPushButton::menu-indicator,
+QWidget#GlobalHeader QToolButton::menu-indicator, QWidget#WorkbenchHeader QToolButton::menu-indicator,
+QWidget#GlobalHeader QToolButton::menu-arrow, QWidget#WorkbenchHeader QToolButton::menu-arrow {{
+    image: url("{_MENU_CHEVRON}");
+}}
+QWidget#GlobalHeader QPushButton::menu-indicator:disabled, QWidget#Sidebar QPushButton::menu-indicator:disabled,
+QWidget#GlobalHeader QToolButton::menu-indicator:disabled, QWidget#WorkbenchHeader QToolButton::menu-indicator:disabled,
+QWidget#GlobalHeader QToolButton::menu-arrow:disabled, QWidget#WorkbenchHeader QToolButton::menu-arrow:disabled {{
+    image: url("{_MENU_CHEVRON_DISABLED}");
+}}
+'''
+
+# Style the native spin box, not its embedded editor or its input behavior.
+SPIN_BOX_QSS = f'''
+QSpinBox, QDoubleSpinBox {{
+    background: {SURFACE}; border: 1px solid #CDD6DE; border-radius: 4px;
+    padding: 5px 8px; min-height: 20px; min-width: 36px;
+    spincontrol-disable-on-bounds: 1;
+}}
+QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {BRAND}; }}
+QSpinBox:disabled, QDoubleSpinBox:disabled,
+QSpinBox:read-only, QDoubleSpinBox:read-only {{ background: {BACKGROUND}; color: {MUTED}; }}
+QSpinBox QLineEdit, QDoubleSpinBox QLineEdit {{
+    background: transparent; border: none; padding: 0; min-height: 0;
+}}
+QSpinBox::up-button, QDoubleSpinBox::up-button,
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border; position: absolute; right: 1px; width: 24px; height: 14px;
+    background: transparent; border: none; border-left: 1px solid {BORDER};
+}}
+QSpinBox::up-button, QDoubleSpinBox::up-button {{ subcontrol-position: top right; top: 1px; border-top-right-radius: 3px; }}
+QSpinBox::down-button, QDoubleSpinBox::down-button {{ subcontrol-position: bottom right; bottom: 1px; border-bottom-right-radius: 3px; }}
+QSpinBox::up-button:hover:enabled, QDoubleSpinBox::up-button:hover:enabled,
+QSpinBox::down-button:hover:enabled, QDoubleSpinBox::down-button:hover:enabled {{ background: {V13_PALETTE.hover_background}; }}
+QSpinBox::up-button:pressed:enabled, QDoubleSpinBox::up-button:pressed:enabled,
+QSpinBox::down-button:pressed:enabled, QDoubleSpinBox::down-button:pressed:enabled {{ background: {V13_PALETTE.selected_background}; }}
+QSpinBox::up-button:off, QDoubleSpinBox::up-button:off,
+QSpinBox::down-button:off, QDoubleSpinBox::down-button:off {{ background: transparent; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url("{_SPIN_UP}"); width: 12px; height: 12px; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url("{_SPIN_DOWN}"); width: 12px; height: 12px; }}
+QSpinBox::up-arrow:off, QDoubleSpinBox::up-arrow:off,
+QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled {{ image: url("{_SPIN_UP_DISABLED}"); }}
+QSpinBox::down-arrow:off, QDoubleSpinBox::down-arrow:off,
+QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled {{ image: url("{_SPIN_DOWN_DISABLED}"); }}
+'''
+
 SHELL_QSS = f'''
 QMainWindow, QWidget#WorkbenchRoot {{ background: {BACKGROUND}; color: {TEXT}; }}
 QWidget#GlobalHeader, QWidget#WorkbenchHeader {{ background: {HEADER}; color: white; }}
@@ -86,13 +181,19 @@ QTreeView#ProjectNavigation::item:selected {{ background: {BRAND}; color: white;
 QSplitter::handle {{ background: {BACKGROUND}; }}
 QSplitter::handle:hover {{ background: #C6DEDC; }}
 QStatusBar {{ background: {SURFACE}; color: {MUTED}; border-top: 1px solid {BORDER}; }}
-'''
+''' + DARK_MENU_INDICATOR_QSS
 
 COMPONENT_QSS = f'''
 QWidget {{ color: {TEXT}; }}
 QDialog {{ background: {BACKGROUND}; }}
 QToolTip {{ color: {SURFACE}; background: {TEXT}; border: 1px solid {V13_PALETTE.navigation}; padding: 4px 7px; }}
 QLabel {{ background: transparent; }}
+QFrame#ModuleHeader {{ background: {BACKGROUND}; border: none; border-bottom: 1px solid {BORDER}; }}
+QLabel#ModuleSymbol {{ background: {V13_PALETTE.hover_background}; border: 1px solid {BORDER}; border-radius: 7px; }}
+QLabel#ModuleScope {{ color: {MUTED}; font-size: 14px; }}
+QWidget[moduleWorkspace="true"] {{ background: {BACKGROUND}; }}
+QWidget[moduleSurface="true"] {{ background: {SURFACE}; }}
+QPlainTextEdit[moduleSurface="true"] {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 5px; }}
 QLabel[role="title"] {{ font-size: 18px; font-weight: 700; }}
 QLabel[role="section"] {{ font-size: 14px; font-weight: 600; }}
 QLabel[role="metric"] {{ font-size: 26px; font-weight: 700; }}
@@ -113,6 +214,10 @@ QToolButton[kind="primary"] {{ color: white; background: {BRAND}; border: 1px so
 QToolButton[kind="primary"]::menu-button {{ width: 20px; border-left: 1px solid white; }}
 QToolButton[kind="primary"]:disabled {{ color: #9CA3AF; background: #F3F4F6; border-color: {BORDER}; }}
 QPushButton[kind="primary"]:disabled, QPushButton[kind="danger"]:disabled {{ color: {MUTED}; background: {BACKGROUND}; border-color: {BORDER}; }}
+QPushButton[busyGrace="true"]:disabled {{ background: white; color: {TEXT}; border-color: #CDD6DE; }}
+QPushButton[kind="primary"][busyGrace="true"]:disabled,
+QToolButton[kind="primary"][busyGrace="true"]:disabled {{ background: {BRAND}; color: white; border-color: {BRAND}; }}
+QPushButton[kind="danger"][busyGrace="true"]:disabled {{ background: {DANGER}; color: white; border-color: {DANGER}; }}
 QPushButton[kind="link"] {{ color: {BRAND}; border: none; background: transparent; padding: 2px; }}
 QPushButton[channelTile="true"] {{ padding: 4px 5px; }}
 QLineEdit, QComboBox {{ background: white; border: 1px solid #CDD6DE; border-radius: 4px; padding: 5px 8px; min-height: 20px; }}
@@ -127,19 +232,15 @@ QTabBar::tab:enabled:hover:!selected {{ background: {V13_PALETTE.hover_backgroun
 QTabBar::tab:enabled:selected {{ background: {V13_PALETTE.selected_background}; background-clip: padding; }}
 QTabBar::tab:disabled {{ color: #9CA3AF; }}
 QTabWidget::pane {{ border: 1px solid {BORDER}; background: {BACKGROUND}; border-radius: 5px; }}
-QWidget#ConfigurationPage, QWidget#ConfigurationViewport {{ background: {BACKGROUND}; }}
+QWidget#ConfigurationPage {{ background: {SURFACE}; }}
+QWidget#ConfigurationViewport {{ background: {BACKGROUND}; }}
 QWidget#SystemHealthDetails {{ background: {SURFACE}; }}
 QTableView {{ background: {SURFACE}; border: 1px solid {BORDER}; gridline-color: {BORDER}; selection-background-color: {V13_PALETTE.selected_background}; selection-color: {TEXT}; }}
 QHeaderView::section {{ background: #EEF4F6; color: #41576A; border: none; border-bottom: 1px solid {BORDER}; padding: 7px; }}
 QPlainTextEdit {{ background: #FAFCFE; border: 1px solid {BORDER}; border-radius: 4px; padding: 4px; }}
 QScrollArea {{ background: transparent; border: none; }}
 QCheckBox {{ spacing: 6px; }}
-'''
-
-
-_WORKBENCH_ICONS = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[3])) / 'assets/icons'
-_MENU_CHEVRON = (_WORKBENCH_ICONS / 'menu-chevron.svg').as_posix()
-_MENU_CHEVRON_DISABLED = (_WORKBENCH_ICONS / 'menu-chevron-disabled.svg').as_posix()
+''' + SPIN_BOX_QSS + MENU_INDICATOR_QSS
 
 
 WORKBENCH_QSS = f'''
@@ -151,32 +252,12 @@ QToolBar#GlobalHeader QToolButton, QToolBar#GlobalHeader QPushButton {{
 QToolBar#GlobalHeader QToolButton:hover:enabled, QToolBar#GlobalHeader QPushButton:hover:enabled {{ background: #166569; }}
 QToolBar#GlobalHeader QToolButton:disabled, QToolBar#GlobalHeader QPushButton:disabled {{ color: #9FB4BC; }}
 QToolBar#GlobalHeader QToolButton#qt_toolbar_ext_button {{ padding: 0; }}
-QToolBar#GlobalHeader QPushButton:has-menu {{ padding-right: 15px; }}
-QToolBar#GlobalHeader QPushButton::menu-indicator {{
-    subcontrol-origin: padding; subcontrol-position: right center; right: 3px; width: 8px; height: 8px;
-}}
-/* MenuButtonPopup (1) and InstantPopup (2) reserve room for the chevron. */
 QToolBar#GlobalHeader QToolButton[popupMode="1"],
-QToolBar#GlobalHeader QToolButton[popupMode="2"] {{ padding-right: 19px; }}
+QToolBar#GlobalHeader QToolButton[popupMode="2"] {{ padding-right: 24px; }}
 QToolBar#GlobalHeader QToolButton::menu-button {{ width: 17px; border: none; background: transparent; }}
-QToolBar#GlobalHeader QToolButton::menu-indicator,
-QWidget#Sidebar QPushButton::menu-indicator {{
-    subcontrol-origin: padding; subcontrol-position: right center; position: absolute; right: 5px;
-}}
-QToolBar#GlobalHeader QToolButton::menu-indicator,
-QToolBar#GlobalHeader QToolButton::menu-arrow,
-QWidget#Sidebar QPushButton::menu-indicator {{
-    image: url("{_MENU_CHEVRON}"); width: 12px; height: 12px;
-}}
-QToolBar#GlobalHeader QToolButton::menu-indicator:disabled,
-QToolBar#GlobalHeader QToolButton::menu-arrow:disabled,
-QWidget#Sidebar QPushButton::menu-indicator:disabled {{
-    image: url("{_MENU_CHEVRON_DISABLED}");
-}}
 QWidget#Sidebar {{ background: {NAVIGATION}; }}
 QWidget#Sidebar QLineEdit {{ background: #124955; color: white; border: 1px solid #37606A; }}
 QWidget#Sidebar QPushButton {{ padding: 5px 8px; border-radius: 6px; }}
-QWidget#Sidebar QPushButton:has-menu {{ padding-right: 20px; }}
 QWidget#Sidebar QPushButton:checked {{ background: #156761; }}
 QWidget#Sidebar QPushButton:disabled {{ color: #91ACB4; }}
 QTreeView#ProjectNavigation::item {{ padding: 8px 3px; border-radius: 5px; }}
@@ -191,7 +272,7 @@ QLabel[role="title"] {{ font-size: 22px; font-weight: 700; color: {V13_PALETTE.t
 QLabel[role="section"] {{ font-size: 14px; color: {V13_PALETTE.text}; }}
 QLabel[role="muted"] {{ color: {V13_PALETTE.muted}; }}
 QLabel[role="metric"] {{ font-size: 25px; font-weight: 700; color: {V13_PALETTE.text}; }}
-QPushButton, QLineEdit, QComboBox {{ border-radius: 6px; }}
+QPushButton, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ border-radius: 6px; }}
 QPushButton:focus, QTabBar:focus {{ border: 1px solid {V13_PALETTE.info}; }}
 QWidget#Sidebar QPushButton:focus, QToolBar#GlobalHeader QToolButton:focus,
 QToolBar#GlobalHeader QPushButton:focus {{ border: 1px solid #8FCFE6; }}
@@ -201,6 +282,7 @@ QPushButton[kind="primary"]:enabled:pressed {{ background: {V13_PALETTE.selected
 QPushButton[kind="danger"]:enabled {{ background: #FDECEC; color: #991B1B; border: 1px solid #EAB2B2; }}
 QPushButton[kind="danger"]:hover {{ background: #F7D9D9; }}
 QPushButton[kind="danger"]:enabled:pressed {{ background: #F3C7C7; }}
+QPushButton[kind="danger"][busyGrace="true"]:disabled {{ background: #FDECEC; color: #991B1B; border-color: #EAB2B2; }}
 QPushButton[viewMode="true"]:checked {{ color: {V13_PALETTE.selected}; background: {V13_PALETTE.selected_background};
                                           border: 1px solid #B8DCD6; }}
 QTabBar::tab {{ padding: 8px 12px; }}
@@ -229,7 +311,7 @@ QScrollBar::handle:hover {{ background: #879CA9; }}
 QPlainTextEdit {{ background: #F7F9FC; border-color: {V13_PALETTE.border}; border-radius: 6px; }}
 QFrame[sectionBand="true"] {{ background: white; border: 1px solid {V13_PALETTE.border}; border-radius: 9px; }}
 QWidget[executionPage="true"] {{ background: {V13_PALETTE.background}; }}
-'''
+''' + DARK_MENU_INDICATOR_QSS
 
 
 def assert_gui_thread():
@@ -249,6 +331,43 @@ def label(text, role='', parent=None):
     if role:
         widget.setProperty('role', role)
     return widget
+
+
+class BusyButtonAppearance:
+    """Delay only the disabled appearance of already enabled buttons during local reads."""
+
+    def __init__(self, parent):
+        self._busy = False
+        self._buttons = ()
+        self._timer = QTimer(parent)
+        self._timer.setSingleShot(True)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.setInterval(250)
+        self._timer.timeout.connect(self._clear)
+
+    @staticmethod
+    def _mark(widget, enabled):
+        widget.setProperty('busyGrace', enabled)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        widget.update()
+
+    def update(self, busy, *buttons, transient=True):
+        if busy and transient and not self._busy:
+            self._buttons = tuple(widget for widget in buttons if widget.isEnabled())
+            for widget in self._buttons:
+                self._mark(widget, True)
+            if self._buttons:
+                self._timer.start()
+        elif not busy or not transient:
+            self._clear()
+        self._busy = busy
+
+    def _clear(self):
+        self._timer.stop()
+        for widget in self._buttons:
+            self._mark(widget, False)
+        self._buttons = ()
 
 
 def button(text, callback=None, kind='', parent=None):

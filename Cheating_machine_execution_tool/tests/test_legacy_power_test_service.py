@@ -216,7 +216,7 @@ class _HistoryProcessContext(_FakeProcessContext):
 
 
 class LegacyPowerTestServiceTests(unittest.TestCase):
-    def _run_status_messages(self, messages, total=5):
+    def _run_status_messages(self, messages, total=5, terminal_failure=None):
         class StatusProcess(_HistoryCompletedProcess):
             def start(self):
                 for message in messages:
@@ -239,6 +239,7 @@ class LegacyPowerTestServiceTests(unittest.TestCase):
             on_channel_status=lambda *event: statuses.append(event),
             on_channel_history=lambda *event: history.append(event),
             on_channel_progress=lambda *event: progress.append(event),
+            on_terminal_failure=terminal_failure,
         )
         return result, statuses, history, progress, emitted
 
@@ -266,6 +267,21 @@ class LegacyPowerTestServiceTests(unittest.TestCase):
         ], total=100)
         self.assertEqual([event[1] for event in progress if event[0] == 2], [0, 8])
         self.assertEqual(states[-1][:2], (2, 'failed'))
+
+    def test_terminal_failure_notification_uses_only_worker_verdict(self):
+        terminal = []
+        self._run_status_messages([
+            dict(type='log', message='通道 2 尝试执行指令：echo check 3次进行验证，验证失败'),
+            dict(type='channel_result', channel=2, ok=True),
+            dict(type='channel_result', channel=7, ok=False, cancelled=True),
+        ], terminal_failure=lambda *row: terminal.append(row))
+        self.assertEqual(terminal, [])
+        self._run_status_messages([
+            dict(type='log', source='result_file', level='info',
+                 message='2026-11-25 10:00:00: 通道2下挂的设备在第8次测试时正常'),
+            dict(type='channel_result', channel=2, ok=False),
+        ], total=100, terminal_failure=lambda *row: terminal.append(row))
+        self.assertEqual(terminal, [(2, 9)])
 
     def test_normal_cycle_and_start_logs_report_explicit_channel_states(self):
         self.assertEqual(service_module._legacy_channel_status_from_log(

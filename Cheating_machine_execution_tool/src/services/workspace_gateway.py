@@ -17,7 +17,7 @@ class WorkspaceGatewayBridge:
         self.lock = threading.RLock()
         self.bridges = {}
         self.project_epochs = {}
-        self.control_projects = None  # Tk uses attached inboxes only.
+        self.control_projects = None
         self.active = Counter()
         self.enabled = True
         self.db = sqlite3.connect(str(identity.directory / 'workspace_routes.sqlite3'), check_same_thread=False)
@@ -47,9 +47,19 @@ class WorkspaceGatewayBridge:
                     self.project_epochs[identifier] = (uuid.uuid4().hex, time.time())
                 self.bridges[identifier].set_enabled(True)
                 return
-            bridge = self.bridge_factory(controller.conversation, self.identity, self.config['scopes'],
+            scopes = [scope for scope in self.config['scopes'] if scope.get('chat_type') != 'p2p'
+                      or identifier in scope.get('projects', [identifier])]
+            bridge = self.bridge_factory(controller.conversation, self.identity, scopes,
                 self.config['channel_ids'], self.config['capability_ids'], enabled=True,
                 directory=context.history / 'relay', project_path=context.config_dir / 'test_project_config.ini')
+            bridge.member_permission = lambda source, root='': (self.member_permission(source, root)
+                if getattr(self, 'member_permission', None) else None)
+            bridge.permits_project_member = lambda principal: (self.permits_project_member(principal, identifier)
+                if getattr(self, 'permits_project_member', None) else True)
+            bridge.history_references = lambda source: (self.history_references(source)
+                if getattr(self, 'history_references', None) else [])
+            bridge.conversation_for_request = lambda req, source: (self.conversation_for_request(req, source)
+                if getattr(self, 'conversation_for_request', None) else '')
             self.bridges[identifier] = bridge
             self.project_epochs[identifier] = (uuid.uuid4().hex, time.time())
 
@@ -117,7 +127,7 @@ class WorkspaceGatewayBridge:
                 selected = self.db.execute('SELECT project_id FROM selections WHERE principal=?', (principal.key,)).fetchone()
                 project = selected[0] if selected else ''
             if available.get(project) is not None and not available[project].enabled and text != '项目列表':
-                raise ValueError('项目网关正在收尾，本次请求未转交')
+                raise ValueError('项目路由正在收尾，本次请求未转交')
             if selection_only and project in available:
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO selections VALUES(?,?)', (principal.key, project))
@@ -151,7 +161,7 @@ class WorkspaceGatewayBridge:
                     detail = '已选择项目 ' + project
                 else:
                     detail = '已返回本机授权的可用项目列表'
-                self.workspace.emit('[统一接入] ' + detail + '；请求 ' + request_id[:8])
+                self.workspace.emit('[项目路由] ' + detail + '；请求 ' + request_id[:8])
             return receipt
         try:
             # Child inbox validates the original signed request. Explicit routing text
@@ -207,7 +217,7 @@ class WorkspaceGatewayBridge:
     def detach(self, identifier):
         with self.lock:
             if identifier in self.active:
-                raise RuntimeError('项目网关请求仍在收尾')
+                raise RuntimeError('项目路由请求仍在收尾')
             if self.control_projects is not None:
                 self.control_projects.discard(identifier)
             bridge = self.bridges.pop(identifier, None)

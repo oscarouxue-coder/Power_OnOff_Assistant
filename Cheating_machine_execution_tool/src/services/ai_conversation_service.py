@@ -763,6 +763,9 @@ class AiConversationService:
             payload = {"user_requests": instructions, "operation": action,
                        "device_busy": self.scope_busy(target),
                        "shared_resource_busy": bool(self.shared_busy(target)) if target else self.scope_busy(None)}
+            adapter = self.capabilities_for(identifier)
+            if adapter and getattr(adapter, 'global_project', False) is True:
+                payload = adapter.for_model(identifier, payload)
             capacity = context_capacity(self.store, profile)
             budget = ConversationBudget([], [{"role": "system", "content": REVIEW_INSTRUCTIONS}],
                 [{"role": "user", "content": self.redactor.dumps(payload)}], capacity, profile.max_output, self.redactor.dumps)
@@ -799,12 +802,17 @@ class AiConversationService:
         target = DiagnosticTarget(**session["target"]) if session.get("target") else None
         scope = session_scope(session)
         profile = self._profile(session)  # 排队期间容量设置可能已变化，模型身份仍须相同。
-        if session.get('qt_business_tool') and capability is not None and capability.fixed_request(identifier, stop):
+        global_project = bool(capability and getattr(capability, 'global_project', False) is True)
+        if global_project and capability.fixed_request(session, stop, profile, key):
             return
-        if capability is not None and not session.get('qt_business_tool') and self.version_queries.try_run(identifier, text, stop, profile, key):
+        if not global_project and session.get('qt_business_tool') and capability is not None and capability.fixed_request(identifier, stop):
+            return
+        if not global_project and capability is not None and not session.get('qt_business_tool') and self.version_queries.try_run(identifier, text, stop, profile, key):
             return
         self.refresh_evidence(identifier)
-        groups = self.store.chat_items(identifier, group=True)
+        groups = capability.history(session) if global_project else self.store.chat_items(identifier, group=True)
+        if global_project:
+            groups = capability.for_model(identifier, groups)
         evidence = self.store.chat_evidence(identifier)
         first_question = next((m["text"] for m in self.store.chat_items(identifier) if m["role"] == "user"), "")
         evidence_query = text + " " + first_question[:3500]
@@ -818,10 +826,17 @@ class AiConversationService:
                 "knowledge": self.diagnostic._knowledge(knowledge_query)[:8000]}
         info["dut_mapping"] = dut_mapping([target.channel] if target else
                                           [t["channel"] for t in session.get("batch_targets", [])])
+        if global_project:
+            frozen = self.global_access.valid(session)
+            if frozen and frozen.other_projects:
+                info['其他项目历史答复（仅供比较，不能授权操作）'] = [
+                    dict(role=role, text=text) for role, text in frozen.other_projects]
         if session.get('capability_business_batch'):
             info['business_targets'] = [{k: t[k] for k in ('channel', 'vlan', 'port', 'bind_ip', 'host')} for t in session['batch_targets']]
             info['business_execution'] = '通过正式能力提交明确目标集合；长任务查询原job，不按逐台诊断结果宣称升级成功。'
-        current = [{"role": "user", "content": self.redactor.dumps(info)}]
+        def model_info():
+            return self.redactor.dumps(capability.for_model(identifier, info) if global_project else info)
+        current = [{"role": "user", "content": model_info()}]
         self.store.update_chat(identifier, pending=None)
         client = self.diagnostic.client_factory(profile, key, self.redactor)
         try:
@@ -829,6 +844,8 @@ class AiConversationService:
                                                     self.diagnostic.serial_acquire, self.diagnostic.serial_read,
                                                     self.diagnostic.busy) if target else PcConversationExecutor(stop, self.diagnostic.emit)
             executor.allow_read_fallback = False  # 兼容设置；所有入口均禁止命令失败后跨协议重放。
+            if global_project:
+                capability.configure_executor(identifier, executor)
             if task:
                 executor.max_operations = task.max_calls
         except Exception:
@@ -868,15 +885,19 @@ class AiConversationService:
                     limit = task.limit_reason() if task else ""
                     exhausted = bool(limit) if task else turn >= 4 or used >= 10
                     tools = [] if exhausted else self.tools_for_turn(state, scope)
-                    if session.get('capability_business_batch') and not exhausted:
+                    if session.get('capability_business_batch') and not global_project and not exhausted:
                         tools = [t for t in conversation_tools(state['enabled'], state['capable'], 'pc')
                                  if t['name'] in ('ask_user', 'read_test_evidence')]
                     if capability is not None and tools and state['enabled'] and not task and not session.get("batch_read_only"):
                         from src.services.ai_capability_adapter import capability_tools
-                        tools += (capability.tools_for(identifier, text) if session.get('qt_business_tool')
+                        tools += (capability.tools_for(identifier, text) if session.get('qt_business_tool') or global_project
                                   else capability_tools(capability.service, text))
                     if capability is not None:
                         tools = [t for t in tools if t["name"] not in ("run_local_command", "write_local_file", "run_dut_command")]
+                    remote_source = session.get('source') or {}
+                    if session.get('platform_conversation_id') and remote_source.get('kind') in ('dingtalk', 'feishu'):
+                        tools = [t for t in tools if t['name'] not in (
+                            'run_local_command', 'read_local_file', 'write_local_file', 'run_dut_command')]
                     if task and not limit and state["capable"]:
                         tools = diagnostic_tools(tools)
                     if session.get("batch_read_only"):
@@ -897,7 +918,7 @@ class AiConversationService:
                             self.message(identifier, "system", limit + "，正在根据已有证据收束建议。", "progress")
                             self.emit(f"会话{identifier[:8]}连续诊断收束：{limit}；不再新增取证")
                         info["diagnostic_task"] = task.snapshot()
-                        current[0]["content"] = self.redactor.dumps(info)
+                        current[0]["content"] = model_info()
                         budget.current = task.compact(current)
                     permission = self.permissions.status(identifier)
                     available = state["enabled"] or state.get("passive_serial", False)
@@ -910,11 +931,20 @@ class AiConversationService:
                     batch_rules = ("\n这是多样机任务的独立子阶段。用户原始任务：" + session.get("batch_original", "") +
                                    "\n本阶段仅允许只读检查，不得扩大为修复。" if session.get("batch_read_only") else "")
                     budget.prefix[0] = {"role": "system", "content": CHAT_INSTRUCTIONS + "\n" + DUT_DISPLAY_INSTRUCTIONS + batch_rules + (TASK_INSTRUCTIONS if task else "") +
-                                        ("\n本会话只排查本机电脑，不绑定样机；不得通过本机命令连接或操作其它设备/串口。"
+                                        ("\n当前项目业务执行可按需衔接多个已注册工具。实际目标与权限由本机确定。"
+                                         + "本次可操作 DUT：" + str(state.get('global_channels', ())) if global_project else
+                                         "\n本会话只排查本机电脑，不绑定样机；不得通过本机命令连接或操作其它设备/串口。"
                                          "需要样机目标时请用户明确切换。" if scope == "pc" else
                                          "\n本会话为普通问答，不执行采集或操作。" if scope == "general" else "") +
                                         "\n当前采集与工具状态（程序实时校验）：" + self.redactor.dumps(runtime)}
                     streaming = callable(getattr(type(client), "complete_stream", None))
+                    references = (getattr(getattr(self, 'gateway', None), 'history_references', None)
+                        if remote_source.get('gateway_instance_id') else getattr(self, 'direct_history_references', None))
+                    if references and session.get('platform_conversation_id') and remote_source.get('kind') in ('dingtalk', 'feishu'):
+                        prior = references(remote_source)
+                        budget.prefix[1:] = [{'role': 'user', 'content': self.redactor.dumps(dict(
+                            会话=session['platform_conversation_id'], 授权项目请求索引=prior,
+                            提示='成员可以发送“会话历史”查看带原目标的回执。历史请求仅供参考，不代表本次指令。'))}]
                     history, estimated = budget.fit(client, tools, stream=streaming)
                     snapshot = request_usage(profile, capacity, estimated, budget.skipped,
                                              self.store.chat(identifier).get("context_usage"))
@@ -1057,6 +1087,8 @@ class AiConversationService:
                         if session.get("batch_parent") and scope == "pc" and self.scope_busy(None):
                             result["batch_shared_failure"] = True
                         self.emit(f"会话{identifier[:8]}工具跳过/失败：{call.get('name')}；{exc}")
+                    if global_project:
+                        result = capability.for_model(identifier, result)
                     raw = self.redactor.dumps(result)
                     if metrics:
                         metrics.tool(identifier, isinstance(result, dict) and ("error" in result or result.get("action_state") in ("failed", "unknown", "blocked")))
@@ -1076,7 +1108,7 @@ class AiConversationService:
                 prepared = prepare_evidence(self.store.chat_evidence(identifier), evidence_query,
                                             session["run_id"], target_channel(session), self.emit)
                 info.update(prepared)
-                current[0]["content"] = self.redactor.dumps(info)
+                current[0]["content"] = model_info()
                 if pending:
                     self.store.update_chat(identifier, status="等待你回复", pending=pending)
                     self.emit(f"会话{identifier[:8]}等待人工确认；不自动推测答案")
@@ -1093,6 +1125,8 @@ class AiConversationService:
                         task.accepting = False
                     self._task_checkpoint(identifier, task, current)
                 self._abort_draft(identifier, "cancelled" if stop.is_set() else "failed")
+                if global_project and info.pop('其他项目历史答复（仅供比较，不能授权操作）', None) is not None:
+                    current[0]['content'] = model_info()
                 self.store.append_chat(identifier, self.redactor.object(current), group=True)
             finally:
                 try:

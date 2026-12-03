@@ -534,7 +534,6 @@ class LineCheckAssistant(ProjectViewFrame):
         self.protocol("WM_DELETE_WINDOW", self._on_app_close)
         self.after(500, self._start_dingtalk_remote)
         self.after(600, self._start_feishu_remote)
-        self.after(700, self._start_gateway_remote)
         from src.services.transport_history_monitor import TransportHistoryMonitor
         self.transport_history_monitor = TransportHistoryMonitor(_project_path(self, LOG_DIR) / "resource_monitor", self.log_queue.put)
         self.transport_history_monitor.start()
@@ -5906,17 +5905,6 @@ class LineCheckAssistant(ProjectViewFrame):
                       or getattr(session, "run_id", None))
             if run_id:
                 assistant.observe({"type": "diagnostic_start", "run_id": run_id})
-
-    def _start_gateway_remote(self):
-        if self.__dict__.get("_app_closing", False):
-            return
-        try:
-            from src.services.remote_instance_management import selected_gateway_slot
-            if selected_gateway_slot(APP_DIR) is None:
-                return
-            self._open_ai_assistant(show=False)
-        except Exception:
-            self._log("[统一接入] 启动失败，请检查配对、本地允许范围和实例槽位；未切换到直接接入")
 
     def _start_dingtalk_remote(self):
         if self.__dict__.get("_app_closing", False):

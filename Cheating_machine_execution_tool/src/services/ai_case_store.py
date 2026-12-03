@@ -4,6 +4,7 @@ from datetime import datetime
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import sys
@@ -15,6 +16,25 @@ from src.services.ai_evidence_analysis import match_score, query_terms
 
 SNAPSHOT_NAME = "CONFIRMED_CASES.json"
 FIELDS = ("report_id", "title", "cause", "solution", "verification", "scope")
+_SCOPE_FIELD = re.compile(r'(型号|固件|测试类型)\s*[:：=]\s*([^，,；;\n]+)')
+
+
+def related_incident_cases(rows, symptoms, scope):
+    """Rank human-confirmed cases without treating missing metadata as a match."""
+    terms = query_terms(symptoms)
+    known = {key: str(value).strip().casefold() for key, value in scope.items() if value}
+    ranked = []
+    for row in rows:
+        if not row.get('active'):
+            continue
+        declared = {key: value.strip().casefold() for key, value in _SCOPE_FIELD.findall(row.get('scope') or '')}
+        if any(declared[key] != known[key] for key in declared.keys() & known.keys()):
+            continue
+        score = match_score(' '.join(str(row.get(key) or '') for key in ('title', 'cause', 'verification')), terms)
+        if score:
+            rank = len(declared.keys() & known.keys()), -len(declared.keys() - known.keys()), score
+            ranked.append((rank, row))
+    return [row for _, row in sorted(ranked, key=lambda item: item[0], reverse=True)[:3]]
 
 
 def user_data_root():

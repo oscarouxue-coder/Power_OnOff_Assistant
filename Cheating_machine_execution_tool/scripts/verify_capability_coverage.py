@@ -39,6 +39,52 @@ def gui_actions(root):
     return sorted(result, key=lambda item: (item["file"], item["action"]))
 
 
+def conversation_matrix(catalog):
+    """Inspect registered source contracts in an empty temporary project. Never execute a handler."""
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+    from src.services.chat_business_catalog import conversation_entries, feature_destination, register_help, routed_products
+    from src.services.chat_project_management import ChatProjectManagement
+    from src.services.chat_project_configuration import ChatProjectConfiguration
+    from src.services.capability_service import CapabilityService
+    from src.services.capability_ai_data_service import AiDataCapabilities
+    from src.services.qt_service_aging import QtServiceAging
+    from src.services.qt_channel_configuration import QtChannelConfiguration
+    lines = ['', '## 本机双引擎及项目直连聊天', '',
+             '下表按默认模块的注册信息生成。实际对话还会核对当前模型、项目类型、来源、通道和资源权限。'
+             '人工项由操作员在对应入口完成，任务查询和安全停止复用原任务编号。', '',
+             '项目对等入口另取目标机 capability_ids 和 channel_ids 的交集。表内列出可申请的业务接口，实际调用逐项复核目标项目、平台和本机授权。',
+             '', '| 业务 | 原生 Agent / ZCode | 钉钉直连 | 飞书直连 | 项目对等入口（须在白名单内） | 本机办理位置 |',
+             '|---|---|---|---|---|---|']
+    with TemporaryDirectory(prefix='dutpilot-route-check-') as tmp:
+        root = Path(tmp)
+        runtime = CapabilityService(root / 'jobs', None, lambda: {}, tool_root=root,
+            enabled_modules=('devices', 'parameters', 'onu', 'configuration', 'channels',
+                             'notifications', 'observations', 'updates', 'ai_data'))
+        try:
+            execution = SimpleNamespace(capabilities=runtime, context=SimpleNamespace(history=root), _log=None)
+            ChatProjectManagement(execution)
+            ChatProjectConfiguration(execution)
+            register_help(execution)
+            QtServiceAging(execution).register()
+            QtChannelConfiguration(None, execution.context, runtime, lambda: False, adapter_rename=True)
+            AiDataCapabilities(runtime, SimpleNamespace(store=None))
+            sources = [{spec.capability_id for spec, _ in routed_products(runtime.registry, source)}
+                       for source in ('local', 'dingtalk', 'feishu')]
+            for row in catalog:
+                cells = []
+                for source, live in zip(('local', 'dingtalk', 'feishu'), sources):
+                    entries = conversation_entries(row, live, source)
+                    cells.append(' / '.join(entries) or '原入口办理')
+                remote = [key for key in conversation_entries(row, sources[1] | sources[2], 'feishu')
+                          if key in sources[1] | sources[2] or key in ('cancel_job', 'get_job_status')]
+                cells.append(' / '.join(remote) or '原入口办理')
+                lines.append('| ' + ' | '.join([row['feature_id'], *cells, feature_destination(row)]) + ' |')
+        finally:
+            runtime.jobs.close()
+    return lines
+
+
 def render_matrix(catalog, actions):
     connected = sum(r["status"] == "connected" for r in catalog)
     pending = sum(r["status"] == "pending" for r in catalog)
@@ -54,45 +100,46 @@ def render_matrix(catalog, actions):
                       r["capability_id"] or "待接入", r["status"] + "：" + r["reason"], "/".join(r["resources"]) + "/" + r["risk"],
                       ', '.join(r['tests']) + '；Windows/真实模型及设备待验收' if r['tests'] else '待接入/人工控制，无执行验收')) + " |")
     lines += ["", "## GUI动作审查", "", f"当前审查快照包含 {len(actions)} 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。",
-              "界面辅助动作（窗口显隐/滚动/复制/显密/清屏等）不计业务覆盖；动态控件须结合运行测试复核。",
+              "界面辅助动作（窗口显隐/最小化/置顶/滚动/复制/显密/清屏等）不计业务覆盖；动态控件须结合运行测试复核。",
               "Qt 拦截提示的「前往确认」是本机定位动作，使用原请求项目与结构化目标打开配置、对象或任务视图。保存、执行和人工批准继续使用原业务入口及权限检查。",
               "", "## 当前阶段", "", "固件升级与基础设施是首批；待接入条目保持，不能将首批通过表述为Full Capability Agent已经完成。",
               "暂停/恢复不是已存在的通用测试接口；SSH目前属于旧挂测路径。原始字节归档及A7有界缓冲不在本轮。",
               "", "## Qt迁移入口审查", "",
-              "Qt信号connect、菜单addAction及子目录界面纳入动作快照。Qt项目新建/打开/旧配置导入/保存/重命名/复制/关闭复用WorkspaceService与ProjectStore，沿用projects.*的manual_control边界。旧导入执行原备份、配置和历史转换，启用平台与远程项目范围仍须在原入口重新确认。",
+              "Qt 信号、菜单及子目录界面纳入动作快照。本机双引擎和项目直连的普通项目管理复用 WorkspaceService 与 ProjectStore。旧配置导入沿用原备份与转换，启用平台和授权远程项目仍由本机操作员确认。",
               "独立组件展示页（--showcase）中的控件只操作窗口内的示例数据。该预览没有项目上下文或业务绑定，属于本机展示交互。",
               "工作台改版预览（--visual-preview）以同一组模拟快照对比当前版与改版。切页、确认和日志筛选属于本机展示交互，模拟起停只显示窗口反馈。",
               "高频业务窗口评审从独立工作台预览打开。串口、升级、DUT、测试项和通道配置窗口使用示例快照，窗口交互不接入真实项目或业务控制器。",
               "持续供电老化的本机向导可将已选业务配置成现场采集来源。service_aging.start 绑定保存的计划与本批 DUT，按清单读取本地观测文件；人工检查仍走 service_aging.record。",
               "Qt自动开关机、环境检查与三项全流程复用aging.start、network.line_check及pipeline.start，通过原CapabilityService、Jobs和资源准入。全流程本机明确选择三项，复用Qt串口终端逐个预启动已确认通道，日志目录和工序绑定项目。停止只取消当前Qt准入的原任务，不接管旧GUI批次。",
               "Qt单次自动上/下电通过仅本机界面可用的power.qt_single和一次确认令牌绑定项目、通道、已保存的实际电源 COM/物理 CH 及方向，沿用原Jobs资源准入和单次电源服务，不允许临时切换电源。全空绑定仅记录人工重启确认。通用power.on/off复用同一项目映射与资源准入。Qt channels.editor.preview/save 接收每行映射，旧统一 COM 写入能力不能覆盖独立映射，未扩展设备访问权限。",
-              "Qt最近项目沿用 projects.open 与 projects.forget 的本机人工控制面。菜单使用原工作区最近记录，移除仅改记录文件，项目仍保持打开。新建、打开、保存快捷键复用原菜单动作。打开项目目录仅由本机操作员触发，按所选已打开项目定位目录。",
+              "最近项目菜单和聊天使用原工作区记录，移除仅改记录文件，项目仍保持打开。新建、打开、保存快捷键复用原菜单动作。在 Windows 中显示项目目录由本机操作员触发。",
               "Qt选择导入的接入配置沿用 projects.imported_connection 本机人工控制面。只展示来源标签，保存前复核候选、当前配置和停用状态，沿用原加密存储和连接占用保护。",
               "Qt任务历史保留原结果、事件和原有核实依据，可对本进程运行中的原任务请求安全停止。Tk 兼容入口保留 projects.resolve_unknown 和 jobs.resolve_unknown。",
               "Qt工作台、本机 AI 和项目群内明确发起的业务复用同一资源准入。程序确认旧进程已退出及相关锁已释放后自动清理旧占用。新请求继续走原权限、审批和业务确认，同一请求仍关联原任务。",
               "Qt任务历史可以分页查看旧工作台运行记录。只读取已打开项目的原 GUI 运行记录，历史页没有设备控制操作，业务任务和事件继续使用原项目 Job 库。",
               "Qt AI 模型连接复用 ai.profiles、ai.source_ip、ai.models_test 对应的原共享模型存储、项目选择、出口枚举与模型客户端。本机配置编辑及加密密钥写入只出现在人工控制面。模型连接页分别测试原生和 ZCode 的无项目资料样例。本地聊天按所选引擎直接请求，执行设备工具时核对原有授权。",
-              "Qt Ai助手复用原 AiConversationService、项目会话持久化和证据服务。普通问答无工具，报告会话可分析留存材料。本机电脑连续诊断复用原只读工具、PcConversationExecutor 与原停止机制，沿用模型工具资格及项目会话约束。创建和切换会话是本机人工操作。Qt 本机通道诊断由 diagnostics.qt.configure 核对操作员、目标与策略，监控和多通道排查复用 AiMonitorService 和 AiBatchService。",
+              "Qt AI 助手从工作台和项目共用全局会话。会话能引用已有项目回执，目标项目内的对话与证据复用 AiConversationService，工作区公共操作见下表。本机环境读取调用 PcConversationExecutor，项目监控和多通道排查分别使用 AiMonitorService 和 AiBatchService。",
               "Qt 实时 AI 日志复用既有主界面摘要规则，在显示交接缓冲前压缩已知正常过程并保留可辨识异常。工作区归档仍保存原服务已过滤模型密钥的原文。显示处理不授予采集、执行或远程权限。",
               "Qt AI 会话与 Tk 共用原 Markdown 展示解析，链接和未支持标记保持为文字。会话状态与正文独立刷新。Enter / Ctrl+Enter 复用现有发送入口，Alt+Enter 插入换行；模型与设备权限沿用原入口。",
               "Qt 排查进展沿用当前项目及所选会话的留存记录，使用与 Tk 共用的只读展示逻辑。查看进展属于本地人工查阅，不启动诊断和采集。",
               "Qt 会话权限查询由本机操作员发起，通过原会话权限服务核对偏好、有效模式和取证资格，归入人工控制面。",
-              "Qt AI 助手左侧独立的实时诊断与监控入口调用原监控设置，状态仅展示当前项目的既有自动监控快照。Qt 聊天输入区与监控设置的权限选择复用 diagnostics.qt.configure。会话、监控和本机命令确认卡只提交当前项目原服务的决定。授权与具体批准均由本地操作员控制。",
-              "明确 DUT 的本地业务发送若缺少当前模型或通道授权，复用聊天诊断确认与 diagnostics.qt.configure；确认后仅恢复所绑定的原请求，仍进入原业务能力及具体审批。取消本次授权只作废等待中的本地请求，不调用设备能力，不撤销已有授权或改变监控状态。",
-              "Qt 网关登记实例、本机网关启停及撤销沿用原管理服务。具体操作审批复核所选项目会话、操作编号与指纹后调用原决定服务。两项均为本机人工控制面。",
-              "一次性配对码的签发、复制和兑换仅供本机人工操作。通过原网关与实例管理服务复核已保存的成员范围及实例槽位；不登记为 AI 或远程可执行能力。",
-              "Qt 管理会话属于本机人工控制面。重命名使用原标题服务，批量删除提交操作者确认时固定的项目会话 ID。沿用原 AiConversationService 的忙碌拦截、子会话管理和删除事务；模型和远程工具不提供此界面控制入口。",
+              "原生全局会话由操作者选择三档权限，跨项目沿用同一会话授权。项目监控独立使用 diagnostics.qt.configure。项目操作在执行前复核实际目标、授权版本和资源状态。",
+              "全局会话对明确的 DUT 请求使用当前会话权限，在原项目服务核对目标与配置。确认只恢复对应请求。历史独立项目聊天沿用原有诊断授权入口，项目监控保持自己的策略。",
+              "Qt 具体操作审批由本机操作员核对所选项目会话、操作编号与指纹，然后调用原审批服务。",
+              "Qt 统一会话管理列出全局会话和独立项目历史。仅选全局会话时直接处理选中项及其关联聊天；项目历史和跨来源多选先核对名单，再按原归属逐条办理。“清空当前来源”只作用于一个选定来源。此管理入口属于本机人工控制面。",
               "Qt 诊断报告复用 ai.reports 对应的项目报告库、标题服务、删除保护和原报告接手服务。批量删除复核确认名单。旧报告由本机确认同通道目标并复核当前快照，接手只创建留存会话，主动诊断通过本机确认的当前通道会话进入。",
               "Qt 已确认案例沿用 ai.cases 的共享库、版本检查和启停/删除服务。从报告仅关联来源，新增和修订需操作者填写五项事实并本机确认，属于 ai.case_confirmation 人工控制面。",
-              "Qt 全局设置检查更新使用 updates.check / updates.download 对应的原 AppUpdateService。交互下载由本机选择 ZIP 位置及确认覆盖，沿用原 HTTPS、校验和临时文件保护。下载完成可打开目录，安装仍为人工操作。",
+              "Qt 检查与下载共用 updates.check / updates.download。便携版允许缓存和另存已核验 ZIP；重启切换版本、首次配置迁移与缺失项目重新定位由本机操作员确认。AI 和远程入口仅可检查或下载，不可重启工作台。",
               "Qt 设备管理复用 resources.refresh 的只读主机枚举，并显示已有通道和资源保护记录。逐 DUT 的 ADB 标识由本机向导声明，租约使用冻结的配置。",
               "Qt 网卡改名从通道选择触发，channels.editor.rename_* 只供本机 GUI。确认绑定网卡 GUID、项目通道草稿及新名称，复用原单次 Windows 改名和回读，复核后同步所有打开项目。确认未知时保留原资源保护。本机 AI 和远程的 network.rename 权限未扩大。",
               "Qt失败轮次续跑以原PowerTestResumeSession判定通道资格。aging.qt_resume.confirm仅限本机逐条确认。运行中复用原批次，结束后按确认顺序逐条复核并由aging.resume任务取得原通道资源。安全停止或关闭时取消等待项，等待项不自动恢复。沿用原提交、版本预检、控制队列和停止服务。保留原批次结论及其他通道进度。",
-              "Qt六标签配置编辑复用TestItemConfigStore、LegacyUiDefaultsStore、MessagePushConfigService和原项目版本保存；configuration.editor.*仅gui来源，私有字段不返回AI/远程。保存复核版本与任务占用。预备测试使用本机pretest.editor.*确认的当前测试项和Telnet草稿，经原Job和单次服务执行，关闭先停并等待收尾。version.editor.*绑定单一通道和当前Telnet草稿，经原Job及样机版本服务查询，只读显示。notifications.editor.*仅供本机确认当前Webhook、广播选项和已保存项目名后，经原服务单次试发；不授予AI或远程草稿发送权限。",
-              "Qt六标签页面恢复草稿由本机configuration.editor.checkpoint保存，按项目和版本加密。恢复或清除需本机选择。恢复只回填窗口，沿用现有保存校验和准入。",
+              "Qt测试配置编辑复用TestItemConfigStore、LegacyUiDefaultsStore、MessagePushConfigService和原项目版本保存；configuration.editor.*仅gui来源，私有字段不返回AI/远程。保存复核版本与任务占用。预备测试使用本机pretest.editor.*确认的当前测试项和Telnet草稿，经原Job和单次服务执行，关闭先停并等待收尾。version.editor.*绑定单一通道和当前Telnet草稿，经原Job及样机版本服务查询，只读显示。notifications.editor.*仅供本机确认当前Webhook、广播选项和已保存项目名后，经原服务单次试发；不授予AI或远程草稿发送权限。",
+              "属性一致性复用本机测试配置事务和两类已准入任务。独立 UBUS 凭据沿用 configuration.editor.* 仅本机编辑及保存，启用时检查完整性；不增加 AI/远程凭据编辑权限，也不增加设备操作入口。configuration.editor.property_history 与 property_export 仅供本机查看或导出属性记录，新增采集值完整展示，保存配置或查看记录均不连接 DUT。property.editor.capture/stop/confirm 仅供本机操作员确认，复用原 Job、通道和网卡租约进行挂测前只读采集；确认后独立保存批次，随项目版本选择该基准。两类挂测准入核对手动基准，运行读取及异常通知沿用原机制。",
+              "Qt测试配置页面恢复草稿由本机configuration.editor.checkpoint保存，按项目和版本加密。恢复或清除需本机选择。恢复只回填窗口，沿用现有保存校验和准入。",
               "Qt通道编辑通过channels.editor.*仅gui来源预览/确认，数据投影复用原ChannelCapabilities.prepare/commit及ChannelConfigStore，仍只写已选通道。添加DUT及点击编号切换勾选均为本机窗口内的草稿编辑，保存时补齐原16槽位，沿用同一预览与确认。主工具栏和通道编辑器共用本机只读串口/网卡枚举，串行读取独立于项目控制队列，保留选择和失败来源的上次清单。工作区空闲时核对身份登记，活动租约由原任务和准入服务维护。常规保存只提交授权范围内的配置；矩阵/列表共用实际快照。",
               "主界面环境配置中的旧 DUT 绑定、移出本批和通道 DUT 信息编辑仅供本机操作员使用。它们随 channels.editor.preview/save 核对并同版提交，保留原历史和资源范围。",
               "Qt串口窗口通过serial.terminal.*仅gui来源共享原SerialSessionManager/PySerialSession：显示不打开COM，监控/手动发送/停止由后台执行；选中标签直接按Enter复用原preview_send/send流程，未打开时先打开当前串口，危险命令本机确认；关闭只释放自己的所有权，升级控制锁及实际收尾保护保留。显示缓冲有界，原日志独立落盘。诊断快照通过serial.terminal.diagnostics读取原会话的近期接收数据及程序内占用状态。升级和写参串口路径已接入本机自动只读观察，模型会话实时串口联动待接入。",
+              "Qt 串口正文和底部命令框各自编辑草稿。按 Enter 仅从当前入口整行提交到 serial.terminal.preview_send / send，继续执行端口占用检查和危险命令确认。",
               "Qt串口标签右键打开日志保存路径复用serial.terminal.folder本机人工控制面，核对窗口令牌及目标VLAN/COM后定位实际日志目录，无落盘文件时使用当前配置目录；不允许AI/远程调用，不改变串口监控及日志写入。",
               "Qt 串口和 DUT 的窗口状态由当前项目的本机界面保存，复用原 UI 状态文件。包含尺寸、位置和 DUT 各页状态区高度。保存偏好不调用设备执行、AI 或远程控制能力。",
               "Qt 的全流程、测试项配置、样机升级、写样机参数、ONU 注册和通道重试历史沿用当前项目原 module_windows.json 的宽高记录。窗口偏好通过已有后台工作线程合并保存。",
@@ -103,8 +150,6 @@ def render_matrix(catalog, actions):
               "总览关注项按项目及批次定位原异常和观测。定位、工具页切换、查看运行配置与日志范围属于本机阅读操作。AI 任务详情展示当前会话的请求及已有执行回执，审批入口关联原确认对象。通道配置复核窗口提交原预览令牌，沿用 channels.editor.* 权限和保存校验。",
               "Qt 任务历史的批次结果文件仅供本机操作员。使用原任务库、项目运行快照和原通道范围定位，浏览不读取正文，打开交给 Windows 文件关联。历史 WiFi 文件保持所选批次归属，不登记为当前尝试或扩大 AI / 远程权限。",
               "Qt任务历史通过本机只读窗口预筛当前页，并可按通道、级别、关键词查询选定项目的完整任务事件。按匹配记录分页，导出只写用户选定的新TXT。",
-              "Qt 项目和设置菜单的多实例接入状态复用 remote.instances.status 的 RemoteInstanceManagement.status 只读服务。打开或刷新只读取当前状态。",
-              "Qt 下次启动配置属于本机人工控制面。槽位和已保存的范围由原 RemoteInstanceManagement 读取。操作员明确选择通道与业务能力后，使用当前项目实际注册的远程能力复核，并由原服务保存待重启配置。",
               "Qt 项目和设置菜单共用 projects.remote_scope 本机人工控制面。按完整项目 ID 显示新增和撤销，以默认取消确认；后台复核已打开项目身份及原范围后调用 WorkspaceService.set_remote_projects。AI 和平台没有授权编辑入口。",
               "Qt归档日志是本机人工阅读入口。工作区原文、当前项目串口、主执行日志和资源监测文件按页只读。筛选导出沿用现有本机保存方式，不授予 AI 或远程访问。",
               "Qt系统状态面板只读展示工作区响应、日志写入、显示积压、任务日志和现有资源租约。展开与收起只影响显示，不新增业务能力。",
@@ -114,7 +159,13 @@ def render_matrix(catalog, actions):
                 "Qt写样机参数通过parameters.editor.*本机入口，沿用原参数表预检、生成、受控parameters.write任务及停止。表格、目标及项目版本绑定于本机确认；本机选定路径另存和项目凭据保持本地，外部来源的文件输出与写参范围不扩大。DUT 和写参共用当前项目的本机登录草稿，凭据走原写参显式保存，仅本机显示。串口路径沿原回调，使用和升级共用的只读观察逻辑。Telnet仍使用任务文本日志。",
                 "Qt ONU 通过onu.editor.*本机入口接入双型号配置、查询、注册、当前PON精确删除及独立保存OLT启动配置。C300单台注册的可选离线清理先只读查询，临时确认绑定本次候选接口和SN，执行由原服务复核仍离线及身份后仅重试一次。保存按原双型号策略，权限绑定原操作和整台OLT，任务结果可独立核对。",
                 "AI及其余未迁移控制面仍待实施；本表connected表示既有共享后端能力，不表示所有Qt页面已完成。独立Qt原生验证使用scripts/verify_qt_migration.py，原Tk完整基线不能代替该验证。", ""]
-    return "\n".join(lines)
+    from src.services.workspace_public_tools import PUBLIC_OPERATIONS
+    public = ['', '## 全局会话公共操作', '',
+              '下表来自原生助手实际分发的接口。电脑清单与指定临时设备的远程访问分别由目标机主开放。', '',
+              '| 接口 | 操作 | 必填参数 |', '|---|---|---|']
+    for key, (_, title, _, required, _) in PUBLIC_OPERATIONS.items():
+        public.append(f"| {key} | {title} | {'、'.join(required) or '无'} |")
+    return "\n".join(lines + public + conversation_matrix(catalog) + [''])
 
 
 def check(root):
@@ -128,6 +179,7 @@ def check(root):
     try:
         from src.services.capability_catalog import business_catalog
         catalog = business_catalog()
+        expected = render_matrix(catalog, actions)
     finally:
         sys.path[:] = original_path
     ids = [r["feature_id"] for r in catalog]
@@ -143,7 +195,6 @@ def check(root):
         if row['gui_entry'] not in functions[filename]:
             errors.append('业务入口不存在：' + filename + ':' + row['gui_entry'])
     errors.extend('专项测试入口不存在：' + name for r in catalog for name in r['tests'] if not (root / 'tests' / name).is_file())
-    expected = render_matrix(catalog, actions)
     matrix = root.parent / "CAPABILITY_COVERAGE.md"
     if not matrix.is_file() or matrix.read_text(encoding="utf-8") != expected:
         errors.append("可读覆盖矩阵与机器清单不一致")

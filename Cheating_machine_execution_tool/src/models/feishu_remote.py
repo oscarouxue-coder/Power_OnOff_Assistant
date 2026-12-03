@@ -7,7 +7,7 @@ from src.models.dingtalk_remote import command
 
 HELP = ("直接描述问题；可说“切到 DUT01”“加上 DUT03”“这次只查 DUT03 的版本”或“当前目标”。目标不明时会追问。\n"
         "指令：帮助、状态、通道 N、新会话、停止、批准 编号、拒绝 编号。\n"
-        "仅处理当前项目；群聊、单聊与成员的目标选择独立，新会话默认完全访问，保留手动权限选择。切换后原任务继续，新排查按队列执行。")
+        "群聊、单聊与成员的目标选择独立。工作台接入可发送“项目列表”“切换项目 项目ID”或“会话历史”。切换后原任务继续。")
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,7 @@ class FeishuMessage:
     text: str
     chat_type: str
     generation: int = 0
+    required_endpoint: str = ''
 
     @classmethod
     def parse(cls, data, app_id, bot_id):

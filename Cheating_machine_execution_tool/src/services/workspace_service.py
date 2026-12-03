@@ -95,23 +95,15 @@ class WorkspaceService:
         self.resources.inventory_ready = directory is not None
         self._models = None
         self.controllers = {}
-        self.registry = None
-        self.gateway_runtime = None
-        self._management = None
-        self.gateway_error = ''
-        try:
-            from src.services.remote_instance_management import selected_gateway_slot
-            self.gateway_slot = selected_gateway_slot(self.source_root)
-        except Exception:
-            self.gateway_slot = None
-            self.gateway_error = '统一接入启动配置无法读取，未回退直接接入'
+        self.peer_runtime = None
+        self.remote_access_error = ''
         access = self.directory / 'remote_projects.json'
         self.remote_projects = set()
         if access.is_file():
             try:
                 self.remote_projects = set(json.loads(access.read_text(encoding='utf-8')))
             except (OSError, ValueError, TypeError):
-                self.gateway_error = '远程项目范围无法读取，所有项目保持未授权'
+                self.remote_access_error = '远程项目范围无法读取，所有项目保持未授权'
         from src.services.workspace_platforms import WorkspacePlatformPool
         self.platforms = {kind: WorkspacePlatformPool(kind, self.directory / 'platforms', self.projects,
                           allowed=lambda: self.remote_projects, config_provider=lambda kind=kind: self.platform_config(kind).load())
@@ -334,7 +326,7 @@ class WorkspaceService:
 
     def synchronize_platforms(self):
         """Project the locally saved global control plane to each original service."""
-        if self.gateway_slot is not None or self.gateway_runtime is not None or self.gateway_error or self.maintenance.active:
+        if self.peer_runtime is not None or self.remote_access_error or self.maintenance.active:
             return
         for kind, attribute in (('dingtalk', 'remote'), ('feishu', 'feishu_remote')):
             try:
@@ -390,73 +382,14 @@ class WorkspaceService:
                 with remote.lock:
                     remote.config = dict(value)
 
-    def management(self):
-        if self._management is None:
-            from src.services.remote_instance_management import RemoteInstanceManagement
-            self._management = RemoteInstanceManagement(self.source_root,
-                runtime=lambda: self.gateway_runtime, registry=lambda: self.registry, emit=self.emit)
-        self._management.startup_error = bool(self.gateway_error)
-        return self._management
-
     def register_controller(self, controller, context):
         self.controllers[context.identity.project_id] = controller
         capabilities = getattr(controller, 'capabilities', None)
-        if self.gateway_slot is not None and capabilities is None:
-            self.gateway_error = '本地业务能力未就绪，统一接入未启动；未回退直接接入'
-            self.emit('[项目管理] ' + self.gateway_error)
         if capabilities is not None:
-            self.registry = capabilities.registry
-            self.management().register_status(capabilities.registry)
             from src.models.capabilities import CapabilitySpec, object_schema
             capabilities.registry.register(CapabilitySpec('workspace.projects.list', '查询工作区项目',
                 '仅本地查询已打开项目的身份与状态，不改变当前项目或授权。', object_schema(),
                 lambda args, authority: dict(projects=self.list_projects()), sources=('local', 'gui')))
-        self.open_project_gateway(context, controller)
-
-    def open_project_gateway(self, context, controller=None):
-        if self.gateway_slot is None or self.gateway_error:
-            return
-        if os.environ.get('LINECHECK_DISABLE_CAPABILITIES') == '1':
-            self.gateway_error = '本机已停用业务接入，统一接入未启动'
-            self.emit('[项目管理] ' + self.gateway_error)
-            return
-        try:
-            if self.gateway_runtime is None:
-                self._start_project_gateway(controller, context)
-                self.emit('[统一接入] 已启动实例客户端，槽位 ' + str(self.gateway_slot))
-            elif controller is None:
-                self.gateway_runtime.bridge.open_project_controls(context)
-            else:
-                self.gateway_runtime.bridge.attach(controller, context)
-        except Exception:
-            self.gateway_error = '统一接入启动失败，请在多实例管理中核对；未回退直接接入'
-            self.emit('[项目管理] ' + self.gateway_error)
-
-    def _start_project_gateway(self, controller, context):
-        from src.core.remote_gateway_transport import GatewayInstanceClient
-        from src.services.remote_gateway_runtime import RemoteGatewayRuntime
-        from src.services.workspace_gateway import WorkspaceGatewayBridge
-        runtime = RemoteGatewayRuntime(self.source_root, self.gateway_slot)
-        self.gateway_runtime = runtime
-        try:
-            if controller is None and not all(runtime.config.get(key) for key in ('scopes', 'channel_ids', 'capability_ids')):
-                raise ValueError('该槽位尚未确认成员、通道及能力范围')
-            runtime.bridge = WorkspaceGatewayBridge(self, runtime.identity, runtime.config)
-            if controller is None:
-                runtime.bridge.open_project_controls(context)
-            else:
-                runtime.bridge.attach(controller, context)
-            runtime.client = GatewayInstanceClient(runtime.config['url'], runtime.config['credential'],
-                runtime.bridge, vpn=runtime.config.get('vpn', False), emit=self.emit)
-            runtime.client.start()
-        except Exception:
-            runtime.begin_close()
-            # A partially started worker may already be finishing an inbox receipt.
-            # Keep its database and slot owned until the normal workspace close.
-            if runtime.idle:
-                runtime.close()
-                self.gateway_runtime = None
-            raise
 
     def set_remote_projects(self, identifiers):
         identifiers = set(identifiers)
@@ -470,29 +403,27 @@ class WorkspaceService:
             if controller is not None:
                 for kind in ('dingtalk', 'feishu'):
                     controller.conversation.router.cancel_platform(kind)
-            if self.gateway_runtime:
-                self.gateway_runtime.bridge.prepare_project_close(key)
+            if self.peer_runtime:
+                self.peer_runtime.bridge.prepare_project_close(key)
         for key in identifiers:
             controller = self.controllers.get(key)
-            if controller and self.gateway_runtime:
-                self.gateway_runtime.bridge.attach(controller, self.projects.opened[key])
+            if controller and self.peer_runtime:
+                self.peer_runtime.bridge.attach(controller, self.projects.opened[key])
         self.emit('[项目管理] 已由本机操作员更新远程项目范围；已准入业务任务继续运行')
 
     def prepare_project_close(self, context):
-        if self.gateway_runtime:
-            return self.gateway_runtime.bridge.prepare_project_close(context.identity.project_id)
+        if self.peer_runtime:
+            return self.peer_runtime.bridge.prepare_project_close(context.identity.project_id)
         return True
 
     def detach_controller(self, context):
-        if self.gateway_runtime:
-            self.gateway_runtime.bridge.detach(context.identity.project_id)
+        if self.peer_runtime:
+            self.peer_runtime.bridge.detach(context.identity.project_id)
         self.controllers.pop(context.identity.project_id, None)
 
     def begin_close(self):
-        if self.gateway_runtime:
-            self.gateway_runtime.begin_close()
-        if self._management:
-            self._management.begin_close()
+        if self.peer_runtime:
+            self.peer_runtime.begin_close()
         for pool in self.platforms.values():
             pool.begin_close()
 
@@ -518,8 +449,7 @@ class WorkspaceService:
     @property
     def idle(self):
         return (all(pool.idle for pool in self.platforms.values()) and
-                (self.gateway_runtime is None or self.gateway_runtime.idle) and
-                (self._management is None or self._management.idle))
+                (self.peer_runtime is None or self.peer_runtime.idle))
 
     def close(self, *, defer_callback_release=False):
         if self._closed:
@@ -530,8 +460,8 @@ class WorkspaceService:
             self._models.close()
         for pool in self.platforms.values():
             pool.close()
-        if self.gateway_runtime:
-            self.gateway_runtime.close()
+        if self.peer_runtime:
+            self.peer_runtime.close()
         self.resources.close()
         self._closed = True
         if not defer_callback_release:

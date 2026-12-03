@@ -106,7 +106,11 @@ class NativeBusinessTests(unittest.TestCase):
         root = self.native.selected
         self.native._send(root, '切到 DUT01')
         def record(capability, args, authority):
-            return self.capabilities.jobs.start(capability, args, authority, (), lambda _: {'state': 'succeeded'})
+            if capability == 'dut.wan.configure':
+                result = {'state': 'unknown'}
+            else:
+                result = {'state': 'succeeded', 'items': [dict(ok=True, connections=[dict(index='2', vlan_id='230')])]}
+            return self.capabilities.jobs.start(capability, args, authority, (), lambda _: result)
         with patch.object(self.capabilities, 'execute', side_effect=record) as engine, patch.object(
                 self.service, '_review_action', return_value=ActionAssessment('ordinary', 'Fake review')):
             self.natural('看看它的 WAN', 'start', 'query_wan')
@@ -128,6 +132,33 @@ class NativeBusinessTests(unittest.TestCase):
             self.native._send(self.native.selected, '1')
             self.assertIn('原任务', self.store.chat_items(self.native.selected)[-1]['text'])
             self.assertEqual(engine.call_count, 2)
+            self.native._send(self.native.selected, '核对上一笔任务结果')
+            note = self.store.chat_items(self.native.selected)[-1]['text']
+            self.assertIn('原任务', note)
+            self.assertIn('缺少原任务结束后、目标一致的成功WAN 查询回执', note)
+            self.assertIn('原任务保留待核实', note)
+            self.assertEqual(engine.call_count, 2)
+            self.natural('再次查询它的 WAN', 'start', 'query_wan')
+            action = self.pending()
+            self.service.actions.decide(self.native.selected, action['id'], action['fingerprint'], True)
+            self.service.jobs.join()
+            self.native._send(self.native.selected, '核对上一笔任务结果')
+            note = self.store.chat_items(self.native.selected)[-1]['text']
+            self.assertIn('vlan_id · 一致', note)
+            self.assertIn('原任务保留待核实', note)
+            self.assertEqual(engine.call_count, 3)
+
+    def test_reconciliation_checks_only_supported_readback_fields(self):
+        from src.services.qt_native_business import _readback_lines
+
+        wan = dict(capability_id='dut.wan.configure', request=dict(arguments=dict(channel_ids=[3], settings=dict(
+            operation='modify', connection_index='2', vlan_id='230', nat_enabled=False, pppoe_password='fake-secret'))))
+        read = dict(result=dict(items=[dict(ok=True, connections=[dict(index='2', vlan_id='234', nat_enabled=False)])]))
+        self.assertEqual(_readback_lines(wan, read, None), ['vlan_id · 不一致', 'nat_enabled · 一致'])
+        upgrade = dict(capability_id='firmware.upgrade', request=dict(arguments=dict(channel_ids=[3, 4])))
+        read = dict(result=dict(items=[dict(status='succeeded', channel='VLAN_03', software_version='V2')]))
+        self.assertEqual(_readback_lines(upgrade, read, 'V2'), [
+            'DUT03 · 当前软件版本 V2，与提供的目标版本 V2 一致', 'DUT04 · 软件版本未读到'])
 
     def test_natural_upgrade_corrects_failed_preflight_and_consumes_confirmation_once(self):
         self.enable_natural_routing()

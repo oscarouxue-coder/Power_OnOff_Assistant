@@ -89,7 +89,7 @@ class MainWindow(QMainWindow):
         self.ai_chat_action.setEnabled(False)
         self.devices_action = toolbar.addAction('设备管理')
         self.devices_action.setEnabled(False)
-        settings = QMenu('全局设置' if refreshed else '全局设置 ▾', toolbar)
+        settings = QMenu('全局设置', toolbar)
         self.settings_action = settings.menuAction()
         self.settings_action.setEnabled(False)
         toolbar.addAction(self.settings_action)

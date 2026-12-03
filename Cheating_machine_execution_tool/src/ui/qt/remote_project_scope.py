@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QHBoxLayout, QHeaderView,
                                QMessageBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import button, label
 
@@ -20,6 +21,7 @@ class RemoteProjectScopeDialog(QDialog):
         self.saving = False
         self.checks = {}
         layout = QVBoxLayout(self)
+        layout.addWidget(ModuleHeader(self, 'projects'))
         self.table = QTableWidget(0, 4)
         self.table.setAccessibleName('本机保存的远程项目范围')
         self.table.setHorizontalHeaderLabels(('项目', '项目 ID', '当前授权', '保存后允许'))

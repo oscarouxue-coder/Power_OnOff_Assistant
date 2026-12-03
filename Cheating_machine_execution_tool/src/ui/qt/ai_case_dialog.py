@@ -1,10 +1,11 @@
 """Local operator controls for the existing shared diagnostic case library."""
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.layout_preferences import SplitterLayout
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QDialog, QFormLayout, QHBoxLayout, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QSplitter, QVBoxLayout, QWidget)
 
-from src.ui.qt.theme import button, label
+from src.ui.qt.theme import BusyButtonAppearance, button, label
 
 
 class AiCaseDialog(QDialog):
@@ -18,17 +19,18 @@ class AiCaseDialog(QDialog):
         available = self.screen().availableGeometry()
         self.resize(min(980, int(available.width() * .94)), min(610, int(available.height() * .90)))
         self.busy = self.closing_project = False
+        self._busy_appearance = BusyButtonAppearance(self)
         self.row = None
         self.report_id = ''
         self.baseline = ('',) * 5
         self.rows = {}
 
         layout = QVBoxLayout(self)
-        header = QHBoxLayout()
-        header.addWidget(label('已确认案例 · 本机共享', 'title'), 1)
+        bar = ModuleHeader(self, 'projects')
+        header = bar.actions
         self.refresh_button = button('刷新案例', self._refresh)
         header.addWidget(self.refresh_button)
-        layout.addLayout(header)
+        layout.addWidget(bar)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.cases = QListWidget()
@@ -109,7 +111,9 @@ class AiCaseDialog(QDialog):
         self.toggle_button.setText('启用检索' if self.row is not None and not self.row.active else '停用检索')
         self.delete_button.setEnabled(not self.busy and self.row is not None)
 
-    def set_busy(self, busy):
+    def set_busy(self, busy, *, transient=False):
+        self._busy_appearance.update(busy, self.refresh_button, self.new_button, self.save_button,
+                                     self.toggle_button, self.delete_button, transient=transient)
         self.busy = busy
         self._sync()
 

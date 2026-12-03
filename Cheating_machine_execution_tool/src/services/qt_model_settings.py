@@ -26,6 +26,14 @@ class QtModelSettings:
         self.cli_path_generation = 0
 
     def store(self, context):
+        if context is None:
+            if '' not in self.stores:
+                from src.services.project_ai_store import ProjectDiagnosticStore
+                directory = self.workspace.directory / 'power-setup-ai'
+                if directory.resolve() != directory or (directory / 'diagnostics.sqlite3').is_symlink():
+                    raise ValueError('工作台 AI 配置目录指向重定向位置')
+                self.stores[''] = ProjectDiagnosticStore(directory, self.workspace.models)
+            return self.stores['']
         identifier = context.identity.project_id
         if identifier not in self.stores:
             ProjectStore._validate_paths(context)
@@ -230,11 +238,13 @@ class QtModelSettings:
         follow = follows_project_model(store)
         source = profile if follow else None
         stop, replies = threading.Event(), queue.SimpleQueue()
+        engines = [('原生 Agent', profile)]
+        cli_issue = ''
         try:
             cli = configured_zcode_profile(store, source)
-            cli_issue = ''
         except (OSError, ValueError) as error:
             cli, cli_issue = None, '未配置或配置不可用：' + str(error)
+        engines.append(('ZCode CLI', cli))
 
         def test(engine, actual):
             if actual is None:
@@ -266,7 +276,7 @@ class QtModelSettings:
 
         def run():
             outcomes = []
-            for engine, actual in (('原生 Agent', profile), ('ZCode CLI', cli)):
+            for engine, actual in engines:
                 if stop.is_set():
                     break
                 try:
@@ -276,7 +286,7 @@ class QtModelSettings:
                 outcomes.append((engine, actual, *outcome))
             replies.put(outcomes)
 
-        self.emit('[AI配置] 开始测试原生 Agent 和 ZCode CLI 的问答与工具能力')
+        self.emit('[AI配置] 开始测试' + '和'.join(engine for engine, _ in engines) + '的问答与工具能力')
         thread = threading.Thread(target=run, name='qt-ai-engine-tests', daemon=True)
         thread.start()
         self.probe = (identifier, context, 'ai_model_test', profile, stop, replies, thread, None,
@@ -319,8 +329,8 @@ class QtModelSettings:
             return None
         self.probe = None
         outcome = replies.get_nowait()
-        project_id = context.identity.project_id
-        if stop.is_set() or self.workspace.projects.opened.get(project_id) is not context:
+        project_id = context.identity.project_id if context is not None else ''
+        if stop.is_set() or (context is not None and self.workspace.projects.opened.get(project_id) is not context):
             self.emit('[AI配置] 模型请求已取消，未应用迟到结果')
             return identifier, operation, project_id, None, '模型请求已取消'
         try:
@@ -382,3 +392,8 @@ class QtModelSettings:
         if self.probe is not None:
             self.probe[4].set()
         return self.probe is None
+
+    def close_workspace_store(self):
+        store = self.stores.pop('', None)
+        if store is not None:
+            store.close()

@@ -90,11 +90,9 @@ remote.dingtalk|钉钉配置/启停/绑定/取消|_configure_dingtalk_remote|Din
 remote.feishu|飞书配置/启停/绑定/取消/试发|_configure_feishu_remote|FeishuRemoteService|external/configuration|modify|
 remote.feishu_sdk_repair|安装飞书SDK并重启源码|_install_feishu_sdk|FeishuDependencyRepair|python-environment/process|manual|local_confirmation
 remote.binding_confirm|群身份绑定确认|_build_ai_remote_management|remote.confirm_binding|human_control|manual|local_confirmation
-remote.instances|多实例接入状态|_open_ai_assistant|RemoteInstanceManagement.status|configuration|read|remote.instances.status
-remote.instance_configuration|实例配对/启动模式/本地范围|_open_ai_assistant|RemoteInstanceManagement|human_control|manual|local_confirmation
-remote.gateway_configuration|网关配置/启停/配对码/撤销|_open_ai_assistant|RemoteGatewayHost|human_control|manual|local_confirmation
 updates.check|检查更新|_build_ui|AppUpdateService.check_for_update|external|read|
 updates.download|下载更新/取消|_build_ui|AppUpdateService.download_update|external/file|modify|
+updates.activate|重启并更新工作台|_primary|PortableUpdate.queue_activation|process/file|manual|local_confirmation
 """
 
 
@@ -154,7 +152,6 @@ def business_catalog():
             service=service, resources=resources.split("/"), risk=risk, capability_id=capability,
             status="manual_control" if manual else "partial" if partial else "connected" if capability else "pending",
             reason="仅本机缺包弹窗由操作员选择安装；修改运行环境并重启，AI不可触发或代确认" if identifier == 'remote.feishu_sdk_repair' else
-                   "接入配置、配对、范围、启停及撤销仅本机操作员确认；AI不能生成配对码或自授权" if identifier in ('remote.instance_configuration', 'remote.gateway_configuration') else
                    "必须由真实操作员确认，AI可准备材料但不能自我批准" if manual else
                    "本机会话按项目查询原任务并可确认安全停止；旧GUI独立批次仍由原入口管理" if identifier in old_jobs else
                    "关闭自己取得的被动监控，不关闭其它GUI标签/所有权" if identifier == "serial.close" else
@@ -173,12 +170,13 @@ def business_catalog():
             ('test_capability_onu.py',) if group == 'onu' else ('test_capability_ai_data.py',) if group == 'ai' else
             ('test_capability_application.py',) if group in ('config', 'logs', 'serial', 'updates', 'notifications') else ('test_capability_devices.py',)))
         result[-1]['tests'] = list(tests) if capability and not manual else []
+        if identifier == 'updates.activate':
+            result[-1].update(gui_file='src/ui/qt/app_update_dialog.py', tests=['test_portable_update.py', 'qt_workbench_probe.py'],
+                              reason='切换正在使用的程序并重启工作台，须由本机操作员在空闲时明确发起')
         if identifier == 'remote.feishu_sdk_repair':
             result[-1].update(gui_file='src/ui/qt/feishu_repair_dialog.py', gui_entry='open',
                               tests=['test_feishu_dependency_repair.py', 'test_qt_workspace_adapter.py',
                                      'qt_workbench_probe.py'])
-        if identifier == 'remote.instances':
-            result[-1]['tests'] = ['test_remote_instance_management.py']
         if identifier == "device.version":
             result[-1]['tests'].extend(('test_ai_version_query.py', 'test_ai_multichannel_dispatch.py', 'test_qt_native_business.py'))
     project_actions = (
@@ -196,6 +194,14 @@ def business_catalog():
         ('projects.imported_connection', '选择导入的接入配置', 'imported_connection', ''),
     )
     for identifier, name, entry, capability in project_actions:
+        action = identifier.split('.')[1]
+        if action in ('list', 'open', 'create', 'save', 'rename', 'duplicate', 'import', 'forget', 'close'):
+            result.append(dict(feature_id=identifier, name=name, gui_file='src/ui/project_workspace.py', gui_entry=entry,
+                service='ChatProjectManagement / WorkspaceService / ProjectStore', resources=['project', 'configuration'],
+                risk='read' if action == 'list' else 'dangerous', capability_id='project.manage.' + action,
+                status='connected', reason='Qt 项目聊天复用工作区服务。项目变更核对身份和版本，外部目录由本机操作员审阅。',
+                tests=['test_qt_workspace_adapter.py', 'test_project_management.py']))
+            continue
         result.append(dict(feature_id=identifier, name=name, gui_file='src/ui/project_workspace.py', gui_entry=entry,
             service='WorkspaceService / ProjectStore', resources=['project', 'configuration'], risk='read' if capability else 'manual',
             capability_id=capability or 'local_confirmation', status='connected' if capability else 'manual_control',
@@ -204,6 +210,14 @@ def business_catalog():
             tests=['test_project_management.py', 'test_project_workspace.py', 'test_workspace_platforms.py',
                    'test_project_completion.py', 'test_multi_project_business_validation.py']))
     local_workflows = (
+        ('ai.power_setup', '本机开关机挂测准备', 'ai_chat_dialog.py', '_confirm_setup',
+         'WorkspaceChat / QtPowerSetup / QtConfigurationService / QtExecutionAdapter', 'local_confirmation',
+         '统一会话只收集草稿；本机操作员仍须确认建项、接线、配置及原业务，沿用原生 Agent 和任务收尾',
+         ['test_qt_power_setup.py', 'test_qt_workspace_chat.py', 'qt_workbench_probe.py']),
+        ('ai.workspace_chat', '全局 AI 会话、权限与目标选择', 'ai_chat_controller.py', 'choose_workspace_target',
+         'WorkspaceChat / QtAiChat / WorkspacePublicTools', 'local_confirmation',
+         '本机操作者设置会话权限或改变后续请求的目标。已受理任务保留原执行目标，各项目执行服务返回真实回执。公共操作接口见下方清单。',
+         ['test_qt_workspace_chat.py', 'test_workspace_public_tools.py', 'qt_workbench_probe.py']),
         ('remote.platform_direct', '本机启停钉钉和飞书直连排障', 'platform_configuration_dialog.py', 'change_direct',
          'QtDirectPlatforms / WorkspacePlatformPool / 原平台服务', 'local_confirmation',
          '启用要求本机授权项目，进入已绑定群或飞书企业单聊，实时核对原平台身份和权限。',
@@ -224,6 +238,14 @@ def business_catalog():
          'QtPlatformConfiguration / RemoteConfigStore / FeishuConfigStore', 'local_confirmation',
          '只保存平台应用配置，凭据交由原加密存储，保存后保持停用。',
          ['test_qt_workspace_adapter.py', 'qt_workbench_probe.py']),
+        ('remote.peer_configuration', '本机配置可信电脑及私聊成员项目授权', 'peer_configuration_dialog.py', 'confirm',
+         'QtPlatformConfiguration / qt_peer_settings', 'local_confirmation',
+         '涉及本机连接密钥与远程授权变更，须由操作员核对电脑、成员和项目。',
+         ['test_qt_peer_settings.py', 'qt_workbench_probe.py']),
+        ('remote.peer_check', '核对平台连接及可信测试电脑的项目状态', 'platform_configuration_dialog.py', '_binding_request',
+         'QtPlatformConfiguration / ProjectPeerRouter', 'local_confirmation',
+         '连接设置内由本机操作员检查可信对端，不向远程模型暴露电脑清单。',
+         ['test_qt_peer_settings.py', 'qt_workbench_probe.py']),
         ('remote.platform_binding', '本机开始、确认或取消机器人群绑定', 'platform_configuration_dialog.py', 'change_binding',
          'QtPlatformConfiguration / WorkspacePlatformPool / 原平台服务', 'local_confirmation',
          '只启用临时群绑定连接，确认当前项目及群身份，结束后回收连接。',
@@ -253,7 +275,7 @@ def business_catalog():
          ['test_qt_channel_evidence.py', 'qt_channel_evidence_probe.py']),
         ('service_aging.incident_review', '按次数或昨晚时段核对掉线及业务观测', 'ai_chat_controller.py', '_send_chat_evidence',
          'incident_channel / ServiceAgingHistory', 'service_aging.incident_review',
-         '本地普通问答按冻结批次和明确通道读取，可恢复同一会话的检查点；已授权本地通道诊断可读取本通道的历史报告',
+          '本地普通问答按冻结批次和明确通道读取，可恢复同一会话的检查点。原生 Agent 可对照已授权同批通道及查看引用；已授权通道诊断可读取本通道报告',
          ['test_qt_channel_evidence.py', 'qt_channel_evidence_probe.py']),
         ('ai.zcode_connection', '选择 ZCode 模型来源并测试本机 CLI', 'model_settings_dialog.py', '_browse_zcode',
          'QtModelSettings / ZCodeClient', 'local_confirmation', '仅本机操作员可选择程序和项目模型来源。项目模型复用加密配置与指定出口。双引擎测试分别记录结果，本地会话按创建时的引擎使用连接',
@@ -268,7 +290,7 @@ def business_catalog():
          ['test_qt_workspace_adapter.py']),
         ('ai.native_business', 'Qt 本地明确通道的业务请求与原任务回执', 'ai_chat_controller.py', 'submit',
          'QtNativeBusinessAdapter / CapabilityService', 'device.version / firmware.upgrade / dut.* / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write',
-         '原生和 ZCode 可在同一会话识别已开放业务、补参和核对原任务回执。沿用当前目标、聊天授权及业务审批，结果未知不重发',
+          '原生和 ZCode 可在同一会话识别已开放业务、补参和查看原任务回执。原生 Agent 可核对原任务与同会话的版本或 WAN 查询回执；沿用原审批及现场核实',
          ['test_qt_native_business.py']),
         ('history.material_summary', '汇总选定批次通道的本地留存结果文件', 'log_history_dialog.py', '_request_summary',
          'summarize_history_materials / summarize_history_materials_batch / qt_power_logs', 'history.material_summary',
@@ -284,10 +306,20 @@ def business_catalog():
          ['test_qt_log_history.py', 'qt_workbench_probe.py']),
     )
     for identifier, name, filename, entry, service, capability, reason, tests in local_workflows:
+        if identifier == 'service_aging.start':
+            capability, reason = 'service_aging.monitor', '核对保存的计划、完整批次通道和资源后，共用原老化任务。'
+        elif identifier == 'service_aging.history':
+            capability, reason = 'service_aging.history.read / project.manage.export', '本机按项目分页查询批次或观测，导出文件由本机确认。'
         native = identifier in ('service_aging.incident_review', 'ai.native_business', 'ai.chat_targets')
+        native = native or identifier in ('service_aging.start', 'service_aging.history')
         result.append(dict(feature_id=identifier, name=name, gui_file='src/ui/qt/' + filename, gui_entry=entry,
                            service=service, resources=(['project', 'configuration'] if identifier.startswith('remote.')
-                                                       else ['project', 'run']), risk=('dangerous' if identifier == 'ai.native_business'
+                                                       else ['project', 'run']), risk=('dangerous' if identifier in ('ai.native_business', 'service_aging.start')
                                                        else 'modify' if identifier == 'ai.chat_targets' else 'read' if native else 'manual'), capability_id=capability,
                            status='connected' if native else 'manual_control', reason=reason, tests=tests))
+    result.append(dict(feature_id='projects.configuration', name='查询当前或指定项目的环境与测试配置',
+        gui_file='src/ui/qt/workspace_controller.py', gui_entry='open_channels', service='ChatProjectConfiguration',
+        resources=['project', 'configuration'], risk='read', capability_id='project.configuration.read',
+        status='connected', reason='按项目 ID、类型及版本读取已保存配置、磁盘草稿或运行快照，直连读取受远程项目范围限制。',
+        tests=['test_qt_workspace_adapter.py']))
     return result

@@ -16,6 +16,7 @@ from .wizard_configuration import environment_editor, environment_inputs, enviro
 from src.models.project import wizard_project_destination
 from src.models.project_profile import COLLECTORS, COLLECTOR_LABELS, FEED_COLLECTORS, TEST_TYPES
 from .showcase_components import semantic_icon, test_type_symbol
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
 from .theme import button, label
 from .window_placement import restore_placement
@@ -54,9 +55,8 @@ class ProjectWizard(QDialog):
         self.legacy_environment = None
         self.power_cycles = None
         layout = QVBoxLayout(self)
-        self.heading = label('', 'title')
-        header = QHBoxLayout()
-        header.addWidget(self.heading, 1)
+        self.header = ModuleHeader(self, 'projects')
+        header = self.header.actions
         if project_id:
             self.project_menu = QMenu(self)
             self.project_menu.setToolTipsVisible(True)
@@ -66,7 +66,7 @@ class ProjectWizard(QDialog):
             options.setMenu(self.project_menu)
             options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             header.addWidget(options)
-        layout.addLayout(header)
+        layout.addWidget(self.header)
         self.pages = QStackedWidget()
         layout.addWidget(self.pages, 1)
         page = QWidget()
@@ -203,6 +203,7 @@ class ProjectWizard(QDialog):
         page = QScrollArea()
         page.setFrameShape(QScrollArea.Shape.NoFrame)
         page.setWidgetResizable(True)
+        widget.setProperty('moduleSurface', True)
         page.setWidget(widget)
         return page
 
@@ -546,7 +547,7 @@ class ProjectWizard(QDialog):
         current = self.pages.currentWidget()
         if isinstance(current, QScrollArea):
             current.verticalScrollBar().setValue(0)
-        self.heading.setText(self.TITLES[page])
+        self.header.set_caption(self.TITLES[page])
         self.skip.setVisible(not self.project_id and page in (1, 2))
         self.skip.setEnabled(not self.busy)
         if not self.project_id and page == 2:

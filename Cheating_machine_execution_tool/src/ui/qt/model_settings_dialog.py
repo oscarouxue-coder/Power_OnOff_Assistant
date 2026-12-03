@@ -9,7 +9,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHB
 from src.models.ai_diagnostics import PROVIDERS, ProviderProfile
 from src.models.qt_model_settings import QT_DEFAULT_MAX_OUTPUT
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
-from src.ui.qt.theme import button, label
+from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
+from src.ui.qt.theme import BusyButtonAppearance, button, label
 
 
 class ModelSettingsDialog(QDialog):
@@ -18,16 +19,17 @@ class ModelSettingsDialog(QDialog):
     def __init__(self, project, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle(project.name + ' · AI 模型连接')
+        self.setWindowTitle('AI 模型连接 · ' + project.name)
         self.project_id = project.project_id
         self.project_name = project.name
         self.view = None
         self.base = ProviderProfile(max_output=QT_DEFAULT_MAX_OUTPUT)
         self.draft = True
         self.busy = False
+        self._busy_appearance = BusyButtonAppearance(self)
         self.resize(720, 610)
         layout = QVBoxLayout(self)
-        layout.addWidget(label('AI 模型连接 · ' + project.name, 'title'))
+        layout.addWidget(ModuleHeader(self, 'model-link'))
         self.panel = QWidget()
         body = QVBoxLayout(self.panel)
         accounts = QHBoxLayout()
@@ -44,12 +46,12 @@ class ModelSettingsDialog(QDialog):
         self.cli_menu = QMenu('ZCode CLI', self.account_menu)
         self.account_menu.addMenu(self.cli_menu)
         self.cli_menu.addAction('保存当前路径', self._save_cli_path)
-        self.zcode_follow = self.cli_menu.addAction('跟随项目当前模型')
+        self.zcode_follow = self.cli_menu.addAction('跟随当前模型')
         self.zcode_follow.setCheckable(True)
         self.zcode_follow.triggered.connect(lambda follow: self._request('ai_model_zcode_follow', follow))
         self.zcode_model = self.cli_menu.addAction('')
         self.zcode_model.setEnabled(False)
-        menu_button = button('配置 ▾')
+        menu_button = self.account_button = button('配置')
         menu_button.setMenu(self.account_menu)
         accounts.addWidget(menu_button)
         body.addLayout(accounts)
@@ -80,7 +82,7 @@ class ModelSettingsDialog(QDialog):
             self.fields[key].setAccessibleName(title)
         self.fields['context_tokens'].setPlaceholderText('留空自动识别')
         self.key = QLineEdit()
-        self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        configure_password_field(self.key)
         self.key.setPlaceholderText('留空保留当前账号和地址绑定的密钥')
         form.addRow('API 密钥', self.key)
         self.capacity = label('', 'muted')
@@ -104,9 +106,12 @@ class ModelSettingsDialog(QDialog):
         browse.setToolTip('浏览并保存 ZCode CLI 路径')
         browse.triggered.connect(self._browse_zcode)
         self.zcode.returnPressed.connect(self._save_cli_path)
-        cli.addWidget(label('ZCode CLI 路径'))
+        cli_label = label('ZCode CLI 路径')
+        cli.addWidget(cli_label)
         cli.addWidget(self.zcode, 1)
         body.addLayout(cli)
+        self.zcode.setVisible(True)
+        cli_label.setVisible(True)
         self.results = label('')
         self.results.setTextFormat(Qt.TextFormat.PlainText)
         self.results.setWordWrap(True)
@@ -115,6 +120,7 @@ class ModelSettingsDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.panel.setProperty('moduleSurface', True)
         scroll.setWidget(self.panel)
         layout.addWidget(scroll, 1)
 
@@ -131,7 +137,9 @@ class ModelSettingsDialog(QDialog):
         layout.addLayout(buttons)
         self.set_busy(True)
 
-    def set_busy(self, busy):
+    def set_busy(self, busy, *, transient=False):
+        self._busy_appearance.update(busy, self.refresh_button, self.test_button, self.save_button,
+                                     self.source, self.account_button, transient=transient and self.view is not None)
         self.busy = busy
         editable = not busy and self.view is not None
         self.panel.setEnabled(editable)
@@ -199,7 +207,8 @@ class ModelSettingsDialog(QDialog):
     def show_cli(self, view, *, saved_path=False):
         if saved_path or not self.zcode.isModified():
             self.zcode.setText(view.zcode_path)
-        self.results.setText('\n'.join(view.engine_results) if not view.draft else '')
+        results = view.engine_results
+        self.results.setText('\n'.join(results) if not view.draft else '')
         self.zcode_follow.setChecked(view.zcode_follow_project)
         model = ((view.zcode_project_model or '请先保存并选择项目模型') if view.zcode_follow_project
                  else '本机 ZCode 默认模型')

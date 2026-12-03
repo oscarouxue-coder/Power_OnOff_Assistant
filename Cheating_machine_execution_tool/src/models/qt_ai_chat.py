@@ -40,6 +40,7 @@ class ChatSessionView:
     engine: str = 'native'
     job_label: str = ''
     list_status: str = ''
+    workspace_project_id: str = ''
 
     def task_and_status(self):
         task, separator, terminal = self.job_label.rpartition(' · ')
@@ -62,6 +63,8 @@ class ChatMessageView:
     kind: str
     reply_id: str = ''
     stream_state: str = ''
+    project_id: str = ''
+    stored_in_project: str = ''
 
 
 @dataclass(frozen=True)
@@ -160,6 +163,7 @@ class ChatWorkspaceView:
     source_report: str = ''
     receipts: Tuple[ChatToolReceipt, ...] = ()
     incident_channels: Tuple[int, ...] = ()
+    incident_peer_channels: Tuple[int, ...] = ()
     operator_commands: bool = False
     session_approval: Optional[dict] = None
     monitor_approval: Optional[dict] = None
@@ -172,3 +176,39 @@ class ChatWorkspaceView:
     execution_id: str = ''
     page_cursor: Optional[int] = None
     context_usage: Optional[ChatContextUsageView] = None
+    setup_view: Optional[dict] = None
+    default_engine: str = ''
+    workspace_project_id: str = ''
+    resume_setup_session: str = ''
+    workspace_links: Optional[Tuple[Tuple[str, str, str], ...]] = None
+
+
+@dataclass(frozen=True)
+class WorkspaceChatDeletion:
+    view: ChatWorkspaceView
+    removed: tuple
+    removed_links: tuple
+    project_views: dict
+    notice: str
+
+
+@dataclass(frozen=True)
+class LegacyChatManagement:
+    project: str
+    view: ChatWorkspaceView
+    notice: str
+
+
+@dataclass(frozen=True)
+class WorkspaceChatRoute:
+    """Display handoff only: the project's own service still owns its authority."""
+    root: str
+    project: str
+    project_view: ChatWorkspaceView
+    workspace_view: ChatWorkspaceView
+    prior_messages: Tuple[ChatMessageView, ...] = ()
+    forward_text: str = ''
+    power_preview: bool = False
+    power_channels: Tuple[int, ...] = ()
+    temporary_target: bool = False
+    current_project_view: Optional[ChatWorkspaceView] = None

@@ -45,7 +45,7 @@ class OnuProvisionPage(QWidget):
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.columns = resizable_columns(self.table, 'onu/provision', ('select', 'sn', 'pon', 'onu'),
-                          content=(0,), stretch=(1, 2, 3))
+                          content=(0,), stretch=(1, 2, 3), widths=(0, 0, 0, 126))
         self.table.setMinimumHeight(100)
         target_layout.addWidget(self.table, 1)
         splitter.addWidget(target_panel)
@@ -81,6 +81,7 @@ class OnuProvisionPage(QWidget):
                 control.valueChanged.connect(self._edited)
             self.fields[key] = control
             self.form.addRow(title, control)
+        body.setProperty('moduleSurface', True)
         scroll.setWidget(body)
         splitter.addWidget(scroll)
         SplitterLayout(splitter, 'onu/provision')
@@ -120,7 +121,7 @@ class OnuProvisionPage(QWidget):
     def _number(minimum):
         control = QSpinBox()
         control.setRange(minimum, 2147483647)
-        control.setMaximumWidth(116)
+        control.setMaximumWidth(max(126, control.sizeHint().width() + 12))
         return control
 
     def _edited(self):
@@ -196,6 +197,12 @@ class OnuProvisionPage(QWidget):
             selected.toggled.connect(lambda checked, onu=target: self._select(checked, onu))
             number = self._number(0)
             number.setSpecialValueText('自动')
+            if row == 0:
+                header = self.table.verticalHeader()
+                # Leave room for the themed editor and the table grid line.
+                height = number.sizeHint().height() + 2
+                header.setMinimumSectionSize(max(header.minimumSectionSize(), height))
+                header.setDefaultSectionSize(max(header.defaultSectionSize(), height))
             number.valueChanged.connect(self._edited)
             number.valueChanged.connect(self.columns.sorting.schedule)
             selected.toggled.connect(self.columns.sorting.schedule)

@@ -70,25 +70,6 @@ def _style_serial(dialog):
 
 
 def _style_upgrade(dialog):
-    _style_actions(dialog)
-    fields = dialog.body.layout()
-    form = fields.takeAt(0).layout()
-    settings = card()
-    options = QVBoxLayout(settings)
-    options.setContentsMargins(12, 8, 12, 10)
-    options.addWidget(label('固件与升级设置', 'section'))
-    options.addLayout(form)
-    fields.insertWidget(0, settings)
-
-    targets = card()
-    target_box = QVBoxLayout(targets)
-    target_box.setContentsMargins(12, 8, 12, 10)
-    target_box.addWidget(fields.takeAt(1).widget())
-    for check in dialog.targets.values():
-        fields.removeWidget(check)
-        target_box.addWidget(check)
-    fields.insertWidget(1, targets)
-    fields.insertWidget(2, label('逐台升级结果', 'section'))
     dialog.feedback.setProperty('previewIssue', True)
 
 

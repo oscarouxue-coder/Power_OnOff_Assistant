@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QPl
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from src.services.power_run_overview import matching_power_overview, power_attention_records
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import label
 
@@ -17,11 +18,12 @@ class PowerMetricDetailDialog(QDialog):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         title = POWER_METRIC_LABELS[metric]
-        self.setWindowTitle(f'{project.name} · {title}详情')
+        self.setWindowTitle(f'{title}详情 · {project.name}')
         available = self.screen().availableGeometry()
         width, height = (960, 560) if metric == 'attention' else (720, 400)
         self.resize(min(width, int(available.width() * .90)), min(height, int(available.height() * .85)))
         layout = QVBoxLayout(self)
+        layout.addWidget(ModuleHeader(self, 'inspect'))
         overview = matching_power_overview(project)
         counts = {'success': project.success_text, 'failure': project.failure_text, 'attention': project.attention_text}
         scope = [project.run_id, f'{title} {counts[metric]}']

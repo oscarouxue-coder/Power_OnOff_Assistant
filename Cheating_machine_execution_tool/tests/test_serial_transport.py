@@ -44,6 +44,34 @@ class FakeSerial:
 
 
 class SerialTransportTests(unittest.TestCase):
+    def test_chunk_wait_sleeps_on_old_rx_and_wakes_on_data_or_close(self):
+        session = PySerialSession(SerialSettings("offline"))
+        with session._condition:
+            session._append_history(b"old U-Boot>")
+        cursor = session.cursor()
+        self.assertEqual(session.read_rx_chunk(cursor, 0), b"")
+        received = []
+        entered = threading.Event()
+
+        def read():
+            entered.set()
+            received.append(session.read_rx_chunk(cursor, 2))
+
+        reader = threading.Thread(target=read)
+        reader.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            with session._condition:
+                session._append_history(b"new")
+                session._condition.notify_all()
+            reader.join(1)
+            self.assertEqual(received, [b"new"])
+        finally:
+            session.close()
+            reader.join(2)
+        with self.assertRaisesRegex(RuntimeError, "已停止接收"):
+            session.read_rx_chunk(session.cursor(), 1)
+
     def test_async_close_waits_for_inflight_callback_and_reserves_port(self):
         entered, release = threading.Event(), threading.Event()
         class Driver(FakeSerial):

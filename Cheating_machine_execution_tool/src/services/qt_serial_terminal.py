@@ -21,6 +21,7 @@ class DisplayDelivery(SerialDelivery):
     def __init__(self, vlan, mailbox, observer=None):
         super().__init__(vlan, mailbox, observer)
         self.trimmed = 0
+        self.merged = 0
 
     def __call__(self, event):
         if self.invalid.is_set():
@@ -28,6 +29,37 @@ class DisplayDelivery(SerialDelivery):
         text = event.text
         self.trimmed += max(0, len(text) - 16384)
         super().__call__(SerialEvent(event.port, event.direction, b'', text[-16384:], event.sensitive))
+
+
+class SerialDisplayBuffer:
+    """One bounded mailbox per window generation. Only its consumer touches pending text."""
+
+    def __init__(self):
+        self.events = BoundedMailbox(2000)
+        self.pending = {}
+
+    def take(self, active, port):
+        deadline = time.monotonic() + .01
+        for _ in range(120):
+            if time.monotonic() >= deadline:
+                break
+            try:
+                vlan, event, delivery = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if delivery.invalid.is_set():
+                continue
+            previous = self.pending.get(vlan)
+            text = previous[2] + event.text if previous and previous[0] is delivery else event.text
+            delivery.merged += max(0, len(text) - 65536)
+            self.pending[vlan] = (delivery, event.port, text[-65536:])
+        for vlan, (delivery, _, _) in tuple(self.pending.items()):
+            if delivery.invalid.is_set():
+                del self.pending[vlan]
+        pending = self.pending.get(active)
+        if pending and pending[1] == port:
+            return self.pending.pop(active)[2]
+        return ''
 
 
 class QtSerialTerminal:
@@ -38,8 +70,7 @@ class QtSerialTerminal:
         self.last_open_errors = {}
         self.pending = None
         self.closing = False
-        self.events = BoundedMailbox(2000)
-        self.reported_drops = 0
+        self._new_display()
         self.state_file = context.root / 'ui/serial.json'
         self.log_dir = context.root / 'logs/serial'
         self._restored = False
@@ -71,6 +102,21 @@ class QtSerialTerminal:
 
     def _log(self, text):
         self.service.emit('[Qt串口] ' + text)
+
+    @property
+    def events(self):
+        return self.display.events
+
+    def _new_display(self):
+        self.display = SerialDisplayBuffer()
+        self.display_attached = False
+        self.reported_drops = 0
+
+    def attach_display(self):
+        # Called by the workspace worker after show. Future status polls only
+        # report metadata; the window is now the sole consumer of this buffer.
+        self.display_attached = True
+        return self.display
 
     def _guard(self, arguments, *, allow_closing=False):
         if not self.token or arguments.get('token') != self.token:
@@ -107,7 +153,7 @@ class QtSerialTerminal:
         item = self.tabs.get(vlan)
         if item is None:
             item = self.tabs[vlan] = dict(port=port, session=None, owner=None, delivery=None, ticket=None,
-                state='未打开', error=False, path='', pending='', dropped=0, remove=False)
+                state='未打开', error=False, path='', dropped=0, remove=False)
         elif item['session'] is None and item['ticket'] is None and not item['error']:
             item['port'] = port
         return item
@@ -183,7 +229,7 @@ class QtSerialTerminal:
             raise
         item.update(session=session, owner=owner, delivery=delivery,
                     state='监控中' if session.log_path else '监控中（共享会话未启用文件落盘）',
-                    path=str(session.log_path) if session.log_path else '', pending='')
+                    path=str(session.log_path) if session.log_path else '')
         self._log('已打开监控 ' + vlan + ' / ' + item['port'] +
                   ('；日志：' + item['path'] if item['path'] else '；当前共享会话未启用文件落盘'))
 
@@ -244,7 +290,8 @@ class QtSerialTerminal:
             except Exception as error:
                 item['remove'] = previous_remove
                 if session is not None:
-                    replacement = DisplayDelivery(vlan, self.events)
+                    replacement = DisplayDelivery(vlan, self.events, self.diagnostic_receiver)
+                    item['dropped'] += delivery.trimmed + delivery.merged
                     item['delivery'] = replacement
                     session.subscribe(replacement)
                 if isinstance(error, SerialCloseStartError):
@@ -254,7 +301,7 @@ class QtSerialTerminal:
                 self._log('停止监控失败 ' + vlan + ' / ' + item['port'])
                 raise
         if delivery is not None:
-            item['dropped'] += delivery.trimmed
+            item['dropped'] += delivery.trimmed + delivery.merged
         item.update(owner=None, session=None, delivery=None, state='正在停止并保存日志')
         self.pending = None
         self._log('请求停止本标签监控 ' + vlan + ' / ' + item['port'] + '；其他所有者保持')
@@ -349,7 +396,7 @@ class QtSerialTerminal:
         finally:
             self.manager.release(owner, item['port'], wait=True)
         self._log('发送完成 ' + item['port'])
-        return dict(sent=True)
+        return dict(sent=True, port=item['port'])
 
     def cancel(self, arguments, authority):
         self._guard(arguments)
@@ -416,20 +463,8 @@ class QtSerialTerminal:
 
     def poll(self, arguments, authority):
         self._guard(arguments, allow_closing=True)
-        deadline = time.monotonic() + .01
-        for _ in range(120):
-            if time.monotonic() >= deadline:
-                break
-            try:
-                vlan, event, delivery = self.events.get_nowait()
-            except queue.Empty:
-                break
-            item = self.tabs.get(vlan)
-            if item is None or item['delivery'] is not delivery:
-                continue
-            combined = item['pending'] + event.text
-            item['dropped'] += max(0, len(combined) - 65536)
-            item['pending'] = combined[-65536:]
+        active = arguments['active']
+        text = '' if self.display_attached else self.display.take(active, self.tabs.get(active, {}).get('port'))
         for vlan, item in tuple(self.tabs.items()):
             ticket = item['ticket']
             if ticket is not None and not ticket.done.is_set():
@@ -456,21 +491,20 @@ class QtSerialTerminal:
         items = []
         for vlan, item in self.tabs.items():
             delivery = item['delivery']
-            active = vlan == arguments['active']
             items.append(dict(target=vlan, port=item['port'], state=item['state'], path=item['path'],
                 monitoring=item['session'] is not None, closing=item['ticket'] is not None,
-                writable=self.manager.manual_writable(item['port']), text=item['pending'] if active else '',
-                dropped=item['dropped'] + (delivery.trimmed if delivery else 0)))
-            if active:
-                item['pending'] = ''
+                writable=self.manager.manual_writable(item['port']), text=text if vlan == active else '',
+                dropped=item['dropped'] + (delivery.trimmed + delivery.merged if delivery else 0)))
+        dropped_events = self.events.dropped
         if self.closing and not self.tabs:
             self.token = ''
             self.pending = None
             self.events.clear()
+            self._new_display()
             self.closing = False
         return dict(token=self.token, project_id=self.context.identity.project_id,
             project_name=self.context.identity.name, log_dir=str(self.log_dir), tabs=items,
-            closing=self.closing, dropped_events=self.events.dropped)
+            closing=self.closing, dropped_events=dropped_events)
 
     def shutdown(self):
         """Project/application close after original business jobs have stopped."""
@@ -490,3 +524,4 @@ class QtSerialTerminal:
         self.tabs.clear()
         self.token = ''
         self.events.clear()
+        self._new_display()

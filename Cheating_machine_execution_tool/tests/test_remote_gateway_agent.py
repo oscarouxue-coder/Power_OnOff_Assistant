@@ -1,20 +1,17 @@
-"""End-to-end relay -> existing conversation -> capability -> durable Job -> Fake firmware engine."""
+"""Project-peer inbox through the conversation service to a durable job and fake firmware engine."""
 from pathlib import Path
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from src.core.remote_gateway_transport import GatewayWebSocketServer, GatewayInstanceClient
-from src.services.remote_gateway_store import RemoteGatewayStore
 from src.services.remote_instance_identity import RemoteInstanceIdentity
 from src.services.remote_instance_service import GatewayAgentBridge
 from src.services.host_resource_fence import HostResourceFence
 from src.models.capabilities import CapabilityError
-from src.models.remote_gateway import canonical
-from test_ai_core import FakeCipher, call, chat
+from test_ai_core import call, chat
 import test_capabilities as capability_fixture
-from test_remote_gateway import PRINCIPAL, SCOPES
+from test_remote_gateway import SCOPES, peer_request
 
 
 class GatewayAgentTests(unittest.TestCase):
@@ -28,16 +25,6 @@ class GatewayAgentTests(unittest.TestCase):
         self.runtime.resources.fence = self.fence
         self.bridge = GatewayAgentBridge(self.service, self.identity, SCOPES, [1], ["firmware.upgrade"], enabled=True)
         self.addCleanup(self.bridge.close)
-        self.gateway = RemoteGatewayStore(root / "gateway", cipher=FakeCipher())
-        self.addCleanup(self.gateway.close)
-        self.pairing = self.gateway.pair(self.gateway.create_pairing(SCOPES), self.identity.instance_id, "fake-test-PC")
-        self.server = GatewayWebSocketServer(self.gateway).start()
-        self.addCleanup(self.server.close)
-        self.client = GatewayInstanceClient("ws://127.0.0.1:" + str(self.server.port), self.pairing["credential"], self.bridge,
-                                            poll_interval=.03, emit=self.logs.append).start()
-        self.addCleanup(self.client.close)
-        self.assertTrue(self.client.connected.wait(3))
-        self.gateway.select(PRINCIPAL, self.identity.instance_id)
 
     def stop_services(self):
         capability_fixture.CapabilityConversationTests.stop_services(self)
@@ -52,11 +39,14 @@ class GatewayAgentTests(unittest.TestCase):
         self.fail("Fake链路未在5秒内完成；" + " / ".join(self.logs[-5:]))
 
     def submit(self, text, message_id):
-        return self.gateway.route(PRINCIPAL, message_id, text)["request"]
+        request = peer_request(self.identity.instance_id, self.identity.run_id, time.time(), message_id, text)
+        self.bridge.receive(request)
+        self.bridge.process_one()
+        return request
 
     def remote_session(self):
         request = self.submit("通道1", "select-channel")
-        receipt = self.wait_for(lambda: self.gateway.receipt(PRINCIPAL, request["request_id"])["correlation"].get("session_id"))
+        receipt = self.wait_for(lambda: self.bridge.export_receipts()[request["request_id"]].get("session_id"))
         self.wait_for(lambda: receipt not in self.service.running)
         return receipt
 
@@ -67,7 +57,7 @@ class GatewayAgentTests(unittest.TestCase):
         self.assertEqual("ask", self.store.chat(remote)["permission_mode"])
         self.engine.assert_not_called()
 
-    def test_fake_upgrade_once_survives_gateway_disconnect_and_reports_original_job(self):
+    def test_fake_upgrade_once_survives_peer_disconnect_and_reports_original_job(self):
         remote = self.remote_session()
         self.service.permissions.select(remote, "full_access", True, persist_preference=False)
         authority = self.service.capabilities.authority(remote)
@@ -87,21 +77,16 @@ class GatewayAgentTests(unittest.TestCase):
         self.responses.extend([chat(calls=[call("start_firmware_upgrade", self.args)]), chat("Fake任务已启动")])
         request = self.submit("帮我升级通道1", "upgrade-original")
         self.assertTrue(entered.wait(4))
-        duplicate = self.gateway.route(PRINCIPAL, "upgrade-original", "帮我升级通道1")
-        self.assertTrue(duplicate["duplicate"])
-        self.assertEqual(request["request_id"], duplicate["request"]["request_id"])
         self.bridge.receive(request)  # Lost-ack retransmission also cannot re-enter the Agent.
         self.wait_for(lambda: self.bridge.correlations()[request["request_id"]].get("jobs"))
         job = self.bridge.correlations()[request["request_id"]]["jobs"][0]
         self.assertEqual("running", job["state"])
-        port = self.server.port
-        self.server.close()
+        self.bridge.set_enabled(False)
         self.assertEqual("running", self.runtime.jobs.status(job["job_id"], authority)["state"])
         finish.set()
         self.wait_for(lambda: self.runtime.jobs.idle)
-        self.server = GatewayWebSocketServer(self.gateway, port=port).start()
-        self.addCleanup(self.server.close)
-        self.wait_for(lambda: (self.gateway.receipt(PRINCIPAL, request["request_id"])["correlation"].get("jobs") or [{}])[0].get("state") == "succeeded")
+        self.bridge.set_enabled(True)
+        self.wait_for(lambda: (self.bridge.export_receipts()[request["request_id"]].get("jobs") or [{}])[0].get("state") == "succeeded")
         self.engine.assert_called_once()
         self.assertEqual("succeeded", self.runtime.jobs.status(job["job_id"], authority)["state"])
 
@@ -129,9 +114,8 @@ class GatewayAgentTests(unittest.TestCase):
 
     def test_local_rejection_is_confirmed_without_disconnect_or_execution(self):
         self.bridge.scopes = []
-        request = self.submit("帮我升级通道1", "denied-by-instance")
-        self.wait_for(lambda: self.gateway.receipt(PRINCIPAL, request["request_id"])["state"] == "rejected")
-        self.assertTrue(self.client.connected.is_set())
+        with self.assertRaises(ValueError):
+            self.submit("帮我升级通道1", "denied-by-instance")
         self.engine.assert_not_called()
 
     def test_exception_after_agent_enqueue_is_unknown_and_never_resubmitted(self):

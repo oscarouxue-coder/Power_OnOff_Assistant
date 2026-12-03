@@ -94,6 +94,15 @@ def _channels(directory):
                  if row['channel'] is not None)
 
 
+def incident_case_scope(context, record, target):
+    _verify_binding(target, context, record)
+    directory = context.root / 'runs' / target.run_id / 'Auto_power_on_off_tool/config'
+    profile = normalize_project_profile(_json(directory / PROFILE_FILE), assign_ids=False)
+    dut = next(row for row in profile['duts'] if row['dut_id'] == target.dut_id)
+    return {'测试类型': '持续老化', '型号': profile['model'],
+            '固件': dut.get('target_firmware') or profile['software_version']}
+
+
 @lru_cache(maxsize=64)
 def _display_channels(directory):
     # Immutable run configuration; the query independently rechecks the actual file.

@@ -82,6 +82,7 @@ class ProjectView:
     pipeline_detail: str = ''
     pretest_run: tuple[str, str, bool, str] = ('', '', False, '')
     version_query: Optional[VersionQueryView] = None
+    property_capture: Optional[dict] = None
     push_trial: Optional[PushTrialView] = None
     resume_detail: str = ''
     resume_waiting: tuple[int, ...] = ()

@@ -20,10 +20,11 @@ class DebugSessionInvalid(DebugConnectionUnavailable):
 
 class DiagnosticTransport:
     def __init__(self, target, stop, emit, serial_acquire, busy=lambda _target: False,
-                 telnet_factory=TelnetSession, clock=time.monotonic):
+                 telnet_factory=TelnetSession, clock=time.monotonic, *, telnet_only=False):
         self.target, self.stop, self.emit = target, stop, emit
         self.serial_acquire, self.busy = serial_acquire, busy
         self.telnet_factory, self.clock = telnet_factory, clock
+        self.telnet_only = telnet_only
         self.session = None
         self.release_serial = None
         self.kind = ""
@@ -139,6 +140,9 @@ class DiagnosticTransport:
                 self.session.close()
             self.session = None
             telnet_error = f"{type(exc).__name__}: {exc}"
+            if self.telnet_only:
+                self.emit(f"[AI Debug] 本次指定的 Telnet 连接失败：{telnet_error}")
+                raise DebugConnectionUnavailable(f"Telnet连接失败：{telnet_error}") from exc
             self.emit(f"[AI Debug] Telnet 不可用（{telnet_error}），尝试目标串口；连接原因不代表根因")
         try:
             return self.fallback_serial()

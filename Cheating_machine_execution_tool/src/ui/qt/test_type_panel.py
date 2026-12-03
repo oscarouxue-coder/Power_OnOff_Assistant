@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
     QFrame, QHBoxLayout, QLabel, QLineEdit, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from src.models.ai_session_scope import dut_label
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.progress_widgets import CircularProgress
 from src.ui.qt.showcase_components import StatusCard, STATUS_STYLES, semantic_icon
 from src.models.project_profile import COLLECTOR_LABELS
@@ -355,6 +356,7 @@ class TestTypePanel(QWidget):
         dialog.setProperty('layoutRole', 'aging/inspection-entry')
         dialog.setWindowTitle('记录业务检查')
         form = QFormLayout(dialog)
+        form.addRow(ModuleHeader(dialog, 'edit'))
         form.addRow('DUT', label(row['label']))
         kind, outcome = QComboBox(), QComboBox()
         for key, name in RECORD.items():

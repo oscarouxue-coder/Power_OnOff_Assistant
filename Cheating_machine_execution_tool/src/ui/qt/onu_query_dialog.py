@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLineEdit,
+    QComboBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLineEdit,
     QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -12,6 +12,7 @@ from src.services.qt_onu_query import CONNECTION_FIELDS, DISCOVERY_FIELDS
 from src.ui.qt.onu_provision_page import OnuProvisionPage
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
 from src.ui.qt.column_widths import resizable_columns
+from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
 from src.ui.qt.theme import button, label
 
 
@@ -33,7 +34,7 @@ class OnuQueryDialog(QDialog):
         self.setWindowTitle('ONU 注册 · ' + snapshot['project'])
         self.resize(840, 620)
         layout = QVBoxLayout(self)
-        layout.addWidget(label(self.windowTitle(), 'title'))
+        layout.addWidget(ModuleHeader(self, 'network-unit'))
         scroll = QScrollArea()
         scroll.setObjectName('OnuConfigurationScroll')
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -41,6 +42,7 @@ class OnuQueryDialog(QDialog):
         content = QWidget()
         body = QVBoxLayout(content)
         body.setContentsMargins(0, 0, 0, 0)
+        content.setProperty('moduleSurface', True)
         scroll.setWidget(content)
         layout.addWidget(scroll, 1)
         self.profile = QWidget()
@@ -64,11 +66,7 @@ class OnuQueryDialog(QDialog):
             connection_grid.addWidget(label(text), row, pair * 2)
             connection_grid.addWidget(entry, row, pair * 2 + 1)
         fields.addRow(connection_grid)
-        self.inputs['password'].setEchoMode(QLineEdit.EchoMode.Password)
-        show_password = QCheckBox('显示密码')
-        show_password.toggled.connect(lambda enabled: self.inputs['password'].setEchoMode(
-            QLineEdit.EchoMode.Normal if enabled else QLineEdit.EchoMode.Password))
-        fields.addRow(show_password)
+        configure_password_field(self.inputs['password'])
         scope = QHBoxLayout()
         scope.setSpacing(10)
         self.scope = {}
@@ -110,6 +108,7 @@ class OnuQueryDialog(QDialog):
         self.provision.save_requested.connect(self.save_business)
         self.tabs.addTab(self.provision, '配置业务')
         confirmation = QWidget()
+        confirmation.setProperty('moduleSurface', True)
         confirm_layout = QVBoxLayout(confirmation)
         self.plan_text = QPlainTextEdit()
         self.plan_text.setReadOnly(True)
@@ -146,6 +145,7 @@ class OnuQueryDialog(QDialog):
 
     def _result_tab(self, key, title, columns, actions):
         page = QWidget()
+        page.setProperty('moduleSurface', True)
         layout = QVBoxLayout(page)
         controls = QHBoxLayout()
         for name, text in actions:

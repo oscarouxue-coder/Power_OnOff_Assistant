@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem,
     QMenu, QMessageBox, QPlainTextEdit, QVBoxLayout)
 
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.blocker_review import ReviewFeedback
 from src.ui.qt.theme import button, label
 
@@ -44,6 +45,7 @@ class ControlledExtensionsDialog(QDialog):
         self.review = None
         self.enabled = False
         layout = QVBoxLayout(self)
+        layout.addWidget(ModuleHeader(self, 'settings'))
         self.rows = QListWidget()
         self.rows.setAccessibleName('已审阅模板')
         self.rows.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)

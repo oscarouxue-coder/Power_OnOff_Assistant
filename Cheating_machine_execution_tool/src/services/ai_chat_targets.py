@@ -86,12 +86,18 @@ class ChatTargets:
         numbers = tuple(int(n) for n in re.findall(r'\d+', match[1]))
         self.validate(numbers, targets)
         root = self.root(session)
+        version = session.get('qt_global_version_result') or {}
+        previous = session.get('last_product_job') or {}
+        global_version = (bool(session.get('qt_global_job_root')) and bool(version.get('job')) and
+                          version.get('state') == 'succeeded' and previous.get('capability') == 'device.version'
+                          and previous.get('job') == version.get('job') and previous.get('channels') == version.get('channels'))
+        native_version = (session.get('qt_business_tool') == 'query_device_version'
+                          and (session.get('native_dispatch') or {}).get('capability') == 'device.version'
+                          and bool(session.get('native_job_id')) and session.get('native_terminal') == 'succeeded')
         if (root.get('thread_execution', root['id']) != session['id']
                 or not same_thread(root, session) or root['run_id'] != self.owner.context.run_id
                 or session.get('pending') or session.get('routing_pending')
-                or session.get('qt_business_tool') != 'query_device_version'
-                or (session.get('native_dispatch') or {}).get('capability') != 'device.version'
-                or not session.get('native_job_id') or session.get('native_terminal') != 'succeeded'):
+                or not (native_version or global_version)):
             return text, '请明确本次要查询 ' + dut_labels(numbers) + ' 的内容。'
         return '查询' + dut_labels(numbers) + '的软件版本', ''
 

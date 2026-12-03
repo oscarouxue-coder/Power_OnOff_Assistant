@@ -27,7 +27,6 @@ class ProjectWorkspaceTests(unittest.TestCase):
         self.patches = [patch('line_check_assistant.app.' + name, return_value=[]) for name in
                         ('list_adapter_display_names', 'list_prolific_ports', 'list_serial_port_names')]
         self.patches += [patch('line_check_assistant.app.LineCheckAssistant._show_startup_warnings'),
-                         patch('src.services.remote_instance_management.selected_gateway_slot', return_value=None),
                          patch('src.services.transport_history_monitor.TransportHistoryMonitor')]
         for context in self.patches:
             value = context.start()

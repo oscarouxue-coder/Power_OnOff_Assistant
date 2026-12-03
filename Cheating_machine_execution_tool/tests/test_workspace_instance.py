@@ -183,8 +183,7 @@ else:
         from src.services.workspace_service import WorkspaceService
 
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'LOCALAPPDATA': directory}), \
-                patch('src.services.workspace_service.host_resource_directory', return_value=Path(directory) / 'host'), \
-                patch('src.services.remote_instance_management.selected_gateway_slot', return_value=None):
+                patch('src.services.workspace_service.host_resource_directory', return_value=Path(directory) / 'host'):
             services = []
             try:
                 for frozen in (True, False):

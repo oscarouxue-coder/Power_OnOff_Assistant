@@ -6,7 +6,7 @@
 
 2026-11-17起，产品名称统一为 **DUTPilot**，窗口标题显示名称和版本号。后续标准构建交付`DUTPilot.exe`及`DUTPilot_portable.zip`，发布附件仍仅为完整ZIP和对应`.sha256.txt`。本次仅改源码和构建规则，V1.2.10版本号及现有线上发布保持。
 
-旧版更新客户端无法识别新附件名，首次升级须从现有GitHub Releases页面手动下载完整ZIP；新版客户端兼容新旧附件名。换版前退出程序并备份旧目录、配置及独立项目，完整解压新包，按[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md)恢复或导入配置、打开原项目。构建脚本、`LineCheckAssistant` 本机数据目录和构建环境路径继续沿用。
+旧版更新客户端无法识别新附件名，首次升级须从现有GitHub Releases页面手动下载完整ZIP；新版客户端兼容新旧附件名。首次手动过渡前退出程序并备份旧目录、配置及独立项目，完整解压新包，按[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md)恢复或导入配置、打开原项目。构建脚本、`LineCheckAssistant` 本机数据目录和构建环境路径继续沿用。
 
 ## 从这里开始
 
@@ -141,7 +141,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant
 
 标准脚本默认构建 Qt，显式参数 `-Gui Qt` 仍可使用。`-Gui Tk` 会提示旧构建已退役并退出。每次在 `dist/qt-<构建批次>/` 下生成完整便携目录、ZIP、SHA256 和构建报告。脚本核验 EXE/PYZ、Qt 插件与动态库、ZIP 内容和哈希。交付时将 ZIP 完整解压，在目标电脑上运行 `DUTPilot_portable/DUTPilot.exe`。[Qt 构建与验证](Cheating_machine_execution_tool/validation/pyside6_migration_20261118/QT_DIRECTORY_BUILD_REPORT.md)
 
-当前标准规格为 `DUTPilotQt.spec`。复现 `LineCheckAssistant*.spec` 的历史构建时，请使用对应的历史源码提交。
+后续标准 Qt 包的根部 `DUTPilot.exe` 为固定启动入口，Qt 程序和资源按版本放在 `versions/`。构建同时校验启动器、实际运行 EXE/PYZ、运行文件清单及完整 ZIP。旧客户端首次需手动完整解压，后续从工作台选择「重启并更新」。[便携版更新](Cheating_machine_execution_tool/line_check_assistant_README.md#便携版更新)
+
+当前标准规格为 `DUTPilotQt.spec`。旧版 Tk 构建规格已从当前源码移除，复现历史构建时使用对应的历史 Git 提交。旧主程序源码退役以[依赖和业务回归核对](docs/TK_RETIREMENT_AUDIT.md)为准。
 
 ## GitHub 发布附件
 

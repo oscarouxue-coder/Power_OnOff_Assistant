@@ -19,7 +19,7 @@ from src.ui.ai_reports_window import AiReportsWindow
 
 class AiDiagnosticsWindow:
     def __init__(self, master, service, targets_provider, background=MODULE_BACKGROUND, foreground="#17202a", conversation=None,
-                 *, remote_tab_factory=None, multi_instance_factory=None):
+                 *, remote_tab_factory=None):
         self.master, self.service, self.targets_provider = master, service, targets_provider
         self.background_color, self.foreground_color = background, foreground
         self.window = None
@@ -37,8 +37,6 @@ class AiDiagnosticsWindow:
         self.chat_panel = None
         self.remote_tab_factory = remote_tab_factory
         self.remote_panel = None
-        self.multi_instance_factory = multi_instance_factory
-        self.multi_panel = None
 
     def open(self):
         if self.window is not None and self.window.winfo_exists():
@@ -46,14 +44,10 @@ class AiDiagnosticsWindow:
             self.window.deiconify()
             self.window.lift()
             self._remote_tab_changed()
-            self._multi_tab_changed()
             return
         if self.remote_panel is not None:
             self.remote_panel.dispose()
             self.remote_panel = None
-        if self.multi_panel is not None:
-            self.multi_panel.dispose()
-            self.multi_panel = None
         self.window = tk.Toplevel(self.master)
         self.window.configure(background=self.background_color)
         self.window.title("Ai助手")
@@ -69,8 +63,6 @@ class AiDiagnosticsWindow:
             book.add(frame, text=title)
         self.remote_tab = ttk.Frame(book, padding=10)
         book.add(self.remote_tab, text="远程管理")
-        self.multi_tab = ttk.Frame(book, padding=10)
-        book.add(self.multi_tab, text="多实例管理")
         self.monitor_status = tk.StringVar(self.window)
         self.report_status = tk.StringVar(self.window)
         self.monitor_panel = AiMonitorWindow(self)
@@ -99,7 +91,6 @@ class AiDiagnosticsWindow:
         self._reload_cases()
         book.bind("<<NotebookTabChanged>>", self._case_tab_changed, add="+")
         book.bind("<<NotebookTabChanged>>", self._remote_tab_changed, add="+")
-        book.bind("<<NotebookTabChanged>>", self._multi_tab_changed, add="+")
         if self._poll_id is None:
             self._poll()
 
@@ -115,15 +106,6 @@ class AiDiagnosticsWindow:
                 self.remote_panel.activate()
         elif self.remote_panel is not None:
             self.remote_panel.suspend()
-
-    def _multi_tab_changed(self, _event=None):
-        if self.book.select() == str(self.multi_tab) and self.window.state() != "withdrawn":
-            if self.multi_panel is None and self.multi_instance_factory is not None:
-                self.multi_panel = self.multi_instance_factory(self.multi_tab)
-            if self.multi_panel is not None:
-                self.multi_panel.activate()
-        elif self.multi_panel is not None:
-            self.multi_panel.suspend()
 
     def open_remote(self, platform):
         self.open()
@@ -562,8 +544,6 @@ class AiDiagnosticsWindow:
             manager.hide()
         if self.remote_panel is not None:
             self.remote_panel.suspend(cancel_binding=True)
-        if self.multi_panel is not None:
-            self.multi_panel.suspend()
         for panel in (self.monitor_panel, self.reports_panel):
             if panel.window is not None and panel.window.winfo_exists():
                 panel.window.withdraw()
@@ -575,7 +555,5 @@ class AiDiagnosticsWindow:
             manager.close()
         if self.remote_panel is not None:
             self.remote_panel.dispose()
-        if self.multi_panel is not None:
-            self.multi_panel.dispose()
         for stop in tuple(self.background_stops):
             stop.set()

@@ -7,6 +7,7 @@ from src.models.dut_voice_tr069_form import (
     tr069_editor_defaults, tr069_status_form_values, voice_choice_options, voice_status_form_values,
 )
 from src.ui.qt.dut_wan_panel import AdaptiveWanForm
+from src.ui.qt.showcase_components import configure_password_field
 from src.ui.qt.theme import label
 
 
@@ -74,11 +75,7 @@ class DutVoiceTr069Panel(QFrame):
             widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.form.addRow('' if isinstance(widget, QCheckBox) else title, widget)
         if key.endswith('_password'):
-            widget.setEchoMode(QLineEdit.EchoMode.Password)
-            reveal = QCheckBox(f'显示{title}')
-            reveal.toggled.connect(lambda checked: widget.setEchoMode(
-                QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password))
-            self.form.addRow('', reveal)
+            configure_password_field(widget)
         return widget
 
     def resizeEvent(self, event):

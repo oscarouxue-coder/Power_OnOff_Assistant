@@ -1,4 +1,4 @@
-"""Six-tab local editor. Widgets collect data; services validate and write it."""
+"""Local test configuration editor. Widgets collect data; services validate and write it."""
 from copy import deepcopy
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
@@ -6,6 +6,9 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QFram
 from src.models.ai_session_scope import dut_label
 from line_check_assistant.test_item_config_store import WIFI_AUTH_MODE_OPTIONS, WIFI_CIPHER_OPTIONS
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
+from src.models.property_consistency import validate as validate_properties
+from src.ui.qt.property_consistency_page import PropertyConsistencyPage
+from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
 from src.ui.qt.theme import BACKGROUND, DANGER, assert_gui_thread, button, card, label
 
 
@@ -26,6 +29,11 @@ class ConfigurationDialog(QDialog):
     pretest_stop_requested = Signal(object)
     version_requested = Signal(object)
     push_trial_requested = Signal(object)
+    property_history_requested = Signal(object)
+    property_export_requested = Signal(object)
+    property_capture_requested = Signal(object)
+    property_stop_requested = Signal(object)
+    property_confirm_requested = Signal(object)
 
     def __init__(self, draft, parent=None, *, embedded=False):
         super().__init__(parent, Qt.WindowType.Widget if embedded else Qt.WindowType.Dialog)
@@ -34,7 +42,7 @@ class ConfigurationDialog(QDialog):
             self.setWindowFlags(Qt.WindowType.Widget)
         else:
             self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle(draft.project_name + ' · 测试项配置')
+        self.setWindowTitle('测试项配置 · ' + draft.project_name)
         self.setMinimumSize(520, 360)
         self.setStyleSheet(f'QDialog {{ background: {BACKGROUND}; }}')
         self.busy = False
@@ -50,11 +58,12 @@ class ConfigurationDialog(QDialog):
         self._version_readback = None
         self._version_options = None
         self._push_trial_view = None
+        self._property_capture_view = None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(18, 16, 18, 14)
         outer.setSpacing(12)
         if not embedded:
-            outer.addWidget(label(draft.project_name + ' · 测试项配置', 'title'))
+            outer.addWidget(ModuleHeader(self, 'settings'))
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)
         outer.addWidget(self.tabs, 1)
@@ -68,6 +77,9 @@ class ConfigurationDialog(QDialog):
         self.pretest_stop_button = button('停止预备测试', self.request_pretest_stop, 'danger')
         self.pretest_stop_button.setVisible(False)
         actions.addWidget(self.pretest_stop_button)
+        self.property_stop_button = button('停止基准采集', self.request_property_stop, 'danger')
+        self.property_stop_button.hide()
+        actions.addWidget(self.property_stop_button)
         self.close_button = button('关闭', self.close)
         self.save_button = button('保存', self.request_save, 'primary')
         actions.addWidget(self.close_button)
@@ -127,20 +139,8 @@ class ConfigurationDialog(QDialog):
         field.textChanged.connect(self._changed)
         self.fields[domain][key] = field
         if secret:
-            field.setEchoMode(QLineEdit.EchoMode.Password)
-            row = QWidget()
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.addWidget(field, 1)
-            visible = QCheckBox('显示')
-            visible.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
-            visible.toggled.connect(lambda checked: field.setEchoMode(
-                QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password))
-            row_layout.addWidget(visible)
-            row_layout.addStretch()
-            form.addRow(label(title), row)
-        else:
-            form.addRow(label(title), field)
+            configure_password_field(field)
+        form.addRow(label(title), field)
         return field
 
     def _check(self, form, domain, key, title, value):
@@ -212,8 +212,8 @@ class ConfigurationDialog(QDialog):
         for item in items:
             self.add_command(item)
         self.pretest_button = button('执行预备测试…', self.request_pretest)
-        self.pretest_button.setVisible(not self.embedded)
         layout.addWidget(self.pretest_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.pretest_button.setVisible(not self.embedded)
         layout.addStretch()
 
     def add_command(self, item=None):
@@ -398,8 +398,8 @@ class ConfigurationDialog(QDialog):
         self._line(form, 'push', 'webhook', 'Webhook 地址', values['webhook'], secret=True)
         self._line(form, 'push', 'secret', '加签密钥', values['secret'], secret=True)
         self.push_trial_button = button('发送测试消息', self.request_push_trial)
-        self.push_trial_button.setVisible(not self.embedded)
         layout.addWidget(self.push_trial_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.push_trial_button.setVisible(not self.embedded)
         layout.addStretch()
 
     def set_draft(self, draft, *, restore=False):
@@ -421,6 +421,19 @@ class ConfigurationDialog(QDialog):
         self._project_info(values['project_info'])
         self._runtime(values['runtime'])
         self._push(values['push'])
+        self.property_page = None
+        if not self.embedded:
+            self.property_page = PropertyConsistencyPage(values.get('property_consistency'),
+                draft.property_duts, draft.property_history, draft.property_error,
+                project_test_type=draft.project_test_type)
+            self.property_page.edited.connect(self._changed)
+            self.property_page.history_requested.connect(lambda args: self.property_history_requested.emit(
+                dict(args, token=self.draft.token)))
+            self.property_page.export_requested.connect(lambda destination: self.property_export_requested.emit(
+                dict(token=self.draft.token, destination=destination)))
+            self.property_page.capture_requested.connect(self.request_property_capture)
+            self.property_page.confirm_capture_requested.connect(self.request_property_confirm)
+            self._page('属性一致性检测').addWidget(self.property_page)
         self.tabs.setCurrentIndex(selected)
         self._loading = False
         self.dirty = restore
@@ -445,6 +458,8 @@ class ConfigurationDialog(QDialog):
             return focus_widget(self.interval)
         if target.field == 'version_baseline':
             return focus_widget(self.version_fields[0])
+        if target.field == 'property_consistency' and self.property_page is not None:
+            return focus_widget(self.property_page.capture_button)
         domain = self.fields.get(target.field)
         if domain:
             return focus_widget(next(iter(domain.values())))
@@ -472,6 +487,8 @@ class ConfigurationDialog(QDialog):
 
     def raw_values(self):
         values = self._capture_fields(deepcopy(self.draft.values), raw=True)
+        if self.property_page is not None and self.property_page.values() is not None:
+            values['property_consistency'] = self.property_page.values()
         values['order'] = dict(command_fail_retry_interval_time=self.interval.text(), items=[
             dict(command=row['command'].text(), retry_times=row['retry'].text(), expected_segments=[
                 dict(text=segment['text'].text(), negate=segment['negate'].isChecked())
@@ -498,18 +515,62 @@ class ConfigurationDialog(QDialog):
         values['order'] = dict(command_fail_retry_interval_time=interval, items=items)
         if pretest:
             return dict(token=self.draft.token, revision=self.draft.revision, **values)
+        if self.property_page is not None and self.property_page.values() is not None:
+            try:
+                values['property_consistency'] = validate_properties(self.property_page.values(), require_credentials=True)
+            except ValueError:
+                self.tabs.setCurrentIndex(self.tabs.count() - 1)
+                raise
         return dict(token=self.draft.token, revision=self.draft.revision, values=values)
 
     def set_busy(self, value):
         self.busy = value
         _, state, active, _ = self._pretest_view
-        locked = value or active or bool(self._version_view and self._version_view.active) or self._push_trial_active
+        capturing = bool(self._property_capture_view and self._property_capture_view['active'])
+        locked = value or active or bool(self._version_view and self._version_view.active) or self._push_trial_active or capturing
         self.tabs.setEnabled(not locked)
         self.save_button.setEnabled(not locked)
         self.reload_button.setEnabled(not locked)
         self.close_button.setEnabled(not value)
         self.pretest_stop_button.setVisible(active)
         self.pretest_stop_button.setEnabled(not value and state in ('queued', 'running'))
+        self.property_stop_button.setVisible(capturing)
+        self.property_stop_button.setEnabled(not value and capturing)
+
+    def request_property_capture(self):
+        if self.busy or self.dirty:
+            self.feedback.setText('请先保存当前检测项配置，再获取基准值')
+            return
+        if QMessageBox.question(self, '获取基准值', '请确认相关 DUT 已正常上电并就绪。将只读采集已保存的手动基准检测项，是否继续？',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self.set_busy(True)
+        self.property_capture_requested.emit(dict(token=self.draft.token, revision=self.draft.revision))
+
+    def request_property_stop(self):
+        if self._property_capture_view and self._property_capture_view['active'] and not self.busy:
+            self.set_busy(True)
+            self.property_stop_requested.emit(dict(token=self.draft.token))
+
+    def request_property_confirm(self):
+        if self.busy or self.dirty:
+            self.feedback.setText('配置已编辑，请保存后重新获取基准值')
+            return
+        if QMessageBox.question(self, '确认基准', '将确认本次所有有效采集值，并选择为当前项目基准。原历史不变，保存配置后生效。是否继续？',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self.set_busy(True)
+        self.property_confirm_requested.emit(dict(token=self.draft.token))
+
+    def show_property_capture(self, view):
+        if view is None or view == self._property_capture_view:
+            return
+        self._property_capture_view = view
+        self.set_busy(self.busy)
+        if self.property_page is not None:
+            self.property_page.set_capture_view(view)
+        self.feedback.setText('正在获取基准值' if view['active'] else view['error'] or
+                              ('已确认基准，保存配置后生效' if view['confirmed'] else '采集完成，请核对结果'))
 
     @property
     def _push_trial_active(self):
@@ -590,7 +651,7 @@ class ConfigurationDialog(QDialog):
             self.feedback.setText(str(error))
             return
         answer = QMessageBox.question(self, '保存测试配置',
-            '将保存六个标签页的配置并提交当前项目版本。\n测试项ini注释会按原存储方式重写；config.ini其它段和注释保留。\n不会执行设备命令或发送消息，是否继续？',
+            '将保存测试配置并提交当前项目版本。\n测试项 ini 按原存储方式重写，config.ini 的其它段落和注释保留。\n保存后，新任务使用该版本。是否继续？',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if answer == QMessageBox.StandardButton.Yes:
             self.set_busy(True)
@@ -674,6 +735,9 @@ class ConfigurationDialog(QDialog):
             event.ignore()
         elif self._version_view and self._version_view.active:
             self.feedback.setText('样机版本查询正在收尾，请等待结束后关闭')
+            event.ignore()
+        elif self._property_capture_view and self._property_capture_view['active']:
+            self.feedback.setText('属性基准采集仍在执行，请先停止并等待收尾')
             event.ignore()
         elif self._push_trial_active:
             self.feedback.setText('测试消息正在发送，请等待结果后关闭')

@@ -98,12 +98,13 @@ def merge_live_wan_settings(requests, changes, reads):
 
 class PipelineProjection:
     """Data-only implementation of the existing orchestrator's application protocol."""
-    def __init__(self, context, channels, manager, log_directory, *, serial_prestart=None):
+    def __init__(self, context, channels, manager, log_directory, *, serial_prestart=None, notices=None):
         self.context, self.channels, self.manager = context, channels, manager
         self.log_directory = Path(log_directory)
         self.power_test_resume_session = None
         self.monitors = []
         self.serial_prestart = serial_prestart
+        self.notices = notices
 
     def _open_pipeline_serial_logs(self):
         if self.serial_prestart is not None:
@@ -130,6 +131,12 @@ class PipelineProjection:
 
     def _record_power_test_channel_history(self, channel, cycle, status, detail):
         self.context.event("history", json.dumps(dict(channel=channel, cycle=cycle, status=status, detail=detail), ensure_ascii=False))
+        if self.notices and status == 'retry':
+            self.notices.observe('retry', channel, cycle, detail)
+
+    def _notify_terminal_power_failure(self, channel, cycle):
+        if self.notices:
+            self.notices.observe('failure', channel, cycle)
 
     def _set_power_test_channel_progress(self, channel, completed, total, stage):
         self.context.event("aging", json.dumps(dict(channel=channel, completed=completed, total=total, stage=stage), ensure_ascii=False))
@@ -149,6 +156,8 @@ class DeviceCapabilities:
         self.gui_pipeline_serial_prestart = None
         self.gui_diagnostic_observer = None
         self.gui_pipeline_power_scope = None
+        self.gui_batch_workspace = None
+        self.gui_batch_feishu_blocked = lambda: False
         self._register()
 
     def _add(self, identifier, name, handler, properties=None, risk="dangerous"):
@@ -159,13 +168,16 @@ class DeviceCapabilities:
             schema, handler, risk=risk, execution_mode="job", resource_requirements=("device-business",), cancellation="cooperative"))
 
     def _register(self):
+        from src.services.power_setup_plan import NOTICE_SCHEMA
         self._add("power.on", "自动上电", lambda a, auth: self._power(a, auth, True))
         self._add("power.off", "自动下电", lambda a, auth: self._power(a, auth, False))
         self._add("network.line_check", "环境线路检查", lambda a, auth: self._pipeline(a, auth, ("env_check",)), risk="modify")
         self._add("aging.start", "启动老化/开关机测试", lambda a, auth: self._pipeline(a, auth, ("legacy_power_test",)))
         self._add("pipeline.start", "执行所选三项全流程", self._pipeline_start, {
             "tasks": dict(type="array", minItems=1, maxItems=3, uniqueItems=True,
-                          items=dict(type="string", enum=["env_check", "serial_terminal", "legacy_power_test"]))})
+                          items=dict(type="string", enum=["env_check", "serial_terminal", "legacy_power_test"])),
+            "batch_notice": object_schema(dict(NOTICE_SCHEMA['properties'], target=dict(type='string', maxLength=64)),
+                                          (*NOTICE_SCHEMA['required'], 'target'))})
         self._add("aging.resume", "失败轮次续跑", self._resume, {"parent_job_id": dict(type="string", minLength=1)})
         # The requested values are read-only. Login can execute a configured
         # post-login command, so the existing action approval still applies.
@@ -202,17 +214,26 @@ class DeviceCapabilities:
         project = self.service.project_context
         resume = identifier == 'aging.resume'
         profile = (read_project_profile(project.saved_root / 'Auto_power_on_off_tool/config')
-                   if project is not None and (power_test or resume) else None)
+                   if project is not None and (power_test or resume or identifier == 'property.editor.capture') else None)
         parent = (self.latest_aging[2] if resume and self.latest_aging and
                   self.latest_aging[:2] == (arguments['parent_job_id'], authority.principal) else None)
         local_confirmation = authority.source == 'gui' and authority.approved
-        enabled_only = bool(profile and identifier == 'aging.start' and local_confirmation)
+        verified_chat_plan = authority.source == 'local' and authority.verified_power_plan
+        enabled_only = bool(profile and identifier == 'aging.start' and (local_confirmation or verified_chat_plan))
         approved_digest = configuration_digest(project.saved_root / 'Auto_power_on_off_tool/config') if enabled_only else None
 
         def check_plan(current_snapshot, current, root=None):
             if power_test:
                 check_project_power_plan(project, current, config_root=root, expected_profile=profile,
                                          enabled_only=enabled_only)
+                if project is not None:
+                    from src.services.property_consistency_run import check_pretest_baselines
+                    directory = (root or project.saved_root) / 'Auto_power_on_off_tool/config'
+                    try:
+                        check_pretest_baselines(project.identity.project_id, project.history, directory,
+                            arguments['channel_ids'])
+                    except (OSError, ValueError) as error:
+                        raise CapabilityError('configuration_incomplete', str(error)) from None
                 if enabled_only:
                     directory = (root or project.saved_root) / 'Auto_power_on_off_tool/config'
                     if configuration_digest(directory) != approved_digest:
@@ -289,6 +310,20 @@ class DeviceCapabilities:
                 context.power_profile_digest = project_profile_digest(profile)
                 context.power_serial_port = snapshot.get('power_serial_port', '')
                 context.power_config_digest = configuration_digest(root / 'Auto_power_on_off_tool/config')
+            if power_test and project is not None and root is not None:
+                from src.models.property_consistency import FILE_NAME as PROPERTY_CONFIG
+                directory = root / 'Auto_power_on_off_tool/config'
+                if (directory / PROPERTY_CONFIG).exists():
+                    from src.services.property_consistency_config import load_property_settings
+                    try:
+                        enabled = load_property_settings(directory)['enabled']
+                    except (OSError, ValueError):
+                        context.event('pipeline', '[属性一致性] UNKNOWN · configuration_unavailable')
+                        enabled = False
+                    if enabled:
+                        from src.services.property_consistency_run import PropertyRunSource
+                        context.property_run_source = PropertyRunSource(project.identity.project_id, context.job_id,
+                            project.history, tuple(sorted({key.casefold() for key in resources if key.startswith('adapter:')})))
             if power_test and 'wifi:host' not in resources:
                 from src.services.project_execution import power_test_needs_wifi
                 root = getattr(context, 'configuration_root', self.root)
@@ -329,19 +364,33 @@ class DeviceCapabilities:
     def _pipeline_start(self, arguments, authority):
         if "tasks" not in arguments:
             raise CapabilityError("invalid_parameters", "必须明确全流程子任务，不能默认开启全部")
+        if 'batch_notice' in arguments and (not self.gui_batch_workspace or authority.source != 'gui'
+                                            or set(arguments['tasks']) != {'env_check', 'legacy_power_test'}):
+            raise CapabilityError('source_forbidden', '批次推送仅可由本机挂测准备确认入口设置')
         return self._pipeline(arguments, authority, arguments["tasks"])
 
     def _pipeline(self, arguments, authority, tasks):
         identifier = "aging.start" if tasks == ("legacy_power_test",) else "network.line_check" if tasks == ("env_check",) else "pipeline.start"
         def run(context, snapshot, channels):
+            policy = arguments.get('batch_notice')
+            notifier = None
+            if policy and (policy['retry'] or policy['failure']):
+                from src.services.batch_power_notifications import BatchPowerNotifications
+                notifier = BatchPowerNotifications(self.gui_batch_workspace,
+                    Path(context.configuration_root) / 'Auto_power_on_off_tool/config', policy, context.job_id,
+                    lambda message: self.service.emit('[挂测通知] ' + message),
+                    blocked=self.gui_batch_feishu_blocked)
             projection = PipelineProjection(context, channels, self.service.manager,
                 snapshot.get("serial_log_dir") or self.service.jobs.directory / "serial",
-                serial_prestart=self.gui_pipeline_serial_prestart if authority.source == "gui" else None)
+                serial_prestart=self.gui_pipeline_serial_prestart if authority.source == "gui" else None,
+                notices=notifier)
             if authority.source == "gui" and self.gui_diagnostic_observer is not None:
                 projection._observe_ai_power_event = self.gui_diagnostic_observer
             config = PipelineContext(projection, channels, SampleUpgradeSettings(**snapshot["upgrade_settings"]),
                 OnuRegistrationConfig(), legacy_tool_root=getattr(context, 'configuration_root', self.root) / "Auto_power_on_off_tool", stop_event=context.stop.event,
                 allow_independent_power=True)
+            config.property_source = getattr(context, 'property_run_source', None)
+            config.suppress_legacy_push = policy is not None
             if 'legacy_power_test' in tasks:
                 leases = self.service.resources
                 from src.services.workspace_resources import power_registration_enabled
@@ -358,6 +407,8 @@ class DeviceCapabilities:
                     stopped = context.stop.is_set()
                 if projection.power_test_resume_session is not None:
                     self.latest_aging = (context.job_id, authority.principal, projection)
+                if notifier and not stopped and any(not row.ok for row in results):
+                    notifier.observe('failure')
                 return dict(ok=all(r.ok for r in results) and not stopped,
                             state="stopped" if stopped else "succeeded" if all(r.ok for r in results) else "failed",
                             items=[asdict(r) for r in results])
@@ -366,9 +417,13 @@ class DeviceCapabilities:
                     self.latest_aging = (context.job_id, authority.principal, projection)
                 error = str(exc)
                 stopped = context.stop.is_set() and error in _POWER_STOP_ERRORS
+                if notifier and not stopped:
+                    notifier.observe('failure')
                 return dict(ok=False, state="stopped" if stopped else "failed", error=error)
             finally:
                 projection.close()
+                if notifier:
+                    notifier.close()
         return self._job(identifier, arguments, authority, run, power_test='legacy_power_test' in tasks)
 
     def _resume(self, arguments, authority):

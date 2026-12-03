@@ -1,12 +1,27 @@
 """One authenticated project RPC per connection on an operator-confirmed VPN."""
 import hmac
+import ipaddress
 import json
 import secrets
 import ssl
 import threading
 
-from src.core.remote_gateway_transport import require_protected_endpoint
 from src.models.remote_gateway import canonical, signature
+
+
+def require_protected_endpoint(host, secure, vpn):
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        if secure:
+            return
+        raise ValueError("非TLS入口必须使用明确的回环/VPN IP地址") from None
+    if address.is_loopback:
+        return
+    if not secure and not (vpn and address.is_private and not address.is_unspecified):
+        raise ValueError("跨网连接要求WSS或明确确认的私有VPN地址")
+    if address.is_unspecified:
+        raise ValueError("必须绑定明确地址，不绑定所有接口")
 
 
 class ProjectPeerTransport:

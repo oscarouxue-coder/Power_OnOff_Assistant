@@ -541,6 +541,10 @@ class PowerOnOffTelnet(QThread):
             print('&&&&&&&&&&&&&&&&&&&&&', order_)
             while not self.is_stop_requested() and times <= self.test_number:
                 web_open_telnet_flag = 0
+                observe_property = getattr(self, 'property_window', None)
+                property_cycle = times
+                property_offered = False
+                property_readback = {} if observe_property else None
                 try:
                     self.show_signal[str].emit(f"*******通道 【{power_num}】 开始第{times}次测试*******")
 
@@ -578,6 +582,9 @@ class PowerOnOffTelnet(QThread):
                             return None
 
                         if self.only_power_off_on:
+                            if observe_property:
+                                observe_property(power_num, property_cycle, 0, 'power_only_no_readiness')
+                                property_offered = True
                             f.write(f'The device of channel {power_num} only power off on {times} times\n'.encode())
                             self.show_signal[str].emit(
                                 f'{datetime.datetime.now()}: 通道{power_num}下挂的设备在第{times}次测试时正常')
@@ -625,6 +632,8 @@ class PowerOnOffTelnet(QThread):
                                     f'准备第{attempt + 1}/{total}次验证'
                                 ),
                             )
+                            if observe_property:
+                                tel.property_capture = lambda cmd, output: self.property_capture(property_readback, cmd, output)
                             # self.logger.info(f'通道 {power_num} enable telnet success')
                             # f.write(f'通道 {power_num} enable telnet success\n'.encode())
                             # 20231120 打开telnet后给延迟，等待进程起来
@@ -930,6 +939,10 @@ class PowerOnOffTelnet(QThread):
                             # 跳出循环说明指令执行成功
 
                             if times == self.test_number:
+                                if observe_property:
+                                    observe_property(power_num, property_cycle, 0, 'no_final_cycle_window',
+                                                     ready_host=gateway_ip, reuse=property_readback)
+                                    property_offered = True
                                 self.logger.info(
                                     f'The device of channel {power_num} of programmable power supply  restarts {self.test_number} times, please replace the device！')
                                 self.show_signal[str].emit(
@@ -967,7 +980,16 @@ class PowerOnOffTelnet(QThread):
                         # 每次测试完成后等待时间
                         timestamp = time.strftime('%Y-%m-%d-%H:%M:%S', time.localtime(time.time()))
                         f.write(f'{timestamp}指令执行完成，等待：{self.wait_command_done}s后断电\n'.encode())
-                        time.sleep(self.wait_command_done)
+                        if observe_property:
+                            close_window = observe_property(power_num, property_cycle, self.wait_command_done,
+                                                            ready_host=gateway_ip, reuse=property_readback)
+                            property_offered = True
+                            try:
+                                time.sleep(self.wait_command_done)
+                            finally:
+                                close_window()
+                        else:
+                            time.sleep(self.wait_command_done)
                         timestamp = time.strftime('%Y-%m-%d-%H:%M:%S', time.localtime(time.time()))
                         f.write(f'{timestamp} :本次测试之后等待：{self.wait_command_done}s后断电\n'.encode())
                     else:
@@ -994,6 +1016,9 @@ class PowerOnOffTelnet(QThread):
                     if dingtalk_result is not True:
                         self.show_signal_error[str].emit(f'dingTalk 发送消息失败 ：{dingtalk_result}\n')
                     return False
+                finally:
+                    if observe_property and not property_offered:
+                        observe_property(power_num, property_cycle, 0, 'device_not_ready')
 
             return None
 

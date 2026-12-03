@@ -317,7 +317,9 @@ class ServiceAgingHistory:
                 if reference is not None:
                     return db.execute(query + ' AND o.dut=? AND o.id=?', (job, dut, reference)).fetchone(), run
                 if incident_mode == 'review':
-                    from src.services.qt_incident_review import read_episodes
+                    from src.services.qt_incident_review import compare_episodes, read_episodes
+                    if snapshot is not None and 'compare_windows' in snapshot:
+                        return compare_episodes(db, query, job, dut, run, snapshot), run
                     return read_episodes(db, query, job, dut, run, self.clock(), snapshot), run
                 sql = ('SELECT id,collector,kind,outcome,at,evidence,source,event_id IS NOT NULL AS has_event '
                        'FROM (' + query + ' AND o.dut=?) ORDER BY id DESC LIMIT 48')

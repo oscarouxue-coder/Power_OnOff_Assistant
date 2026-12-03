@@ -12,8 +12,9 @@ from src.services.message_push_config_service import load_push_project_name
 
 
 class TestNotificationProxy:
-    def __init__(self, original, emit):
+    def __init__(self, original, emit, *, suppressed=False):
         self.original, self.emit = original, emit
+        self.suppressed = suppressed
         self.local = threading.local()
 
     def set_channel(self, channel):
@@ -23,6 +24,8 @@ class TestNotificationProxy:
         return getattr(self.original, name)
 
     def webhook_send_message(self, device_type, message, normal_flag=0):
+        if self.suppressed:
+            return True
         try:
             # 先交付旁路事件；原钉钉网络失败/阻塞不影响飞书分发。
             self.emit(dict(type="test_notification", id=uuid.uuid4().hex, normal=bool(normal_flag),
@@ -68,6 +71,8 @@ class FeishuNotificationService:
                 # 不携带旧通知正文：旧正文可能包含设备命令或远程访问凭据。
                 job = dict(id=identifier, channel=event.get("channel"), normal=bool(event.get("normal")),
                            test=test, revision=config["push_revision"], app=config["app_id"], group=config["group"])
+                if event.get('kind') == 'property':
+                    job['kind'] = 'property'
                 self.queue.put_nowait(job)
                 self.seen.add(identifier)
                 self.order.append(identifier)
@@ -97,6 +102,9 @@ class FeishuNotificationService:
             header += " | " + dut_label(job["channel"])
         body = header + "\n" + ("DUTPilot 飞书测试消息。" if job["test"] else
                                  ("挂测开关机完成。" if job["normal"] else "挂测开关机出现异常，请查看本地主执行日志。"))
+        if job.get('kind') == 'property' and not job['test']:
+            body = header + '\n' + ('属性一致性检测已确认恢复。' if job['normal']
+                                  else '属性一致性检测出现异常，请查看本地检测记录。')
         body = sanitize(body, self.project_path, (config["app_secret"],))
         self.emit("[飞书通知] 下发" + ("测试消息" if job["test"] else "测试结果") +
                   "：POST /open-apis/im/v1/messages（凭据省略）")

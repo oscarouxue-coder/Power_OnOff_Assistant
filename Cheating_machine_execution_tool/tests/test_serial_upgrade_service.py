@@ -31,57 +31,34 @@ from src.services.serial_upgrade_service import (
 
 
 class FakeSession:
-    def __init__(self, any_results=(), all_result=True, peek_text="", all_results=None):
+    def __init__(self, any_results=(), peek_text="", tftp_replies=(b"done write",)):
         self.any_results = list(any_results)
-        self.all_result = all_result
-        # 若 all_results 是列表,每次 wait_for_all 按序弹出一个布尔;
-        # 列表耗尽后返回 False,用于模拟首次未完成 + 重试时完成的场景。
-        self.all_results = list(all_results) if all_results is not None else None
+        self.tftp_replies = iter(tftp_replies)
+        self.rx = bytearray()
         self.writes = []
         self.peek_text = peek_text
         self.peek_calls = 0
-        self.all_calls = 0
 
     def cursor(self):
-        return 0
+        return len(self.rx)
 
     def write(self, data, sensitive=False):
         self.writes.append((data, sensitive))
 
     def send_line(self, text, sensitive=False):
         self.writes.append((text.encode("utf-8") + b"\r", sensitive))
+        if text.startswith("tftp "):
+            self.rx.extend(next(self.tftp_replies))
+
+    def read_rx_chunk(self, cursor, timeout):
+        return bytes(self.rx[cursor:])
 
     def wait_for_any(self, _markers, _timeout, _cursor):
         return self.any_results.pop(0) if self.any_results else None
 
-    def wait_for_all(self, _markers, _timeout, _cursor):
-        self.all_calls += 1
-        if self.all_results is not None:
-            if not self.all_results:
-                return False
-            return self.all_results.pop(0)
-        return self.all_result
-
     def peek_since(self, _cursor):
         self.peek_calls += 1
         return self.peek_text
-
-
-class FastMonotonic:
-    """测试用 monotonic:第一次返回 0,后续每次返回远超 deadline 的值。
-
-    让 _wait_for_tftp_completion_or_arp_failure 的 polling 循环直接跳过、
-    立即进入 final check,避免测试在真实 time.monotonic 下阻塞 300 秒。
-    """
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def __call__(self) -> float:
-        self.calls += 1
-        if self.calls == 1:
-            return 0.0
-        return 1_000_000.0
 
 
 class FakeSessionManager:
@@ -752,7 +729,7 @@ class SerialUpgradeControllerTests(unittest.TestCase):
             run_parallel_tftp_put_upgrades([request], Mock())
 
     def test_tftp_command_requires_done_and_write_stage_result(self):
-        session = FakeSession(all_result=True)
+        session = FakeSession()
         controller = SerialUpgradeController(session, sleep_fn=lambda _seconds: None)
 
         result = controller.send_tftp_command_and_wait("tftp 192.168.1.101:tclinux_allinone")
@@ -1623,7 +1600,7 @@ class SerialUpgradeControllerTests(unittest.TestCase):
 
     def test_tftp_command_does_not_retry_on_first_attempt_success(self):
         """首次尝试即检测到 done + write 时只发一条命令,不打印重试日志。"""
-        session = FakeSession(all_result=True, peek_text="Bytes transferred = 1000\ndone\nwrite")
+        session = FakeSession(tftp_replies=[b"Bytes transferred = 1000\ndone\nwrite"])
         sleeps: list[float] = []
         output: list[str] = []
         controller = SerialUpgradeController(session, sleep_fn=sleeps.append)
@@ -1645,11 +1622,7 @@ class SerialUpgradeControllerTests(unittest.TestCase):
     def test_tftp_command_retries_on_arp_failure_then_succeeds(self):
         """首次命中 ARP 失败 + U-Boot>,第二次成功:共发 2 次命令,第 1 次后 sleep 1 秒。"""
         # 序列:1st attempt helper 见到 ARP 失败 → 2nd attempt helper 见到 done + write
-        session = FakeSession(
-            all_results=[False, True],
-            peek_text="Using eth@1fb59000 device\nTFTP from server 192.168.1.101\n"
-            "ARP Retry count exceeded; starting again\nU-Boot> ",
-        )
+        session = FakeSession(tftp_replies=[b"ARP Retry count exceeded; starting again\nU-Boot> ", b"done write"])
         sleeps: list[float] = []
         output: list[str] = []
         controller = SerialUpgradeController(session, sleep_fn=sleeps.append)
@@ -1669,16 +1642,13 @@ class SerialUpgradeControllerTests(unittest.TestCase):
         #   - 第 1 次 ARP 失败时还剩 2 次自动重试
         #   - 第 2 次发送属于自动重试 (第 2/3 次)
         #   - 第 2 次检测到完成标记
-        self.assertTrue(any("ARP Retry count exceeded" in line and "剩余 2 次自动重试" in line for line in output))
+        self.assertTrue(any("剩余 2 次自动重试" in line for line in output))
         self.assertTrue(any("自动重试 TFTP 命令" in line and "第 2/3 次" in line for line in output))
         self.assertTrue(any("第 2 次尝试时检测到完成标记" in line for line in output))
 
     def test_tftp_command_retries_three_times_then_fails(self):
         """3 次尝试都遇 ARP 失败 → 失败。共发 3 条命令,2 次 sleep。"""
-        session = FakeSession(
-            all_results=[False, False, False],
-            peek_text="ARP Retry count exceeded; starting again\nU-Boot> ",
-        )
+        session = FakeSession(tftp_replies=[b"ARP Retry count exceeded; starting again\nU-Boot> "] * 3)
         sleeps: list[float] = []
         output: list[str] = []
         controller = SerialUpgradeController(session, sleep_fn=sleeps.append)
@@ -1689,27 +1659,23 @@ class SerialUpgradeControllerTests(unittest.TestCase):
         )
 
         self.assertFalse(result.ok)
-        self.assertIn("已重试 3 次仍未成功", result.message)
+        self.assertIn("已达最大尝试次数 3", result.message)
         self.assertEqual(len(session.writes), 3)
         # 2 次 retry sleep,3 条命令之间间隔 1 秒。
         self.assertEqual(sleeps, [1.0, 1.0])
         # 每次尝试都有 ARP 失败日志,最后一次打印已达最大次数。
-        arp_logs = [line for line in output if "ARP Retry count exceeded" in line]
+        arp_logs = [line for line in output if "串口报告 ARP Retry count exceeded" in line]
         self.assertEqual(len(arp_logs), 3)
-        self.assertTrue(any("已达最大重试次数 3" in line for line in output))
+        self.assertTrue(any("已达最大尝试次数 3" in line for line in output))
         self.assertFalse(any("检测到完成标记" in line for line in output))
 
     def test_tftp_command_does_not_retry_without_arp_marker(self):
         """peek_since 不含 ARP 失败模式 → 不重试,直接返回超时失败。"""
-        # 强制 polling loop 不进入,只走 final check;peek_text 既无 arp marker 也无 u-boot>。
-        session = FakeSession(
-            all_result=False,
-            peek_text="Loading: ##################################################",
-        )
+        session = FakeSession(tftp_replies=[b"Loading: ######"])
         sleeps: list[float] = []
         output: list[str] = []
         controller = SerialUpgradeController(
-            session, sleep_fn=sleeps.append, monotonic_fn=FastMonotonic()
+            session, sleep_fn=sleeps.append
         )
 
         result = controller.send_tftp_command_and_wait(
@@ -1728,13 +1694,10 @@ class SerialUpgradeControllerTests(unittest.TestCase):
 
     def test_tftp_command_does_not_retry_when_arp_marker_missing_u_boot_prompt(self):
         """仅有 ARP 失败标记但样机未返回 U-Boot>(卡在 Loading)→ 不重试。"""
-        session = FakeSession(
-            all_result=False,
-            peek_text="Loading: *\nARP Retry count exceeded; starting again\nLoading: *",
-        )
+        session = FakeSession(tftp_replies=[b"Loading: *\nARP Retry count exceeded; starting again\nLoading: *"])
         output: list[str] = []
         controller = SerialUpgradeController(
-            session, sleep_fn=lambda _: None, monotonic_fn=FastMonotonic()
+            session, sleep_fn=lambda _: None
         )
 
         result = controller.send_tftp_command_and_wait(
@@ -1745,14 +1708,83 @@ class SerialUpgradeControllerTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertEqual(len(session.writes), 1)
         self.assertFalse(any("自动重试 TFTP" in line for line in output))
-        self.assertFalse(any("ARP Retry count exceeded" in line for line in output))
+        self.assertIn("ARP Retry count exceeded", result.message)
+
+    def test_generic_and_arp_errors_share_one_attempt_budget(self):
+        generic = b"Retry count exceeded; starting again\r\nU-Boot>"
+        session = FakeSession(tftp_replies=[generic, b"ARP " + generic, generic])
+        sleeps = []
+        result = SerialUpgradeController(session, sleep_fn=sleeps.append).send_tftp_command_and_wait("tftp file")
+        self.assertFalse(result.ok)
+        self.assertIn("Retry count exceeded; starting again", result.message)
+        self.assertEqual(sleeps, [1, 1])
+        self.assertEqual(len(session.writes), 3)
+
+    def test_tftp_command_waits_up_to_600_seconds_for_completion(self):
+        for write_at, expected_ok, expected_elapsed in ((599, True, 599), (601, False, 600)):
+            with self.subTest(write_at=write_at):
+                session = FakeSession(tftp_replies=[b"done"])
+                elapsed = 0
+
+                def receive(cursor, timeout):
+                    nonlocal elapsed
+                    if cursor == len(session.rx):
+                        if elapsed + timeout < write_at:
+                            elapsed += timeout
+                            return b""
+                        elapsed = write_at
+                        session.rx.extend(b" write")
+                    return bytes(session.rx[cursor:])
+
+                with patch.object(session, "read_rx_chunk", side_effect=receive):
+                    controller = SerialUpgradeController(session, monotonic_fn=lambda: elapsed)
+                    result = controller.send_tftp_command_and_wait("tftp file")
+
+                self.assertEqual(result.ok, expected_ok)
+                self.assertEqual(elapsed, expected_elapsed)
+                self.assertEqual(len(session.writes), 1)
+
+    def test_split_error_prompt_and_success_markers_across_driver_reads(self):
+        session = FakeSession(tftp_replies=[b"###T T\r\nRetry count exceeded; starting again\r\nU-Boot>", b"DONE\nWrItE"])
+        session.read_rx_chunk = lambda cursor, timeout: bytes(session.rx[cursor:cursor + 1])
+        result = SerialUpgradeController(session, sleep_fn=lambda _: None).send_tftp_command_and_wait("tftp file")
+        self.assertTrue(result.ok)
+        self.assertEqual(len(session.writes), 2)
+
+    def test_progress_old_prompt_and_writing_cannot_authorize_a_retry(self):
+        for reply in (b"##T T T", b"U-Boot>\nRetry count exceeded", b"Retry count exceeded",
+                      b"Retry count exceeded\nExpected prompt U-Boot>",
+                      b"writing flash\nRetry count exceeded\nU-Boot>"):
+            with self.subTest(reply=reply):
+                session = FakeSession(tftp_replies=[reply])
+                session.rx.extend(b"Retry count exceeded\nU-Boot> done write")
+                with patch.object(session, "read_rx_chunk", wraps=session.read_rx_chunk) as reads:
+                    result = SerialUpgradeController(session).send_tftp_command_and_wait("tftp file")
+                self.assertFalse(result.ok)
+                self.assertEqual(len(session.writes), 1)
+                self.assertEqual(reads.call_count, 2)
+                if b"Retry count exceeded" in reply:
+                    self.assertIn("Retry count exceeded", result.message)
+
+    def test_flash_evidence_during_retry_delay_prevents_resend(self):
+        session = FakeSession(tftp_replies=[b"Retry count exceeded\nU-Boot>"])
+        controller = SerialUpgradeController(session, sleep_fn=lambda _: session.rx.extend(b"Erasing flash"))
+        result = controller.send_tftp_command_and_wait("tftp file")
+        self.assertFalse(result.ok)
+        self.assertIn("写入迹象", result.message)
+        self.assertEqual(len(session.writes), 1)
+
+    def test_stop_during_retry_delay_prevents_resend(self):
+        session = FakeSession(tftp_replies=[b"Retry count exceeded\nU-Boot>"])
+        control = UpgradeStopControl()
+        controller = SerialUpgradeController(session, sleep_fn=lambda _: control.request_stop(), stop_control=control)
+        with self.assertRaises(UpgradeStopped):
+            controller.send_tftp_command_and_wait("tftp file")
+        self.assertEqual(len(session.writes), 1)
 
     def test_tftp_command_skips_retry_log_when_on_output_not_provided(self):
         """不传 on_output 时,即使命中 ARP 失败也不会抛异常,只是不打印日志。"""
-        session = FakeSession(
-            all_results=[False, True],
-            peek_text="ARP Retry count exceeded; starting again\nU-Boot> ",
-        )
+        session = FakeSession(tftp_replies=[b"ARP Retry count exceeded; starting again\nU-Boot> ", b"done write"])
         controller = SerialUpgradeController(session, sleep_fn=lambda _: None)
 
         # 不传 on_output 也应正常工作,不抛异常。

@@ -50,20 +50,38 @@ class RemotePrincipal:
     def key(self):
         return digest(asdict(self))
 
+    @property
+    def conversation_id(self):
+        """Stable for this platform member in this chat, across computers and projects."""
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, "dutpilot:platform-chat:" + self.key))
+
+    @classmethod
+    def from_message(cls, platform, message):
+        return cls.parse(dict(platform=platform, robot=message.robot, corp=message.corp,
+            chat_type=getattr(message, 'chat_type', 'group'), chat=message.group, member=message.sender))
+
     def source(self, instance_id, run_id):
         return dict(kind=self.platform, robot=self.robot, corp=self.corp, chat_type=self.chat_type,
                     group=self.chat, sender=self.member, nickname=self.member,
                     gateway_instance_id=instance_id, gateway_run_id=run_id)
 
 
-def allows(scopes, principal):
+def allows(scopes, principal, project=None, *, host_inventory=False):
     """Scopes are local operator configuration, never supplied in an incoming request."""
     principal = RemotePrincipal.parse(principal) if isinstance(principal, dict) else principal
     for scope in scopes:
-        if all(scope.get(k) == getattr(principal, k) for k in ("platform", "robot", "corp", "chat_type", "chat")):
-            members = scope.get("members", [])
-            if principal.member in members or members == ["*"]:
+        if host_inventory and scope.get("host_inventory") is not True:
+            continue
+        if not all(scope.get(k) == getattr(principal, k) for k in ("platform", "robot", "corp", "chat_type")):
+            continue
+        members = scope.get("members", [])
+        if principal.chat_type == 'p2p' and 'projects' in scope:
+            if (principal.member in members and principal.member != '*' and
+                    scope.get('chat') in ('*', principal.chat) and (scope['projects'] or scope.get('host_inventory') is True) and
+                    (project is None or project in scope['projects'])):
                 return True
+        elif scope.get("chat") == principal.chat and (principal.member in members or members == ["*"]):
+            return True
     return False
 
 
@@ -84,27 +102,3 @@ def validate_request(value, instance_id, run_id, now):
         raise ValueError("请求已经过期或时间无效")
     RemotePrincipal.parse(value["principal"])
     return value
-
-
-class SignedChannel:
-    """Per-connection nonce, directional MAC and exact sequence prevent replay/reflection."""
-    def __init__(self, secret, nonce, role):
-        self.secret, self.nonce, self.role = secret, nonce, role
-        self.sent = self.received = 0
-
-    def pack(self, payload):
-        self.sent += 1
-        value = dict(nonce=self.nonce, sender=self.role, sequence=self.sent, payload=payload)
-        return dict(value, mac=signature(self.secret, value))
-
-    def unpack(self, value):
-        if not isinstance(value, dict) or set(value) != {"nonce", "sender", "sequence", "payload", "mac"}:
-            raise ValueError("消息认证字段无效")
-        body = {k: value[k] for k in ("nonce", "sender", "sequence", "payload")}
-        other = "gateway" if self.role == "instance" else "instance"
-        if (body["nonce"] != self.nonce or body["sender"] != other or type(body["sequence"]) is not int
-                or body["sequence"] != self.received + 1 or not isinstance(value["mac"], str)
-                or not hmac.compare_digest(signature(self.secret, body), value["mac"])):
-            raise ValueError("消息签名/顺序无效")
-        self.received += 1
-        return body["payload"]

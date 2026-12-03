@@ -177,6 +177,9 @@ class SSHClient():
                 time.sleep(self.command_execute_fail_interval_time)
             else:
                 if Fuzzy_Match(command, value, response, f):
+                    capture = getattr(self, 'property_capture', None)
+                    if capture is not None:
+                        capture(command, response)
                     flag = 1
                     break
                 else:

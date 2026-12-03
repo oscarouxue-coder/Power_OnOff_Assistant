@@ -1,5 +1,6 @@
 """Responsive local channel form. Validation and publication stay in services."""
 from html import escape
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.layout_preferences import window_ratios
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout,
@@ -200,7 +201,7 @@ class ChannelConfigurationDialog(QDialog):
             self.setWindowFlags(Qt.WindowType.Widget)
         else:
             self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle(draft.project_name + ' · 通道配置')
+        self.setWindowTitle('通道配置 · ' + draft.project_name)
         if not embedded:
             self.setMinimumSize(520, 360)
         self.setStyleSheet(f'''
@@ -223,7 +224,7 @@ class ChannelConfigurationDialog(QDialog):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(*((0, 0, 0, 0) if embedded else (16, 14, 16, 14)))
         if not embedded:
-            outer.addWidget(label(draft.project_name + ' · 通道配置', 'title'))
+            outer.addWidget(ModuleHeader(self, 'settings'))
         globals_card = card()
         form = QHBoxLayout(globals_card)
         form.setContentsMargins(9, 6, 9, 6)
@@ -349,6 +350,8 @@ class ChannelConfigurationDialog(QDialog):
                                      (first.power_channel, '未配置', 38)):
             caption = self.header_labels[len(widths)]
             field_width = field.fontMetrics().horizontalAdvance(sample) + inset
+            if field is first.power_channel:
+                field_width = max(field_width, field.minimumSizeHint().width())
             widths.append(0 if caption.isHidden() else max(caption.sizeHint().width(), field_width))
         width = self.scroll.viewport().width()
         columns = sum(value > 0 for value in widths)

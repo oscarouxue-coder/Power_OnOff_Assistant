@@ -1,6 +1,6 @@
 # Project Notes
 
-- 主界面（2026-11-24）：日常启动、VS Code 调试、后续界面开发和标准构建统一使用 Qt，源码入口为 `Cheating_machine_execution_tool/run_dutpilot_qt.py`。保留 Tk 界面源码及历史回归测试。Qt 目录包使用既有锁定的 `requirements-qt.txt` 和业务依赖，构建及验收说明见根 README。
+- 主界面（2026-12-02）：日常启动、VS Code 调试、后续界面开发和标准构建统一使用 Qt，源码入口为 `Cheating_machine_execution_tool/run_dutpilot_qt.py`。负责人确认退役 DUTPilot 旧 Tk 界面，按 `docs/TK_RETIREMENT_AUDIT.md` 逐项核对依赖、迁移业务回归并通过相应验证后分批删除；仍承担业务保护的旧实现与测试暂时保留。独立串口升级及 ZTE ONU 工具保持各自入口。Qt 目录包使用既有锁定的 `requirements-qt.txt` 和业务依赖，构建及验收说明见根 README。
 
 - After rebuilding the latest `dist\DUTPilot.exe`, do not run it on the current PC. Only verify that packaging completed successfully and report the output path to the user.
 - 打包标准（2026-10-17，负责人已确认17.23MiB精简包在其它电脑正常运行）：以后统一通过`Cheating_machine_execution_tool/build_line_check_assistant.ps1`构建。使用脚本自动准备的仓库外独立CPython3.9.10 x64环境、`requirements-build.txt`固定依赖及PyInstaller5.10.1，排除NumPy/OpenBLAS、lxml、PyQt5，禁用外部UPX；Git 提交门禁通过后从干净工作区构建，构建前环境检查、构建后实际EXE/PYZ与便携ZIP/哈希检查必须通过。禁止回退全局环境、直接使用未锁定依赖或旧机器生成的spec。正式打包要求存在 Git HEAD 且工作区干净（无暂存、未暂存及未追踪改动）；`-CheckOnly` 可在未提交时运行，仅准备和检查环境，两者均不运行完整基线。跨电脑步骤见根`README.md`；工程路径必须从脚本位置推导，不写死盘符。若新增功能确需调整依赖/排除项或升级工具链，单独说明并补验证，不为追求固定17.23MiB删除必需功能。本次仅确认异机正常运行，不扩展真实设备验收范围。

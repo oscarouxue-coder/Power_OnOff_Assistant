@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QGrid
 from src.models.ai_permissions import PERMISSION_LABELS
 from src.models.ai_session_scope import dut_labels
 
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.theme import button
 
 
@@ -18,6 +19,7 @@ class AiMonitorDialog(QDialog):
         self.setWindowTitle(('聊天诊断授权 · ' if chat_scope else '实时诊断与监控 · ') + parent.project_name)
         self.resize(560, 490)
         layout = QVBoxLayout(self)
+        layout.addWidget(ModuleHeader(self, 'heartbeat'))
         policy, status = view['policy'], view['status']
         self.token = view['token']
         self.engine = QComboBox()
@@ -50,14 +52,14 @@ class AiMonitorDialog(QDialog):
             item.setCheckState(Qt.CheckState.Checked if channel in selected
                                else Qt.CheckState.Unchecked)
         layout.addWidget(self.channels)
-        self.automatic = QCheckBox('测试异常时自动诊断')
+        self.automatic = QCheckBox('测试异常时自动诊断', self)
         self.automatic.setChecked(status['enabled'] and not chat_scope)
         self.automatic.setVisible(not chat_scope)
         layout.addWidget(self.automatic)
         row = QHBoxLayout()
         self.features = {}
         for code, title in (('power', '电源'), ('telnet', 'Telnet'), ('wifi', 'WiFi'), ('ping', 'Ping')):
-            control = QCheckBox(title)
+            control = QCheckBox(title, self)
             control.setChecked(code in policy.get('features', ()))
             control.setVisible(not chat_scope)
             row.addWidget(control)

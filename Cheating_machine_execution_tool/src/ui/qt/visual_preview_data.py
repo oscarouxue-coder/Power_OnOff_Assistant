@@ -168,6 +168,8 @@ def module_preview_snapshots():
         project_name=project, software_version='V1.3.0-DEMO', internal_software_version='20261123.01')))
     settings['runtime'] = dict(startup_time='90', interval_time='25', number_of_tests='500', wait_command_done='15')
     settings['push'] = dict(dingtalk_flag='0', webhook='', secret='', at_all='0')
+    from src.models.property_consistency import defaults as property_defaults
+    settings['property_consistency'] = property_defaults()
     configuration = ConfigurationDraft(token, project, token, '', settings)
     channels = [dict(section=f'channel_{n}', enabled=n <= 8, vlan_name=f'VLAN{115 + n}',
                      serial_port=f'COM{15 + n}', network_card_ip=f'192.0.2.{15 + n}') for n in range(1, 17)]

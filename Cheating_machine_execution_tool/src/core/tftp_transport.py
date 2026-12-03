@@ -10,12 +10,15 @@ from pathlib import Path
 from typing import Callable
 
 import tftpy
-from tftpy.TftpShared import TftpException
+from tftpy.TftpPacketTypes import TftpPacketACK, TftpPacketDAT
+from tftpy.TftpShared import TftpException, TftpTimeout
 
 
 _tftp_server_module = importlib.import_module("tftpy.TftpServer")
 _original_tftp_context_server = _tftp_server_module.TftpContextServer
 _tftp_context_local = threading.local()
+TFTP_SERVER_ACK_TIMEOUT_SECONDS = 3
+TFTP_SERVER_RETRIES = 7  # TFTPy 在最后一次超时关闭会话，前六次重传。
 
 
 class _VlanBoundTftpContextServer(_original_tftp_context_server):
@@ -23,13 +26,83 @@ class _VlanBoundTftpContextServer(_original_tftp_context_server):
 
     def __init__(self, host, port, timeout, *args, **kwargs) -> None:
         super().__init__(host, port, timeout, *args, **kwargs)
+        self._report = getattr(_tftp_context_local, "report", None)
+        self._last_exception = ""
         local_ip = getattr(_tftp_context_local, "local_ip", "")
+        self._bound_ip = local_ip or "系统分配"
+        self._pending_data = None
+        self._last_data_ack = None
+        self._block_retransmits = 0
         if not local_ip:
             return
         self.sock.close()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind((local_ip, 0))
         self.sock.settimeout(timeout)
+
+    def _observe_download_packet(self, packet):
+        if isinstance(packet, TftpPacketDAT):
+            now = time.monotonic()
+            if packet is self._pending_data:  # TFTPy resendLast 重发原 DATA 对象。
+                self._block_retransmits += 1
+                interval = now - self._last_sent
+                self._last_sent = now
+                if self._report:
+                    ack = "无" if self._last_data_ack is None else self._last_data_ack
+                    self._report(f"TFTP {self._bound_ip} → {self.host}:{self.port}，第 {packet.blocknumber} 块"
+                                 f"第 {self._block_retransmits}/{self.retries - 1} 次重传，"
+                                 f"上一个已确认数据块 {ack}，距上次发送 {interval:.2f} 秒。")
+            else:
+                self._pending_data = packet
+                self._block_retransmits = 0
+                self._first_sent = self._last_sent = now
+        elif (isinstance(packet, TftpPacketACK) and self._pending_data is not None
+              and packet.blocknumber == self._pending_data.blocknumber):
+            self._last_data_ack = packet.blocknumber
+            self._pending_data = None
+            if self._block_retransmits and self._report:
+                self._report(f"TFTP {self._bound_ip} → {self.host}:{self.port}，第 {packet.blocknumber} 块"
+                             f"在第 {self._block_retransmits} 次重传后收到 ACK，原会话恢复。")
+
+    def checkTimeout(self, now):
+        if self._pending_data is None:
+            return super().checkTimeout(now)
+        # 多 socket 唤醒或迟到的旧 ACK 都不能消耗、延长当前块的应答窗口。
+        if time.monotonic() - self._last_sent >= self.timeout:
+            self.retry_count = self._block_retransmits
+            raise TftpTimeout(f"Timeout waiting for ACK for block {self._pending_data.blocknumber}")
+
+    def start(self, buffer):
+        if buffer[:2] == b"\x00\x01" and hasattr(_tftp_context_local, "local_ip"):  # RRQ
+            self.packethook = self._observe_download_packet
+        try:
+            return super().start(buffer)
+        except Exception as exc:
+            self._last_exception = str(exc)
+            raise
+
+    def cycle(self):
+        try:
+            return super().cycle()
+        except Exception as exc:
+            self._last_exception = str(exc)
+            raise
+
+    def end(self):
+        super().end()
+        if self._report:
+            reason = "传输结束"
+            if self.state is not None:
+                if self.retry_count >= self.retries:
+                    reason = "等待应答超时，已耗尽服务端重试"
+                    if self._pending_data is not None:
+                        reason += (f"，最后等待第 {self._pending_data.blocknumber} 块 ACK，"
+                                   f"距该块首次发送 {time.monotonic() - self._first_sent:.2f} 秒")
+                else:
+                    reason = self._last_exception or "会话提前关闭"
+            self._report(f"TFTP 服务端会话 {self._bound_ip} → {self.host}:{self.port}，"
+                         f"发送 {self.metrics.bytes} 字节，耗时 {self.metrics.duration:.2f} 秒，"
+                         f"重传 {self.metrics.resent_bytes} 字节，重复包 {self.metrics.dupcount}，{reason}。")
 
 
 # TftpServer.listen() 没有提供 session 数据 socket 的 localip 参数。替换其上下文工厂，
@@ -88,6 +161,7 @@ class TftpServerHandle:
         *,
         allow_any_fallback: bool = True,
         on_file_requested: Callable[[], None] | None = None,
+        on_diagnostic: Callable[[str], None] | None = None,
     ) -> None:
         self.bind_ip = bind_ip
         self.firmware_path = Path(firmware_path)
@@ -95,12 +169,20 @@ class TftpServerHandle:
         self.port = port
         self.allow_any_fallback = allow_any_fallback
         self._on_file_requested = on_file_requested
+        self._on_diagnostic = on_diagnostic
         self._temporary_root: tempfile.TemporaryDirectory | None = None
         self._server = None
         self._thread: threading.Thread | None = None
         self._error: Exception | None = None
         # 实际监听的 bind_ip;若配置的 IP 不可绑定,会在 start() 中回退到 "" 并把这里更新为 INADDR_ANY 的语义值。
         self._bind_ip_actually_used: str = bind_ip
+
+    def _report(self, message):
+        if self._on_diagnostic:
+            try:
+                self._on_diagnostic(message)
+            except Exception:
+                pass  # Diagnostics cannot interrupt transport or cleanup.
 
     @property
     def bind_ip_actually_used(self) -> str:
@@ -139,16 +221,20 @@ class TftpServerHandle:
 
         def run() -> None:
             previous_local_ip = getattr(_tftp_context_local, "local_ip", None)
+            _tftp_context_local.report = self._report if self._on_diagnostic else None
             _tftp_context_local.local_ip = bind_ip
             try:
-                self._server.listen(bind_ip, self.port, timeout=1, retries=3)
+                self._server.listen(bind_ip, self.port, timeout=TFTP_SERVER_ACK_TIMEOUT_SECONDS,
+                                    retries=TFTP_SERVER_RETRIES)
             except OSError as exc:
                 # listen 阶段也可能因 IP 失效抛 WSAEADDRNOTAVAIL;
                 # 此时第二次尝试用 INADDR_ANY 兜底,避免现场踩到 ini 配置与实际网络状态不一致的情况。
                 if self.allow_any_fallback and exc.errno in _BIND_UNAVAILABLE_ERRNOS and bind_ip:
                     self._bind_ip_actually_used = ""
+                    _tftp_context_local.local_ip = ""
                     try:
-                        self._server.listen("", self.port, timeout=1, retries=3)
+                        self._server.listen("", self.port, timeout=TFTP_SERVER_ACK_TIMEOUT_SECONDS,
+                                            retries=TFTP_SERVER_RETRIES)
                         return
                     except Exception as inner_exc:
                         self._error = inner_exc
@@ -157,6 +243,9 @@ class TftpServerHandle:
             except Exception as exc:
                 self._error = exc
             finally:
+                if self._error is not None:
+                    self._report(f"TFTP 服务端 {self._bind_ip_actually_used}:{self.port} 异常：{self._error}")
+                del _tftp_context_local.report
                 if previous_local_ip is None:
                     try:
                         del _tftp_context_local.local_ip
@@ -179,7 +268,8 @@ class TftpServerHandle:
             except Exception:
                 pass
         if self._thread is not None and self._thread is not threading.current_thread():
-            self._thread.join(timeout=3)
+            # TFTPy 在 select 返回后才处理停止请求，给 socket 关闭留出余量。
+            self._thread.join(timeout=TFTP_SERVER_ACK_TIMEOUT_SECONDS + 2)
         if self._temporary_root is not None:
             self._temporary_root.cleanup()
         self._server = None

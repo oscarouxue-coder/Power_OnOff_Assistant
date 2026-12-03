@@ -1,5 +1,7 @@
 """Local conversation preparation. Only the host can bind targets and admit a job."""
 import re
+from src.services.chat_business_catalog import module_help, routed_products
+from src.services.chat_project_configuration import READ_CONFIG
 
 from src.models.ai_session_scope import DUT_REFERENCE, dut_labels
 from src.models.capabilities import validate_schema
@@ -18,6 +20,12 @@ arguments 只返回本条明确提供的参数，不含 channel_ids，不编造�
 固件用 firmware_path、upgrade_type（页面升级/全包升级），配置用 settings，WAN 操作用
 operation（add/modify/delete）、connection_index、vlan_id 等，参数表用 table_path。
 语义不完整、条件执行、复合指令、多个可能对象用 clarification 追问，不擅自略去条件。
+项目信息、环境/接线和测试配置查询使用 project.configuration.read。project 只填用户点名的真实名称或 ID，
+“当前项目”省略 project，同名时沿用上文已明确的 test_type。项目和 OLT 操作使用 general，channel=null。
+ONU 注册上线是已配置的 OLT 业务，使用 onu.register，未知 SN 留空由原业务查询候选。
+只询问能否登录时返回 consult，明确要求登录才返回 onu.connection。OLT 型号可由项目配置提供。
+询问助手可办理的业务或人工步骤时用 product.business.help，query 可以是模块或功能名。
+用户明确请本机操作员接手时，使用 product.business.handoff 并填写原请求和业务目录的功能 ID。
 进度问题可用 operation 筛选；绝不能因查询进度重新提交。普通诊断仍按原协议。
 """
 
@@ -63,7 +71,7 @@ def business_targets(text, decision, root, targets, service, draft):
 
 
 def prepare_arguments(operation, schema, previous, supplied):
-    if not isinstance(supplied, dict) or supplied.keys() & {'channel_ids', 'preserve_existing'}:
+    if not isinstance(supplied, dict) or supplied.keys() & {'channel_ids', 'preserve_existing', 'preview_digest'}:
         raise ValueError('业务参数格式无效，请重新说明操作。')
     arguments = dict(previous, **supplied)
     if isinstance(supplied.get('settings'), dict):
@@ -71,7 +79,8 @@ def prepare_arguments(operation, schema, previous, supplied):
     validate_schema(arguments, dict(schema, required=[]))
     labels = {'firmware_path': '固件的本机路径', 'upgrade_type': '升级方式（页面升级或全包升级）',
               'settings': '要修改的配置和值', 'table_path': '参数表路径', 'tasks': '要执行的测试项'}
-    missing = [labels.get(k, k) for k in schema.get('required', ()) if k != 'channel_ids' and not arguments.get(k)]
+    missing = [labels.get(k, k) for k in schema.get('required', ())
+               if k != 'channel_ids' and k not in arguments]
     if operation == 'configure_wan':
         settings = arguments.get('settings', {})
         action = settings.get('operation')
@@ -100,6 +109,18 @@ def receipt_label(row):
 
 def receipt_notice(chat, root, operation, text):
     choices = receipt_choices(chat.store, root, operation, text)
+    typed = root.get('last_product_job') or {}
+    if typed and (not operation or typed['capability'] == capability_id(operation)):
+        named = re.findall(r'(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])', text)
+        channels = {int(n) for n in re.findall(DUT_REFERENCE, text, re.I)}
+        if ((not named or typed['job'] in named) and channels <= set(typed['channels'])
+                and (not choices or named or operation)):
+            jobs = chat.conversation.execution.capabilities.jobs
+            with jobs.lock:
+                row = jobs._row(typed['job'])
+            if row['session_id'] == root['id'] and row['capability_id'] == typed['capability']:
+                from src.services.qt_native_business import QtNativeBusinessAdapter
+                return QtNativeBusinessAdapter.format_receipt(row)
     if len(choices) == 1:
         return chat._local_business_adapter().status_text(choices[0]['id'])
     if not choices:
@@ -109,16 +130,25 @@ def receipt_notice(chat, root, operation, text):
         f'{i}. {receipt_label(row)}' for i, row in enumerate(choices, 1))
 
 
-def available_operations(registry):
+def available_operations(registry, source='local'):
     registered = {row['capability_id'] for row in registry.list()}
     def fields(schema):
         if schema['type'] == 'object':
-            return {key: fields(value) for key, value in schema['properties'].items() if key not in ('channel_ids', 'preserve_existing')}
+            return {key: fields(value) for key, value in schema.get('properties', {}).items()
+                    if key not in ('channel_ids', 'preserve_existing', 'preview_digest')}
         if schema['type'] == 'array':
             return [fields(schema['items'])]
         return schema.get('enum', schema['type'])
-    return {name: {'label': label, 'fields': fields(registry.get(capability_id(name)).input_schema)}
-            for label, name in BUSINESS_OPERATIONS.items() if capability_id(name) in registered}
+    operations = {name: {'label': label, 'fields': fields(registry.get(capability_id(name)).input_schema)}
+            for label, name in BUSINESS_OPERATIONS.items() if capability_id(name) in registered
+            and source in registry.get(capability_id(name)).sources}
+    native_ids = {capability_id(name) for name in operations}
+    for spec, label in routed_products(registry, source):
+        if spec.capability_id not in native_ids:
+            operations[spec.capability_id] = dict(label=label, fields=fields(spec.input_schema),
+                target='DUT' if 'channel_ids' in spec.input_schema['properties'] else
+                       'OLT/PON' if spec.capability_id.startswith('onu.') else '项目')
+    return operations
 
 
 def respond(chat, session, text, notice):
@@ -167,10 +197,7 @@ def finish_business(chat, pending, decision):
     else:
         draft = {}
     if action == 'unsupported' or operation and operation not in pending.selection_root.get('business_operations', {}):
-        module = next((label for pattern, label in (('ONU|注册光猫', 'ONU注册'), ('升级|固件', '样机升级'),
-            ('写参|参数表', '写样机参数'), ('WAN|WiFi|语音|TR069', 'DUT配置'))
-            if re.search(pattern, text, re.I)), '')
-        reply('这项操作尚未接入当前聊天业务。' + (f'可在项目详情中打开「{module}」核对可用操作。' if module else ''))
+        reply(module_help(text, {capability_id(key) for key in pending.selection_root.get('business_operations', {})}))
         return
     if action not in ('start', 'supplement') or not operation:
         reply('请说明这次要办理的具体业务，例如查询 WAN 或给设备上电。')
@@ -189,9 +216,15 @@ def finish_business(chat, pending, decision):
             supplied.pop(field)
         if supplied.get(field):
             target_text = target_text.replace(supplied[field], '')
-    numbers = business_targets(target_text, decision, root, configured, service, draft)
+    native = operation in BUSINESS_OPERATIONS.values()
+    needs_duts = native or 'channel_ids' in schema['properties']
+    numbers = business_targets(target_text, decision, root, configured, service, draft) if needs_duts else ()
+    if operation.startswith('onu.') and 'family' in schema['properties'] and 'family' not in supplied:
+        supplied['family'] = draft.get('arguments', {}).get('family') or chat.conversation.execution._onu_configuration()['olt_family']
     args, missing = prepare_arguments(operation, schema, draft.get('arguments', {}), supplied)
     question = decision['clarification'].strip() or missing
+    if operation == 'onu.register' and not args.get('serial_numbers') and not args.get('cleanup_onu_interface'):
+        question = ''
     if action == 'start' and (not target_text.strip() or re.fullmatch(
             r'(?:好[的吧]?|确认|批准|同意|可以|继续|是的?|再试试|[0-9]+|确认固件适配\s+\w+)[。！! ]*', text)):
         reply('请明确要办理的业务。若要查看上次执行结果，可问“刚才的任务怎么样了”。')
@@ -204,7 +237,7 @@ def finish_business(chat, pending, decision):
         return
     if action == 'start' and legacy:
         chat.store.update_chat(session['id'], pending=None, status='可继续')
-    if not numbers:
+    if needs_duts and not numbers:
         question = '请明确本次操作哪台 DUT。' if len(selected_channels(root)) <= 1 else (
             '当前选中了 ' + dut_labels(selected_channels(root)) + '，请明确这次操作哪台或哪几台。')
     if decision['intent'] == 'clarify' and not question:
@@ -219,5 +252,14 @@ def finish_business(chat, pending, decision):
         args['preserve_existing'] = True
     if session['id'] in chat.conversation.running or session['id'] in chat.conversation.executors:
         raise ValueError('本轮仍在执行，请等待回执。')
+    if not native:
+        if needs_duts:
+            args['channel_ids'] = list(numbers)
+        if operation == 'onu.register':
+            review = chat.operator_actions.prepare_registration(session['id'], text, args)
+        else:
+            review = chat.operator_actions.prepare_natural(session['id'], text, operation, args)
+        chat.store.update_chat(root['id'], business_draft=None)
+        return review
     return chat._admit_business(session, text, text, (operation, numbers), pending.authorization_review,
                                 arguments=args)

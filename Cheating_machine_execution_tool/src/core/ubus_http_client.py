@@ -59,6 +59,8 @@ class UbusHttpClient:
         device_host: str,
         ubus_port: int = DEFAULT_UBUS_PORT,
         timeout: float = 8.0,
+        *,
+        read_budget=None,
     ) -> None:
         if not ip_is_bindable_locally(bind_ip):
             raise UbusError(
@@ -70,6 +72,7 @@ class UbusHttpClient:
         self.device_host = device_host
         self.ubus_port = int(ubus_port)
         self.timeout = float(timeout)
+        self._read_budget = read_budget
         self._connection: http.client.HTTPConnection | None = None
         self._session_id = ""
 
@@ -108,9 +111,23 @@ class UbusHttpClient:
         body = json.dumps(payload).encode("utf-8")
         try:
             connection = self._ensure_connection()
+            if self._read_budget is not None:
+                connection.timeout = min(1.0, self._read_budget.remaining())
+                if connection.sock is None:
+                    connection.connect()
+                self._read_budget.watch(connection.sock)
+                connection.sock.settimeout(self._read_budget.remaining())
             connection.request("POST", UBUS_PATH, body=body, headers={"Content-Type": "application/json"})
             response = connection.getresponse()
-            response_body = response.read()
+            if self._read_budget is None:
+                response_body = response.read()
+            else:
+                with response:
+                    response_body = response.read(262145)
+                self._read_budget.remaining()
+                if len(response_body) > 262144:
+                    self._discard_connection()
+                    raise UbusError("UBUS 只读响应超出长度限制")
         except (socket.error, OSError, http.client.HTTPException) as exc:
             # 超时/断连后的 HTTPConnection 不可继续安全复用。先丢弃，让上层仅对
             # bbfdm.get 之类幂等读取决定是否新建连接重试；set/operate 不重发。

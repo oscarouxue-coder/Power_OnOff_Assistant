@@ -6,7 +6,7 @@ import re
 BOT_TOPIC = "/v1.0/im/bot/messages/get"
 HELP = ("直接描述问题；可说“切到 DUT01”“加上 DUT03”“这次只查 DUT03 的版本”或“当前目标”。目标不明时会追问。\n"
         "指令：状态、通道 N、新会话、停止、批准 编号、拒绝 编号。\n"
-        "只处理当前项目；会话按群成员独立，默认帮我批准。切换后原任务继续，新排查按队列执行。")
+        "会话按群成员独立，默认帮我批准。工作台接入可发送“项目列表”“切换项目 项目ID”或“会话历史”。切换后原任务继续。")
 
 
 @dataclass(frozen=True)
@@ -20,6 +20,7 @@ class RemoteMessage:
     text: str
     webhook: str = ""
     expires: int = 0
+    required_endpoint: str = ''
 
     @classmethod
     def parse(cls, data):

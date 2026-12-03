@@ -96,16 +96,19 @@ class UpgradeStopTests(unittest.TestCase):
         self.assertFalse(self.control.is_set())
 
     def test_tftp_command_finishes_current_attempt_but_never_retries(self):
-        for outcome in ((True, False), (False, True), (False, False)):
-            with self.subTest(outcome=outcome):
+        for response in (b"done write", b"Retry count exceeded\nU-Boot>", b""):
+            with self.subTest(response=response):
                 control = UpgradeStopControl()
                 session = Mock()
+                session.cursor.return_value = 0
                 controller = SerialUpgradeController(session, sleep_fn=Mock(), stop_control=control)
-                def transfer(*args):
+
+                def receive(*args):
                     control.request_stop()
                     control.checkpoint()  # protected current attempt
-                    return outcome
-                controller._wait_for_tftp_completion_or_arp_failure = Mock(side_effect=transfer)
+                    return response
+
+                session.read_rx_chunk.side_effect = receive
                 with self.assertRaises(UpgradeStopped):
                     controller.send_tftp_command_and_wait("tftp 192.168.1.101:tclinux_allinone")
                 session.send_line.assert_called_once()

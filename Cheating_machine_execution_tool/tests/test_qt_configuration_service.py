@@ -64,7 +64,9 @@ class QtConfigurationTests(unittest.TestCase):
     def test_open_cancel_and_gui_only_capabilities_never_expose_or_write_secrets(self):
         before = self.bytes()
         draft = self.open()
-        self.assertEqual(set(draft.values), {'telnet', 'order', 'connect_wifi', 'project_info', 'runtime', 'push'})
+        self.assertEqual(set(draft.values), {'telnet', 'order', 'connect_wifi', 'project_info', 'runtime', 'push',
+                                             'property_consistency'})
+        self.assertFalse(draft.values['property_consistency']['enabled'])
         runtime = self.adapter._executions[self.identifier]
         for source in ('local', 'dingtalk', 'feishu'):
             authority = CapabilityAuthority('synthetic', 'session', 'operation', (), source=source, approved=True)

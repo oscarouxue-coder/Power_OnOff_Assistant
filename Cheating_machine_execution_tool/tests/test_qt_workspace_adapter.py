@@ -85,6 +85,241 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.restart_workspace(project)
         check(self.command('ai_chat_open', project).payload)
 
+    def test_chat_reads_saved_project_and_closed_recent_without_selecting_a_dut(self):
+        from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
+        from src.models.ai_diagnostics import ProviderProfile
+        first = self.command('create', self.root / 'first', 'NP7287XGS').project_id
+        ctx = self.adapter._service.projects.opened[first]
+        ChannelConfigStore(ctx.config_dir / 'network_card_ip.ini').save([
+            ChannelConfig('channel_1', serial_port='COM81', vlan_name='vlan101')])
+        self.command('save', first)
+        self.command('close', first)
+        second = self.command('create', self.root / 'second', '第二项目').project_id
+        profile = self.adapter._service.models.save_profile(ProviderProfile(model='fixture'), 'fixture-key')
+        self.command('ai_model_select', second, profile.id)
+        self.command('ai_chat_open', second)
+        sid = self.command('ai_chat_new', second).payload.selected
+        self.command('ai_chat_send', second, sid, '查询一下NP7287XGS这个项目的环境配置信息')
+        chat = self.adapter._ai_chats[second]
+        answer = json.loads(chat.store.chat_items(sid)[-1]['text'])
+        self.assertEqual((answer['项目ID'], answer['来源'], answer['环境配置'][0]['serial_port']),
+                         (first, '已保存版本', 'COM81'))
+        self.assertNotIn(first, self.adapter._service.projects.opened)
+        self.command('ai_chat_send', second, sid, '当前项目的测试配置有哪些？')
+        answer = json.loads(chat.store.chat_items(sid)[-1]['text'])
+        self.assertEqual(answer['项目ID'], second)
+        self.assertIn('测试项', answer)
+        context = self.adapter._service.projects.opened[second]
+        run = self.adapter._service.projects.snapshot(context).name
+        ChannelConfigStore(context.config_dir / 'network_card_ip.ini').save([
+            ChannelConfig('channel_1', serial_port='COM82', vlan_name='vlan101')])
+        self.command('ai_chat_send', second, sid, '查看当前项目草稿的环境配置')
+        draft = json.loads(chat.store.chat_items(sid)[-1]['text'])
+        self.assertEqual((draft['来源'], draft['环境配置'][0]['serial_port']), ('磁盘草稿', 'COM82'))
+        self.command('ai_chat_send', second, sid, '查看当前项目运行快照 ' + run + ' 的环境配置')
+        frozen = json.loads(chat.store.chat_items(sid)[-1]['text'])
+        self.assertEqual((frozen['来源'], frozen['运行编号']), ('运行快照', run))
+        self.assertNotIn('COM82', str(frozen['环境配置']))
+
+    def test_chat_onu_registration_from_send_uses_confirmed_preview(self):
+        from src.models.ai_diagnostics import ProviderProfile
+        from src.models.onu_registration_models import DiscoveredOnu, OnuOperationResult
+        from src.services.onu_registration_service import OnuRegistrationService
+        from line_check_assistant.onu_registration_store import OnuRegistrationConfig, OnuRegistrationStore
+        project = self.command('create', self.root / 'onu', '注册专项').project_id
+        workspace = self.adapter._service
+        context = workspace.projects.opened[project]
+        OnuRegistrationStore(context.config_dir / 'onu_registration.ini').save(OnuRegistrationConfig(
+            olt_family='C300', olt_ip='192.0.2.1', source_ip='192.0.2.2', username='fixture', password='fixture-secret',
+            c300_olt_ip='192.0.2.1', c300_source_ip='192.0.2.2',
+            c300_username='fixture', c300_password='fixture-secret'))
+        self.command('save', project)
+        profile = workspace.models.save_profile(ProviderProfile(model='fixture'), 'fixture-key')
+        self.command('ai_model_select', project, profile.id)
+        self.command('ai_chat_open', project)
+        sid = self.command('ai_chat_new', project).payload.selected
+        chat = self.adapter._ai_chats[project]
+        execution = chat.conversation.execution
+        execution.instance_registry()
+        fake = Mock()
+        fake.build_preview.side_effect = OnuRegistrationService().build_preview
+        fake.query_unregistered.return_value = OnuOperationResult(True, '发现', onus=(
+            DiscoveredOnu('C300', 'gpon-olt_1/2/1', 'GPONA62D6F78', onu_interface='gpon-onu_1/2/1:3',
+                         suggested_onu_id=3),))
+        fake.register.return_value = OnuOperationResult(True, '模拟上线验证成功')
+        with patch.object(execution.capabilities.onu, 'registration_factory', return_value=fake):
+            first = self.command('ai_chat_send', project, sid, '你帮我登录OLT然后帮我完成样机注册上线').payload
+            for step in ('onu.unregistered', 'onu.preview', 'onu.register'):
+                if step != 'onu.unregistered':
+                    def published():
+                        self.command('ai_chat_poll', project)
+                        return chat.operator_actions.current_review(sid) is not None
+                    deadline = time.monotonic() + 8
+                    while not published() and time.monotonic() < deadline:
+                        time.sleep(.05)
+                    self.assertIsNotNone(chat.operator_actions.current_review(sid),
+                        (step, chat.store.chat(sid).get('onu_preparation'),
+                         [m['text'] for m in chat.store.chat_items(sid)[-4:]]))
+                    first = chat.operator_actions.current_review(sid)
+                self.assertIn(step, first.summary)
+                self.assertNotIn('fixture-secret', first.summary)
+                if step == 'onu.register':
+                    self.assertIn('GPONA62D6F78', first.summary)
+                    fake.register.assert_not_called()
+                self.command('ai_chat_operator_confirm', project, sid, first.token, True)
+                self.wait_for(lambda: execution.capabilities.jobs.idle)
+            self.command('ai_chat_poll', project)
+            fake.register.assert_called_once()
+            fake.save_configuration.assert_not_called()
+
+            from dataclasses import replace
+            from src.services.ai_store import profile_fingerprint
+            profile = workspace.models.save_profile(replace(profile, capability='可自动诊断',
+                tested_fingerprint=profile_fingerprint(profile)))
+            workspace.remote_projects.add(project)
+            chat.enable_direct_platform(lambda src: src.get('sender') == 'member' and project in workspace.remote_projects)
+            for platform in ('dingtalk', 'feishu'):
+                with self.subTest(platform=platform):
+                    source = dict(kind=platform, robot='fixture', group='group', sender='member', corp='tenant', chat_type='group')
+                    before = fake.register.call_count
+                    conversation = chat.conversation
+                    response = conversation.router.send('ONU注册', profile, source=source)
+                    remote_sid = response['identifier']
+                    seen = []
+                    while remote_sid in conversation.running:
+                        def pending():
+                            actions = chat.store.actions(remote_sid, ('waiting_approval',))
+                            return actions[0] if actions else None
+                        self.wait_for(lambda: pending() or remote_sid not in conversation.running)
+                        action = pending()
+                        if action is None:
+                            break
+                        step = action['params']['capability_id']
+                        seen.append(step)
+                        if step == 'onu.register':
+                            self.assertEqual(before, fake.register.call_count)
+                            self.assertTrue(any('GPONA62D6F78' in m['text'] and '预览' in m['text']
+                                                for m in chat.store.chat_items(remote_sid)))
+                        conversation.actions.decide(remote_sid, action['id'], action['fingerprint'], True,
+                                                    operator_source='operator' if action.get('local_only') else platform)
+                    self.wait_for(lambda: remote_sid not in conversation.running)
+                    self.assertIn('onu.register', seen, [m['text'] for m in chat.store.chat_items(remote_sid)[-4:]])
+                    self.assertEqual(before + 1, fake.register.call_count)
+                    self.assertIn('模拟上线验证成功', chat.store.chat_items(remote_sid)[-1]['text'])
+            fake.save_configuration.assert_not_called()
+
+    def test_chat_save_is_confirmed_once_and_binding_checked(self):
+        from src.models.ai_diagnostics import ProviderProfile
+        project = self.command('create', self.root / 'management', '项目管理').project_id
+        service = self.adapter._service
+        profile = service.models.save_profile(ProviderProfile(model='fixture'), 'fixture-key')
+        self.command('ai_model_select', project, profile.id)
+        self.command('ai_chat_open', project)
+        sid = self.command('ai_chat_new', project).payload.selected
+        context = service.projects.opened[project]
+        revision = context.identity.revision
+        review = self.command('ai_chat_send', project, sid, '帮我保存当前项目').payload
+        self.assertEqual(revision, context.identity.revision)
+        self.command('ai_chat_operator_confirm', project, sid, review.token, True)
+        self.assertNotEqual(revision, context.identity.revision)
+        self.command('ai_chat_operator_confirm', project, sid, review.token, True, expected_error=True)
+
+    def test_chat_management_uses_workspace_and_resolves_same_name_by_type(self):
+        from src.models.ai_diagnostics import ProviderProfile
+        project = self.command('create', self.root / 'origin', '工作台').project_id
+        ws = self.adapter._service
+        profile = ws.models.save_profile(ProviderProfile(model='fixture'), 'fixture-key')
+        self.command('ai_model_select', project, profile.id)
+        self.command('ai_chat_open', project)
+        sid = self.command('ai_chat_new', project).payload.selected
+        chat = self.adapter._ai_chats[project]
+        def execute(action, arguments):
+            text = '/执行业务 project.manage.' + action + ' ' + json.dumps(arguments, ensure_ascii=False)
+            review = self.command('ai_chat_send', project, sid, text).payload
+            self.command('ai_chat_operator_confirm', project, sid, review.token, True)
+            return json.loads(chat.store.chat_items(sid)[-1]['text'])
+        created = {}
+        for kind in ('power_cycle', 'service_aging'):
+            row = execute('create', dict(directory=str(self.root), name='NP7287XGS', test_type=kind))
+            created[kind] = row['项目ID']
+        self.command('ai_chat_send', project, sid, '当前打开的开关机挂测项目的测试配置都有哪些配置？')
+        report = json.loads(chat.store.chat_items(sid)[-1]['text'])
+        self.assertEqual((report['项目ID'], report['测试类型']), (created['power_cycle'], '开关机挂测'))
+        for key in created.values():
+            self.command('close', key)
+        self.command('ai_chat_send', project, sid, '当前项目的环境配置有哪些？')
+        self.command('ai_chat_send', project, sid, '查看 NP7287XGS 项目的环境配置')
+        self.assertIn('请按测试类型或项目 ID 选择', chat.store.chat_items(sid)[-1]['text'])
+        self.command('ai_chat_send', project, sid, '全业务老化')
+        answer = json.loads(chat.store.chat_items(sid)[-1]['text'])
+        self.assertEqual(answer['项目ID'], created['service_aging'])
+        self.assertNotIn(answer['项目ID'], ws.projects.opened)
+        result = execute('open', dict(project=created['power_cycle']))
+        self.assertEqual(result['项目ID'], created['power_cycle'])
+        result = execute('rename', dict(name='控制台'))
+        self.assertEqual(ws.projects.opened[project].identity.name, '控制台')
+
+    def test_direct_project_reads_check_scope_and_leave_gateway_routes_alone(self):
+        from src.models.ai_diagnostics import ProviderProfile
+        from src.services.chat_project_configuration import READ_CONFIG
+        from src.models.capabilities import CapabilityAuthority, CapabilityError
+        project = self.command('create', self.root / 'direct', 'NP7287XGS').project_id
+        ws = self.adapter._service
+        ws.remote_projects.add(project)
+        profile = ws.models.save_profile(ProviderProfile(model='fixture'), 'fixture-key')
+        self.command('ai_model_select', project, profile.id)
+        self.command('ai_chat_open', project)
+        chat = self.adapter._ai_chats[project]
+        chat.enable_direct_platform(lambda src: src.get('sender') == 'member' and project in ws.remote_projects)
+        conversation = chat.conversation
+        for platform in ('dingtalk', 'feishu'):
+            source = dict(kind=platform, robot='fixture', group='group', sender='member', corp='tenant', chat_type='group')
+            reply = conversation.router.send('当前项目的环境配置有哪些？', profile, source=source)
+            self.assertEqual(json.loads(reply['notice'])['项目ID'], project)
+            with self.assertRaises(ValueError):
+                conversation.router.send('当前项目的环境配置有哪些？', profile, source=dict(source, sender='other'))
+            with self.assertRaises(CapabilityError):
+                chat.capabilities.execute(READ_CONFIG, {}, CapabilityAuthority('relay', 'sid', 'op', (), source=platform))
+        ws.remote_projects.discard(project)
+        with self.assertRaises(ValueError):
+            conversation.router.send('当前项目的环境配置有哪些？', profile, source=source)
+
+    def test_remote_creation_requires_local_review_of_the_exact_directory(self):
+        from dataclasses import replace
+        from src.models.ai_diagnostics import ProviderProfile
+        from src.services.ai_store import profile_fingerprint
+        project = self.command('create', self.root / 'origin', '直连来源').project_id
+        ws = self.adapter._service
+        profile = ws.models.save_profile(ProviderProfile(model='fixture'), 'fixture-key')
+        profile = ws.models.save_profile(replace(profile, capability='可自动诊断', tested_fingerprint=profile_fingerprint(profile)))
+        self.command('ai_model_select', project, profile.id)
+        self.command('ai_chat_open', project)
+        chat = self.adapter._ai_chats[project]
+        ws.remote_projects.add(project)
+        chat.enable_direct_platform(lambda source: source.get('sender') == 'member' and project in ws.remote_projects)
+        source = dict(kind='feishu', robot='fixture', group='group', sender='member', corp='tenant', chat_type='group')
+        params = dict(directory=str(self.root), name='来自直连', test_type='power_cycle')
+        sid = chat.conversation.router.send('/执行业务 project.manage.create ' + json.dumps(params),
+                                            profile, source=source)['identifier']
+        self.wait_for(lambda: chat.store.actions(sid, ('waiting_approval',)))
+        action = chat.store.actions(sid, ('waiting_approval',))[0]
+        self.assertTrue(action['local_only'])
+        self.assertEqual(action['scope_extension']['路径'], str(self.root))
+        with self.assertRaisesRegex(ValueError, '本地负责人'):
+            chat.conversation.actions.decide(sid, action['id'], action['fingerprint'], True, operator_source='feishu')
+        self.assertEqual(len(ws.projects.opened), 1)
+        self.command('ai_chat_select', project, sid)
+        self.command('ai_chat_decide', project, sid, action['id'], action['fingerprint'], True)
+        self.wait_for(lambda: sid not in chat.conversation.running)
+        self.assertEqual({ctx.identity.name for ctx in ws.projects.opened.values()}, {'直连来源', '来自直连'})
+        self.assertEqual(ws.remote_projects, {project})
+        closing = chat.conversation.router.send('/执行业务 project.manage.close {}', profile, source=source)['identifier']
+        self.wait_for(lambda: chat.store.actions(closing, ('waiting_approval',)))
+        action = chat.store.actions(closing, ('waiting_approval',))[0]
+        chat.conversation.actions.decide(closing, action['id'], action['fingerprint'], True, operator_source='feishu')
+        self.wait_for(lambda: project not in ws.projects.opened)
+        self.assertEqual([ctx.identity.name for ctx in ws.projects.opened.values()], ['来自直连'])
+
     def test_local_business_authorization_resumes_only_original_request_once(self):
         from dataclasses import replace
         from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
@@ -604,14 +839,77 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.assertTrue(next(row for row in self.projects if row.project_id == project).dirty)
         self.assertNotIn(fixture_secret, '\n'.join(entry.message for entry in self.logs))
 
-    def test_platform_configuration_refuses_save_while_gateway_mode_is_selected(self):
+    def test_upgrade_uses_saved_direct_switches_and_ignores_legacy_settings(self):
+        import os
+        from src.services.ai_project_store import project_directory
+        from src.services.workspace_platforms import PooledLease
+        from src.services.workspace_service import WorkspaceService
+
+        class Transport:
+            def __init__(self, *args, **kwargs):
+                self.idle = False
+
+            def start(self):
+                pass
+
+            def begin_close(self):
+                self.idle = True
+
+        def isolated_workspace(*args, **kwargs):
+            service = WorkspaceService(*args, **kwargs)
+            for pool in service.platforms.values():
+                pool.transport_factory, pool.lease_factory = Transport, PooledLease
+            return service
+
+        self.close_adapter()
+        with patch.dict(os.environ, LOCALAPPDATA=str(self.root / 'local'), LINECHECK_GATEWAY_SLOT='3',
+                        DUTPILOT_PROJECT_PEERS='', LINECHECK_DISABLE_CAPABILITIES='0'):
+            old = project_directory(SOURCE) / 'instance_startup.json'
+            old.parent.mkdir(parents=True, exist_ok=True)
+            directory = self.root / 'upgraded-workspace'
+            self.results.clear()
+            self.adapter = QtWorkspaceAdapter(SOURCE, directory=directory, service_factory=isolated_workspace)
+            self.wait_for(lambda: (0, 'ready') in self.results)
+            key = self.command('create', self.root / 'existing-project', '升级测试').project_id
+            self.command('save', key)
+            review = self.command('remote_scope_read').payload
+            self.command('remote_scope_save', review.token, [key])
+            feishu = self.adapter._service.platform_config('feishu')
+            ding = self.adapter._service.platform_config('dingtalk')
+            self.close_adapter()
+
+            for saved, active in (('{"mode":"gateway","slot":3}', 'feishu'), ('{', 'dingtalk')):
+                with self.subTest(active=active):
+                    old.write_text(saved, encoding='utf-8')
+                    feishu.save(dict(feishu.defaults(), app_id='cli_fixture', app_secret='fixture',
+                                     corp='tenant', group='chat', group_enabled=active == 'feishu'))
+                    ding.save(dict(ding.load(), client_id='client', client_secret='fixture', robot_code='robot',
+                                   corp='tenant', group='chat', webhook='https://example.invalid/fixture',
+                                   enabled=active == 'dingtalk'))
+                    self.results.clear()
+                    self.adapter = QtWorkspaceAdapter(SOURCE, directory=directory,
+                        start_remote_access=True, service_factory=isolated_workspace)
+                    try:
+                        self.wait_for(lambda: (0, 'ready') in self.results)
+                        service = self.adapter._service
+                        self.assertIn(key, service.projects.opened)
+                        self.assertIsNone(service.peer_runtime)
+                        self.assertFalse(service.remote_access_error)
+                        self.wait_for(lambda: service.platforms[active].transport is not None)
+                        for name, pool in service.platforms.items():
+                            self.assertEqual(pool.transport is not None, name == active)
+                        self.assertEqual(old.read_text(encoding='utf-8'), saved)
+                    finally:
+                        self.close_adapter()
+
+    def test_platform_configuration_refuses_save_while_project_route_failed(self):
         project = self.command('create', self.root / 'project', '接入测试项目').project_id
-        self.adapter._service.gateway_slot = 3
+        self.adapter._service.remote_access_error = '项目路由配置无效'
         opened = self.command('platform_configuration_open', project, 'feishu').payload
-        self.assertIn('统一接入', opened['blocked'])
+        self.assertIn('项目路由', opened['blocked'])
         result = self.command('platform_configuration_save', project, 'feishu', opened['revision'],
                               dict(app_id='cli_fixture', app_secret='fixture'), expected_error=True)
-        self.assertIn('统一接入', result.error)
+        self.assertIn('项目路由', result.error)
         self.assertFalse(self.adapter._service.platform_config('feishu').path.exists())
 
     def test_platform_binding_checks_the_candidate_and_leaves_direct_access_disabled(self):
@@ -933,7 +1231,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         from src.core.project_peer_transport import ProjectPeerTransport
         from src.services.project_peer_router import ProjectPeerRouter
         from src.services.project_peer_runtime import PeerPlatforms
-        from src.services.remote_gateway_store import RemoteGatewayStore
+        from src.services.project_peer_store import PeerPlatformStore
         from src.services.workspace_gateway import WorkspaceGatewayBridge
         from test_remote_gateway import PRINCIPAL, SCOPES
 
@@ -941,7 +1239,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         with ExitStack() as scope:
             path = self.root / 'peers.json'
             scope.enter_context(patch.dict(os.environ, LOCALAPPDATA=str(self.root / 'local'),
-                DUTPILOT_PROJECT_PEERS=str(path), LINECHECK_GATEWAY_SLOT='', LINECHECK_DISABLE_CAPABILITIES='0'))
+                DUTPILOT_PROJECT_PEERS=str(path), LINECHECK_GATEWAY_SLOT='4', LINECHECK_DISABLE_CAPABILITIES='0'))
             identity = RemoteInstanceIdentity(SOURCE, slot=1)
             with socket.socket() as probe:
                 probe.bind(('127.0.0.1', 0))
@@ -961,13 +1259,14 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             link.start()
             scope.callback(link.close)
             router.call_peer = link.call
-            ledger = RemoteGatewayStore(peer_dir / 'platform')
+            ledger = PeerPlatformStore(peer_dir / 'platform')
             scope.callback(ledger.close)
             ingress = PeerPlatforms(ledger, {}, router, lambda line: None)
             remote = dict(instance_id=peer.instance_id, host='127.0.0.1', port=link.port, key_env='DUTPILOT_TEST_PEER_AB')
             path.write_text(json.dumps(dict(instance_id=identity.instance_id, host='127.0.0.1', port=port,
                 vpn=False, peers=[remote], platforms=['feishu'], scopes=SCOPES, channel_ids=[1],
-                capability_ids=['device.version'])), encoding='utf-8')
+                capability_ids=['device.version', 'project.configuration.read', 'onu.unregistered',
+                                'onu.preview', 'onu.register'])), encoding='utf-8')
             identity.close()
             scope.enter_context(patch('src.services.project_peer_runtime.PeerPlatforms.start'))
             scope.enter_context(patch('src.services.workspace_service.WorkspaceService.platform_config',
@@ -976,18 +1275,27 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             query = scope.enter_context(patch('src.services.capability_device_services.query_device_project_info',
                 return_value=DeviceProjectInfo('PEER-TEST-1', 'fixture', 'synthetic')))
             self.results.clear()
-            self.adapter = QtWorkspaceAdapter(SOURCE, directory=self.root / 'workspace', start_configured_gateway=True)
+            self.adapter = QtWorkspaceAdapter(SOURCE, directory=self.root / 'workspace', start_remote_access=True)
             scope.callback(self.close_adapter)
             self.wait_for(lambda: (0, 'ready') in self.results)
             service = self.adapter._service
-            runtime = service.gateway_runtime
-            self.assertIsNotNone(runtime, service.gateway_error)
+            runtime = service.peer_runtime
+            self.assertIsNotNone(runtime, service.remote_access_error)
             result = self.command('create', self.root / 'peer-project', '项目A')
             project = result.project_id
             context = service.projects.opened[project]
             ChannelConfigStore(context.config_dir / 'network_card_ip.ini').save([
                 ChannelConfig('channel_1', enabled=True, vlan_name='VLAN101', serial_port='COM701',
-                              network_card_ip='192.0.2.11', device_manage_ip='192.0.2.1')])
+                              network_card_ip='192.0.2.11', device_manage_ip='192.0.2.1'),
+                ChannelConfig('channel_2', enabled=True, vlan_name='VLAN102', serial_port='COM702',
+                              network_card_ip='192.0.2.12', device_manage_ip='192.0.2.1')])
+            from line_check_assistant.onu_registration_store import OnuRegistrationConfig, OnuRegistrationStore
+            from src.models.onu_registration_models import DiscoveredOnu, OnuOperationResult
+            from src.services.onu_registration_service import OnuRegistrationService
+            OnuRegistrationStore(context.config_dir / 'onu_registration.ini').save(OnuRegistrationConfig(
+                olt_family='C600', olt_ip='192.0.2.18', source_ip='192.0.2.12', username='fixture', password='fixture-password',
+                c600_olt_ip='192.0.2.18', c600_source_ip='192.0.2.12', c600_username='fixture', c600_password='fixture-password'))
+            self.command('save', project)
             profile = service.models.save_profile(ProviderProfile(model='fixture-peer', context_tokens=65536), 'test-key')
             service.models.save_profile(replace(profile, capability='可自动诊断', tested_fingerprint=profile_fingerprint(profile)))
             review = self.command('remote_scope_read').payload
@@ -1015,153 +1323,49 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.assertTrue(any('PEER-TEST-1' in row[0] for row in runtime.store.db.execute('SELECT payload FROM replies')))
             self.assertFalse(router.deliveries())
             query.assert_called_once()
+            ingress.receive(PRINCIPAL, 'read-project', '项目A 当前项目的环境配置有哪些？')
+            def outcome(fragment):
+                runtime.platforms.collect_results()
+                ingress.collect_results()
+                rows = [row[0] for row in runtime.store.db.execute('SELECT payload FROM replies')]
+                return next((line for line in rows if fragment in line), '')
+            self.wait_for(lambda: outcome('COM701'))
+            self.assertNotIn('COM702', outcome('COM701'))
+            ingress.receive(PRINCIPAL, 'save-denied', '项目A 保存当前项目')
+            self.wait_for(lambda: outcome('未授权'))
+            self.assertEqual(1, len(chat.capabilities.jobs.runtime_states()))
+            query.assert_called_once()
+            fake = Mock()
+            fake.build_preview.side_effect = OnuRegistrationService().build_preview
+            fake.query_unregistered.return_value = OnuOperationResult(True, '发现', onus=(
+                DiscoveredOnu('C600', 'gpon_olt-1/1/5', 'GPONA62D6F78', onu_interface='gpon_onu-1/1/5:3',
+                              suggested_onu_id=3),))
+            fake.register.return_value = OnuOperationResult(True, '模拟对等注册上线成功', output='private-olt-output')
+            scope.enter_context(patch.object(chat.capabilities.onu, 'registration_factory', return_value=fake))
+            ingress.receive(PRINCIPAL, 'peer-onu', '项目A ONU注册')
+            approvals = []
+            def registered():
+                receipt = outcome('模拟对等注册上线成功')
+                candidate = pending()
+                if candidate:
+                    sid, action = candidate
+                    approvals.append(action['params']['capability_id'])
+                    self.command('ai_chat_select', project, sid)
+                    if approvals[-1] == 'onu.register':
+                        fake.register.assert_not_called()
+                        self.assertTrue(outcome('GPONA62D6F78'))
+                    self.command('ai_chat_decide', project, sid, action['id'], action['fingerprint'], True)
+                return receipt
+            self.wait_for(registered)
+            self.assertIn('onu.register', approvals)
+            self.assertNotIn('private-olt-output', outcome('模拟对等注册上线成功'))
+            ingress.receive(PRINCIPAL, 'peer-onu', '项目A ONU注册')
+            ingress.collect_results()
+            runtime.platforms.collect_results()
+            fake.register.assert_called_once()
+            fake.save_configuration.assert_not_called()
 
-    def test_configured_gateway_restart_routes_project_controls_over_loopback(self):
-        import os
-        from contextlib import ExitStack
-        from src.core.remote_gateway_transport import GatewayWebSocketServer
-        from src.services.ai_project_store import project_directory
-        from src.services.remote_gateway_platforms import GatewayPlatforms
-        from src.services.remote_gateway_runtime import RemoteInstanceConfig
-        from src.services.remote_gateway_store import RemoteGatewayStore
-        from src.services.remote_instance_identity import RemoteInstanceIdentity
-        from test_ai_core import FakeCipher
-        from test_remote_gateway import PRINCIPAL, SCOPES
-
-        paths = [self.root / name for name in ('first', 'second')]
-        first, second = [self.command('create', path, name).project_id
-                         for path, name in zip(paths, ('模拟甲', '模拟乙'))]
-        review = self.command('remote_scope_read').payload
-        self.command('remote_scope_save', review.token, [first])
-        self.close_adapter()
-
-        with ExitStack() as scope:
-            scope.enter_context(patch.dict(os.environ, LOCALAPPDATA=str(self.root / 'local'),
-                                           LINECHECK_GATEWAY_SLOT='', LINECHECK_DISABLE_CAPABILITIES='0'))
-            cipher = FakeCipher()
-            scope.enter_context(patch('src.services.remote_gateway_runtime.WindowsCredentialCipher', return_value=cipher))
-            ledger = RemoteGatewayStore(self.root / 'simulated-gateway', cipher=cipher)
-            scope.callback(ledger.close)
-            server = GatewayWebSocketServer(ledger).start()
-            scope.callback(server.close)
-            identity = RemoteInstanceIdentity(SOURCE, slot=4)
-            try:
-                paired = ledger.pair(ledger.create_pairing(SCOPES), identity.instance_id, '模拟电脑')
-                RemoteInstanceConfig(identity, cipher).save(dict(paired, instance_id=identity.instance_id,
-                    scopes=SCOPES, url=f'ws://127.0.0.1:{server.port}', vpn=False, enabled=True,
-                    channel_ids=[1], capability_ids=['device.version']))
-            finally:
-                identity.close()
-            settings = project_directory(SOURCE) / 'instance_startup.json'
-            settings.parent.mkdir(parents=True, exist_ok=True)
-            settings.write_text(json.dumps(dict(mode='gateway', slot=4)), encoding='utf-8')
-            self.results.clear()
-            self.adapter = QtWorkspaceAdapter(SOURCE, directory=self.root / 'workspace', start_configured_gateway=True)
-            scope.callback(self.close_adapter)
-            self.wait_for(lambda: any(r.operation == 'ready' for r in self.results.values()))
-            for path in paths:
-                self.command('open', path)
-            runtime = self.adapter._service.gateway_runtime
-            self.assertIsNotNone(runtime)
-            self.assertTrue(runtime.client.connected.wait(4))
-            current = self.command('instance_status').payload
-            self.assertEqual((current['current_mode'], current['current_slot'], current['connected']), ('gateway', 4, True))
-            ledger.select(PRINCIPAL, current['instance_id'])
-
-            def receive(message, text):
-                req = ledger.route(PRINCIPAL, message, text)['request']
-                def received():
-                    return ledger.receipt(PRINCIPAL, req['request_id'])['state'] in ('done', 'rejected')
-                self.wait_for(received)
-                return ledger.receipt(PRINCIPAL, req['request_id'])
-
-            before_selection = receive('business-before-selection', '查询版本')
-            self.assertEqual(before_selection['state'], 'rejected')
-            self.assertIn('未提交', before_selection['correlation']['notice'])
-            directory = receive('directory-a', '项目列表')['correlation']['answer']
-            self.assertIn(first, directory)
-            self.assertNotIn(second, directory)
-            self.assertIn('已选择项目', receive('select-a', '切换项目 ' + first)['correlation']['answer'])
-            self.assertEqual(receive('unready', '查询版本')['state'], 'rejected')
-            self.assertFalse(runtime.bridge.bridges)
-            self.assertFalse(self.adapter._executions)
-            review = self.command('remote_scope_read').payload
-            self.command('remote_scope_save', review.token, [second])
-            directory = receive('directory-b', '项目列表')['correlation']['answer']
-            self.assertNotIn(first, directory)
-            self.assertIn(second, directory)
-            self.assertEqual(receive('revoked-business', '项目 ' + first + ' 查询版本')['state'], 'rejected')
-            self.assertTrue(ledger.route(PRINCIPAL, 'unready', '查询版本')['duplicate'])
-            review = self.command('remote_scope_read').payload
-            self.command('remote_scope_save', review.token, [first, second])
-            both = receive('after-regrant', '项目列表')['correlation']['answer']
-            self.assertIn(first, both)
-            self.assertIn(second, both)
-            self.assertTrue(any('已拒绝本条消息' in row.message for row in self.logs))
-            self.command('close', second)
-            self.assertNotIn(second, receive('after-close', '项目列表')['correlation']['answer'])
-            self.command('close', first)
-            self.assertEqual(receive('after-last-close', '查询版本')['state'], 'rejected')
-            self.close_adapter()
-            self.assertTrue(runtime.client.idle)
-            self.assertIsNone(runtime.identity.lease)
-
-            # The persistent slot now contains receipts for the previous boot.
-            self.results.clear()
-            self.adapter = QtWorkspaceAdapter(SOURCE, directory=self.root / 'workspace', start_configured_gateway=True)
-            self.wait_for(lambda: any(r.operation == 'ready' for r in self.results.values()))
-            self.command('open', paths[0])
-            restarted = self.adapter._service.gateway_runtime
-            self.assertEqual(restarted.identity.instance_id, runtime.identity.instance_id)
-            self.assertNotEqual(restarted.identity.run_id, runtime.identity.run_id)
-            self.assertTrue(restarted.client.connected.wait(4))
-            ledger.select(PRINCIPAL, restarted.identity.instance_id)
-            self.assertIn(first, receive('second-boot-list', '项目列表')['correlation']['answer'])
-            self.assertEqual(receive('second-boot-select', '切换项目 ' + first)['state'], 'done')
-            delivered = []
-            platforms = GatewayPlatforms(ledger, {}, senders={PRINCIPAL.platform: lambda *args: delivered.append(args)})
-            acknowledge = ledger.acknowledge
-            lost = threading.Event()
-
-            def lose_first_rejection(instance, run, request, receipt):
-                if receipt.get('state') == 'rejected' and not lost.is_set():
-                    lost.set()
-                    raise OSError('synthetic loss before acknowledgement')
-                return acknowledge(instance, run, request, receipt)
-
-            with patch.object(ledger, 'acknowledge', side_effect=lose_first_rejection):
-                platforms.receive(PRINCIPAL, 'second-boot-stop', '停止')
-                stop_request = ledger.route(PRINCIPAL, 'second-boot-stop', '停止')['request']['request_id']
-                self.wait_for(lambda: ledger.receipt(PRINCIPAL, stop_request)['state'] == 'rejected')
-            self.assertTrue(lost.is_set())
-            platforms.receive(PRINCIPAL, 'second-boot-stop', '停止')
-            platforms.collect_results()
-            platforms.collect_results()
-            queued = ledger.db.execute("SELECT count(*) FROM replies WHERE state='pending'").fetchone()[0]
-            for _ in range(queued):
-                platforms.send_one()
-            refusals = [(principal, text) for principal, text, _ in delivered if stop_request in text and '已拒绝' in text]
-            self.assertEqual(len(refusals), 1)
-            self.assertEqual(refusals[0][0], PRINCIPAL)
-            self.assertIn('未提交', refusals[0][1])
-            self.assertFalse(restarted.bridge.bridges)
-            self.assertFalse(self.adapter._executions)
-            self.close_adapter()
-
-            with patch('src.core.remote_gateway_transport.GatewayInstanceClient') as client:
-                for saved, disabled, expected in (('gateway', '1', 'error'), ('direct', '0', 'direct')):
-                    with self.subTest(saved=saved, disabled=disabled), patch.dict(os.environ, LINECHECK_DISABLE_CAPABILITIES=disabled):
-                        settings.write_text(json.dumps(dict(mode=saved, slot=4)), encoding='utf-8')
-                        self.results.clear()
-                        self.adapter = QtWorkspaceAdapter(SOURCE, directory=self.root / 'workspace', start_configured_gateway=True)
-                        self.wait_for(lambda: any(r.operation == 'ready' for r in self.results.values()))
-                        self.command('open', paths[0])
-                        self.assertEqual(self.command('instance_status').payload['current_mode'], expected)
-                        self.assertIsNone(self.adapter._service.gateway_runtime)
-                        self.close_adapter()
-                client.assert_not_called()
-
-    def test_project_gateway_close_waits_for_receipts_and_workbench_waits_for_client(self):
+    def test_project_close_waits_for_peer_receipts_and_workbench_waits_for_client(self):
         from unittest.mock import Mock
 
         first = self.command('create', self.root / 'first', '第一项目').project_id
@@ -1189,7 +1393,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
 
         gateway = Runtime()
         gateway.bridge.prepare_project_close.side_effect = prepare
-        with patch.object(workspace, 'gateway_runtime', gateway):
+        with patch.object(workspace, 'peer_runtime', gateway):
             try:
                 request = self.adapter.submit('close', first)
                 self.assertTrue(preparing.wait(2))
@@ -3086,6 +3290,11 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         for path in paths[:3]:
             self.assertTrue(any(str(path) in row.message and row.level == 'WARN' for row in self.logs))
         self.assertEqual(set(self.adapter._service.projects.leases), {valid})
+        self.assertEqual(self.adapter.missing_projects, {missing: str(paths[0])})
+        wrong = self.command('open', paths[3], missing, expected_error=True)
+        self.assertIn('身份', wrong.error)
+        self.assertEqual(self.command('open', self.root / 'moved', missing).project_id, missing)
+        self.assertFalse(self.adapter.missing_projects)
 
     def test_unreadable_session_keeps_workspace_available_for_manual_open(self):
         path = self.root / 'manual'
@@ -3100,6 +3309,26 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.assertEqual(session.read_bytes(), b'{invalid')
         self.assertTrue(any('会话无法读取' in row.message for row in self.logs))
         self.assertEqual(self.command('open', path).project_id, project)
+
+    def test_update_rechecks_background_activity_and_requires_session_write(self):
+        identifier = self.command('create', self.root / 'data', '更新前项目').project_id
+        gate = self.adapter._service.maintenance
+        gate.enter()
+        try:
+            self.adapter.begin_close(for_update=True, selected_project=identifier)
+            self.wait_for(lambda: (0, 'close_rejected') in self.results)
+            self.assertFalse(self.adapter.closed.is_set())
+            self.assertFalse(self.adapter.update_close_complete)
+        finally:
+            gate.leave()
+        self.results.clear()
+        with patch.object(self.adapter._service, 'write_session', side_effect=PermissionError('fixture')) as write:
+            self.adapter.begin_close({identifier: ''}, for_update=True, selected_project=identifier)
+            self.wait_for(lambda: (0, 'close_rejected') in self.results)
+        write.assert_called_once()
+        self.assertFalse(gate.active)
+        self.assertIn(identifier, self.adapter._service.projects.opened)
+        self.assertFalse(self.adapter.closed.is_set())
 
     def test_session_write_failure_keeps_last_clean_exit_and_releases_projects(self):
         first = self.command('create', self.root / 'first', '上次项目').project_id
@@ -3184,195 +3413,6 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             entry, = result.payload.entries
             self.assertEqual((entry.project_id, entry.run_id, entry.channel), (project, 'shared-job', 7))
             self.assertIn(origin, entry.message)
-
-    def test_pairing_reuses_original_single_use_store_without_granting_runtime_access(self):
-        import os
-        from unittest.mock import Mock
-        from test_ai_core import FakeCipher
-        from test_remote_instance_management import SCOPES
-        from src.services.remote_gateway_store import RemoteGatewayStore
-        from src.services.remote_gateway_host import RemoteGatewayHost
-        from src.services.remote_instance_management import RemoteInstanceManagement, read_startup
-        folder = self.root / 'private-pairing'
-        ledger = RemoteGatewayStore(folder, cipher=FakeCipher())
-        self.addCleanup(ledger.close)
-        simulated = Mock()
-        simulated.pair.side_effect = ledger.pair
-        host = RemoteGatewayHost(folder, cipher=FakeCipher())
-        manager = RemoteInstanceManagement(self.root / 'program', host=host, cipher=FakeCipher(),
-            connection_factory=lambda *a, **kw: simulated, emit=self.adapter._emit)
-        with patch.dict(os.environ, LOCALAPPDATA=str(self.root)), patch.object(self.adapter._service, 'management', return_value=manager):
-            self.command('gateway_pairing_code', expected_error=True)
-            manager.save_gateway(dict(host='127.0.0.1', port=18761, platforms=[]), SCOPES)
-            code, deadline = self.command('gateway_pairing_code').payload
-            self.assertTrue(0 < deadline - time.monotonic() <= 300)
-            row = self.command('gateway_pairing_slot', None).payload
-            self.assertEqual(row['slot'], read_startup(manager.app_dir)['slot'])
-            self.assertFalse(row['paired'])
-            options = ('ws://127.0.0.1:18761', '模拟实例', False, code)
-            self.command('gateway_pair_instance', 1, 'stale-id', *options, expected_error=True)
-            simulated.pair.assert_not_called()
-            paired = self.command('gateway_pair_instance', 1, row['instance_id'], *options).payload
-            self.assertEqual(paired['scopes'], SCOPES)
-            self.assertTrue(paired['paired'])
-            self.assertFalse(paired['enabled'])
-            self.assertEqual((paired['channel_ids'], paired['capability_ids']), ([], []))
-            self.assertNotIn('credential', paired)
-            self.assertEqual(self.command('gateway_pairing_slot', 1).payload, paired)
-            self.command('gateway_pair_instance', 1, row['instance_id'], *options, expected_error=True)
-            self.assertEqual(simulated.pair.call_count, 1)
-            other = self.command('gateway_pairing_slot', 2).payload
-            self.command('gateway_pair_instance', 2, other['instance_id'], *options, expected_error=True)
-            self.assertFalse(self.command('gateway_pairing_slot', 2).payload['paired'])
-            self.assertEqual(read_startup(manager.app_dir)['mode'], 'direct')
-            self.assertNotIn(code, repr(self.logs))
-            self.assertEqual(simulated.close.call_count, 2)
-
-            # Configure via the Qt project's actual registry and exercise the
-            # original encrypted pending-to-active handover without a client.
-            from src.services.remote_gateway_runtime import RemoteGatewayRuntime
-            project = self.command('create', self.root / 'startup-project', '启动配置测试').project_id
-            review = self.command('gateway_startup_read', project, 1).payload
-            ids = dict(review['options'])
-            self.assertIn('firmware.upgrade', ids)
-            self.assertNotIn('serial.terminal.send', ids)
-            save = (project, review, 'gateway', options[0], False, [2, 16])
-            self.command('gateway_startup_save', *save, ['serial.terminal.send'], expected_error=True)
-            self.assertFalse(manager.slot(1)['pending'])
-            self.command('gateway_startup_save', *save, ['firmware.upgrade'])
-            self.assertEqual(read_startup(manager.app_dir), dict(mode='gateway', slot=1))
-            self.assertTrue(manager.slot(1)['pending'])
-            self.command('gateway_startup_save', *save, ['firmware.upgrade'], expected_error=True)
-            runtime = RemoteGatewayRuntime(manager.app_dir, 1, cipher=FakeCipher())
-            try:
-                self.assertEqual(runtime.config['channel_ids'], [2, 16])
-                self.assertEqual(runtime.config['capability_ids'], ['firmware.upgrade'])
-                self.assertIsNone(runtime.client)
-            finally:
-                runtime.close()
-            current = self.command('gateway_startup_read', project, None).payload
-            self.assertFalse(current['slot']['pending'])
-            self.command('gateway_startup_save', project, current, 'direct', '', False, [], [])
-            self.assertEqual(read_startup(manager.app_dir)['mode'], 'direct')
-            self.assertEqual(simulated.pair.call_count, 2)  # Initial pairing and the earlier rejected replay only.
-
-    def test_instance_direct_startup_recovers_corrupt_settings_and_an_occupied_slot(self):
-        import os
-        from src.services.ai_project_store import project_directory
-        from src.services.remote_instance_identity import RemoteInstanceIdentity
-        from src.services.remote_instance_management import read_startup
-        service = self.adapter._service
-        management = service.management()
-        with patch.dict(os.environ, LOCALAPPDATA=str(self.root)), patch.object(management, 'app_dir', self.root / 'program'):
-            path = project_directory(management.app_dir) / 'instance_startup.json'
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('{broken', encoding='utf-8')
-            occupied = RemoteInstanceIdentity(management.app_dir, slot=1)
-            try:
-                review = self.command('gateway_startup_read', '', None).payload
-                self.assertIsNone(review['slot'])
-                self.assertTrue(review['invalid_digest'] and review['slot_error'])
-                path.write_text('{changed', encoding='utf-8')
-                self.command('gateway_startup_save', '', review, 'direct', '', False, [], [], expected_error=True)
-                refreshed = self.command('gateway_startup_read', '', None).payload
-                self.command('gateway_startup_save', '', refreshed, 'direct', '', False, [], [])
-                self.assertEqual(read_startup(management.app_dir), dict(mode='direct', slot=1))
-            finally:
-                occupied.close()
-            with patch.object(service, 'gateway_slot', 3):
-                state = self.command('instance_status').payload
-                self.assertEqual((state['current_mode'], state['current_slot'], state['connected']),
-                                 ('gateway_pending', 3, False))
-
-    def test_project_close_waits_for_review_of_its_registered_capabilities(self):
-        import os
-        project = self.command('create', self.root / 'startup-close', '收尾测试').project_id
-        entered, release = threading.Event(), threading.Event()
-        manager = self.adapter._service.management()
-        slot = manager.slot
-        def read(number):
-            entered.set()
-            if not release.wait(5):
-                raise TimeoutError('fixture read not released')
-            return slot(number)
-        with patch.dict(os.environ, LOCALAPPDATA=str(self.root)), patch.object(manager, 'slot', side_effect=read):
-            request = self.adapter.submit('gateway_startup_read', project, 1)
-            try:
-                self.assertTrue(entered.wait(3))
-                close = self.adapter.submit('close', project, 'discard')
-                self.command('refresh')
-                self.assertIn(project, self.adapter._service.projects.opened)
-                self.assertNotIn((close, 'close'), self.results)
-            finally:
-                release.set()
-            self.wait_for(lambda: (close, 'close') in self.results)
-            self.assertFalse(self.results[request, 'gateway_startup_read'].error)
-            self.assertFalse(self.results[close, 'close'].error)
-            self.assertNotIn(project, self.adapter._service.projects.opened)
-
-    def test_gateway_operations_wait_for_original_service_without_blocking_workspace(self):
-        import threading
-        entered, release = threading.Event(), threading.Event()
-        self.addCleanup(release.set)
-        management = self.adapter._service.management()
-        def start():
-            entered.set()
-            release.wait(6)
-        with patch.object(management, 'start_gateway', side_effect=start) as start_gateway, \
-                patch.object(management, 'stop_gateway') as stop_gateway:
-            request = self.adapter.submit('gateway_start')
-            self.assertTrue(entered.wait(3))
-            try:
-                self.command('gateway_stop', expected_error=True)
-                self.command('refresh')
-                self.assertNotIn((request, 'gateway_start'), self.results)
-            finally:
-                release.set()
-            self.wait_for(lambda: (request, 'gateway_start') in self.results)
-            self.assertFalse(self.results[request, 'gateway_start'].error)
-            self.command('gateway_stop')
-            start_gateway.assert_called_once_with()
-            stop_gateway.assert_called_once_with()
-        original = dict(host='127.0.0.1', port=18761, scopes=[], platforms=[], platform_config_dir='fixture')
-        with patch.object(management, 'gateway_config', return_value=original) as read, \
-                patch.object(management, 'save_gateway') as save:
-            settings = self.command('gateway_read_config').payload
-            self.command('gateway_save_config', settings, {'port': 18763}, [])
-            save.assert_called_once_with(dict(original, port=18763), [])
-            read.return_value = dict(original, port=18764)
-            self.command('gateway_save_config', settings, {'port': 18765}, [], expected_error=True)
-            self.assertEqual(save.call_count, 1)
-
-    def test_slow_gateway_does_not_delay_power_stop_during_workspace_exit(self):
-        from qt_execution_fakes import ControlledPipeline, configure_project
-        project = self.command('create', self.root / 'gateway-and-power', '模拟挂测').project_id
-        workspace = self.adapter._service
-        resources = configure_project(workspace, workspace.projects.opened[project], (14,))
-        engine = ControlledPipeline()
-        entered, release = threading.Event(), threading.Event()
-        def slow_gateway():
-            entered.set()
-            release.wait(8)
-        with patch.object(workspace.management(), 'start_gateway', side_effect=slow_gateway), \
-                patch('src.core.network_adapter.read_adapter_identities', return_value=resources), \
-                patch('src.services.capability_device_services.PipelineOrchestrator', engine.factory), \
-                patch('serial.Serial', side_effect=AssertionError('physical serial forbidden')):
-            try:
-                request = self.command('prepare_execution', project, 'aging.start').payload
-                self.command('confirm_execution', project, request.token)
-                self.assertTrue(engine.started.wait(3))
-                self.adapter.submit('gateway_start')
-                self.assertTrue(entered.wait(3))
-                self.adapter.begin_close({project: 'discard'})
-                self.assertTrue(engine.stop_observed.wait(3))
-                self.assertTrue(workspace.resources.owners)
-                self.assertFalse(self.adapter.closed.is_set())
-            finally:
-                engine.release_stop.set()
-                engine.finish.set()
-                release.set()
-            self.assertTrue(self.adapter.wait_closed(5))
-            self.assertFalse(workspace.resources.owners)
 
     def test_close_workspace_interrupts_active_sql_scan_and_settles_each_read_once(self):
         from src.models.qt_log_history import HistoryEventFilter, job_event_channel

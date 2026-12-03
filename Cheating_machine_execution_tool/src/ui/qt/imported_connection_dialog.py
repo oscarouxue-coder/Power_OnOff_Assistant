@@ -2,6 +2,7 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QVBoxLayout
 
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.theme import button, label
 
 
@@ -15,7 +16,7 @@ class ImportedConnectionDialog(QDialog):
         self.resize(500, 180)
         self.busy = False
         layout = QVBoxLayout(self)
-        layout.addWidget(label('选择导入的接入配置', 'title'))
+        layout.addWidget(ModuleHeader(self, 'model-link'))
         self.candidates = QComboBox()
         self.candidates.addItem('请选择平台和来源' if choices else '暂无已导入的接入配置')
         for identity, description in choices:

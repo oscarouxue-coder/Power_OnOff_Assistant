@@ -4,7 +4,8 @@ from PySide6.QtWidgets import QComboBox, QDialog, QFormLayout, QHBoxLayout, QVBo
 
 from src.models.channel_resource_options import POWER_SERIAL_OPTIONS
 from src.services.qt_single_power import POWER_ACTIONS, SinglePowerTarget
-from src.ui.qt.theme import button, label
+from src.ui.qt.showcase_components import ModuleHeader
+from src.ui.qt.theme import button, card, label
 
 
 class SinglePowerDialog(QDialog):
@@ -19,10 +20,9 @@ class SinglePowerDialog(QDialog):
         self.setWindowTitle('单次自动上/下电 · ' + project.name)
         self.resize(470, 225)
         layout = QVBoxLayout(self)
-        heading = label('单次自动上/下电 · ' + project.name, 'title')
-        heading.setWordWrap(True)
-        layout.addWidget(heading)
-        form = QFormLayout()
+        layout.addWidget(ModuleHeader(self, 'power-cycle'))
+        panel = card()
+        form = QFormLayout(panel)
         targets = label('、'.join(f'DUT{number:02d}' for number in selection.numbers))
         targets.setWordWrap(True)
         form.addRow('目标通道', targets)
@@ -34,7 +34,7 @@ class SinglePowerDialog(QDialog):
         for action, text in POWER_ACTIONS.items():
             self.action.addItem(text, action)
         form.addRow('操作', self.action)
-        layout.addLayout(form)
+        layout.addWidget(panel)
 
         actions = QHBoxLayout()
         actions.addStretch()

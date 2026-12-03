@@ -232,7 +232,7 @@ class BlockerReview:
             'onu': workspace.onu_query.open,
             'pipeline': workspace.open_pipeline,
             'single_power': workspace.open_single_power,
-            'model': workspace.model_settings.open,
+            'model': workspace.model_settings.open_for_current,
         }
         opener = openers.get(page)
         if opener is None or not identifier:

@@ -195,6 +195,7 @@ def resolve_wifi_paths(
     *,
     on_log: LogCallback | None = None,
     sleep_fn: SleepCallback = time.sleep,
+    ssid_only: bool = False,
 ) -> dict[str, str]:
     """把厂商 Mapping 的第 N 组解析为真实 Radio/AP/SSID 实例路径。"""
     if band not in WIFI_MAPPING_PATHS:
@@ -219,8 +220,11 @@ def resolve_wifi_paths(
     if len(tokens) != 3 or any(not token for token in tokens):
         raise UbusError(f"{band} WiFi Mapping 格式异常：{groups[position - 1]}")
 
-    resolved: list[str] = []
+    paths: dict[str, str] = {}
+    path_keys = {"Radio": "radio", "AccessPoint": "access_point", "SSID": "ssid"}
     for token, node_name in zip(tokens, ("Radio", "AccessPoint", "SSID")):
+        if ssid_only and node_name != "SSID":
+            continue
         base_path = f"{WIFI_ROOT}{node_name}."
         payload = _get(
             client, session_id, base_path, on_log=on_log, sleep_fn=sleep_fn
@@ -228,12 +232,8 @@ def resolve_wifi_paths(
         nodes = _find_named_list(payload, node_name)
         if not nodes:
             raise UbusError(f"WiFi {node_name} 节点列表为空：{payload}")
-        resolved.append(_instance_from_mapping_token(token, nodes, node_name))
-    paths = {
-        "radio": f"{WIFI_ROOT}Radio.{resolved[0]}.",
-        "access_point": f"{WIFI_ROOT}AccessPoint.{resolved[1]}.",
-        "ssid": f"{WIFI_ROOT}SSID.{resolved[2]}.",
-    }
+        instance = _instance_from_mapping_token(token, nodes, node_name)
+        paths[path_keys[node_name]] = f"{base_path}{instance}."
     _emit(
         on_log,
         f"WiFi Mapping 已解析：频段={band}，SSID索引={ssid_index}，路径={paths}",

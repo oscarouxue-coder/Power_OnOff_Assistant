@@ -50,6 +50,7 @@ class DingTalkRemoteService:
         self.sender, self.session_sender, self.clock = sender, session_sender, clock
         self.send_interval = send_interval
         self.project_guarded = project_guarded
+        self.authorized_reply = lambda message: True
         self.lock = threading.RLock()
         self.transport, self.lease = None, None
         self.connection_status = "未启用"
@@ -87,9 +88,6 @@ class DingTalkRemoteService:
                         binding=bool(self.binding_code and self.clock() < self.binding_deadline))
 
     def start(self):
-        guard = getattr(self, "direct_admission", None)
-        if guard is not None:
-            guard("dingtalk", self.config)
         if self.stop_event.is_set():
             raise ValueError("接入服务正在退出")
         if self.transport is not None:
@@ -137,10 +135,6 @@ class DingTalkRemoteService:
         self.emit("指定群绑定成功，等待本地启用确认")
 
     def enable(self, enabled, *, persist=True):
-        if enabled:
-            guard = getattr(self, "direct_admission", None)
-            if guard is not None:
-                guard("dingtalk", self.config)
         self.conversation.router.cancel_platform("dingtalk")
         with self.lock:
             self.routing_generation += 1
@@ -414,6 +408,8 @@ class DingTalkRemoteService:
         return re.sub(r"(?i)(access_token|session|ticket)=([^\s&]+)", r"\1=<凭据已隐藏>", text)
 
     def _stream_allowed(self, message, generation):
+        if not self.authorized_reply(message):
+            return False
         with self.lock:
             return (not self.stop_event.is_set() and self.config["enabled"]
                     and generation == self.routing_generation and message.robot == self.config["robot_code"]
@@ -424,7 +420,8 @@ class DingTalkRemoteService:
                                 self.emit, self.card_token_cache)
 
     def _stream_title(self, message, session):
-        return f"项目：{load_push_project_name(self.project_path)} | {target_label(session)} | {message.nickname}"
+        project = getattr(self, 'workspace_project_label', '') or load_push_project_name(self.project_path)
+        return f"项目：{project} | {target_label(session)} | {message.nickname}"
 
     def _send_stream_final(self, message, title, text, identifier, generation):
         for chunk in split_text(title + '\n' + text):
@@ -443,7 +440,7 @@ class DingTalkRemoteService:
         if not text:
             return True
         try:
-            project = load_push_project_name(self.project_path)
+            project = getattr(self, 'workspace_project_label', '') or load_push_project_name(self.project_path)
             header = f"项目：{project}" + ((f" | {dut_label(channel)}" if isinstance(channel, int) else f" | {channel}") if channel is not None else "")
             header += " | " + message.nickname
             text = self._sanitize(header + "\n" + text)
@@ -495,7 +492,7 @@ class DingTalkRemoteService:
             except queue.Empty:
                 continue
             try:
-                if (not self.config["enabled"] or message.group != self.config["group"]
+                if (not self.authorized_reply(message) or not self.config["enabled"] or message.group != self.config["group"]
                         or message.corp != self.config["corp"]):
                     continue
                 session, expires = self.reply_context.get(self.identity(message), ("", 0))

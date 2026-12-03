@@ -2,9 +2,10 @@
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
+import re
 from typing import Optional
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRectF, QSignalBlocker, QSize, Qt, QSortFilterProxyModel, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, QSignalBlocker, QSize, Qt, QSortFilterProxyModel, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QComboBox, QGridLayout, QHBoxLayout,
     QFrame, QLineEdit, QListView, QSizePolicy, QStackedWidget, QStyle,
@@ -504,9 +505,30 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
         else:
             percent_width = 43 if run.progress is not None else 0
             headline = run.headline or project.channel_text
+            target = None
             if project.project_type == 'power_cycle' and run.progress is not None:
                 headline = headline.removeprefix('整批已完成 ').removeprefix('已完成 ')
-            line(headline, x, y + 46, width - percent_width, font=metric if run.progress is not None else title)
+                target = re.search(r'(?<=\d)(\s*/\s*\d+\s*轮)$', headline)
+            span = width - percent_width
+            if target and span > 0:
+                painter.setFont(metric)
+                metrics = painter.fontMetrics()
+                completed = metrics.elidedText(headline[:target.start()], Qt.TextElideMode.ElideRight, int(span))
+                completed_width = metrics.horizontalAdvance(completed)
+                baseline = y + 46 + (max(20, metrics.height() + 2) - metrics.height()) / 2 + metrics.ascent()
+                painter.setPen(QColor(V13_PALETTE.text))
+                painter.drawText(QPointF(x, baseline), completed)
+                if completed_width < span:
+                    target_font = QFont(metric)
+                    target_font.setPixelSize(15)
+                    target_font.setWeight(QFont.Weight.Medium)
+                    painter.setFont(target_font)
+                    painter.setPen(QColor(MUTED))
+                    caption = painter.fontMetrics().elidedText(target.group(), Qt.TextElideMode.ElideRight,
+                                                               int(span - completed_width))
+                    painter.drawText(QPointF(x + completed_width, baseline), caption)
+            else:
+                line(headline, x, y + 46, span, font=metric if run.progress is not None else title)
             if run.progress is not None:
                 line(f'{run.progress}%', x + width - percent_width, y + 46, percent_width,
                      V13_PALETTE.brand, bold, right=True)

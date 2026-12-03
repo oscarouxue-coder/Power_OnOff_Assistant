@@ -1,10 +1,11 @@
 """Browse and manage a single project's existing diagnostic reports."""
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.layout_preferences import SplitterLayout
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSplitter, QTabWidget, QVBoxLayout)
 
-from src.ui.qt.theme import button, label
+from src.ui.qt.theme import BusyButtonAppearance, button, label
 from src.models.ai_session_scope import dut_label
 
 
@@ -24,13 +25,11 @@ class AiReportDialog(QDialog):
         self.detail = None
         self.handoff_confirmation = None
         self.busy = False
+        self._busy_appearance = BusyButtonAppearance(self)
 
         layout = QVBoxLayout(self)
-        header = QHBoxLayout()
-        title = label('诊断报告 · ' + self.project_name, 'title')
-        title.setTextFormat(Qt.TextFormat.PlainText)
-        title.setWordWrap(True)
-        header.addWidget(title, 1)
+        bar = ModuleHeader(self, 'projects')
+        header = bar.actions
         self.handoff_button = button('继续排查…', self._handoff)
         header.addWidget(self.handoff_button)
         self.refresh_button = button('刷新报告', lambda: self._submit('ai_report_open', self._current()))
@@ -45,7 +44,7 @@ class AiReportDialog(QDialog):
         self.clear_action = menu.addAction('清空全部…', lambda: self._delete(tuple(self.rows)))
         self.manage_button.setMenu(menu)
         header.addWidget(self.manage_button)
-        layout.addLayout(header)
+        layout.addWidget(bar)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.reports = QListWidget()
@@ -101,7 +100,9 @@ class AiReportDialog(QDialog):
         self.delete_action.setEnabled(bool(selected) and not self.busy)
         self.clear_action.setEnabled(bool(self.rows) and not self.busy)
 
-    def set_busy(self, busy):
+    def set_busy(self, busy, *, transient=False):
+        self._busy_appearance.update(busy, self.refresh_button, self.handoff_button, self.manage_button,
+                                     transient=transient)
         self.busy = busy
         self._sync()
 

@@ -108,7 +108,6 @@ class ProjectWorkspace(tk.Tk):
         self.project_menu.add_separator()
         self.project_menu.add_command(label='远程可访问项目…', command=self.remote_project_range)
         self.project_menu.add_command(label='选择导入的接入配置…', command=self.imported_connection)
-        self.project_menu.add_command(label='多实例 / 统一网关…', command=self.open_instance_management)
         self.project_menu.add_command(label='核实未知任务…', command=self.resolve_unknown)
         self.save_button = ttk.Button(toolbar, text='保存项目', command=self.save_project, state='disabled',
                                       style='Workbench.Header.TButton')
@@ -116,7 +115,6 @@ class ProjectWorkspace(tk.Tk):
         self.settings_menu = tk.Menu(self, tearoff=False)
         self.settings_menu.add_command(label='远程可访问项目…', command=self.remote_project_range)
         self.settings_menu.add_command(label='选择导入的接入配置…', command=self.imported_connection)
-        self.settings_menu.add_command(label='多实例 / 统一网关…', command=self.open_instance_management)
         self.settings_menu.add_command(label='核实未知任务…', command=self.resolve_unknown)
         ttk.Menubutton(toolbar, text='全局设置 ▾', menu=self.settings_menu,
                         style='Workbench.Header.TMenubutton').pack(side='right')
@@ -498,25 +496,6 @@ class ProjectWorkspace(tk.Tk):
                     dialog.destroy()
         ttk.Button(dialog, text='保存', command=save).pack(side='right', padx=16, pady=12)
         apply_module_theme(dialog)
-
-    def open_instance_management(self):
-        if self.closing:
-            return
-        existing = vars(self).get('_management_window')
-        if existing is not None and existing.winfo_exists():
-            existing.deiconify()
-            existing.lift()
-            return
-        from src.ui.ai_multi_instance_tab import MultiInstanceTab
-        window = self._management_window = tk.Toplevel(self)
-        window.title('多实例 / 统一网关')
-        window.geometry('1040x780')
-        panel = MultiInstanceTab(window, self.service.management())
-        def close():
-            panel.dispose()
-            window.destroy()
-        window.protocol('WM_DELETE_WINDOW', close)
-        apply_module_theme(window)
 
     def resolve_unknown(self):
         entries = self.service.resources.unknown_gui()

@@ -101,6 +101,16 @@ class OnuCapabilityTests(unittest.TestCase):
         self.assertEqual("failed", result["state"])
         self.registration.register.assert_not_called()
 
+    def test_confirmed_preview_rejects_changed_registration_commands(self):
+        targets = dict(serial_numbers=['GPONA62D6F78'])
+        self.approve('preview', **targets)
+        preview = self.run_job('preview', **targets)['result']
+        self.approve('register', **targets)
+        result = self.run_job('register', **targets, onu_id=19, preview_digest=preview['preview_digest'])
+        self.assertEqual('failed', result['state'])
+        self.assertIn('预览已变化', result['result']['error'])
+        self.registration.register.assert_not_called()
+
     def test_whole_olt_discovery_does_not_allow_whole_olt_registration(self):
         with self.assertRaises(CapabilityError) as caught:
             self.service.onu.scope(dict(self.args, shelf=0, slot=0, pon=0), "register")

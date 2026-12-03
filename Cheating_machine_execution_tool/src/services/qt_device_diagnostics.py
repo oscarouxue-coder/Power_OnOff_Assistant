@@ -26,14 +26,31 @@ FEATURES = ('power', 'telnet', 'wifi', 'ping')
 CONFIGURE = 'diagnostics.qt.configure'
 SERIAL_SYSTEM_TOOL = dict(name='read_serial_system', description='通过当前已授权通道的串口读取固定系统版本及运行时间；仅在串口空闲时登录。',
                           parameters=dict(type='object', properties={}, additionalProperties=False))
+TELNET_CONNECT_TOOL = dict(name='connect_dut_telnet', description='通过选定样机的已配置网卡和凭据建立 Telnet 登录，仅在本轮复用。',
+                           parameters=dict(type='object', properties={}, additionalProperties=False))
 
 
 class QtDiagnosticToolExecutor(DiagnosticToolExecutor):
     def execute(self, name, arguments, deep=False):
+        if name == TELNET_CONNECT_TOOL['name']:
+            if arguments != {}:
+                raise ValueError('项目 Telnet 连接使用本轮已有的目标配置')
+            if self.transport is not None and self.transport.kind != 'Telnet':
+                raise ValueError('当前设备连接使用串口，请重新请求 Telnet 连接')
+            if self.transport is None and any(
+                    (r.get('channel'), r.get('host'), r.get('port')) ==
+                    (self.target.channel, self.target.host, self.target.port) for _, r in self.store.pending_recovery()):
+                raise ValueError('目标有待核实的临时诊断操作，请先办理恢复再连接')
+            self.transport_factory = partial(self.transport_factory, telnet_only=True)
+            connection = self._connection()
+            return dict(state='connected', transport=connection.kind, channel=self.target.channel,
+                        source_ip=self.target.bind_ip, host=self.target.host, port=self.target.telnet_port)
         if name != SERIAL_SYSTEM_TOOL['name']:
             return super().execute(name, arguments, deep)
         if arguments != {}:
             raise ValueError('固定串口系统查询不接受命令或目标参数')
+        if getattr(self, 'telnet_requested', False):
+            raise ValueError('本轮明确指定 Telnet，串口主动查询未执行')
         if self.transport is not None and self.transport.kind != '串口':
             raise ValueError('本轮正在使用其他连接，请另起一轮明确使用串口。')
         original = self.transport_factory
@@ -93,6 +110,9 @@ class QtDevicePermissions(AiPermissionService):
 
     def activate(self, identifier):
         session = self.store.chat(identifier)
+        global_access = getattr(self.owner, 'global_access', None)
+        if global_access and global_access.permission(session):
+            return
         access = self.project_access(session)
         if access:
             if not access.permission_revision or not self.owner.collection_status(identifier)['enabled']:
@@ -107,6 +127,14 @@ class QtDevicePermissions(AiPermissionService):
         super().activate(identifier)
 
     def status(self, identifier):
+        global_access = getattr(self.owner, 'global_access', None)
+        session = self.store.chat(identifier)
+        bound = global_access.permission(session) if global_access else None
+        if bound:
+            _, mode, revision = bound
+            enabled = self.owner.collection_status(identifier)['enabled']
+            return dict(mode=mode, preferred_mode=mode, label=PERMISSION_LABELS[mode], enabled=enabled,
+                        grant_id=revision if enabled and mode == FULL else '')
         status = super().status(identifier)
         access = self.project_access(self.store.chat(identifier))
         if access:
@@ -175,7 +203,7 @@ class QtDeviceDiagnostics:
     def busy(self, target):
         return bool(self.busy_reason(target))
 
-    def busy_reason(self, target):
+    def busy_reason(self, target, *, operator_target=None):
         e = self.execution
         if e.closed or e.closing or e.workspace_close_requested():
             return '项目正在关闭，主动查询未执行'
@@ -185,7 +213,18 @@ class QtDeviceDiagnostics:
             return '项目配置正在编辑，主动查询未执行'
         if target is None:
             return '当前会话没有有效设备目标'
-        if e.other_jobs_active():
+        conversation = self.chat.conversation
+        access = getattr(conversation, 'global_access', None)
+        sid = getattr(access.worker, 'identifier', None) if access else None
+        global_target = operator_target is not None and operator_target == target
+        if sid:
+            session = self.store.chat(sid)
+            if access.permission(session):
+                turn = access.valid(session)
+                if not turn or target not in turn.targets:
+                    return '当前会话权限或本次设备目标已变化'
+                global_target = True
+        if not global_target and e.other_jobs_active():
             return '其他项目存在活动业务，当前诊断准入保护未放行'
         keys = ['adapter:' + target.vlan, 'serial:' + target.port]
         reason = e.workspace.resources.block_reason_for(e.context.identity.project_id, keys)
@@ -214,7 +253,7 @@ class QtDeviceDiagnostics:
                      and monitor.profile is not None
                      and monitor.profile == current_profile(self.store, monitor.profile)
                      and self.chat.conversation.target_current(target))
-        return '' if monitored or self.active(target) else '目标或诊断授权已变化，主动查询未执行'
+        return '' if global_target or monitored or self.active(target) else '目标或诊断授权已变化，主动查询未执行'
 
     def shared_busy(self, target):
         e = self.execution

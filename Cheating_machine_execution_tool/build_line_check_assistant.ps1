@@ -81,7 +81,6 @@ $applicationIcon = Join-Path $projectRoot "assets\icons\DUTPilot-01.ico"
 $runtimeConfigDir = Join-Path $projectRoot "Auto_power_on_off_tool\config"
 $portableDir = Join-Path $distDir "DUTPilot_portable"
 $exePath = Join-Path $portableDir "DUTPilot.exe"
-$portableConfigDir = Join-Path $portableDir "Auto_power_on_off_tool\config"
 $portableZip = Join-Path $distDir "DUTPilot_portable.zip"
 $portableZipChecksum = Join-Path $distDir "DUTPilot_portable.zip.sha256.txt"
 $packageVerifier = Join-Path $projectRoot "scripts\verify_slim_package.py"
@@ -129,6 +128,19 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "PyInstaller failed with exit code $LASTEXITCODE"
     }
+    $versionHeader = Get-Content -LiteralPath $versionInfo -Encoding UTF8 -TotalCount 1
+    if ($versionHeader -notmatch '^DUTPilot [vV]?([0-9]+\.[0-9]+\.[0-9]+)\s') { throw "Invalid Qt version" }
+    $payloadDir = Join-Path (Join-Path $portableDir "versions") $Matches[1]
+    $portableConfigDir = Join-Path $payloadDir "Auto_power_on_off_tool\config"
+    $workbenchDir = [IO.Path]::GetFullPath((Join-Path $distDir "workbench"))
+    $payloadDir = [IO.Path]::GetFullPath($payloadDir)
+    if ((Split-Path -Parent $workbenchDir) -ne $distDir -or
+        (Split-Path -Parent $payloadDir) -ne (Join-Path $portableDir "versions")) {
+        throw "Invalid versioned payload path"
+    }
+    New-Item -ItemType Directory -Path (Split-Path -Parent $payloadDir) -ErrorAction Stop | Out-Null
+    Move-Item -LiteralPath $workbenchDir -Destination $payloadDir -ErrorAction Stop
+    Move-Item -LiteralPath (Join-Path $distDir "DUTPilotLauncher.exe") -Destination $exePath -ErrorAction Stop
     if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
         throw "PyInstaller did not create the expected file: $exePath"
     }
@@ -163,6 +175,9 @@ try {
         throw "Portable configuration generation failed with exit code $LASTEXITCODE"
     }
 
+    Copy-Item -LiteralPath $versionInfo -Destination (Join-Path $payloadDir "VERSION_INFO.txt") -Force
+    & $PythonExecutable -I -X utf8 (Join-Path $projectRoot "src\services\portable_update.py") --write-build-manifest $payloadDir
+    if ($LASTEXITCODE -ne 0) { throw "Failed to inventory the Qt version directory" }
     $portableExe = Join-Path $portableDir "DUTPilot.exe"
     $exeHash = (Get-FileHash -LiteralPath $portableExe -Algorithm SHA256).Hash
     Set-Content `

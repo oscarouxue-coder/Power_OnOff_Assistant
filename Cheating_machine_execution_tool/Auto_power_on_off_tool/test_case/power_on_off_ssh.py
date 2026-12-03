@@ -225,6 +225,10 @@ class PowerOnOffSsh(QThread):
             order_ = self.cf.read_config_file('./config/' + (self.config_file_path),
                                               'order')  # 返回所有命令的键值对
             while True:
+                observe_property = getattr(self, 'property_window', None)
+                property_cycle = times
+                property_offered = False
+                property_readback = {} if observe_property else None
                 try:
                     if self.flag:
                         self.reset_status(power_num - 1)
@@ -271,6 +275,8 @@ class PowerOnOffSsh(QThread):
                                     f'准备第{attempt + 1}/{total}次验证'
                                 ),
                             )
+                            if observe_property:
+                                ssh.property_capture = lambda cmd, output: self.property_capture(property_readback, cmd, output)
                             result = ssh.connect_ssh()
                             if not result:
                                 self.ping_status_list[power_num - 1] = 1
@@ -365,6 +371,10 @@ class PowerOnOffSsh(QThread):
                             # time.sleep(create_float_num(3))  # 给个随机时间试试
                             return False
                         if times == self.test_number:
+                            if observe_property:
+                                observe_property(power_num, property_cycle, 0, 'no_final_cycle_window',
+                                                 ready_host=gateway_ip, reuse=property_readback)
+                                property_offered = True
                             self.logger.info(
                                 f'The device of channel {power_num} of programmable power supply  restarts {self.test_number} times, please replace the device！')
 
@@ -379,7 +389,16 @@ class PowerOnOffSsh(QThread):
                         times += 1
                         timestamp = time.strftime('%Y-%m-%d-%H:%M:%S', time.localtime(time.time()))
                         file.write(f'{timestamp}指令执行完成，等待：{self.wait_command_done}s后断电\n'.encode())
-                        time.sleep(self.wait_command_done)
+                        if observe_property:
+                            close_window = observe_property(power_num, property_cycle, self.wait_command_done,
+                                                            ready_host=gateway_ip, reuse=property_readback)
+                            property_offered = True
+                            try:
+                                time.sleep(self.wait_command_done)
+                            finally:
+                                close_window()
+                        else:
+                            time.sleep(self.wait_command_done)
                         timestamp = time.strftime('%Y-%m-%d-%H:%M:%S', time.localtime(time.time()))
                         file.write(f'{timestamp}本次测试之后已等待：{self.wait_command_done}s\n'.encode())
                     else:
@@ -391,6 +410,7 @@ class PowerOnOffSsh(QThread):
                     return None
                 except Exception as e:
                     if not isinstance(e, PowerCommandError) and 'WinError' in str(e):
+                        property_offered = True  # The original code retries the same cycle.
                         timestamp = time.strftime('%Y_%m_%d %H:%M:%S ', time.localtime(time.time()))
                         file.write(f'{timestamp}出现一次{str(e)}异常，等待20s后再次连接\n'.encode())
                         time.sleep(20)
@@ -407,6 +427,9 @@ class PowerOnOffSsh(QThread):
                                                                    self.recv_email)
                     file.write(f'通道 {power_num} 程序运行异常：{e}\n'.encode())
                     return False
+                finally:
+                    if observe_property and not property_offered:
+                        observe_property(power_num, property_cycle, 0, 'device_not_ready')
 
     def check_status_code(self, power_num, code, attempts=1):
         """

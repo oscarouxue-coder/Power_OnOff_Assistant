@@ -167,6 +167,7 @@ class QtChannelConfiguration:
         self.cache = None
         self.cache_hash = None
         self.channels = capabilities.channel_configuration
+        self.channels.project_apply = self.apply_project_channels
         self.path = self.channels.store.config_path
         token = dict(type='string', minLength=32, maxLength=32)
         row = object_schema({'number': dict(type='integer', minimum=1, maximum=16),
@@ -209,6 +210,29 @@ class QtChannelConfiguration:
                 capabilities.registry.register(CapabilitySpec('channels.editor.' + suffix, '本机网卡改名 ' + suffix,
                     '仅供本机操作员审阅网卡 GUID 与受影响通道。沿用单次 Windows 改名及同一 GUID 回读。',
                     schema, handler, risk=risk, sources=('gui',), resource_requirements=('adapter', 'configuration')))
+            capabilities.registry.register(CapabilitySpec('network.project.rename', '修改网卡名称并同步项目草稿',
+                '由本机按接口 GUID 核对 Windows 网卡及所有受影响项目后改名。',
+                object_schema(dict(channel_ids=dict(type='array', minItems=1, maxItems=1,
+                    items=dict(type='integer', minimum=1, maximum=16)), new_name=rename_fields['new_name']),
+                    ('channel_ids', 'new_name')), self._rename_from_chat, risk='dangerous', sources=('local',),
+                resource_scope=lambda args: self._chat_rename_plan(args)[1]))
+
+    def _chat_rename_plan(self, args):
+        self._guard()
+        if self.opened:
+            raise CapabilityError('editor_open', '请先保存或关闭通道编辑器。')
+        number = args['channel_ids'][0]
+        channel = next(c for c in self.snapshot()['channels'] if c['section'] == 'channel_' + str(number))
+        review, display = self.adapter_rename.prepare(self, dict(number=number, revision=self._revision(),
+            old_name=channel['adapter_alias'] or channel['vlan_name'], new_name=args['new_name']))
+        binding = [[str(value) for value in items] for items in review['binding']]
+        return review, dict(id='qt-adapter:' + review['guid'], 变更=display['summary'], 配置指纹=fingerprint(binding))
+
+    def _rename_from_chat(self, args, authority):
+        review, scope = self._chat_rename_plan(args)
+        self.capabilities.scopes.require(authority, scope)
+        result = self.adapter_rename.apply(self, review)
+        return {k: v for k, v in result.items() if k != 'draft'}
 
     @property
     def opened(self):
@@ -400,6 +424,27 @@ class QtChannelConfiguration:
         pending, self.pending = self.pending, None
         if not pending or pending['confirmation'] != arguments['confirmation'] or time.monotonic() - pending['created'] > 120:
             raise CapabilityError('confirmation_expired', '通道保存确认已失效，请重新预览')
+        self._save_project(pending)
+        return self._load()
+
+    def apply_project_channels(self, arguments, authority, selecting):
+        self._guard()
+        if self.opened:
+            raise CapabilityError('editor_open', '请先保存或关闭项目通道编辑器。')
+        revision = self._revision()
+        prepared = self.channels.prepare(arguments, selecting)
+        self.capabilities.scopes.require(authority, prepared['scope'])
+        if prepared['unchanged']:
+            return dict(ok=True, changed=False)
+        profile = read_project_profile(self.context.config_dir)
+        before, after = prepared['before'], prepared['after']
+        if profile and profile['test_type'] == 'service_aging' and before['power_serial_port'] != after['power_serial_port']:
+            raise CapabilityError('invalid_parameters', '持续供电老化项目保留原电源配置。')
+        updated = profile_with_environment(profile, after, before=before) if profile else None
+        self._save_project(dict(revision=revision, prepared=prepared, profile=updated))
+        return dict(ok=True, changed=True, revision=self.context.identity.revision, device_authority_changed=False)
+
+    def _save_project(self, pending):
         if self._revision() != pending['revision']:
             raise ReviewRequired('configuration_changed', '确认后配置变化，未覆盖，请重新加载', 'channels', 'reload')
         self.workspace.guard_project_workers(self.context)
@@ -466,7 +511,6 @@ class QtChannelConfiguration:
         finally:
             self.capabilities.resources.release(owner, uncertain=uncertain)
         self.capabilities.emit('[Qt通道] 已按原规则保存已选通道并提交项目版本，未执行设备操作')
-        return self._load()
 
     def _reflect(self, value):
         self.cache = deepcopy({key: value[key] for key in ('channels', 'power_serial_port', 'device_ip')})

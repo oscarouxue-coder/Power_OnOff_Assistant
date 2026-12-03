@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QTabWidg
 from src.models.ai_session_scope import dut_label
 from src.models.qt_device_inventory import inventory_lease_labels
 from src.models.project_profile import adb_serial_from_key
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import button, label
 
@@ -76,11 +77,11 @@ class DeviceInventoryDialog(QDialog):
         available = self.screen().availableGeometry()
         self.resize(min(1040, int(available.width() * .94)), min(600, int(available.height() * .90)))
         outer = QVBoxLayout(self)
-        header = QHBoxLayout()
-        header.addWidget(label('设备管理', 'title'), 1)
+        bar = ModuleHeader(self, 'devices', '设备管理')
+        header = bar.actions
         self.refresh_button = button('刷新串口/网卡', refresh)
         header.addWidget(self.refresh_button)
-        outer.addLayout(header)
+        outer.addWidget(bar)
 
         self.tabs = QTabWidget()
         self.adapters = _table('adapters', ('name', 'state', 'guid', 'lease'),

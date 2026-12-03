@@ -66,6 +66,8 @@ REQUIRED_QT_FILES = (
     'qt_licenses/PySide6-Essentials/LicenseRef-Qt-Commercial.txt',
     'qt_licenses/shiboken6/LicenseRef-Qt-Commercial.txt',
     'assets/translations/scrollbar_zh_CN.qm',
+    'assets/icons/spin-up.svg', 'assets/icons/spin-down.svg',
+    'assets/icons/spin-up-disabled.svg', 'assets/icons/spin-down-disabled.svg',
     QT_ICON_RELATIVE_PATH,
 )
 
@@ -116,7 +118,7 @@ def inspect_archive(exe: Path, excluded: list[str]) -> dict:
     }
 
 
-def inspect_portable(exe: Path, portable_zip: Path) -> dict:
+def inspect_portable(exe: Path, portable_zip: Path, config_prefix='') -> dict:
     root = "DUTPilot_portable/"
     required = {
         root + name for name in (
@@ -128,7 +130,7 @@ def inspect_portable(exe: Path, portable_zip: Path) -> dict:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from scripts.create_portable_config import PORTABLE_CONFIG_NAMES
 
-    required.update(root + "Auto_power_on_off_tool/config/" + name for name in PORTABLE_CONFIG_NAMES)
+    required.update(root + config_prefix + "Auto_power_on_off_tool/config/" + name for name in PORTABLE_CONFIG_NAMES)
     with zipfile.ZipFile(portable_zip) as bundle:
         bad = bundle.testzip()
         if bad:
@@ -175,12 +177,42 @@ def inspect_qt_imports(files: dict) -> dict:
     return imports
 
 
-def inspect_qt_directory(exe: Path, portable_zip: Path, excluded: list[str]) -> dict:
+def verify_qt_executable(binary, release):
     import pefile
+    major, minor, patch = map(int, release.split('.'))
+    with pefile.PE(str(binary)) as image:
+        if image.FILE_HEADER.Machine != 0x8664 or image.OPTIONAL_HEADER.Subsystem != 2:
+            raise ValueError(f'{binary.name} is not a Windows x64 GUI executable')
+        version = getattr(image, 'VS_FIXEDFILEINFO', ())
+        if not version or (version[0].ProductVersionMS, version[0].ProductVersionLS) != (major << 16 | minor, patch << 16):
+            raise ValueError(f'{binary.name} product version differs from {release}')
+        if not {3, 14}.issubset({entry.id for entry in image.DIRECTORY_ENTRY_RESOURCE.entries}):
+            raise ValueError('The Windows executable icon resources are missing')
 
-    archive = CArchiveReader(str(exe))
+
+def inspect_qt_directory(exe: Path, portable_zip: Path, excluded: list[str]) -> dict:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+    from src.services.portable_update import PAYLOAD_MANIFEST, file_version, payload_files, read_record
+    directory_root = exe.parent
+    release = file_version(directory_root / 'VERSION_INFO.txt')
+    directory = directory_root / 'versions' / release
+    if payload_files(directory) != read_record(directory / PAYLOAD_MANIFEST):
+        raise ValueError('Qt payload file manifest differs from the shipped files')
+    if (directory / 'CONFIRMED_CASES.json').read_bytes() != (directory_root / 'CONFIRMED_CASES.json').read_bytes():
+        raise ValueError('Qt runtime case snapshot differs from the portable snapshot')
+    launcher = CArchiveReader(str(exe))
+    if 'run_dutpilot_launcher' not in launcher.toc:
+        raise ValueError('Stable update launcher is missing')
+    launcher_pyz, = [name for name in launcher.toc if name.lower().endswith('.pyz')]
+    launcher_modules = launcher.open_embedded_archive(launcher_pyz).toc
+    if not {'src.services.portable_update', 'src.core.host_resource_lock'}.issubset(launcher_modules):
+        raise ValueError('Stable launcher modules are missing')
+    executable = directory / 'DUTPilot.exe'
+    archive = CArchiveReader(str(executable))
     modules = archive.open_embedded_archive('PYZ-00.pyz').toc
-    directory = exe.parent
+    if 'src.services.portable_update' not in modules:
+        raise ValueError('Portable update service is missing from the Qt payload')
     files = {path.relative_to(directory).as_posix(): path for path in directory.rglob('*') if path.is_file()}
     missing = sorted(set(REQUIRED_QT_MODULES) - modules.keys()) + sorted(set(REQUIRED_QT_FILES) - files.keys())
     if missing:
@@ -189,20 +221,16 @@ def inspect_qt_directory(exe: Path, portable_zip: Path, excluded: list[str]) -> 
     if not {'run_dutpilot_qt', 'pyi_rth_pyside6'}.issubset(archive.toc):
         raise ValueError('Qt entry point or PyInstaller runtime hook is missing')
 
-    package_names = {name.replace('/', '.').lower() for name in (*modules, *files)}
+    entries = (*modules, *files, *launcher_modules, *launcher.toc)
+    package_names = {name.replace('\\', '.').replace('/', '.').lower() for name in entries}
     unwanted = {name for name in package_names if any(name == prefix.lower() or name.startswith(prefix.lower() + '.')
                 for prefix in excluded) or 'openblas' in name}
     if unwanted:
         raise ValueError('Excluded dependency still bundled: ' + ', '.join(sorted(unwanted)))
 
-    with pefile.PE(str(exe)) as image:
-        if image.FILE_HEADER.Machine != 0x8664 or image.OPTIONAL_HEADER.Subsystem != 2:
-            raise ValueError('The Qt entry is not a Windows x64 GUI executable')
-        version = getattr(image, 'VS_FIXEDFILEINFO', ())
-        if not version or (version[0].ProductVersionMS, version[0].ProductVersionLS) != (0x00010003, 0):
-            raise ValueError('Windows product version differs from 1.3.0')
-        if not {3, 14}.issubset({entry.id for entry in image.DIRECTORY_ENTRY_RESOURCE.entries}):
-            raise ValueError('The Windows executable icon resources are missing')
+    for binary in (exe, executable):
+        verify_qt_executable(binary, release)
+
 
     source = Path(__file__).resolve().parents[1]
     if (directory / 'VERSION_INFO.txt').read_bytes() != (
@@ -214,14 +242,15 @@ def inspect_qt_directory(exe: Path, portable_zip: Path, excluded: list[str]) -> 
     with zipfile.ZipFile(portable_zip) as bundle:
         root = 'DUTPilot_portable/'
         zipped = [name.removeprefix(root) for name in bundle.namelist() if not name.endswith('/')]
-        if sorted(zipped) != sorted(files):
+        all_files = {path.relative_to(directory_root).as_posix(): path for path in directory_root.rglob('*') if path.is_file()}
+        if sorted(zipped) != sorted(all_files):
             raise ValueError('Qt ZIP and portable directory file lists differ')
-        for name, path in files.items():
+        for name, path in all_files.items():
             if hashlib.sha256(bundle.read(root + name)).digest() != hashlib.sha256(path.read_bytes()).digest():
                 raise ValueError('Qt ZIP entry differs from the portable file: ' + name)
     return dict(exe_bytes=exe.stat().st_size, exe_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
                 archive_entries=len(archive.toc), python_modules=len(modules), windows_gui_x64=True,
-                product_version='1.3.0', directory_files=len(files), qt_zip_files_match=True,
+                product_version=release, directory_files=len(all_files), qt_zip_files_match=True,
                 qt_libraries=sorted(name for name in files if name.startswith('PySide6/') and name.endswith('.dll')),
                 required_modules=list(REQUIRED_QT_MODULES), required_files=list(REQUIRED_QT_FILES), qt_imports=qt_imports,
                 excluded_modules=excluded)
@@ -256,7 +285,8 @@ def main() -> None:
     args = parser.parse_args()
     report = (inspect_qt_directory(args.exe, args.zip, args.exclude) if args.gui == 'Qt'
               else inspect_archive(args.exe, args.exclude))
-    report.update(inspect_portable(args.exe, args.zip))
+    prefix = 'versions/' + report['product_version'] + '/' if args.gui == 'Qt' else ''
+    report.update(inspect_portable(args.exe, args.zip, prefix))
     report.update(inspect_case_snapshot(args.exe, args.zip, args.case_snapshot, gui=args.gui))
     report.update({
         "gui": args.gui,

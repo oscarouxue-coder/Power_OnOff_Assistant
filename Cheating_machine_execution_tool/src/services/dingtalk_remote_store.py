@@ -138,6 +138,13 @@ class RemoteMailbox:
             # 已处理消息只保留去重ID，不长期重复保存聊天正文。
             self.db.execute("UPDATE inbox SET state=?,payload='{}' WHERE id=?", (state, identifier))
 
+    def request_status(self, identifier):
+        with self.lock:
+            row = self.db.execute("SELECT state FROM inbox WHERE id=?", (identifier,)).fetchone()
+        states = dict(pending='已接收，等待处理', processing='正在提交', done='项目收件箱已处理',
+                      interrupted='处理已中断', cancelled='已取消', failed='处理失败')
+        return states.get(row[0], row[0]) if row else '收件状态待确认'
+
     def routes(self):
         with self.lock:
             return dict((r[0], (r[1], r[2])) for r in self.db.execute("SELECT * FROM routes"))

@@ -89,6 +89,24 @@ class QtChannelConfigurationTests(unittest.TestCase):
         self.assertEqual(draft.values['channels'][6]['serial_port'], 'COM17')
         self.assertEqual(store.config_path.read_bytes(), original)
 
+    def test_reviewed_chat_selection_publishes_the_original_project_version(self):
+        from src.models.capabilities import CapabilityAuthority
+        draft = self.open()
+        self.command('channels_editor_close', self.identifier, dict(token=draft.token))
+        service = self.adapter._executions[self.identifier].capabilities
+        auth = CapabilityAuthority('operator', 'session', 'select', (), approved=True)
+        revision = service.execute('channels.candidates', {}, auth)['revision']
+        args = dict(selected_channel_ids=[2], revision=revision)
+        scope = service.registry.get('channels.select').resource_scope(args)
+        service.scopes.grant(auth.principal, scope, 'operator')
+        before = self.context.identity.revision
+        self.assertTrue(service.execute('channels.select', args, auth)['changed'])
+        self.assertNotEqual(before, self.context.identity.revision)
+        path = self.context.saved_root / 'Auto_power_on_off_tool/config/network_card_ip.ini'
+        self.assertEqual(['channel_2'], [row.section for row in ChannelConfigStore(path).load()])
+        with self.assertRaises(ValueError):
+            service.execute('channels.select', args, auth)
+
     def test_selected_only_save_matches_original_serializer_and_derives_ips(self):
         draft = self.open()
         args = self.arguments(draft)

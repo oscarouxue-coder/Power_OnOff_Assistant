@@ -1,5 +1,6 @@
 """Local operator edits for the existing workspace platform configuration."""
 from src.models.capabilities import fingerprint
+from src.services import qt_peer_settings
 from src.models.project_review import ReviewRequired
 from src.services.message_push_config_service import MessagePushConfigService, load_push_project_name
 from src.services.qt_imported_connections import PLATFORM_NAMES
@@ -32,11 +33,8 @@ class QtPlatformConfiguration:
 
     def _blocked_mode(self):
         workspace = self.workspace
-        management = workspace._management
-        if workspace.gateway_slot is not None or workspace.gateway_runtime is not None or workspace.gateway_error:
-            return '当前使用统一接入或接入状态待核对，不能编辑直连应用配置。'
-        if management is not None and (management.host.server is not None or management.host.stopping):
-            return '请先停止本机网关并等待收尾，再编辑直连应用配置。'
+        if workspace.peer_runtime is not None or workspace.remote_access_error:
+            return '已配置项目路由或接入状态待核对，不能编辑直连应用配置。'
         return ''
 
     def _blocked(self, kind, values):
@@ -48,6 +46,13 @@ class QtPlatformConfiguration:
         return ''
 
     def open(self, context, kind):
+        source = getattr(self.workspace, 'peer_settings_source', 'Qt 设置')
+        connection = qt_peer_settings.connection_summary(self.workspace, kind) + ' · ' + source
+        if context is None:
+            return dict(values={field: '' for field in FIELDS[kind]}, connection=connection, revision='',
+                        blocked='已进入工作台连接设置。编辑机器人凭据及首次绑定群时请打开本机项目。',
+                        group='', trial=None, notifications_enabled=False, mode_blocked=True,
+                        direct=dict(group=False, p2p=False))
         _, values, _, push, revision = self._read(context, kind)
         draft = {key: values.get(key, '') for key in FIELDS[kind]}
         if kind == 'dingtalk' and not draft['webhook']:
@@ -64,11 +69,26 @@ class QtPlatformConfiguration:
                 pass
             else:
                 trial = dict(project=project_name, group=group)
-        return dict(values=draft, revision=revision, blocked=self._blocked(kind, values),
+        return dict(values=draft, revision=revision, blocked=self._blocked(kind, values), connection=connection,
                     group=values.get('group_name', ''), trial=trial,
                     notifications_enabled=values.get('push_enabled', False), mode_blocked=self._blocked_mode(),
                     direct=(dict(group=values['enabled']) if kind == 'dingtalk' else
                             dict(group=values['group_enabled'], p2p=values['p2p_enabled'])))
+
+    def peer_edit(self, context, kind):
+        return qt_peer_settings.edit_settings(self.workspace, kind)
+
+    def peer_save(self, context, kind, revision, draft):
+        self.workspace.emit('[项目路由] 开始核对测试电脑与本机授权')
+        qt_peer_settings.save_settings(self.workspace, kind, revision, draft)
+        self.workspace.emit('[项目路由] Qt 设置已保存，下次正常启动时应用；凭据省略')
+        return self.open(context, kind)
+
+    def peer_check(self, context, kind):
+        self.workspace.emit('[项目路由] 检查平台、可信对端与项目状态')
+        report = qt_peer_settings.diagnose(self.workspace, kind, context.identity.project_id if context else '')
+        self.workspace.emit('[项目路由] ' + report.replace('\n', ' · '))
+        return report
 
     def save(self, context, kind, expected_revision, draft):
         store, current, path, _, revision = self._read(context, kind)
@@ -102,12 +122,10 @@ class QtPlatformConfiguration:
         from src.services.workspace_platforms import PooledLease
 
         project_id = context.identity.project_id
-        host = self.workspace.management().host
         factory = DingTalkRemoteService if kind == 'dingtalk' else FeishuRemoteService
         runtime = factory(self.conversation(context), self.workspace.platform_config(kind, context),
             context.config_dir / 'test_project_config.ini', transport_factory=self.workspace.platforms[kind].factory(project_id),
             lease_factory=PooledLease, autostart=False, project_guarded=True)
-        runtime.direct_admission = host.ensure_direct_available
         self.bindings[kind] = (project_id, runtime, revision)
         try:
             runtime.begin_binding()

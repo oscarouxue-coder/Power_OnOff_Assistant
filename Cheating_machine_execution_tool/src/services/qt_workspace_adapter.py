@@ -5,7 +5,7 @@ project database, scheduler, capability authority or device execution engine.
 """
 from collections import deque
 from configparser import Error as IniError
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -33,6 +33,8 @@ from src.services.qt_host_inventory import read_host_inventory
 from src.services.qt_controlled_extensions import EXTENSION_OPERATIONS, QtControlledExtensions
 from src.services.qt_project_wizard_service import QtProjectWizardService, WIZARD_COMMANDS, WIZARD_CREATION_COMMANDS
 from src.services.project_store import WizardCreateError
+from src.services.qt_power_setup import OPERATIONS as POWER_SETUP_OPERATIONS
+from src.services.qt_workspace_chat import WORKSPACE_CHAT_OPERATIONS
 from src.services.qt_window_state import (MODULE_WINDOW_NAMES, read_dut_window_state, read_module_window_sizes,
     read_window_placement, save_window_placement)
 
@@ -42,13 +44,12 @@ ARCHIVE_READS = frozenset(('archive_workspace_log', 'archive_workspace_events', 
                            'archive_project_files', 'archive_project_log', 'history_result_files',
                            'channel_history', 'history_legacy_runs'))
 AGING_HISTORY = frozenset(('aging_history_runs', 'aging_history_page', 'aging_history_export'))
-PAIRING_OPERATIONS = frozenset(('gateway_pairing_code', 'gateway_pairing_slot', 'gateway_pair_instance'))
-STARTUP_OPERATIONS = frozenset(('gateway_startup_read', 'gateway_startup_save'))
-GATEWAY_OPERATIONS = PAIRING_OPERATIONS | STARTUP_OPERATIONS | frozenset(('gateway_instances', 'gateway_start', 'gateway_stop',
-                                'gateway_revoke', 'gateway_read_config', 'gateway_save_config'))
 FEISHU_REPAIR_OPERATIONS = frozenset(('feishu_repair_start', 'feishu_repair_release'))
 PLATFORM_CONFIG_OPERATIONS = {
     'platform_configuration_open': 'open',
+    'platform_peer_edit': 'peer_edit',
+    'platform_peer_save': 'peer_save',
+    'platform_peer_check': 'peer_check',
     'platform_configuration_save': 'save',
     'platform_binding_start': 'start_binding',
     'platform_binding_state': 'binding_state',
@@ -163,16 +164,18 @@ class ProjectCommandResult:
 
 class QtWorkspaceAdapter:
     MAX_PENDING = 32
+    SERIAL_INPUT = ('serial_preview_send', 'serial_send', 'serial_cancel')
 
-    def __init__(self, source_root, *, directory=None, service_factory=None, display_log=None, start_configured_gateway=False):
+    def __init__(self, source_root, *, directory=None, service_factory=None, display_log=None, start_remote_access=False):
         self.source_root = Path(source_root).resolve()
-        self._start_configured_gateway = start_configured_gateway
+        self._start_remote_access = start_remote_access
         self.directory = Path(directory) if directory is not None else None
         self.service_factory = service_factory
         self._display_log = display_log
         self.commands = queue.Queue(maxsize=self.MAX_PENDING)
         self.results = queue.Queue(maxsize=self.MAX_PENDING + 2)
         self.capacity = threading.BoundedSemaphore(self.MAX_PENDING)
+        self._serial_input_receipts = {}
         self.lock = threading.RLock()
         self._next_id = 0
         self._accepting = True
@@ -195,9 +198,6 @@ class QtWorkspaceAdapter:
         self._inventory_adapters = ()
         self._archive_read = None
         self._remote_scope = None
-        self._gateway_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='qt-gateway-management')
-        self._gateway_request = None
-        self._gateway_project = ''
         self._feishu_repair = None
         self._feishu_repair_status = ('', None)
         self._platform_configuration = None
@@ -210,6 +210,8 @@ class QtWorkspaceAdapter:
         self._history_reads = {}
         self._material_report_cache = {}
         self._model_settings = None
+        self._power_setup = None
+        self._workspace_chat = None
         self._ai_chats = {}
         self._executions = {}
         self._wizard = None
@@ -218,6 +220,8 @@ class QtWorkspaceAdapter:
         self._power_overviews = {}
         self._adapter_rename = None
         self._project_closes = {}
+        self._chat_management = queue.Queue(maxsize=self.MAX_PENDING)
+        self._chat_close_sessions = {}
         self._close_receipts = {}
         self._window_placements = {}
         self._module_window_sizes = {}
@@ -226,6 +230,12 @@ class QtWorkspaceAdapter:
             associate=lambda entry: associate_run(entry, self._service.status.records))
         self._gui_thread = threading.current_thread()
         self._update_logs_pending = False
+        self.watch_update_tasks = False
+        self.update_blocker = '正在核对工作区任务'
+        self.update_close_requested = False
+        self.update_close_complete = False
+        self._update_gate_held = False
+        self.missing_projects = {}
         self._close_choices = {}
         self._selected_at_exit = ''
         self._session_at_exit = None
@@ -234,26 +244,31 @@ class QtWorkspaceAdapter:
         self.thread = threading.Thread(target=self._worker, name='qt-workspace-files', daemon=False)
         self.thread.start()
 
-    def submit(self, operation, *args):
+    def submit(self, operation, *args, serial_input_receipt=None):
+        if serial_input_receipt is not None and operation not in self.SERIAL_INPUT:
+            raise ValueError('即时发送回执仅适用于串口输入')
         if operation not in ('create', 'open', 'import_legacy', 'save', 'rename', 'duplicate', 'close', 'refresh', 'refresh_inventory', 'export_logs',
                              'history_jobs', 'history_events', 'open_power_log', 'open_history_result', 'open_project_directory',
-                             'single_power_options', 'forget_recent', 'instance_status', 'remote_scope_read', 'remote_scope_save',
+                             'single_power_options', 'forget_recent', 'remote_scope_read', 'remote_scope_save',
                              'imported_connection_choices', 'imported_connection_select',
                              *WIZARD_COMMANDS,
                              'service_aging_record', 'channel_evidence', 'history_material_summary', 'history_material_batch_summary',
                              'history_material_report_save', 'history_material_reports',
-                             *GATEWAY_OPERATIONS,
                              *FEISHU_REPAIR_OPERATIONS,
                              *PLATFORM_CONFIG_OPERATIONS,
                              *EXTENSION_OPERATIONS,
                              'job_stop_active',
                              *MODEL_OPERATIONS,
+                             *POWER_SETUP_OPERATIONS,
+                             *WORKSPACE_CHAT_OPERATIONS,
                              *AI_WORKSPACE_OPERATIONS,
                              *ARCHIVE_READS,
                              *AGING_HISTORY,
                              'prepare_execution', 'confirm_execution', 'cancel_confirmation', 'stop_execution', 'stop_and_close',
                              'pipeline_status',
                              'configuration_open', 'configuration_reload', 'configuration_close', 'configuration_checkpoint', 'configuration_save', 'configuration_defaults',
+                             'configuration_property_history', 'configuration_property_export',
+                             'configuration_property_capture', 'configuration_property_stop', 'configuration_property_confirm',
                              'configuration_pretest_preview', 'configuration_pretest_execute', 'configuration_pretest_cancel',
                              'configuration_pretest_stop',
                              'configuration_version_preview', 'configuration_version_execute', 'configuration_version_cancel',
@@ -274,7 +289,7 @@ class QtWorkspaceAdapter:
                              'onu_save_business', 'onu_prepare_registration', 'onu_register',
                              'onu_prepare_delete', 'onu_delete', 'onu_save_olt', 'onu_prepare_cleanup'):
             raise ValueError('不支持的项目操作')
-        command_args = deepcopy(args) if operation in WIZARD_COMMANDS or operation in MODEL_OPERATIONS or operation in GATEWAY_OPERATIONS or operation in PLATFORM_CONFIG_OPERATIONS or operation == 'prepare_execution' or operation.startswith(
+        command_args = deepcopy(args) if operation in WIZARD_COMMANDS or operation in MODEL_OPERATIONS or operation in PLATFORM_CONFIG_OPERATIONS or operation == 'prepare_execution' or operation.startswith(
             ('configuration_', 'channels_editor_', 'serial_', 'dut_', 'upgrade_', 'parameter_', 'onu_', 'service_aging_')) else args
         with self.lock:
             if not self._accepting:
@@ -285,6 +300,8 @@ class QtWorkspaceAdapter:
                 raise RuntimeError('项目操作正在处理中，请稍后重试')
             self._next_id += 1
             identifier = self._next_id
+            if serial_input_receipt is not None:
+                self._serial_input_receipts[identifier] = serial_input_receipt
             self.commands.put_nowait((identifier, operation, command_args))
             if operation == 'refresh':
                 self._refresh_pending = True
@@ -332,8 +349,6 @@ class QtWorkspaceAdapter:
         return self._direct_platforms
 
     def _change_direct_platform_access(self, context, kind, channel, enabled):
-        if self._gateway_request is not None:
-            raise ValueError('正在处理网关操作，请等待完成。')
         self._direct_access().change(context, kind, channel, enabled)
 
     def _set_feishu_notifications_blocked(self, blocked):
@@ -341,11 +356,47 @@ class QtWorkspaceAdapter:
         for execution in self._executions.values():
             execution.feishu_notifications.set_auto_blocked(blocked)
 
+    def _update_busy_reason(self):
+        for key, execution in self._executions.items():
+            if not execution.ready_to_close or execution.pending or (execution.terminal and execution.terminal.tabs):
+                context = self._service.projects.opened.get(key)
+                return (context.identity.name if context else key) + ' 有设备任务、待确认操作或串口会话'
+        if (self._service.maintenance.active and not self._update_gate_held) or self._service.maintenance.operations:
+            return '其他维护或业务操作正在进行'
+        if (self._project_closes or self._inventory_requests or self._archive_read or self._history_reads
+                or self._platform_configuration and self._platform_configuration.trials
+                or self._model_settings and self._model_settings.probe
+                or any(chat.maintenance_busy for chat in self._ai_chats.values())):
+            return '项目后台操作正在进行，请等待收尾'
+        return ''
+
+    def _exit_snapshot(self):
+        session = self._service.session_snapshot(self._selected_at_exit)
+        session['projects'].extend(dict(project_id=key, path=path) for key, path in self.missing_projects.items()
+                                   if key not in self._service.projects.opened)
+        return session
+
+    def _admit_update_close(self):
+        reason = self._update_busy_reason()
+        if reason:
+            raise ValueError(reason)
+        self._service.maintenance.begin()
+        self._update_gate_held = True
+        reason = self._update_busy_reason()
+        if reason:
+            raise ValueError(reason)
+        if set(self._service.projects.opened) != set(self._close_choices):
+            raise ValueError('打开的项目已变化，请重新确认更新')
+        for identifier, context in self._service.projects.opened.items():
+            self._settle_close_draft(context, self._close_choices[identifier])
+        # Persist the session before releasing any project or asking a service to close.
+        self._session_at_exit = self._exit_snapshot()
+        self._service.write_session(self._session_at_exit)
+        self._closing.set()
+
     def _feishu_repair_busy(self):
-        management = self._service._management
-        gateway_active = management is not None and (management.host.server is not None or management.host.stopping)
-        return (self._closing.is_set() or self._service.gateway_runtime is not None or not self._service.idle
-                or gateway_active or self._gateway_request is not None or self._project_closes or self._inventory_requests
+        return (self._closing.is_set() or self._service.peer_runtime is not None or not self._service.idle
+                or self._project_closes or self._inventory_requests
                 or (self._platform_configuration is not None and self._platform_configuration.trials)
                 or self._archive_read is not None or self._history_reads
                 or (self._model_settings is not None and self._model_settings.probe is not None)
@@ -413,13 +464,15 @@ class QtWorkspaceAdapter:
             self._resource_sample = sample
             self._device_leases = leases
 
-    def begin_close(self, choices=None, *, update_logs_pending=False, selected_project=''):
+    def begin_close(self, choices=None, *, update_logs_pending=False, selected_project='', for_update=False):
         with self.lock:
             self._accepting = False
             self._update_logs_pending = update_logs_pending
             self._close_choices = dict(choices or {})
             self._selected_at_exit = selected_project
-            self._closing.set()
+            self.update_close_requested = for_update
+            if not for_update:
+                self._closing.set()
 
     def wait_closed(self, timeout=5):
         self.thread.join(timeout)
@@ -462,6 +515,10 @@ class QtWorkspaceAdapter:
     def record_serial_window_state(self, project_id, project_name, state):
         self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', project_id, project_name,
                              '[串口日志] ' + state))
+
+    def record_ai_window_state(self, state):
+        self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', '', 'AI 助手',
+                             '[AI 助手] ' + state))
 
     def remember_window_placement(self, project_id, window, placement=None, *, status_heights=None):
         with self.lock:
@@ -539,8 +596,8 @@ class QtWorkspaceAdapter:
     def _remember(self, context):
         self._service.remember(context)
         self._load_project_state(context)
-        if self._start_configured_gateway:
-            self._open_gateway_project(context)
+        if self._start_remote_access:
+            self._open_peer_project(context)
         return context.identity.project_id
 
     def _load_project_state(self, context):
@@ -582,14 +639,16 @@ class QtWorkspaceAdapter:
                 context = service.projects.open(path, expected_project_id=key)
                 self._load_project_state(context)
                 project, = self._project_rows((context,))
-                if self._start_configured_gateway:
-                    self._open_gateway_project(context)
+                if self._start_remote_access:
+                    self._open_peer_project(context)
                 rows.append(project)
             except Exception as error:
                 if context is not None:
                     service.projects.close(context)
                 if isinstance(error, FileNotFoundError):
                     reason = '项目目录或文件缺失'
+                    if isinstance(entry.get('project_id'), str):
+                        self.missing_projects[entry['project_id']] = path
                 elif isinstance(error, PermissionError):
                     reason = '没有读取权限'
                 elif isinstance(error, (ValueError, HostResourceBusy)):
@@ -619,18 +678,17 @@ class QtWorkspaceAdapter:
             execution.ai_event_listener = chat.diagnostic.observe
         return self._ai_chats[key]
 
-    def _open_gateway_project(self, context):
+    def _open_peer_project(self, context):
         service = self._service
-        if getattr(getattr(service, 'gateway_runtime', None), 'mode', '') != 'project_peers':
-            service.open_project_gateway(context)
+        if service.peer_runtime is None:
             return
         key = context.identity.project_id
-        service.gateway_runtime.bridge.open_project_controls(context)
+        service.peer_runtime.bridge.open_project_controls(context)
         if key in service.remote_projects:
             try:
                 chat = self._project_chat(context)
                 chat.enable_project_peer(self._execution(context))
-                service.gateway_runtime.bridge.attach(chat, context)
+                service.peer_runtime.bridge.attach(chat, context)
                 service.controllers[key] = chat
             except Exception as error:
                 self._emit('[项目路由] 项目业务尚未就绪 ' + key + ' · ' + type(error).__name__, 'WARN')
@@ -641,19 +699,7 @@ class QtWorkspaceAdapter:
             raise ValueError('项目未打开')
         return context
 
-    def _close_project(self, context, choice):
-        project_id = context.identity.project_id
-        controller = self._service.controllers.get(project_id)
-        if controller is not None and controller is not self._ai_chats.get(project_id):
-            raise ValueError('项目仍由其他业务控制器管理，不能关闭')
-        if self._gateway_project == context.identity.project_id:
-            self._project_closes[context.identity.project_id] = choice
-            return
-        execution = self._executions.get(context.identity.project_id)
-        if execution is not None and execution.editor_open:
-            raise ValueError('请先关闭本项目配置编辑器，再关闭项目')
-        if execution is not None and not execution.ready_to_close:
-            raise ValueError('测试业务仍在安全收尾，项目未关闭')
+    def _settle_close_draft(self, context, choice):
         if self._service.projects.dirty(context):
             if choice == 'save':
                 self._service.projects.save(context)
@@ -661,6 +707,18 @@ class QtWorkspaceAdapter:
                 self._service.projects.discard(context)
             else:
                 raise ValueError('项目草稿未保存，需要本机操作员明确保存或放弃')
+
+    def _close_project(self, context, choice):
+        project_id = context.identity.project_id
+        controller = self._service.controllers.get(project_id)
+        if controller is not None and controller is not self._ai_chats.get(project_id):
+            raise ValueError('项目仍由其他业务控制器管理，不能关闭')
+        execution = self._executions.get(context.identity.project_id)
+        if execution is not None and execution.editor_open:
+            raise ValueError('请先关闭本项目配置编辑器，再关闭项目')
+        if execution is not None and not execution.ready_to_close:
+            raise ValueError('测试业务仍在安全收尾，项目未关闭')
+        self._settle_close_draft(context, choice)
         if not self._service.prepare_project_close(context) or self._cancel_history(project_id):
             self._project_closes[project_id] = choice
             return
@@ -751,7 +809,56 @@ class QtWorkspaceAdapter:
                 other_power_blocked=lambda: not self._parallel_test_allowed(context, 'aging.resume', self._other_active(identifier)),
                 workspace_close_requested=self._closing.is_set, adapter_rename=self._adapter_rename)
             self._executions[identifier].feishu_notifications.set_auto_blocked(self._feishu_auto_blocked)
+            self._executions[identifier].chat_workspace_command = partial(self._chat_workspace_command, identifier)
         return self._executions[identifier]
+
+    def _chat_workspace_command(self, project, operation, args, authority):
+        binding = self._executions[project]._binding()
+        def execute():
+            if self._closing.is_set() or project in self._project_closes or project not in self._service.projects.opened:
+                raise ValueError('工作区或项目正在关闭。')
+            if authority.source != 'local':
+                chat = self._ai_chats.get(project)
+                source = chat.store.chat(authority.session_id)['source'] if chat else {}
+                if not chat or not chat.conversation.project_business_authorized(source):
+                    raise ValueError('远程项目授权已失效。')
+            if self._executions[project]._binding() != binding:
+                raise ValueError('工作区排队期间项目版本已变化，请重新核对。')
+            if operation == 'close':
+                context = self._context(project)
+                execution = self._execution(context)
+                if not execution.idle or execution.editor_open:
+                    raise ValueError('请等待任务结束并关闭编辑器后再关闭项目。')
+                if self._service.projects.dirty(context) and not args[1]:
+                    raise ValueError('请明确保存或放弃当前磁盘草稿。')
+                self._project_closes[project] = args[1]
+                self._chat_close_sessions[project] = authority.session_id
+                return dict(状态='已请求关闭，工作区正在收尾', 项目ID=project)
+            changed = self._execute(operation, args)
+            self._publish()
+            return dict(状态='已完成', 项目ID=changed)
+
+        if threading.current_thread() is self.thread:
+            return execute()
+        future = Future()
+        self._chat_management.put_nowait((future, execute))
+        try:
+            return future.result(timeout=30)
+        except FutureTimeout:
+            if future.cancel():
+                raise ValueError('工作区未受理本次请求。') from None
+            return future.result()
+
+    def _poll_chat_management(self):
+        try:
+            future, execute = self._chat_management.get_nowait()
+        except queue.Empty:
+            return
+        if future.set_running_or_notify_cancel():
+            try:
+                future.set_result(execute())
+            except Exception as error:
+                future.set_exception(error)
 
     def _guard_adapter_rename(self, editor):
         from src.models.capabilities import CapabilityError
@@ -884,14 +991,28 @@ class QtWorkspaceAdapter:
                         or owner.conversation.local_mode(owner.store.chat(session)) != 'general'):
                     raise ValueError('仅当前项目的本地普通会话可读取该排查任务')
                 query_range = reference.pop() if reference and isinstance(reference[0], dict) else None
+                chat = owner.store.chat(session)
+                previous = (chat.get('qt_incident_review') or {}).get('range', {}) if resume else {}
+                guard = None
+                if previous.get('compare') or (query_range or {}).get('compare'):
+                    revision = previous.get('permission_revision', '') if resume else owner.access.permission_revision
+                    peer_channels = {t.channel for t in targets[1:]}
+                    def guard():
+                        if ((chat.get('profile') or {}).get('protocol') == 'zcode'
+                                or owner.access.permission_revision != revision
+                                or (peer_channels and not peer_channels.issubset(owner.incident_peer_channels(chat)))):
+                            raise ValueError('对照通道授权已变化，请重新发起掉线排查。')
+                    guard()
+                    if not resume:
+                        query_range['permission_revision'] = revision
                 state = start_review(owner.store, session, targets, resume, query_range)
                 owner.conversation.notify(session)
                 if reference:
                     future = self._history_reader.submit(read_reference, context, record, targets, cancel,
-                        state, reference[0], time.time)
+                        state, reference[0], time.time, guard)
                 else:
                     future = self._history_reader.submit(run_review, context, record, targets, cancel,
-                        owner.store, session, state, time.time)
+                        owner.store, session, state, time.time, guard)
             else:
                 reader = (read_historical_chat_channel_evidence if chat == ['history'] else
                           read_chat_channel_evidence if chat == [True] else read_channel_evidence)
@@ -947,7 +1068,7 @@ class QtWorkspaceAdapter:
     def _cancel_history(self, project_id=None):
         pending = False
         for _, project, cancel, future in self._history_reads.values():
-            if project_id is None or project_id == project.project_id:
+            if project_id is None or (project is not None and project_id == project.project_id):
                 cancel.set()
                 future.cancel()
                 pending = True
@@ -986,8 +1107,10 @@ class QtWorkspaceAdapter:
                 except Exception:
                     error = ('保存报告失败，请核对项目存储目录后重试' if operation == 'history_material_report_save' else
                              '项目历史暂时无法读取，请核对数据库后重试')
-            if operation == 'channel_evidence':
-                self.results.put_nowait(ProjectCommandResult(identifier, operation, project.project_id, error, page))
+            if operation in ('channel_evidence', 'platform_peer_check'):
+                if operation == 'platform_peer_check' and error:
+                    self._emit('[项目路由] ' + error, 'WARN')
+                self.results.put_nowait(ProjectCommandResult(identifier, operation, project.project_id if project else '', error, page))
                 continue
             if operation == 'history_material_summary':
                 from src.models.qt_log_history import HistoryMaterialSummary
@@ -1130,108 +1253,34 @@ class QtWorkspaceAdapter:
                 self._emit(f'[运行记录] 已读取 {len(payload.entries)} 条旧工作台记录 · {project_id}')
         self.results.put_nowait(ProjectCommandResult(identifier, operation, project_id, error, payload))
 
-    def _request_gateway(self, identifier, operation, args):
-        if operation == 'gateway_start' and any(not pool.idle for pool in self._service.platforms.values()):
-            raise ValueError('请取消直连群绑定并等待平台连接收尾，再启动本机网关。')
-        if self._closing.is_set() or self._gateway_request is not None:
-            raise ValueError('网关管理正在处理或退出，请稍后重试')
-        management = self._service.management()
-        registry = None
-        if operation in STARTUP_OPERATIONS:
-            project, *args = args
-            if project:
-                if project in self._project_closes:
-                    raise ValueError('项目正在关闭，请重新打开启动配置')
-                registry = self._execution(self._context(project)).instance_registry()
-        def perform():
-            if self._closing.is_set():
-                raise ValueError('网关管理正在退出')
-            if operation == 'gateway_startup_read':
-                from src.services.qt_instance_startup import startup_review
-                return startup_review(management, registry, *args)
-            elif operation == 'gateway_startup_save':
-                from src.services.qt_instance_startup import save_startup
-                save_startup(management, registry, *args)
-            elif operation == 'gateway_start':
-                management.start_gateway()
-            elif operation == 'gateway_stop':
-                management.stop_gateway()
-            elif operation == 'gateway_revoke':
-                instance, = args
-                management.revoke(instance)
-            elif operation == 'gateway_read_config':
-                return management.gateway_config()
-            elif operation == 'gateway_pairing_code':
-                expires = time.monotonic() + 300
-                return management.create_pairing(), expires
-            elif operation == 'gateway_pairing_slot':
-                from src.services.remote_instance_management import read_startup
-                number, = args
-                return management.slot(read_startup(management.app_dir)['slot'] if number is None else number)
-            elif operation == 'gateway_pair_instance':
-                number, expected_id, url, name, vpn, code = args
-                with management.lock:
-                    current = management.slot(number)
-                    if current['instance_id'] != expected_id or current['paired']:
-                        raise ReviewRequired('configuration_changed', '槽位状态已变化，请重新读取', 'pairing', 'reload')
-                    return management.pair(number, url, name, vpn, code)
-            elif operation == 'gateway_save_config':
-                original, changes, scopes = args
-                with management.lock:
-                    if management.gateway_config() != original:
-                        raise ReviewRequired('configuration_changed', '保存期间配置已变化，请重新读取', 'gateway', 'manage')
-                    management.save_gateway(dict(original, **changes), scopes)
-            else:
-                return management.host.instances()
-        self._emit('[网关管理] 开始 ' + operation)
-        self._gateway_request = (identifier, operation, self._gateway_worker.submit(perform))
-        self._gateway_project = project if operation in STARTUP_OPERATIONS else ''
+    def _platform_settings(self):
+        if self._platform_configuration is None:
+            from src.services.qt_platform_configuration import QtPlatformConfiguration
+            self._platform_configuration = QtPlatformConfiguration(self._service,
+                lambda record: self._project_chat(record).conversation, self._set_feishu_notifications_blocked,
+                self._change_direct_platform_access)
+        return self._platform_configuration
 
-    def _poll_gateway(self):
-        if self._gateway_request is None:
-            return
-        identifier, operation, future = self._gateway_request
-        if not future.done():
-            return
-        self._gateway_request = None
-        project_id = self._gateway_project
-        self._gateway_project = ''
-        try:
-            payload = future.result()
-        except Exception as error:
-            message = '操作未确认，请刷新状态并核对本机网关配置'
-            if operation in PAIRING_OPERATIONS:
-                message = '配对操作未确认，请核对槽位、保存的成员范围、网关地址和配对码后重新读取'
-            if operation in STARTUP_OPERATIONS:
-                message = '启动配置操作未完成，请核对槽位配对、网关地址及本机选择的通道和能力'
-            if isinstance(error, ValueError) and str(error).startswith(('保存期间配置已变化', '网关端口', 'WSS证书', '网关由外部进程', '请先完成', '请先在远程管理')):
-                message = str(error)
-            self._emit('[网关管理] ' + operation + ' 失败：' + type(error).__name__, 'ERROR')
-            review = error.review if isinstance(error, ReviewRequired) else None
-            self.results.put_nowait(ProjectCommandResult(identifier, operation, project_id=project_id,
-                                                        error=message, review=review))
-        else:
-            self._emit('[网关管理] 已完成 ' + operation)
-            self.results.put_nowait(ProjectCommandResult(identifier, operation, payload=payload))
+    def _start_project_peers(self, peer_file):
+        if self._service.remote_access_error or os.environ.get('LINECHECK_DISABLE_CAPABILITIES') == '1':
+            raise ValueError('启动模式冲突或本机已停用接入')
+        from src.services.project_peer_runtime import ProjectPeerRuntime
+        self._service.peer_runtime = ProjectPeerRuntime(self._service, peer_file)
 
     def _execute(self, operation, args):
         store = self._service.projects
         if operation in PLATFORM_CONFIG_OPERATIONS:
-            from src.services.qt_platform_configuration import QtPlatformConfiguration
             project_id, kind = args[:2]
             if self._closing.is_set() or project_id in self._project_closes:
                 raise ValueError('项目正在关闭，请重新打开后再编辑远程配置。')
-            context = self._context(project_id)
-            if self._platform_configuration is None:
-                self._platform_configuration = QtPlatformConfiguration(self._service,
-                    lambda record: self._project_chat(record).conversation, self._set_feishu_notifications_blocked,
-                    self._change_direct_platform_access)
+            workspace_only = operation in ('platform_configuration_open', 'platform_peer_edit', 'platform_peer_check', 'platform_peer_save')
+            context = None if not project_id and workspace_only else self._context(project_id)
             execution = self._executions.get(project_id)
             if operation in ('platform_configuration_save', 'platform_binding_start', 'platform_trial_start') and (
-                    self._gateway_request is not None or (execution is not None and
-                    (not execution.ready_to_close or execution.editor_open))):
-                raise ValueError('请等待网关操作、项目任务或配置窗口收尾后再保存。')
-            handler = getattr(self._platform_configuration, PLATFORM_CONFIG_OPERATIONS[operation])
+                    execution is not None and
+                    (not execution.ready_to_close or execution.editor_open)):
+                raise ValueError('请等待项目任务或配置窗口收尾后再保存。')
+            handler = getattr(self._platform_settings(), PLATFORM_CONFIG_OPERATIONS[operation])
             result = handler(context, kind, *args[2:])
             if operation == 'platform_configuration_save':
                 self._publish()
@@ -1267,13 +1316,6 @@ class QtWorkspaceAdapter:
                     self._remember(context)
                     result['recent_projects'] = self._recent_projects()
                 return result
-        if operation == 'instance_status':
-            self._emit('[多实例状态] 开始读取本机实例和网关状态')
-            status = self._service.management().status()
-            if status.get('current_mode') == 'direct' and self._service.gateway_slot is not None:
-                status = dict(status, current_mode='gateway_pending', current_slot=self._service.gateway_slot)
-            self._emit('[多实例状态] 已读取本机实例和网关状态')
-            return status
         if operation in ('remote_scope_read', 'remote_scope_save'):
             from src.services.qt_remote_project_scope import QtRemoteProjectScope
             if self._closing.is_set() or operation == 'remote_scope_save' and self._project_closes:
@@ -1283,10 +1325,10 @@ class QtWorkspaceAdapter:
             if operation == 'remote_scope_save':
                 self._emit('[远程项目范围] 正在复核本机操作员确认的授权变更')
                 review = self._remote_scope.save(*args)
-                if self._start_configured_gateway:
+                if self._start_remote_access:
                     for project_id, _, allowed in review.rows:
                         if allowed and project_id in store.opened:
-                            self._open_gateway_project(store.opened[project_id])
+                            self._open_peer_project(store.opened[project_id])
                 return review
             self._emit('[远程项目范围] 开始读取本机保存的授权范围')
             review = self._remote_scope.read()
@@ -1303,10 +1345,11 @@ class QtWorkspaceAdapter:
             return self._remember(store.create(path, name))
         if operation == 'open':
             already_open = set(store.opened)
-            context = store.open(args[0])
+            context = store.open(args[0], expected_project_id=args[1]) if len(args) > 1 else store.open(args[0])
             key = context.identity.project_id
             if key in self._project_closes:
                 raise ValueError('项目正在关闭，请在关闭完成后重新打开')
+            self.missing_projects.pop(key, None)
             if key in already_open:
                 self._service.remember(context)
                 return key
@@ -1419,6 +1462,8 @@ class QtWorkspaceAdapter:
             payload = execution.serial_command(operation[len('serial_'):], args[1] if len(args) > 1 else {})
             if operation == 'serial_show':
                 payload['placement'] = read_window_placement(context, 'serial')
+                if args[2:] == ('live_display',):
+                    payload['display'] = execution.terminal.attach_display()
             return payload
         if operation.startswith('channels_editor_'):
             execution = self._execution(context)
@@ -1738,8 +1783,6 @@ class QtWorkspaceAdapter:
                     raise ValueError('有未确认的配置草稿，关闭已取消')
         for execution in self._executions.values():
             execution.begin_close()
-        if self._gateway_request is not None:
-            return False
         if self._platform_configuration is not None and not self._platform_configuration.close_trials():
             return False
         if not self._service_close_started:
@@ -1753,17 +1796,22 @@ class QtWorkspaceAdapter:
         if self._direct_platforms is not None and not self._direct_platforms.close_project():
             return False
         chats_closed = all([chat.begin_close() for chat in self._ai_chats.values()])
+        workspace_chat_closed = self._workspace_chat is None or self._workspace_chat.begin_close()
         models_closed = self._model_settings is None or self._model_settings.begin_close()
-        if not chats_closed or not models_closed or self._history_reads or self._close_receipts or self._project_closes:
+        if not chats_closed or not workspace_chat_closed or not models_closed or self._history_reads or self._close_receipts or self._project_closes:
             return False
         if self._session_at_exit is None:
-            self._session_at_exit = self._service.session_snapshot(self._selected_at_exit)
+            self._session_at_exit = self._exit_snapshot()
         for context in contexts:
             self._close_project(context, self._close_choices.get(context.identity.project_id, ''))
         if self._service.projects.opened:
             return False
         self._complete_inventory()
         self._poll_archive(cancel=True)
+        if self._power_setup is not None:
+            self._power_setup.close()
+        if self._model_settings is not None:
+            self._model_settings.close_workspace_store()
         self._service.close(defer_callback_release=True)
         try:
             self._service.write_session(self._session_at_exit)
@@ -1775,6 +1823,12 @@ class QtWorkspaceAdapter:
 
     def _finish_project_closes(self):
         for identifier, choice in tuple(self._project_closes.items()):
+            sid = self._chat_close_sessions.get(identifier)
+            if sid:
+                chat = self._ai_chats.get(identifier)
+                if chat and sid in chat.conversation.running:
+                    continue
+                self._chat_close_sessions.pop(identifier)
             execution = self._executions.get(identifier)
             if execution is None or execution.ready_to_close:
                 self._project_closes.pop(identifier)
@@ -1808,18 +1862,17 @@ class QtWorkspaceAdapter:
             self._service.emit = self._emit
             self._service.projects.emit = self._emit
             self._service.status.emit = self._emit
-            peer_file = os.environ.get('DUTPILOT_PROJECT_PEERS') if self._start_configured_gateway else None
-            if peer_file:
+            if self._start_remote_access:
                 try:
-                    if (self._service.gateway_slot is not None or self._service.gateway_error
-                            or os.environ.get('LINECHECK_DISABLE_CAPABILITIES') == '1'):
-                        raise ValueError('启动模式冲突或本机已停用接入')
-                    from src.services.project_peer_runtime import ProjectPeerRuntime
-                    self._service.gateway_runtime = ProjectPeerRuntime(self._service, peer_file)
+                    from src.services.qt_peer_settings import startup_settings
+                    peer_file, source = startup_settings(self._service)
+                    self._service.peer_settings_source = source
+                    if peer_file:
+                        self._start_project_peers(peer_file)
                 except Exception as error:
-                    self._service.gateway_error = '项目路由未启动，请核对模式、实例配置和群绑定'
+                    self._service.remote_access_error = '项目路由未启动，请核对模式、实例配置和群绑定'
                     detail = str(error) if isinstance(error, ValueError) else type(error).__name__
-                    self._emit('[项目路由] ' + self._service.gateway_error + ' · ' + detail, 'ERROR')
+                    self._emit('[项目路由] ' + self._service.remote_access_error + ' · ' + detail, 'ERROR')
             for message in initial:
                 self._emit(message)
             if self._service.recent_error:
@@ -1841,9 +1894,11 @@ class QtWorkspaceAdapter:
                     self._last_worker_tick = now
                 if now >= next_sample:
                     self._sample_resources(now)
+                    if self.watch_update_tasks:
+                        self.update_blocker = self._update_busy_reason()
                     next_sample = now + 1
                 if (now >= next_platform and not self._closing.is_set() and
-                        (self._direct_platforms is not None or self._start_configured_gateway and self._service.remote_projects)):
+                        (self._direct_platforms is not None or self._start_remote_access)):
                     next_platform = now + 1
                     try:
                         self._direct_access().refresh()
@@ -1854,8 +1909,8 @@ class QtWorkspaceAdapter:
                             self._emit('[平台接入] 直连状态刷新失败：' + platform_error, 'WARN')
                 self._poll_inventory()
                 self._poll_archive()
-                self._poll_gateway()
                 self._poll_history()
+                self._poll_chat_management()
                 if self._feishu_repair is not None:
                     repair_status = self._feishu_repair.poll()
                     with self.lock:
@@ -1863,6 +1918,8 @@ class QtWorkspaceAdapter:
                 for project_id, chat in self._ai_chats.items():
                     if not self._closing.is_set() and project_id not in self._project_closes:
                         chat.finish_intent()
+                if self._workspace_chat is not None and not self._closing.is_set():
+                    self._workspace_chat.poll()
                 if self._model_settings is not None:
                     model_result = self._model_settings.take_result()
                     if model_result is not None:
@@ -1873,13 +1930,23 @@ class QtWorkspaceAdapter:
                 except queue.Empty:
                     self._flush_window_placements()
                     self._finish_project_closes()
-                    if not self._closing.is_set():
+                    if not self._closing.is_set() and not self.update_close_requested:
                         continue
                     try:
+                        if self.update_close_requested and not self._update_gate_held:
+                            self._admit_update_close()
                         finished = self._shutdown()
                     except Exception as error:
                         self._session_at_exit = None
-                        self.results.put_nowait(ProjectCommandResult(0, 'close_rejected', error=type(error).__name__ + '：关闭未完成，请核对草稿与活动任务'))
+                        message = type(error).__name__ + '：关闭未完成，请核对草稿与活动任务'
+                        if self.update_close_requested:
+                            message = f'更新已推迟：{error}'
+                            self._emit('[检查更新] ' + message, 'WARN')
+                        if self._update_gate_held:
+                            self._service.maintenance.end()
+                            self._update_gate_held = False
+                        self.update_close_requested = False
+                        self.results.put_nowait(ProjectCommandResult(0, 'close_rejected', error=message))
                         with self.lock:
                             self._accepting = True
                             self._closing.clear()
@@ -1887,6 +1954,7 @@ class QtWorkspaceAdapter:
                         continue
                     if not finished:
                         continue
+                    self.update_close_complete = self.update_close_requested
                     break
                 project_id = ''
                 error_text = ''
@@ -1926,11 +1994,23 @@ class QtWorkspaceAdapter:
                         continue
                     if operation in PLATFORM_CONFIG_OPERATIONS:
                         project_id = args[0]
+                        if operation == 'platform_peer_check':
+                            context = self._context(project_id) if project_id else None
+                            if project_id in self._project_closes or self._closing.is_set():
+                                raise ValueError('项目正在关闭，请稍后检查连接')
+                            future = self._history_reader.submit(self._platform_settings().peer_check, context, args[1])
+                            self._history_reads[identifier] = (operation, context.identity if context else None, threading.Event(), future)
+                            deferred = True
+                            continue
                         payload = self._execute(operation, args)
                         continue
-                    if operation in GATEWAY_OPERATIONS:
-                        self._request_gateway(identifier, operation, args)
-                        deferred = True
+                    if operation in WORKSPACE_CHAT_OPERATIONS:
+                        if self._closing.is_set():
+                            raise ValueError('工作区正在退出，AI 会话操作已取消')
+                        if self._workspace_chat is None:
+                            from src.services.qt_workspace_chat import WorkspaceChat
+                            self._workspace_chat = WorkspaceChat(self)
+                        payload = self._workspace_chat.execute(operation, args)
                         continue
                     if operation in AI_WORKSPACE_OPERATIONS:
                         project_id = args[0]
@@ -1942,13 +2022,29 @@ class QtWorkspaceAdapter:
                             if operation != 'ai_chat_open':
                                 raise ValueError('请先在本机打开项目 Ai助手')
                             chat = self._project_chat(context)
-                        payload = chat.execute(operation, args[1:])
+                        if operation in ('ai_chat_new', 'ai_chat_new_pc') and args[-1] == 'workspace-model':
+                            payload = chat.execute(operation, args[1:-1], new_session_store=self._models().store(None))
+                        else:
+                            payload = chat.execute(operation, args[1:])
+                        if operation == 'ai_chat_targets' and self._workspace_chat is not None:
+                            self._workspace_chat.selected_project_duts(project_id, args[1])
+                        continue
+                    if operation in POWER_SETUP_OPERATIONS:
+                        if self._closing.is_set() or self._service.maintenance.active:
+                            raise ValueError('当前工作区正在退出或维护，准备操作已暂停')
+                        if self._power_setup is None:
+                            from src.services.qt_power_setup import QtPowerSetup
+                            self._power_setup = QtPowerSetup(self)
+                        payload = self._power_setup.execute(operation, args)
+                        project_id = payload['project']
+                        if operation == 'setup_confirm':
+                            self._publish()
                         continue
                     if operation in MODEL_OPERATIONS:
                         project_id = args[0]
                         if self._closing.is_set():
                             raise ValueError('工作区正在退出，模型配置操作已取消')
-                        context = self._context(project_id)
+                        context = self._context(project_id) if project_id else None
                         models = self._models()
                         if operation in MODEL_PROBES:
                             payload = models.start_probe(identifier, context, operation, args[1:])
@@ -1971,7 +2067,7 @@ class QtWorkspaceAdapter:
                         deferred = True
                         continue
                     if operation in ('open_power_log', 'open_history_result',
-                                     'open_project_directory', 'instance_status', 'remote_scope_read', 'remote_scope_save'):
+                                     'open_project_directory', 'remote_scope_read', 'remote_scope_save'):
                         project_id = args[0] if args and operation != 'remote_scope_save' else ''
                         payload = self._execute(operation, args)
                         continue
@@ -2000,7 +2096,8 @@ class QtWorkspaceAdapter:
                         project_id = value
                         if operation in RECENT_CHANGES:
                             payload = self._recent_projects()
-                    if operation not in ('configuration_checkpoint', 'serial_poll', 'dut_poll', 'upgrade_poll', 'upgrade_logs', 'parameter_poll', 'parameter_logs', 'onu_poll'):
+                    if operation not in (*self.SERIAL_INPUT, 'configuration_checkpoint', 'serial_poll', 'dut_poll',
+                                         'upgrade_poll', 'upgrade_logs', 'parameter_poll', 'parameter_logs', 'onu_poll'):
                         self._publish()
                     if operation not in ('refresh', 'configuration_checkpoint', 'serial_poll', 'dut_poll', 'upgrade_poll', 'upgrade_logs', 'parameter_poll', 'parameter_logs', 'onu_poll'):
                         context = self._service.projects.opened.get(project_id)
@@ -2048,7 +2145,20 @@ class QtWorkspaceAdapter:
                         with self.lock:
                             self._refresh_pending = False
                     if not deferred:
-                        self.results.put_nowait(ProjectCommandResult(identifier, operation, project_id, error_text, payload, review))
+                        result = ProjectCommandResult(identifier, operation, project_id, error_text, payload, review)
+                        notify = None
+                        if operation in self.SERIAL_INPUT:
+                            with self.lock:
+                                notify = self._serial_input_receipts.pop(identifier, None)
+                        if notify is None:
+                            self.results.put_nowait(result)
+                        else:
+                            try:
+                                notify(result)
+                            except RuntimeError:  # Qt receiver already destroyed during shutdown.
+                                self.results.put_nowait(result)
+                            else:
+                                self.capacity.release()
         except Exception as error:
             self.results.put_nowait(ProjectCommandResult(0, 'initialization_failed', error=type(error).__name__ + '：项目服务不可用'))
             if self._platform_configuration is not None:
@@ -2058,8 +2168,8 @@ class QtWorkspaceAdapter:
             if self._direct_platforms is not None:
                 while not self._direct_platforms.close_project():
                     time.sleep(.05)
-            peer = getattr(getattr(self, '_service', None), 'gateway_runtime', None)
-            if getattr(peer, 'mode', '') == 'project_peers':
+            peer = getattr(getattr(self, '_service', None), 'peer_runtime', None)
+            if peer is not None:
                 peer.close()
             # Fail closed without claiming that jobs stopped when a file/UI
             # adapter fails. Keep this owner thread alive until safe cleanup.
@@ -2074,8 +2184,6 @@ class QtWorkspaceAdapter:
                 if self._feishu_repair.service.thread is not None:
                     self._feishu_repair.service.thread.join()
                 self._feishu_repair.release()
-            self._gateway_worker.shutdown(wait=True, cancel_futures=True)
-            self._poll_gateway()
             self._cancel_history()
             self._history_reader.shutdown(wait=True, cancel_futures=True)
             self._poll_history()

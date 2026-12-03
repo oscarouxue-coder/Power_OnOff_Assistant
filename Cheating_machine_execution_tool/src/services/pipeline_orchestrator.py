@@ -143,6 +143,8 @@ class PipelineContext:
     shared_power: bool = False
     standalone_power_run: Optional['StandalonePowerRun'] = None
     allow_independent_power: bool = False
+    property_source: Optional[Any] = None
+    suppress_legacy_push: bool = False
 
     @property
     def enabled_channels(self) -> List[ChannelConfig]:
@@ -765,6 +767,10 @@ class PipelineOrchestrator:
         diagnostic_options = {}
         if self.ctx.shared_power:
             request = replace(request, shared_power=True)
+        if self.ctx.property_source is not None:
+            request = replace(request, property_source=self.ctx.property_source)
+        if self.ctx.suppress_legacy_push:
+            request = replace(request, suppress_legacy_push=True)
         diagnostic_observer = _get_attr(self.ctx.app, "_observe_ai_power_event", None)
         if callable(diagnostic_observer):
             diagnostic_options["diagnostic_observer"] = diagnostic_observer
@@ -868,6 +874,9 @@ class PipelineOrchestrator:
             invoke_on_ui(register_resume_session)
         else:
             register_resume_session()
+        terminal_notify = _get_attr(self.ctx.app, '_notify_terminal_power_failure', None)
+        notification_options = (dict(on_terminal_failure=terminal_notify)
+                                if self.ctx.suppress_legacy_push and callable(terminal_notify) else {})
         result = run_legacy_power_test(
             request,
             self.emit,
@@ -878,6 +887,7 @@ class PipelineOrchestrator:
             on_channel_status=self._report_legacy_power_channel_status,
             on_channel_history=self._report_legacy_power_channel_history,
             **diagnostic_options,
+            **notification_options,
         )
         if not result.ok:
             raise RuntimeError(result.detail)

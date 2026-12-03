@@ -135,6 +135,8 @@ class LegacyPowerTestRequest:
     wireless_ping_target: str = ""
     shared_power: bool = False
     power_bindings: tuple[PowerChannelBinding, ...] = ()
+    property_source: object = None
+    suppress_legacy_push: bool = False
 
 
 @dataclass(frozen=True)
@@ -463,7 +465,7 @@ def run_legacy_power_test(request, emit, stop_event, *, process_context=None,
                           on_progress=None, on_channel_progress=None,
                           on_channel_status=None, on_channel_history=None,
                           resume_session=None, initial_completed=None,
-                          initialize_power=True, diagnostic_observer=None):
+                          initialize_power=True, diagnostic_observer=None, on_terminal_failure=None):
     """Run one serial-port owner; recovery sessions retain channel state."""
     kwargs = dict(process_context=process_context, on_progress=on_progress,
                   on_channel_progress=on_channel_progress,
@@ -472,6 +474,8 @@ def run_legacy_power_test(request, emit, stop_event, *, process_context=None,
                   initialize_power=initialize_power)
     if diagnostic_observer is not None:
         kwargs["diagnostic_observer"] = diagnostic_observer
+    if on_terminal_failure is not None:
+        kwargs['on_terminal_failure'] = on_terminal_failure
     if resume_session is None:
         return _run_legacy_power_test(request, emit, stop_event, **kwargs)
     # Recovery callers already own process_lock. Original runs acquire it here.
@@ -497,7 +501,7 @@ def _run_legacy_power_test(
     on_channel_status: ChannelStatusOutput | None = None,
     on_channel_history: ChannelHistoryOutput | None = None,
     resume_session=None, initial_completed=None, initialize_power=True,
-    diagnostic_observer=None,
+    diagnostic_observer=None, on_terminal_failure=None,
 ) -> LegacyPowerTestResult:
     """在独立无 GUI 子进程运行旧 ``Start All``，同步等待最终结果。"""
     context = process_context or multiprocessing.get_context("spawn")
@@ -579,12 +583,13 @@ def _run_legacy_power_test(
         channel_details: dict[int, str] = {}
         finished_channels: set[int] = set()
         started_by_channel: dict[int, int] = {}
+        property_collecting = False
         wifi_history = PowerTestWifiHistory(completed_by_channel, request.number_of_tests)
         emit(
             "[执行开关机测试] 已启用精简日志：保留每轮开始/正常结论、关键结果、"
             "警告/错误、程控电源指令和最终结论。"
         )
-        while process.is_alive() or final_result is None:
+        while process.is_alive() or final_result is None or property_collecting:
             if stop_event.is_set() and not child_stop_event.is_set():
                 emit("[执行开关机测试] 收到停止请求，正在通知旧业务停止所有通道。")
                 child_stop_event.set()
@@ -611,6 +616,12 @@ def _run_legacy_power_test(
                 resume_session.observe(message)
             message_type = message.get("type")
             observe_diagnostic(message)
+            if message_type == "property_lifecycle":
+                property_collecting = message["active"]
+                continue
+            if message_type == "property_log":
+                emit(f"[执行开关机测试] [属性一致性] {message['message']}")
+                continue
             if message_type == 'wifi_log_created':
                 # 路径已由当前会话登记；不参与业务结果、进度或日志去重。
                 continue
@@ -793,6 +804,12 @@ def _run_legacy_power_test(
                         channel_number,
                         "测试失败，详细信息请查看执行日志",
                     )
+                    if on_terminal_failure is not None:
+                        try:
+                            on_terminal_failure(channel_number,
+                                                min(completed_by_channel[channel_number] + 1, request.number_of_tests))
+                        except Exception:
+                            emit('[挂测通知] 通道最终失败事件未交付，原测试结果保持。')
                 if message.get('attempt', 0) and on_channel_history and not wifi_failures:
                     on_channel_history(channel_number,
                                        min(completed_by_channel[channel_number] + 1, request.number_of_tests),
@@ -1090,6 +1107,7 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
     power_consumer = None
     restore_result_log_open = None
     wifi_logs = None
+    property_run = None
     try:
         if request.power_bindings:
             mapped = index_power_bindings(request.power_bindings)
@@ -1239,7 +1257,8 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
             )
         legacy_worker.dingtalk.log = logger.info
         from src.services.feishu_notifications import TestNotificationProxy
-        legacy_worker.dingtalk = TestNotificationProxy(legacy_worker.dingtalk, message_queue.put)
+        legacy_worker.dingtalk = TestNotificationProxy(legacy_worker.dingtalk, message_queue.put,
+                                                      suppressed=request.suppress_legacy_push)
         if request.communication_method == "telnet":
             from src.models.wifi_test_models import WifiTestOptions
             legacy_worker.wifi_scheduler = PowerTestWifiScheduler(
@@ -1301,6 +1320,15 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
         cancelled_channels = set()
         channel_threads: dict[int, threading.Thread] = {}
         reported_ready = set()
+        if request.property_source is not None:
+            from src.services.property_consistency_run import PropertyRun
+            property_run = PropertyRun.open(request.property_source, tool_root / 'config', stop_event,
+                lambda message: message_queue.put({'type': 'property_log', 'message': message}),
+                notify=message_queue.put)
+            if property_run is not None:
+                message_queue.put({'type': 'property_lifecycle', 'active': True})
+                legacy_worker.property_window = property_run.power_window
+                legacy_worker.property_capture = property_run.keep_verified_read
 
         def run_channel(channel: LegacyPowerChannel, completed=0, attempt=0) -> None:
             legacy_worker.dingtalk.set_channel(channel.number)
@@ -1455,6 +1483,8 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
         )
         message_queue.put({"type": "result", "ok": False, "detail": str(exc)})
     finally:
+        if property_run is not None:
+            property_run.cancel()
         if restore_result_log_open is not None:
             restore_result_log_open()
         if legacy_worker is not None:
@@ -1469,6 +1499,9 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
                 serial_client.serial_close()
             except Exception:
                 pass
+        if property_run is not None:
+            property_run.close()
+            message_queue.put({'type': 'property_lifecycle', 'active': False})
 
 
 __all__ = [

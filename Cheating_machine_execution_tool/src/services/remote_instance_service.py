@@ -103,6 +103,9 @@ class GatewayAgentBridge:
             return False
         if not allows(self.scopes, principal):
             return False
+        member_check = getattr(self, 'permits_project_member', None)
+        if member_check is not None and not member_check(principal):
+            return False
         if session:
             targets = session.get("batch_targets") or ([session["target"]] if session.get("target") else [])
             if any(t["channel"] not in self.channel_ids for t in targets):
@@ -133,7 +136,7 @@ class GatewayAgentBridge:
                 raise ValueError("实例未启用接入或来源不在本地允许范围")
             receipt, fresh = self.inbox.admit(request)
         if fresh:
-            self.owner.emit("[统一接入] 请求已持久化：" + request["request_id"][:8])
+            self.owner.emit("[项目路由] 请求已持久化：" + request["request_id"][:8])
         return receipt
 
     def process_one(self):
@@ -145,6 +148,8 @@ class GatewayAgentBridge:
         try:
             validate_request(request, self.identity.instance_id, self.identity.run_id, self.clock())
             source = RemotePrincipal.parse(request["principal"]).source(self.identity.instance_id, self.identity.run_id)
+            lookup_root = getattr(self, 'conversation_for_request', None)
+            root = (lookup_root(request["request_id"], source) if lookup_root else '') or RemotePrincipal.parse(request["principal"]).conversation_id
             if not self.authorized_source(source):
                 raise ValueError("来源范围已失效")
             prepare = getattr(self.owner, 'prepare_gateway_turn', None)
@@ -161,7 +166,8 @@ class GatewayAgentBridge:
                     identifier = value
                     cursor = len(self.owner.store.chat_items(value))
                     self.inbox.associate(request["request_id"], value, cursor)
-                    self.owner.store.update_chat(value, gateway_request_id=request["request_id"])
+                    self.owner.store.update_chat(value, gateway_request_id=request["request_id"],
+                        platform_conversation_id=root)
             text = request["text"]
             transform = getattr(self, 'project_text', None)
             if transform is not None:
@@ -176,10 +182,13 @@ class GatewayAgentBridge:
             else:
                 get_profile = getattr(self.owner, 'remote_route_profile', None)
                 profile = get_profile() if get_profile else self.owner.diagnostic.profile
-                result = self.owner.router.send(text, profile, source=source,
+                previous = self.owner.router.current(source)
+                old = self.owner.store.chat(previous) if previous else {}
+                old_root = old.get('platform_conversation_id') or RemotePrincipal.parse(request["principal"]).conversation_id
+                result = self.owner.router.send(text, profile, source=source, fresh=bool(previous and old_root != root),
                     on_selected=register, guard=lambda: self.authorized_source(source))
             receipt = dict(state="submitted", request_id=request["request_id"],
-                           conversation_id=result.get("conversation_id", result["identifier"]),
+                           conversation_id=root,
                            session_id="" if result.get("selection_only") else result["identifier"],
                            notice=result["notice"], submitted=result["submitted"], cursor=cursor)
         except Exception as exc:
@@ -189,7 +198,7 @@ class GatewayAgentBridge:
                            session_id=identifier, cursor=cursor, notice=self.owner.redactor.text(str(exc)))
             if admitted:
                 receipt["notice"] = "Agent入队后确认未完成，结果待核实，不自动重发；" + receipt["notice"]
-            self.owner.emit("[统一接入] 请求处理未完成，不自动重发：" + receipt["notice"])
+            self.owner.emit("[项目路由] 请求处理未完成，不自动重发：" + receipt["notice"])
         self.inbox.finish(request["request_id"], receipt)
         return request, receipt
 
@@ -203,6 +212,10 @@ class GatewayAgentBridge:
             value = dict(receipt)
             identifier = receipt.get("session_id")
             if identifier:
+                project_peer = getattr(self.owner, 'project_peer_enabled', False)
+                session = self.owner.store.chat(identifier)
+                if project_peer and not self.owner.project_business_authorized(session['source'], session):
+                    continue
                 end = next((r.get("cursor", 0) for _, r in records[position + 1:] if r.get("session_id") == identifier), None)
                 items = self.owner.store.chat_items(identifier)[receipt.get("cursor", 0):end]
                 answer = "\n\n".join(str(item.get("text", "")) for item in items if item.get("role") == "assistant"
@@ -217,10 +230,14 @@ class GatewayAgentBridge:
                     if job_id:
                         session = self.owner.store.chat(identifier)
                         # History queries use current local scope and the stable business principal.
-                        self.check_capability(session, "get_job_status", {})
+                        self.check_capability(session, "get_job_status", {"job_id": job_id} if project_peer else {})
                         authority = self.owner.capabilities.authority(identifier)
                         status = self.owner.capabilities.service.jobs.status(job_id, authority)
-                        jobs.append(dict(job_id=job_id, state=status["state"], result=status["result"],
+                        result_data = status["result"]
+                        if project_peer and status['capability_id'].startswith('onu.') and isinstance(result_data, dict):
+                            from src.services.chat_direct_business import onu_receipt
+                            result_data = onu_receipt(result_data)
+                        jobs.append(dict(job_id=job_id, state=status["state"], result=result_data,
                                          channel_ids=status["request"]["arguments"].get("channel_ids", [])))
                 value["jobs"] = jobs
             result[request["request_id"]] = value

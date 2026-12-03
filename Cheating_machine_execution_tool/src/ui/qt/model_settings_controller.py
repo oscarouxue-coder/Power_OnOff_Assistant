@@ -12,21 +12,38 @@ class ModelSettingsController:
         self.requests = {}
 
     def open(self):
-        self.open_for(self.workspace._current())
+        self.open_workspace()
 
-    def open_for(self, project):
+    def open_for_current(self):
+        project = self.workspace._current()
+        if project is None:
+            self.open_workspace()
+        else:
+            self.open_for(project)
+
+    def open_workspace(self, *, owner=None):
+        from types import SimpleNamespace
+        self.open_for(SimpleNamespace(project_id='', name='工作台'), owner=owner)
+
+    def open_for(self, project, *, owner=None):
         if project is None or not self.workspace.ready or self.workspace.closing:
             return
         identifier = project.project_id
+        reference = owner if owner is not None else self.workspace.window
         dialog = self.windows.get(identifier)
         if dialog is None:
-            dialog = ModelSettingsDialog(project, self.workspace.window)
+            dialog = ModelSettingsDialog(project, reference)
             self.windows[identifier] = dialog
             dialog.action_requested.connect(lambda operation, args: self.submit(dialog, operation, args))
             dialog.finished.connect(lambda _: self.windows.pop(identifier, None))
             if not self.submit(dialog, 'ai_model_open', ()):
                 dialog.close()
                 return
+        elif dialog.parentWidget() is not reference:
+            geometry = dialog.normalGeometry()
+            dialog.setParent(reference, dialog.windowFlags())
+            if geometry.isValid():
+                dialog.setGeometry(geometry)
         dialog.showNormal()
         dialog.raise_()
 
@@ -36,7 +53,7 @@ class ModelSettingsController:
         request = self.workspace.submit(operation, dialog.project_id, *args)
         if request is not None:
             self.requests[request] = dialog
-            dialog.set_busy(True)
+            dialog.set_busy(True, transient=operation in ('ai_model_select', 'ai_model_provider', 'ai_model_sources'))
         return request is not None
 
     def handle_result(self, result):
@@ -89,5 +106,5 @@ class ModelSettingsController:
 
     def prune(self, opened):
         for identifier, dialog in tuple(self.windows.items()):
-            if self.workspace.closing or identifier not in opened:
+            if self.workspace.closing or (identifier and identifier not in opened):
                 dialog.close()

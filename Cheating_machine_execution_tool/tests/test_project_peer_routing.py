@@ -16,7 +16,7 @@ from src.core.project_peer_transport import ProjectPeerTransport
 from src.models.remote_gateway import RemotePrincipal
 from src.services.project_peer_router import ProjectPeerRouter
 from src.services.project_peer_runtime import PeerPlatforms
-from src.services.remote_gateway_store import RemoteGatewayStore
+from src.services.project_peer_store import PeerPlatformStore
 from src.services.workspace_gateway import WorkspaceGatewayBridge
 
 
@@ -89,7 +89,7 @@ class ProjectPeerTests(unittest.TestCase):
             router.call_peer = transport.call
             self.routers.append(router)
             self.transports.append(transport)
-            store = RemoteGatewayStore(identity.directory / 'platform')
+            store = PeerPlatformStore(identity.directory / 'platform')
             self.addCleanup(store.close)
             platform = PeerPlatforms(store, {}, router, work.emit)
             platform.senders = {'feishu': lambda member, msg, _: self.sent.append((member.member, msg))}
@@ -111,11 +111,15 @@ class ProjectPeerTests(unittest.TestCase):
         self.assertEqual(a.sessions, ['查版本'])
         self.assertEqual(b.sessions, [])
         self.assertEqual(sum('版本 项目A' in msg for _, msg in self.sent), 1)
+        self.dispatch(1, 'unselected', '接着查')
+        self.assertEqual(a.sessions, ['查版本'])
+        self.dispatch(1, 'choose-a', '切换项目 项目A')
+        self.dispatch(1, 'temporary-b', '项目B 临时查询')
         self.dispatch(0, 'msg-2', '接着查')
         self.dispatch(1, 'bob-1', '项目B 查自己的版本', 'bob')
         self.dispatch(1, 'msg-3', '我的后续问题')
         self.assertEqual(a.sessions, ['查版本', '接着查', '我的后续问题'])
-        self.assertEqual(b.sessions, ['查自己的版本'])
+        self.assertEqual(b.sessions, ['临时查询', '查自己的版本'])
 
     def test_one_instance_hosts_multiple_projects_with_overlapping_names(self):
         bridge = self.routers[0].bridge
@@ -126,12 +130,139 @@ class ProjectPeerTests(unittest.TestCase):
         bridge.workspace.projects.opened[second] = context
         bridge.workspace.remote_projects.add(second)
         bridge.attach(SimpleNamespace(conversation='项目A 二期'), context)
+        self.dispatch(0, 'choose-phase2', '切换项目 项目A 二期')
         self.dispatch(1, 'phase2', '项目A 二期 查版本')
         self.dispatch(0, 'follow-phase2', '继续核对')
         answer = self.routers[1].handle(self.principal, 'delayed', '继续之前的问题', event_time=1)
         self.assertIn('早于最近一次切换项目', answer)
         self.assertEqual(bridge.bridges[second].sessions, ['查版本', '继续核对'])
         self.assertFalse(bridge.bridges[self.projects[0]].sessions)
+
+    def test_history_keeps_results_with_original_member_owner_and_project(self):
+        self.dispatch(1, 'a-turn', '项目A 查版本')
+        self.dispatch(0, 'b-turn', '项目B 查版本')
+        self.platforms[1].collect_results()
+        answer = self.routers[0].handle(self.principal, 'history', '会话历史')
+        self.assertIn(self.principal.conversation_id, answer)
+        self.assertIn('版本 项目A', answer)
+        self.assertIn('版本 项目B', answer)
+        bob = replace(self.principal, member='bob')
+        self.assertNotIn('版本 项目', self.routers[1].handle(bob, 'bob-history', '会话历史'))
+        self.assertTrue(self.routers[0].may_deliver_targets(self.principal, answer.targets))
+        self.routers[1].bridge.workspace.remote_projects.clear()
+        self.assertFalse(self.routers[0].may_deliver_targets(self.principal, answer.targets))
+        self.assertNotIn('版本 项目B', self.routers[0].handle(self.principal, 'history2', '会话历史'))
+
+    def test_host_inventory_needs_separate_grants_and_rechecks_before_reply(self):
+        caller, owner = self.routers
+        owner.computer = '测试机乙'
+        self.assertIn('暂无', caller.handle(self.principal, 'hosts', '电脑列表'))
+        owner.scopes = [dict(s, host_inventory=True) for s in owner.scopes]
+        with patch.object(owner, '_host_inventory', return_value='网卡甲、串口 COM7') as read:
+            selected = caller.handle(self.principal, 'host-select', '切换电脑 测试机乙')
+            self.assertIn('已选择电脑', selected)
+            reply = caller.handle(self.principal, 'host-read', '查看网卡和串口')
+            self.assertIn('COM7', reply)
+            self.assertTrue(caller.may_deliver_targets(self.principal, reply.targets))
+            caller.handle(self.principal, 'host-other', '执行其他命令')
+            read.assert_called_once_with('成员会话 ' + self.principal.conversation_id)
+            owner.scopes[0]['host_inventory'] = False
+            self.assertFalse(caller.may_deliver_targets(self.principal, reply.targets))
+            self.assertNotIn('COM7', caller.handle(self.principal, 'revoked', '查看网卡和串口'))
+            owner.host_readers.add(caller.local)
+            self.assertIn('COM7', caller.host_inventory_for_peer('测试机乙'))
+            with self.assertRaises(ValueError):
+                owner.rpc(caller.local, dict(op='peer_host_inventory', command='anything'))
+            owner.host_readers.clear()
+            with self.assertRaises(ValueError):
+                owner.rpc(caller.local, dict(op='peer_host_inventory'))
+
+    def test_owner_disk_scope_revocation_blocks_queued_inventory_reply_before_send(self):
+        caller, owner = self.routers
+        old = [dict(r, host_inventory=True) for r in owner.scopes]
+        current = dict(enabled=True, scopes=old, peers=[dict(instance_id=caller.local, host_inventory=True)])
+        owner.scopes = old
+        owner.full_access_config = lambda: current
+        owner.computer = '当前机主'
+        with patch.object(owner, '_host_inventory', return_value='只供原成员') as read:
+            reply = caller.handle(self.principal, 'queued', '电脑 当前机主 查看网卡和串口')
+            self.assertTrue(caller.may_deliver_targets(self.principal, reply.targets))
+            current['scopes'] = []
+            self.assertFalse(caller.may_deliver_targets(self.principal, reply.targets))
+            self.assertFalse(owner.permits_project(self.principal, self.projects[1]))
+            current['enabled'] = False
+            with self.assertRaises(ValueError):
+                owner.rpc(caller.local, dict(op='peer_host_inventory'))
+            read.assert_called_once()
+
+    def test_member_business_permission_confirmed_on_other_receiver_checks_each_owner(self):
+        first, second = self.routers
+        second.bridge.config['remote_full_access'] = {'feishu': dict(robot='bot', corp='corp',
+            group='group', group_members=['alice'])}
+        self.assertFalse(second.rpc(first.local, dict(op='member_mode', principal=self.principal.__dict__,
+            root=self.principal.conversation_id, mode=[1, 'full_access', 'unrecorded', '', 0])))
+        self.assertFalse(second.permissions.get(self.principal))
+        first.handle(self.principal, 'choose-full', '会话权限 完全访问')
+        token = second.permissions.get(self.principal)[3]
+        self.assertTrue(token)
+        second.handle(self.principal, 'confirm-full', '确认完全访问 ' + token)
+        source = self.principal.source(first.local, first.identity.run_id)
+        self.assertEqual(first.business_permission(source)['mode'], 'ask')
+        self.assertEqual(second.business_permission(source)['mode'], 'full_access')
+        self.assertIsNone(second.business_permission(dict(source, sender='bob')))
+        second.bridge.config['remote_full_access'].clear()
+        self.assertEqual(second.business_permission(source)['mode'], 'ask')
+        first.handle(self.principal, 'manual', '会话权限 帮我批准')
+        self.assertEqual(second.business_permission(source)['mode'], 'auto_review')
+        first.handle(self.principal, 'fresh', '新会话')
+        self.assertEqual(first.permissions.thread(self.principal), second.permissions.thread(self.principal))
+        self.assertNotEqual(second.permissions.thread(self.principal)[1], self.principal.conversation_id)
+        self.assertIsNone(second.business_permission(source))
+        with self.assertRaises(ValueError):
+            second.business_permission(source, self.principal.conversation_id)
+
+    def test_exact_member_remote_endpoint_has_own_grant_and_frozen_confirmation(self):
+        caller, owner = self.routers
+        owner.computer = '乙电脑'
+        grant = ['COM5', '192.168.1.20>192.168.1.1']
+        owner.bridge.config['remote_device_access'] = dict(feishu=dict(robot='bot', corp='corp', chat='group',
+            members=dict(group=dict(alice=grant))))
+        with patch('src.services.workspace_public_tools.read_temporary_endpoint',
+                   return_value='模拟接收\npassword=fixture-device-secret') as read:
+            prompt = caller.handle(self.principal, 'start-temp', '电脑 乙电脑 读取临时串口 COM5')
+            token = prompt.split('确认只读连接 ')[-1].split('”')[0]
+            read.assert_not_called()
+            reply = caller.handle(self.principal, 'ack-temp', '确认只读连接 ' + token)
+            self.assertIn('模拟接收', reply)
+            self.assertNotIn('fixture-device-secret', reply)
+            work, request, guard = read.call_args.args
+            self.assertIs(work, owner.bridge.workspace)
+            self.assertEqual((request.action, request.target), ('serial_open', 'COM5'))
+            self.assertTrue(guard())
+            self.assertTrue(caller.may_deliver_targets(self.principal, reply.targets))
+            grant.remove('COM5')
+            self.assertFalse(guard())
+            self.assertFalse(caller.may_deliver_targets(self.principal, reply.targets))
+            with self.assertRaises(ValueError):
+                owner.rpc(caller.local, dict(op='platform_device', principal=self.principal.__dict__,
+                    endpoint='192.168.1.21>192.168.1.1'))
+            read.assert_called_once()
+
+    def test_paired_owner_can_open_temporary_devices_once_without_inventory_grant(self):
+        from src.services.workspace_public_tools import PublicRequest
+        caller, owner = self.routers
+        owner.bridge.config['peers'] = [dict(instance_id=caller.local, temporary_devices=True)]
+        with patch('src.services.workspace_public_tools.read_temporary_endpoint', return_value='模拟只读') as read:
+            for port in ('COM7', 'COM28'):
+                self.assertEqual(caller.read_endpoint_for_peer(owner.local, PublicRequest('serial_open', port)), '模拟只读')
+            work, request, guard = read.call_args.args
+            self.assertTrue(guard())
+            with self.assertRaises(ValueError):
+                owner.rpc(caller.local, dict(op='peer_host_inventory'))
+            owner.bridge.config['peers'][0]['temporary_devices'] = False
+            self.assertFalse(guard())
+            with self.assertRaises(ValueError):
+                owner.rpc(caller.local, dict(op='peer_device', endpoint='COM7'))
 
     def test_closed_offline_reopened_never_replays(self):
         self.dispatch(1, 'select', '项目A')
@@ -233,6 +364,41 @@ class ProjectPeerTests(unittest.TestCase):
         self.assertIn('版本 项目A', self.routers[1].handle(self.principal, 'lookup', lookup))
         self.assertNotIn('项目A', self.routers[1].handle(replace(self.principal, member='bob'), 'other', lookup))
         self.assertEqual(len(self.routers[0].deliveries()), 1)
+
+    def test_private_forward_and_latest_receipt_stay_in_original_chat(self):
+        a, b = self.routers
+        private = replace(self.principal, chat_type='p2p', chat='alice-chat')
+        a.scopes = list(a.scopes) + [dict(platform='feishu', robot='bot', corp='corp', chat_type='p2p',
+                                         chat='*', members=['alice'], projects=[self.projects[0]])]
+        a.bridge.config['scopes'] = a.scopes
+        for adapter in self.platforms:
+            adapter.configs['feishu'] = dict(p2p_enabled=True)
+        self.assertNotIn(self.projects[1], b.handle(private, 'list', '项目列表'))
+        self.assertIsNone(b.handle(replace(private, member='bob'), 'other', '项目列表'))
+        receiver = self.platforms[1]
+        receiver.configs['feishu'].update(app_id='bot', enabled=True, corp='corp', group='group', group_enabled=True)
+        event = dict(header=dict(app_id='bot', tenant_key='corp', event_type='im.message.receive_v1'),
+                     event=dict(sender=dict(sender_type='user', tenant_key='corp', sender_id=dict(open_id='alice')),
+                                message=dict(message_id='private-question', chat_type='p2p', chat_id='alice-chat',
+                                             message_type='text', create_time=str(int(time.time() * 1000)),
+                                             content=json.dumps(dict(text='项目A 查版本')))))
+        sent_to = []
+        for adapter in self.platforms:
+            adapter.senders['feishu'] = lambda principal, body, _: sent_to.append((principal.chat, body))
+        receiver.receive_feishu(event, 'open-bot')
+        for adapter in reversed(self.platforms):
+            adapter.collect_results()
+            adapter.send_one()
+        self.assertEqual({chat for chat, _ in sent_to}, {'alice-chat'})
+        self.assertEqual(sum('版本 项目A' in body for _, body in sent_to), 1)
+        answer = b.handle(private, 'last', '查我上一条请求')
+        self.assertIn('版本 项目A', answer)
+        self.assertEqual(answer, a.handle(private, 'last-again', '查我上一条请求'))
+        self.assertNotIn('版本 项目A', b.handle(self.principal, 'group-last', '查我上一条请求'))
+        self.assertFalse(b.bridge.bridges[self.projects[1]].sessions)
+        self.assertEqual(a.bridge.bridges[self.projects[0]].sessions, ['查版本'])
+        a.bridge.workspace.remote_projects.clear()
+        self.assertNotIn('版本 项目A', b.handle(private, 'last-revoked', '查我上一条请求'))
 
     def test_untrusted_peer_cannot_receive_message_body(self):
         a, b = self.transports

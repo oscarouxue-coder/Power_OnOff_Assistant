@@ -86,6 +86,87 @@ class ServiceAgingTests(unittest.TestCase):
         cpu = next(r for r in snapshot['rows'] if r['collector']=='cpu_memory')
         self.assertEqual((cpu['state'],cpu['success_rate']),('unavailable',None))
 
+    def test_manual_property_baseline_is_required_before_continuous_aging(self):
+        from src.models.property_consistency import FILE_NAME, defaults, template_item
+        from src.services.property_consistency_history import PropertyHistory
+        from src.services.property_consistency_run import capture_baseline_rows
+        from src.services.project_store import atomic_json
+        config = defaults()
+        config.update(enabled=True, items=[dict(template_item('software_version'), enabled=True,
+            baseline_source='pretest_capture')])
+        atomic_json(self.ctx.config_dir / FILE_NAME, config)
+        self.store.save(self.ctx)
+        with self.assertRaisesRegex(CapabilityError, 'UBUS'):
+            self.service.prepare()
+        self.probe.assert_not_called()
+        config['ubus_credentials'] = dict(username='fixture-property-user', password='fixture-property-secret')
+        atomic_json(self.ctx.config_dir / FILE_NAME, config)
+        self.store.save(self.ctx)
+        with self.assertRaisesRegex(CapabilityError, '挂测前手动基准缺失'):
+            self.service.prepare()
+        self.probe.assert_not_called()
+        rows = capture_baseline_rows(self.ctx.identity.project_id, self.ctx.config_dir, [1], threading.Event(),
+            lambda _: None, query=lambda *_: ({'software_version': 'V1'}, '', True), inventory=lambda: [self.nic])
+        PropertyHistory(self.ctx.identity.project_id, self.ctx.history).save_capture('captured', rows)
+        config['items'][0]['history_run'] = 'captured'
+        atomic_json(self.ctx.config_dir / FILE_NAME, config)
+        self.store.save(self.ctx)
+        self.assertEqual(self.service.prepare()['channel_ids'], [1])
+
+    def test_enabled_property_snapshot_and_stop_leave_business_trace_and_verdict_identical(self):
+        from src.models.property_consistency import FILE_NAME
+        from src.services.property_consistency_history import PropertyHistory
+        from src.services.property_consistency_run import PropertyRun
+        from src.services.project_store import atomic_json
+        from test_property_consistency import property_settings
+
+        def execute(identifier):
+            self.seconds = 0
+            self.events.clear()
+            replies = iter((True, False, True))
+            self.service.probe = Mock(side_effect=lambda *_: next(replies))
+            def wait(stop, delay):
+                if opened and opened[-1]:
+                    opened[-1].pending.join()
+                self.advance(delay)
+                if self.seconds >= 90:
+                    stop.request_stop()
+            self.service.wait = wait
+            plan = self.service.prepare()
+            job = self.job(identifier)
+            if identifier == 'property-enabled':
+                # Mutating the draft after snapshot must never hot-disable this run.
+                atomic_json(self.ctx.config_dir / FILE_NAME, dict(config, enabled=False))
+            result = self.service.run(job, plan)
+            view = self.service.snapshot(job.job_id)
+            business = next(row for row in view['rows'] if row['collector'] == 'lan_ping')
+            return result, list(self.events), (
+                business['checks'], business['successes'], business['failures'],
+                view['elapsed_seconds'], business['last_heartbeat'])
+
+        config = property_settings('software_version')
+        config['aging_interval_seconds'] = 30
+        opened = []
+        original_open = PropertyRun.open
+        def open_with_fake(*args, **kwargs):
+            properties = original_open(*args, **kwargs, monotonic=lambda: self.seconds,
+                clock=lambda: self.t0 + self.seconds, query=lambda *_: ({'software_version': 'fake-1'}, '', True))
+            opened.append(properties)
+            return properties
+        with patch.object(PropertyRun, 'open', side_effect=open_with_fake):
+            disabled = execute('property-disabled')
+            atomic_json(self.ctx.config_dir / FILE_NAME, config)
+            self.store.save(self.ctx)
+            enabled = execute('property-enabled')
+            self.assertEqual(enabled, disabled)
+            self.assertFalse(opened[-1].worker.is_alive())
+            pending = PropertyHistory(self.ctx.identity.project_id, self.ctx.history)
+            self.assertEqual(pending.page(run='property-enabled')['counts'], {'BASELINE_CAPTURED': 1, 'PASS': 2})
+            self.assertEqual(pending.page(run='property-disabled')['counts'], {})
+            self.store.save(self.ctx)
+            self.assertEqual(execute('property-disabled-again'), disabled)
+            self.assertIsNone(opened[-1])
+
     def test_daily_final_records_cross_midnight_and_target_duration_never_grant_acceptance(self):
         job = self.job()
         def wait(_stop,_delay):

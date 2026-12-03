@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
 
 from src.models.ai_session_scope import dut_label
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
+from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
 from src.ui.qt.theme import button, label
 
 
@@ -24,7 +25,7 @@ class ParameterWriterDialog(QDialog):
         self.setWindowTitle('写样机参数 · ' + snapshot['project'])
         self.resize(760, 660)
         layout = QVBoxLayout(self)
-        layout.addWidget(label(self.windowTitle(), 'title'))
+        layout.addWidget(ModuleHeader(self, 'edit'))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         self.body = QWidget()
@@ -46,7 +47,7 @@ class ParameterWriterDialog(QDialog):
         form.addRow('参数表', source)
         self.username = QLineEdit(saved['initial_username'])
         self.password = QLineEdit(saved['initial_password'])
-        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        configure_password_field(self.password)
         self.parallel = QSpinBox()
         self.parallel.setRange(1, 8)
         self.parallel.setMaximumWidth(90)
@@ -77,6 +78,7 @@ class ParameterWriterDialog(QDialog):
             content.addWidget(check)
         if not self.targets:
             content.addWidget(label('项目未启用通道', 'muted'))
+        self.body.setProperty('moduleSurface', True)
         scroll.setWidget(self.body)
         scroll.setMinimumHeight(155)
         layout.addWidget(scroll, 1)
@@ -246,6 +248,7 @@ class ParameterGenerator(QDialog):
         self.setWindowTitle('生成批量样机参数表')
         self.resize(540, 610)
         layout = QVBoxLayout(self)
+        layout.addWidget(ModuleHeader(self, 'edit'))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         body = QWidget()
@@ -272,9 +275,10 @@ class ParameterGenerator(QDialog):
                     'Product Class', 'Superuser Name', 'Superuser Password', 'User Name', 'User Password', 'IP'):
             edit = QLineEdit(defaults.get(key, ''))
             if key.endswith('Password'):
-                edit.setEchoMode(QLineEdit.EchoMode.Password)
+                configure_password_field(edit)
             self.fixed[key] = edit
             form.addRow(key, edit)
+        body.setProperty('moduleSurface', True)
         scroll.setWidget(body)
         layout.addWidget(scroll, 1)
         row = QHBoxLayout()

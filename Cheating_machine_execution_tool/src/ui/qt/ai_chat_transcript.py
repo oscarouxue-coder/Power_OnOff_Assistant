@@ -154,6 +154,46 @@ class AiChatComposer(QPlainTextEdit):
         super().keyPressEvent(event)
 
 
+class _ReplyWaitLabel(QLabel):
+    """Viewport child so animated frames never edit the selectable document."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setContentsMargins(0, 0, 24, 0)
+        self.setStyleSheet(f'background: transparent; color: {MUTED};')
+        self.frame = 0
+        self.timer = QTimer(self)
+        self.timer.setInterval(280)
+        self.timer.timeout.connect(self._advance)
+        self.hide()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.frame = 0
+        self.timer.start()
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def _advance(self):
+        self.frame = (self.frame + 1) % 3
+        self.update(self.width() - 24, 0, 24, self.height())
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for index in range(3):
+            color = QColor(MUTED)
+            color.setAlpha(255 if index == self.frame else 85)
+            painter.setBrush(color)
+            painter.drawEllipse(QRectF(self.width() - 20 + 6 * index, self.height() / 2 - 1.5, 3, 3))
+        painter.end()
+
+
 class AiChatTranscript(QTextEdit):
     def __init__(self):
         super().__init__()
@@ -165,6 +205,8 @@ class AiChatTranscript(QTextEdit):
         self._session = ''
         self._messages = ()
         self._draft = ''
+        self._outgoing = None
+        self.wait_label = _ReplyWaitLabel(self.viewport())
         self._tail = 0
         self._layout_width = max(1, self.viewport().width())
         self._page_cursor = None
@@ -177,6 +219,30 @@ class AiChatTranscript(QTextEdit):
         scroll.rangeChanged.connect(self._schedule_latest)
         scroll.valueChanged.connect(self._scroll_position_changed)
         scroll.actionTriggered.connect(self._scroll_action)
+        scroll.valueChanged.connect(self._position_wait_label)
+        self.document().documentLayout().documentSizeChanged.connect(self._position_wait_label)
+
+    def _position_wait_label(self, *_):
+        label = self.wait_label
+        if label.text():
+            end = QTextCursor(self.document())
+            end.movePosition(QTextCursor.MoveOperation.End)
+            edge, _ = _message_margins('assistant', self._layout_width)
+            label.move(round(self.document().documentMargin()) + edge, self.cursorRect(end).bottom() + 9)
+        label.setVisible(bool(label.text()) and self.viewport().rect().intersects(label.geometry()))
+
+    def _set_wait_label(self, text):
+        label = self.wait_label
+        if text != label.text():
+            label.setText(text)
+            label.adjustSize()
+        frame = self.document().rootFrame()
+        style = frame.frameFormat()
+        margin = self.document().documentMargin() + (label.height() + 10 if text else 0)
+        if style.bottomMargin() != margin:
+            style.setBottomMargin(margin)
+            frame.setFrameFormat(style)
+        self._position_wait_label()
 
     def _schedule_latest(self, *args):
         if self._following:
@@ -252,6 +318,7 @@ class AiChatTranscript(QTextEdit):
             if width != self._layout_width:
                 self._reflow_message_blocks(width)
             scroll.setValue(scroll.maximum() if self._following else min(position, scroll.maximum()))
+            self._position_wait_label()
         finally:
             self._scroll_changes -= 1
         self._schedule_latest()
@@ -279,26 +346,29 @@ class AiChatTranscript(QTextEdit):
         finally:
             cursor.endEditBlock()
 
-    def show_messages(self, session, messages, draft, page_cursor=None):
+    def show_messages(self, session, messages, draft, page_cursor=None, *, outgoing=None, wait_text=''):
         messages = tuple(message for message in messages if message.role != 'system')
         page_changed = (session, page_cursor) != (self._session, self._page_cursor)
         if page_changed:
             self._page_cursor = page_cursor
             self._following = page_cursor is None
             self._follow_timer.stop()
-        if not page_changed and messages == self._messages and draft == self._draft:
+        content_changed = page_changed or (messages, draft, outgoing) != (self._messages, self._draft, self._outgoing)
+        if not content_changed and wait_text == self.wait_label.text():
             return
         scroll = self.verticalScrollBar()
         position = 0 if page_changed else scroll.value()
         self._scroll_changes += 1
         try:
-            self._render_messages(session, messages, draft)
+            if content_changed:
+                self._render_messages(session, messages, draft, outgoing)
+            self._set_wait_label(wait_text)
             scroll.setValue(scroll.maximum() if self._following else min(position, scroll.maximum()))
         finally:
             self._scroll_changes -= 1
         self._schedule_latest()
 
-    def _render_messages(self, session, messages, draft):
+    def _render_messages(self, session, messages, draft, outgoing):
         retained = len(self._messages)
         if session == self._session and messages[:retained] == self._messages:
             cursor = QTextCursor(self.document())
@@ -312,9 +382,11 @@ class AiChatTranscript(QTextEdit):
         for message in messages[retained:]:
             self._insert_message(cursor, message.role, message.created, message.text, message.kind)
         self._tail = cursor.position()
+        if outgoing:
+            self._insert_message(cursor, outgoing.role, outgoing.created, outgoing.text, outgoing.kind)
         if draft:
             self._insert_message(cursor, 'assistant', '正在生成', draft, 'text')
-        self._session, self._messages, self._draft = session, messages, draft
+        self._session, self._messages, self._draft, self._outgoing = session, messages, draft, outgoing
 
     def _insert_message(self, cursor, role, stamp, text, kind):
         heading = QTextCharFormat()

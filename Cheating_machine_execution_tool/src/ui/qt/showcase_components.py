@@ -1,11 +1,15 @@
 """V1.3.x components shared by the design preview and the workbench."""
 from dataclasses import dataclass
 from functools import lru_cache
+from html import escape
+import sys
+from ctypes import byref, c_short, wintypes
+import ctypes
 
-from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
-from PySide6.QtGui import QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QRectF, QSize, Qt, Slot
+from PySide6.QtGui import QAction, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from src.models.project_profile import TEST_TYPES
 from src.ui.qt.theme import CARD_PADDING, GAP, V13_PALETTE, assert_gui_thread, button, label
@@ -91,6 +95,12 @@ _SYMBOLS = {
     'queue': '<path d="M9 6h11M9 12h8M9 18h5M4 6h.1M4 12h.1M4 18h.1"/>',
     'stop-clock': '<path d="M10 18H4V4h14v6"/><circle cx="16.5" cy="16.5" r="5"/><path d="M16.5 13.5v3l2 1"/>',
     'edit': '<path d="m4 16 11-11 4 4L8 20l-5 1zM13 7l4 4"/>',
+    'eye': '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    'eye-off': '<path d="M3 3l18 18M10 5.2a10.6 10.6 0 0 1 2-.2c6.4 0 10 7 10 7a18 18 0 0 1-3.2 3.9M6.1 6.1C3.4 8.4 2 12 2 12s3.6 7 10 7a11 11 0 0 0 5.2-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+    'pin': '<path d="m15 3 6 6-3 1-4 4-1 4-7-7 4-1 4-4zM9 15l-6 6"/>',
+    'caption-minimize': '<path d="M6 12h12"/>',
+    'caption-maximize': '<rect x="6" y="6" width="12" height="12"/>',
+    'caption-close': '<path d="m6 6 12 12M18 6 6 18"/>',
     'inspect': '<circle cx="10" cy="10" r="6"/><path d="m14.5 14.5 6 6m-13-10.5h5"/>',
     'projects': '<path d="M3 7V5h7l2 2h9v12H3z"/>',
     'grid': '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>',
@@ -142,7 +152,7 @@ def _render_symbol(renderer, size):
 
 
 @lru_cache(maxsize=48)
-def semantic_icon(name, color=BRAND, *, on_dark=False):
+def semantic_icon(name, color=BRAND, *, on_dark=False, checked_color=None):
     """Build a Qt icon for 16–24 px controls, including scaled Windows displays."""
     assert_gui_thread()
     icon = QIcon()
@@ -150,15 +160,40 @@ def semantic_icon(name, color=BRAND, *, on_dark=False):
                       (QIcon.Mode.Selected, SURFACE if on_dark else V13_PALETTE.selected),
                       (QIcon.Mode.Disabled, V13_PALETTE.disabled)):
         renderer = _symbol_renderer(name, ink)
+        checked_renderer = _symbol_renderer(name, checked_color) if checked_color and mode == QIcon.Mode.Selected else renderer
         for size in (16, 20, 24, 32, 48, 64):
             pixmap = _render_symbol(renderer, size)
             icon.addPixmap(pixmap, mode, QIcon.State.Off)
             if mode == QIcon.Mode.Selected:
+                checked_pixmap = _render_symbol(checked_renderer, size) if checked_color else pixmap
                 for checked_mode in (QIcon.Mode.Normal, QIcon.Mode.Active, QIcon.Mode.Selected):
-                    icon.addPixmap(pixmap, checked_mode, QIcon.State.On)
+                    icon.addPixmap(checked_pixmap, checked_mode, QIcon.State.On)
             elif mode == QIcon.Mode.Disabled:
                 icon.addPixmap(pixmap, mode, QIcon.State.On)
     return icon
+
+
+def configure_password_field(field: QLineEdit):
+    # Keep the credential value and its business signals unchanged.
+    assert_gui_thread()
+    action = QAction(field)
+    action.setObjectName('PasswordVisibility')
+
+    def set_visible(visible):
+        field.setEchoMode(QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password)
+        title = '隐藏密码' if visible else '显示密码'
+        action.setText(title)
+        action.setToolTip(title)
+        action.setIcon(semantic_icon('eye-off' if visible else 'eye', MUTED))
+
+    def toggle(_checked=False):
+        if field.isEnabled():
+            set_visible(field.echoMode() != QLineEdit.EchoMode.Normal)
+
+    set_visible(False)
+    field.addAction(action, QLineEdit.ActionPosition.TrailingPosition)
+    action.triggered.connect(toggle)
+    return field
 
 
 @lru_cache(maxsize=32)
@@ -223,6 +258,241 @@ def icon_button(icon_name, accessible_name, callback=None, parent=None):
     return widget
 
 
+class WindowPinButton(QToolButton):
+    """One checkable action can drive several views of the same top-level window."""
+    def __init__(self, action, parent=None):
+        super().__init__(parent)
+        action.setIcon(semantic_icon('pin', MUTED, checked_color=V13_PALETTE.info))
+        self.setObjectName('WindowPinButton')
+        self.setDefaultAction(action)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.setIconSize(QSize(16, 16))
+        self.setFixedSize(32, 32)
+        self.setAccessibleName('窗口置顶')
+        action.toggled.connect(self.update_tip)
+        self.update_tip(action.isChecked())
+
+    @Slot(bool)
+    def update_tip(self, checked):
+        self.setToolTip('取消窗口置顶' if checked else '窗口置顶')
+
+
+@lru_cache(maxsize=1)
+def _caption_user32():
+    user32 = ctypes.WinDLL('user32')
+    user32.GetWindowLongW.argtypes = (wintypes.HWND, wintypes.INT)
+    user32.GetWindowLongW.restype = wintypes.LONG
+    user32.SetWindowLongW.argtypes = (wintypes.HWND, wintypes.INT, wintypes.LONG)
+    user32.SetWindowLongW.restype = wintypes.LONG
+    user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.INT, wintypes.INT,
+                                   wintypes.INT, wintypes.INT, wintypes.UINT)
+    user32.SetWindowPos.restype = wintypes.BOOL
+    user32.ScreenToClient.argtypes = (wintypes.HWND, wintypes.LPPOINT)
+    user32.ScreenToClient.restype = wintypes.BOOL
+    return user32
+
+
+class _DwmMargins(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_int) for name in ('left', 'right', 'top', 'bottom')]
+
+
+@lru_cache(maxsize=1)
+def _caption_dwmapi():
+    dwmapi = ctypes.WinDLL('dwmapi')
+    dwmapi.DwmSetWindowAttribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+    dwmapi.DwmSetWindowAttribute.restype = wintypes.LONG
+    dwmapi.DwmExtendFrameIntoClientArea.argtypes = (wintypes.HWND, ctypes.POINTER(_DwmMargins))
+    dwmapi.DwmExtendFrameIntoClientArea.restype = wintypes.LONG
+    return dwmapi
+
+
+class PinnableDialog(QDialog):
+    """Native taskbar/system menu and resize behavior, with a Qt-drawn caption row.
+
+    Qt 6.8 cannot insert a widget into the system caption. Keep the window's
+    Windows styles, but let the client area cover the caption so the pin can
+    sit immediately before the usual window controls.
+    """
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.Window | Qt.WindowType.WindowTitleHint |
+                         Qt.WindowType.WindowSystemMenuHint | Qt.WindowType.WindowMinimizeButtonHint |
+                         Qt.WindowType.WindowCloseButtonHint | Qt.WindowType.FramelessWindowHint)
+        self._caption = None
+        self.caption_icon = None
+        self._caption_pin_action = None
+        self._window_pinned = False
+
+    def add_caption(self, layout, action):
+        self._caption_pin_action = action
+        caption = self._caption = QWidget(self)
+        caption.setObjectName('WindowCaption')
+        caption.setFixedHeight(30)
+        caption.setStyleSheet('''
+            QWidget#WindowCaption { background: #FFFFFF; border-bottom: 1px solid #E2E6EA; }
+            QWidget#WindowCaption QToolButton { background: transparent; border: none; border-radius: 0; padding: 0; }
+            QWidget#WindowCaption QToolButton:hover { background: #E8EAED; }
+            QWidget#WindowCaption QToolButton:checked { background: #DAE9FA; }
+            QWidget#WindowCaption QToolButton#CaptionClose:hover { background: #E81123; }
+            QWidget#WindowCaption QToolButton:focus { border: 1px solid #8FCFE6; }
+            QWidget#WindowCaption QToolButton#WindowPinButton:checked { background: transparent; }
+            QWidget#WindowCaption QToolButton#WindowPinButton:focus { border: none; }
+            QWidget#WindowCaption QToolButton#WindowPinButton:hover { background: #E8EAED; }
+            QWidget#WindowCaption QLabel { color: #202020; background: transparent; }
+        ''')
+        row = QHBoxLayout(caption)
+        row.setContentsMargins(8, 0, 0, 0)
+        row.setSpacing(0)
+        self.caption_icon = QLabel(caption)
+        self.caption_icon.setObjectName('WindowCaptionIcon')
+        self.caption_icon.setFixedSize(16, 16)
+        self.caption_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(self.caption_icon)
+        row.addSpacing(5)
+        self._sync_caption_icon()
+        title = self.caption_title = QLabel(self.windowTitle(), caption)
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        self.windowTitleChanged.connect(title.setText)
+        row.addWidget(title, 1)
+        self.pin_button = WindowPinButton(action, caption)
+        self.pin_button.setFixedSize(46, 30)
+        row.addWidget(self.pin_button)
+        self.caption_minimize = self._caption_control(row, 'caption-minimize', '最小化', self.showMinimized)
+        self.caption_maximize = self._caption_control(row, 'caption-maximize', '最大化', None)
+        self.caption_maximize.setEnabled(False)
+        self.caption_close = self._caption_control(row, 'caption-close', '关闭', self.close)
+        self.caption_close.setObjectName('CaptionClose')
+        layout.addWidget(caption)
+
+    def _caption_control(self, row, symbol, name, callback):
+        control = QToolButton(self._caption)
+        control.setIcon(semantic_icon(symbol, '#202020'))
+        control.setIconSize(QSize(16, 16))
+        control.setFixedSize(46, 30)
+        control.setAccessibleName(name)
+        control.setToolTip(name)
+        if callback is not None:
+            control.clicked.connect(callback)
+        row.addWidget(control)
+        return control
+
+    def _sync_caption_icon(self):
+        icon_label = getattr(self, 'caption_icon', None)
+        if icon_label is not None:
+            icon = self.windowIcon()
+            icon_label.setPixmap(icon.pixmap(QSize(16, 16), self.devicePixelRatioF()))
+            icon_label.setVisible(not icon.isNull())
+
+    def event(self, event):
+        result = super().event(event)
+        if event.type() in (QEvent.Type.WindowIconChange, QEvent.Type.ApplicationWindowIconChange,
+                            QEvent.Type.DevicePixelRatioChange):
+            self._sync_caption_icon()
+        return result
+
+    def _apply_system_frame(self, hwnd):
+        user32 = _caption_user32()
+        style = user32.GetWindowLongW(hwnd, -16)
+        # Retain the native caption style for system window transitions. The
+        # WM_NCCALCSIZE handler below still makes the entire frame client area.
+        desired = style | 0x00C00000 | 0x00040000 | 0x00020000 | 0x00080000  # CAPTION, THICKFRAME, MINIMIZEBOX, SYSMENU
+        if desired != style:
+            user32.SetWindowLongW(hwnd, -16, desired)
+        # The whole client rectangle is still drawn by Qt. Enable the compositor's
+        # non-client rendering and extend a one-pixel frame on each edge so Windows
+        # can render its own shadow, rather than painting a fake interior shadow.
+        dwmapi = _caption_dwmapi()
+        policy = ctypes.c_int(2)  # DWMWA_NCRENDERING_POLICY / DWMNCRP_ENABLED
+        policy_result = dwmapi.DwmSetWindowAttribute(hwnd, 2, byref(policy), ctypes.sizeof(policy))
+        transitions_disabled = wintypes.BOOL(False)  # DWMWA_TRANSITIONS_FORCEDISABLED
+        self._caption_transition_result = dwmapi.DwmSetWindowAttribute(
+            hwnd, 3, byref(transitions_disabled), ctypes.sizeof(transitions_disabled))
+        margins = _DwmMargins(1, 1, 1, 1)
+        extension_result = dwmapi.DwmExtendFrameIntoClientArea(hwnd, byref(margins))
+        self._caption_frame_result = (policy_result, extension_result)
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37)  # FRAMECHANGED, no move/size/z-order/activate
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_caption_icon()
+        if sys.platform == 'win32':
+            self._apply_system_frame(int(self.winId()))
+            # Qt may recreate/reset the native window when it is restored or
+            # reopened; retain the current window's pin state without setting
+            # QWidget window flags or causing another show event.
+            if self._caption_pin_action is not None and not apply_window_pin(self, self._window_pinned):
+                self.window_state_changed.emit('恢复窗口置顶状态失败，已同步实际状态')
+
+    def nativeEvent(self, event_type, message):
+        if sys.platform != 'win32':
+            return super().nativeEvent(event_type, message)
+        msg = wintypes.MSG.from_address(int(message))
+        if msg.message == 0x031E and self.isWindow():  # WM_DWMCOMPOSITIONCHANGED
+            self._apply_system_frame(msg.hWnd)
+        if msg.message == 0x0083:  # WM_NCCALCSIZE: the entire window is client area
+            return True, 0
+        if msg.message == 0x0084 and getattr(self, '_caption', None) is not None:  # WM_NCHITTEST
+            user32 = _caption_user32()
+            point = wintypes.POINT(c_short(msg.lParam & 0xffff).value,
+                                   c_short((msg.lParam >> 16) & 0xffff).value)
+            if user32.ScreenToClient(msg.hWnd, byref(point)):
+                scale = self.devicePixelRatioF()
+                x, y = round(point.x / scale), round(point.y / scale)
+                left, right = x < 5, x >= self.width() - 5
+                top, bottom = y < 5, y >= self.height() - 5
+                if top and left: return True, 13
+                if top and right: return True, 14
+                if bottom and left: return True, 16
+                if bottom and right: return True, 17
+                if left: return True, 10
+                if right: return True, 11
+                if top: return True, 12
+                if bottom: return True, 15
+                local = self._caption.mapFrom(self, QPoint(x, y))
+                if self._caption.rect().contains(local) and local.x() < self.pin_button.x():
+                    return True, 2  # HTCAPTION: native move and system menu
+                return True, 1  # HTCLIENT: normal Qt controls
+        return super().nativeEvent(event_type, message)
+
+
+def apply_window_pin(window, pinned):
+    """Change only the Windows Z-order; never hide or recreate the HWND."""
+    pinned = bool(pinned)
+    if sys.platform == 'win32':
+        # internalWinId does not create a new window if a queued click arrives
+        # during shutdown. The existing Qt flag is intentionally left unchanged.
+        hwnd = window.internalWinId() if window.isWindow() else None
+        if hwnd:
+            user32 = _caption_user32()
+            actual = bool(user32.GetWindowLongW(hwnd, -20) & 0x8)  # WS_EX_TOPMOST
+            if actual != pinned:
+                insert_after = wintypes.HWND(-1 if pinned else -2)  # TOPMOST / NOTOPMOST
+                # Match Qt's native Windows ordering semantics: don't also
+                # reorder the owner or activate, move, or resize the window.
+                user32.SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, 0x213)  # NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+                actual = bool(user32.GetWindowLongW(hwnd, -20) & 0x8)
+            succeeded = actual == pinned
+        else:
+            actual, succeeded = window._window_pinned, False
+    else:
+        # Preserve the existing Qt fallback on non-Windows platforms.
+        geometry = window.normalGeometry()
+        state = window.windowState() & ~Qt.WindowState.WindowActive
+        visible = window.isVisible()
+        window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, pinned)
+        if geometry.isValid():
+            window.setGeometry(geometry)
+        window.setWindowState(state)
+        if visible:
+            window.show()
+        actual = bool(window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        succeeded = actual == pinned
+    window._window_pinned = actual
+    if window._caption_pin_action is not None:
+        window._caption_pin_action.setChecked(actual)
+    return succeeded
+
+
 class SymbolView(QWidget):
     def __init__(self, parent, size=16):
         super().__init__(parent)
@@ -247,6 +517,105 @@ class _BadgeCaption(QLabel):
         text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, rect.width())
         painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
         painter.end()
+
+
+class _HeaderActions(QGridLayout):
+    def __init__(self):
+        super().__init__()
+        self.widgets = []
+        self.positions = ()
+        self.setSpacing(8)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+    def addWidget(self, widget):
+        self.widgets.append(widget)
+        super().addWidget(widget, 0, len(self.widgets) - 1)
+
+    def arrange(self, available):
+        cells = []
+        row = column = used = 0
+        for widget in self.widgets:
+            if widget.isHidden():
+                continue
+            width = widget.sizeHint().width()
+            if column and used + width > available:
+                row += 1
+                column = used = 0
+            cells.append((widget, row, column))
+            column += 1
+            used += width + self.spacing()
+        positions = tuple(cells)
+        if positions != self.positions:
+            self.positions = positions
+            for widget, row, column in positions:
+                super().addWidget(widget, row, column)
+        return row > 0
+
+
+class ModuleHeader(QFrame):
+    """A compact feature title and project scope with an optional row of actions."""
+
+    def __init__(self, parent, symbol, caption=None):
+        super().__init__(parent)
+        self.setObjectName('ModuleHeader')
+        # The title owns its top inset. Keep the body's side and bottom margins.
+        outer = parent.layout()
+        if outer is not None and outer.count() == 0:
+            margins = outer.contentsMargins()
+            margins.setTop(0)
+            outer.setContentsMargins(margins)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Maximum)
+        self.setMinimumHeight(40)
+        self.line = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self.line.setContentsMargins(14, 3, 14, 3)
+        self.line.setSpacing(8)
+        identity = QHBoxLayout()
+        identity.setSpacing(8)
+        icon = QLabel(self)
+        icon.setObjectName('ModuleSymbol')
+        icon.setFixedSize(26, 26)
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon.setPixmap(semantic_icon(symbol).pixmap(19, 19))
+        identity.addWidget(icon)
+        self.name = label('', 'title', self)
+        identity.addWidget(self.name)
+        self.scope = _BadgeCaption(self)
+        self.scope.setObjectName('ModuleScope')
+        self.scope.setTextFormat(Qt.TextFormat.PlainText)
+        self.scope.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        identity.addWidget(self.scope, 1)
+        self.line.addLayout(identity, 1)
+        self.actions = _HeaderActions()
+        self.line.addLayout(self.actions)
+        self.set_caption(parent.windowTitle() if caption is None else caption)
+
+    def set_caption(self, caption):
+        if caption == self.accessibleName():
+            return
+        name, separator, context = caption.partition(' · ')
+        self.name.setText(name)
+        self.scope.setText('·  ' + context if separator else '')
+        self.scope.setToolTip('<qt>' + escape(caption) + '</qt>')
+        self.setAccessibleName(caption)
+        self._arrange()
+
+    def _arrange(self):
+        available = self.width() - 28
+        visible = [w for w in self.actions.widgets if not w.isHidden()]
+        action_width = sum(w.sizeHint().width() for w in visible) + 8 * max(0, len(visible) - 1)
+        required = 42 + self.name.sizeHint().width() + action_width
+        wrap = visible and available < required + 64
+        self.actions.arrange(available)
+        self.line.setDirection(QBoxLayout.Direction.TopToBottom if wrap else QBoxLayout.Direction.LeftToRight)
+
+    def event(self, event):
+        if event.type() == QEvent.Type.LayoutRequest and hasattr(self, 'actions'):
+            self._arrange()
+        return super().event(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._arrange()
 
 
 class StatusBadge(QFrame):

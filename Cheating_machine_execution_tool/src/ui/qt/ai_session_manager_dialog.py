@@ -1,12 +1,13 @@
-"""Manage the original project sessions without changing the active chat."""
+"""Manage global and original project sessions from the assistant's directory."""
 from datetime import datetime
 
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QInputDialog,
                                QMenu, QMessageBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
-from src.ui.qt.theme import button, label
+from src.ui.qt.theme import BusyButtonAppearance, button, label
 
 
 def display_session_time(value):
@@ -20,25 +21,27 @@ def display_session_time(value):
 class AiSessionManagerDialog(QDialog):
     action_requested = Signal(str, object)
 
-    def __init__(self, project_name, parent):
+    def __init__(self, project_name, parent, *, workspace_history=False, global_directory=False):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.project_name = project_name
-        self.setWindowTitle('管理 AI 会话 · ' + project_name)
+        self.workspace_history = workspace_history
+        self.global_directory = global_directory
+        self.sources = {}
+        self.setWindowTitle('管理 AI 会话' if global_directory else '管理 AI 会话 · ' + project_name)
         available = self.screen().availableGeometry()
         self.resize(min(960, int(available.width() * .94)), min(550, int(available.height() * .90)))
         self.busy = False
+        self._busy_appearance = BusyButtonAppearance(self)
         self.rows = {}
         self.loaded = False
         layout = QVBoxLayout(self)
-        heading = label('管理 AI 会话 · ' + project_name, 'title')
-        heading.setTextFormat(Qt.TextFormat.PlainText)
-        heading.setWordWrap(True)
-        layout.addWidget(heading)
+        layout.addWidget(ModuleHeader(self, 'chat'))
 
-        self.table = QTableWidget(0, 5)
+        self.table = QTableWidget(0, 6 if global_directory else 5)
         self.table.setAccessibleName('AI 会话列表')
-        self.table.setHorizontalHeaderLabels(('创建时间', '标题', '引擎', '模型', '当前状态'))
+        self.table.setHorizontalHeaderLabels(('创建时间', '标题', '引擎', '模型', '当前状态') +
+                                             (('记录来源',) if global_directory else ()))
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -46,8 +49,9 @@ class AiSessionManagerDialog(QDialog):
         self.table.verticalHeader().hide()
         header = self.table.horizontalHeader()
         header.setMinimumSectionSize(45)
-        resizable_columns(self.table, 'ai/sessions', ('created', 'title', 'engine', 'model', 'status'),
-                          widths=(147, 0, 125, 125, 140), stretch=(1,))
+        columns = ('created', 'title', 'engine', 'model', 'status') + (('source',) if global_directory else ())
+        resizable_columns(self.table, 'ai/global-sessions' if global_directory else 'ai/sessions', columns,
+                          widths=(147, 0, 125, 125, 140) + ((135,) if global_directory else ()), stretch=(1,))
         self.table.itemSelectionChanged.connect(self._sync)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
@@ -66,7 +70,8 @@ class AiSessionManagerDialog(QDialog):
         self.none_button = button('取消选择', self.table.clearSelection)
         self.refresh_button = button('刷新', lambda: self._submit('ai_chat_manage'))
         self.delete_button = button('删除选中', lambda: self._delete(self._selected()), 'danger')
-        self.clear_button = button('清空全部', lambda: self._delete(tuple(self.rows)))
+        self.clear_button = button('清空当前来源' if global_directory else
+                                   ('清空工作台会话' if workspace_history else '清空全部'), self._clear)
         for control in (self.select_button, self.none_button, self.refresh_button, self.delete_button, self.clear_button):
             tools.addWidget(control)
         tools.addStretch(1)
@@ -89,11 +94,15 @@ class AiSessionManagerDialog(QDialog):
         self.delete_button.setEnabled(not self.busy and bool(selection))
         self.clear_button.setEnabled(not self.busy and bool(self.rows))
 
-    def set_busy(self, busy):
+    def set_busy(self, busy, *, transient=False):
+        self._busy_appearance.update(busy, self.select_button, self.none_button, self.refresh_button,
+                                     self.delete_button, self.clear_button, transient=transient and self.loaded)
         self.busy = busy
         self._sync()
 
-    def show_view(self, view):
+    def show_view(self, view, sources=None):
+        if sources is not None:
+            self.sources = sources
         previous = tuple(self.rows.values())
         if not self.loaded or previous != view.sessions:
             selection = set(self._selected())
@@ -111,6 +120,8 @@ class AiSessionManagerDialog(QDialog):
                     status = ' · '.join(part for part in row.task_and_status() if part)
                     engine = 'ZCode CLI' if row.engine == 'zcode' else '原生 Agent'
                     values = (display_session_time(row.created), row.title, engine, row.model, status)
+                    if self.global_directory:
+                        values += (self.sources[row.identifier][2],)
                     for column, value in enumerate(values):
                         text = str(value or '')
                         item = QTableWidgetItem(text)
@@ -141,29 +152,68 @@ class AiSessionManagerDialog(QDialog):
             return
         identifier, = self._selected()
         row = self.rows[identifier]
+        source = self.sources.get(identifier)
         title, accepted = QInputDialog.getText(self, '重命名会话', '会话名称', text=row.title)
         if accepted and title.strip():
-            self._submit('ai_chat_manage_rename', identifier, title)
+            if self.global_directory:
+                project, raw, _ = source
+                self._submit('workspace_manage_rename', project, raw, title)
+            else:
+                self._submit('ai_chat_manage_rename', identifier, title)
+
+    def _clear(self):
+        if not self.global_directory:
+            return self._delete(tuple(self.rows))
+        chosen = self._selected() or tuple(self.rows)
+        groups = {(self.sources[key][0], self.sources[key][2]) for key in chosen}
+        if len(groups) != 1:
+            self.feedback.setText('请先选中同一来源的会话。')
+            return
+        self._delete(tuple(key for key, (project, _, label) in self.sources.items() if (project, label) in groups))
 
     def _delete(self, identifiers):
         if self.busy or not identifiers:
             return
-        preview = '\n'.join(f'{display_session_time(row.created)} | {row.title} | {row.target} | {row.model}'
-                            for row in (self.rows[key] for key in identifiers[:12]))
+        project, label = '', self.project_name
+        mixed = False
+        if self.global_directory:
+            groups = {(self.sources[key][0], self.sources[key][2]) for key in identifiers}
+            if len(groups) != 1:
+                mixed = True
+                label = '所选来源'
+            else:
+                project, label = next(iter(groups))
+        if (self.workspace_history or self.global_directory) and not project and not mixed:
+            self._submit('workspace_chat_delete', tuple(identifiers))
+            return
+        selected = tuple((self.sources[key][0], self.sources[key][1], self.rows[key].title)
+                         for key in identifiers) if self.global_directory else ()
+        lines = tuple(f'{display_session_time(row.created)} | {row.title} | {row.target} | {row.model}' +
+                      (' | ' + self.sources[row.identifier][2] if mixed else '')
+                      for row in (self.rows[key] for key in identifiers))
+        preview = '\n'.join(lines[:12])
         if len(identifiers) > 12:
             preview += f'\n另有 {len(identifiers) - 12} 个会话'
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
         prompt = QMessageBox(QMessageBox.Icon.Warning, '永久删除 AI 会话',
-            f'从「{self.project_name}」永久删除以下 {len(identifiers)} 个会话？\n\n{preview}\n\n'
+            f'从「{label}」永久删除以下 {len(identifiers)} 个会话？\n\n{preview}\n\n'
             '会话的消息、模型上下文、留存证据和所属批量子会话将删除。原始文件、诊断报告和已确认案例保留。'
-            '\n任一会话仍在排查、排队或清理时，整批保留。',
+            + ('\n每条记录分别核对，运行中、待确认或无法核实的条目将保留。' if mixed else
+               '\n任一会话仍在排查、排队或清理时，整批保留。'),
             yes | no, self)
         prompt.setTextFormat(Qt.TextFormat.PlainText)
+        if len(lines) > 12:
+            prompt.setDetailedText('\n'.join(lines))
         prompt.setDefaultButton(no)
         prompt.setEscapeButton(no)
         answer = prompt.exec()
         prompt.deleteLater()
         if answer == yes:
-            self._submit('ai_chat_delete_many', identifiers)
+            if mixed:
+                self._submit('workspace_chat_delete_selected', selected)
+            elif self.global_directory:
+                self._submit('workspace_manage_legacy_delete', project, tuple(raw for _, raw, _ in selected))
+            else:
+                self._submit('ai_chat_delete_many', identifiers)
         else:
             self.feedback.setText('已取消删除')

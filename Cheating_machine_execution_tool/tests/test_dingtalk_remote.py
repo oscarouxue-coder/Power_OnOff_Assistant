@@ -673,7 +673,7 @@ class SetupWindowTests(unittest.TestCase):
                                           if isinstance(w, ttk.Button)], ["刷新会话", "管理会话"])
                         self.assertEqual([controller.dialog.book.tab(t, "text")
                                           for t in controller.dialog.book.tabs()],
-                                         ["排障工作台", "模型接入", "已确认案例", "远程管理", "多实例管理"])
+                                         ["排障工作台", "模型接入", "已确认案例", "远程管理"])
                         controller.dialog.hide()
             finally:
                 for instance in (controller, other):

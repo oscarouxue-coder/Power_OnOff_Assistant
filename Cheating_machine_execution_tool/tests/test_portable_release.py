@@ -231,14 +231,18 @@ class PortableReleaseBuildScriptTests(unittest.TestCase):
                     checker.check_environment()
 
     def test_standard_spec_uses_relocated_paths_and_accepted_slim_profile(self):
-        # Exercise the historical Tk spec as a static packaging fixture.
+        # Exercise the current Qt workspace and launcher specs without building an EXE.
+        from importlib.metadata import distribution
         from scripts import check_build_environment as checker
-        captured = {}
+        analyses, executables, collections = [], [], []
         def analysis(*args, **kwargs):
-            captured["analysis"] = (args, kwargs)
+            analyses.append((args, kwargs))
             return types.SimpleNamespace(pure=[], zipped_data=[], scripts=[], binaries=[], zipfiles=[], datas=kwargs["datas"])
         def executable(*args, **kwargs):
-            captured["exe"] = kwargs
+            executables.append(kwargs)
+            return "exe"
+        def collect(*args, **kwargs):
+            collections.append(kwargs)
         hooks = types.ModuleType("PyInstaller.utils.hooks")
         hooks.collect_submodules = lambda name: [name + ".fixture"]
         modules = {name: types.ModuleType(name) for name in ("PyInstaller", "PyInstaller.utils")}
@@ -249,28 +253,43 @@ class PortableReleaseBuildScriptTests(unittest.TestCase):
             spec_dir.mkdir(parents=True)
             relocated = relocated.resolve()
             spec_dir = spec_dir.resolve()
-            work = relocated / "build/check/LineCheckAssistant"
-            spec = spec_dir / "LineCheckAssistant.spec"
-            spec.write_bytes((PROJECT_ROOT / "line_check_assistant/packaging_specs/LineCheckAssistant.spec").read_bytes())
+            work = relocated / "build/check/DUTPilotQt"
+            spec = spec_dir / "DUTPilotQt.spec"
+            spec.write_bytes((PROJECT_ROOT / "line_check_assistant/packaging_specs/DUTPilotQt.spec").read_bytes())
+            assets = relocated / "line_check_assistant/packaging_assets"
+            assets.mkdir()
+            (assets / "QT_VERSION_INFO.txt").write_text("DUTPilot V1.3.0\n", encoding="utf-8")
             snapshot = relocated / "CONFIRMED_CASES.json"
             snapshot.write_text('{"schema_version":1,"cases":[]}', encoding="utf-8")
-            with patch.dict(os.environ, {"LINECHECK_CASE_SNAPSHOT": str(snapshot)}), patch.dict(sys.modules, modules), patch.object(sys, "path", sys.path.copy()), patch.object(checker, "check_environment", return_value={}) as verify:
-                runpy.run_path(str(spec), init_globals={"SPECPATH": str(spec_dir), "workpath": str(work), "Analysis": analysis, "PYZ": lambda *a, **k: "pyz", "EXE": executable})
-            verify.assert_called_once_with(relocated)
-            args, settings = captured["analysis"]
-            self.assertEqual(args[0], [str(relocated / "run_line_check_assistant.py")])
+            license_file = Path("LicenseRef-Qt-Commercial.txt")
+            package = types.SimpleNamespace(files=[license_file], locate_file=lambda file: relocated / file)
+            def fixture_distribution(name):
+                return package if name in ("PySide6-Essentials", "shiboken6") else distribution(name)
+            with patch.dict(os.environ, {"LINECHECK_CASE_SNAPSHOT": str(snapshot)}), patch.dict(sys.modules, modules), patch.object(sys, "path", sys.path.copy()), patch.object(checker, "check_environment", return_value={}) as verify, patch("importlib.metadata.distribution", side_effect=fixture_distribution):
+                runpy.run_path(str(spec), init_globals={"SPECPATH": str(spec_dir), "workpath": str(work), "Analysis": analysis, "PYZ": lambda *a, **k: "pyz", "EXE": executable, "COLLECT": collect})
+            verify.assert_called_once_with(relocated, gui="Qt")
+            self.assertEqual(len(analyses), 2)
+            args, settings = analyses[0]
+            self.assertEqual(args[0], [str(relocated / "run_dutpilot_qt.py")])
             self.assertEqual(settings["pathex"], [str(relocated), str(relocated / "Auto_power_on_off_tool")])
             self.assertEqual(settings["excludes"], ["numpy", "lxml", "PyQt5"])
             self.assertEqual(settings["hookspath"], [str(relocated / "line_check_assistant/packaging_hooks")])
             self.assertIn((str(work / "BUILD_INFO.txt"), "."), settings["datas"])
             self.assertIn((str(snapshot), "."), settings["datas"])
-            self.assertIn((str(relocated / "line_check_assistant/packaging_assets/VERSION_INFO.txt"), "."), settings["datas"])
-            self.assertEqual(captured["exe"]["icon"], [str(relocated / "assets/icons/DUTPilot-01-tk.ico")])
-            self.assertIn((captured["exe"]["icon"][0], "assets/icons"), settings["datas"])
-            self.assertFalse(captured["exe"]["console"])
-            self.assertFalse(captured["exe"]["upx"])
-            self.assertEqual(captured["exe"]["name"], "DUTPilot")
-            self.assertIn("PyQt5", (work / "BUILD_INFO.txt").read_text(encoding="utf-8"))
+            icon = str(relocated / "assets/icons/DUTPilot-01.ico")
+            self.assertEqual(executables[0]["icon"], icon)
+            self.assertIn((icon, "assets/icons"), settings["datas"])
+            for name in ("menu-chevron.svg", "menu-chevron-disabled.svg", "spin-down.svg", "spin-down-disabled.svg"):
+                self.assertIn((str(relocated / "assets/icons" / name), "assets/icons"), settings["datas"])
+            for exe in executables:
+                self.assertFalse(exe["console"])
+                self.assertFalse(exe["upx"])
+            self.assertEqual(executables[0]["name"], "DUTPilot")
+            self.assertEqual(collections[0]["name"], "workbench")
+            self.assertEqual(analyses[1][0][0], [str(relocated / "run_dutpilot_launcher.py")])
+            self.assertEqual(analyses[1][1]["excludes"], ["numpy", "lxml", "PyQt5", "PySide6", "tkinter"])
+            self.assertEqual(executables[1]["name"], "DUTPilotLauncher")
+            self.assertIn("requirements-qt.txt", (work / "BUILD_INFO.txt").read_text(encoding="utf-8"))
 
     @unittest.skipUnless(os.name == "nt", "Windows packaging entry")
     def test_build_rejects_output_or_cleanup_paths_outside_generated_directories(self):

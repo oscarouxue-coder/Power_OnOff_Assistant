@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QTabBar, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import V13_PALETTE as COLORS, card, label
 
@@ -39,14 +40,13 @@ class AgingInspectionPreview(QDialog):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 14, 16, 16)
         outer.setSpacing(10)
-        heading = QHBoxLayout()
-        heading.addWidget(label('系统检测', 'title'))
-        heading.addStretch()
+        bar = ModuleHeader(self, 'heartbeat')
+        heading = bar.actions
         state = label('界面预览 / 采集未接入')
         state.setStyleSheet(f'background: {COLORS.neutral.background}; color: {COLORS.neutral.text};'
                             'padding: 4px 10px; border-radius: 5px;')
         heading.addWidget(state)
-        outer.addLayout(heading)
+        outer.addWidget(bar)
         self.project_caption = label(f'全业务老化  /  {project_name}', 'muted')
         self.project_caption.setWordWrap(True)
         outer.addWidget(self.project_caption)

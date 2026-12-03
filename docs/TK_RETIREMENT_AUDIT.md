@@ -2,6 +2,16 @@
 
 Qt 是主程序唯一的源码入口和标准构建界面。本轮基于当前 `run_dutpilot_qt.py` 启动约定。独立串口升级和 ZTE ONU 工具继续使用各自的 Tk 界面。
 
+## 2026-12-02 退役推进
+
+负责人确认 DUTPilot 后续仅维护 Qt，旧 Tk 界面经业务覆盖核对后逐步移除。当前已经移除旧启动脚本，标准构建明确拒绝 Tk，历史版本构建规格通过 Git 历史保留。清理前重新检查当前工作区：`src`、`line_check_assistant` 内仍有 49 个 Python 文件显式导入 Tk；64 个 `test_*.py` 模块显式引用 Tk、旧主窗口、全流程窗口或 Tk 测试隔离设施。Qt 界面、共享服务、底层及 Qt 启动入口未发现直接导入 Tk 或旧主窗口、全流程窗口的语句；Qt 仍直接使用公共主日志过滤、配置存储及原业务服务。
+
+本阶段移除 18 份没有现行引用的版本化 Tk spec，并将 `test_standard_spec_uses_relocated_paths_and_accepted_slim_profile` 迁移至当前 Qt 工作区和启动器双构建规格，验证工程路径含中文及空格、原依赖排除、禁用 UPX、资源与箭头打包、工作区与启动器入口后移除最后一份 `LineCheckAssistant.spec`。构建规格目录现仅保留 `DUTPilotQt.spec`。历史 Tcl/Tk 钩子测试仍有现行编译和指定回归登记。
+
+旧主程序及其现有业务回归继续逐项核对，其中 `test_app`、`test_pipeline_window`、`test_adapter_rename`、`test_ai_monitor_status`、`test_ai_remote_management` 等仍直接依赖历史 UI。需要登记每个业务断言的当前替代用例并复验。特别是此前退役核对表中的两个未知任务原生审阅用例已被当前源码的 `test_qt_history_shows_interrupted_job_without_a_review_action` 替代，当前资源保护与新任务准入仍需按实际业务边界核对，不能沿用旧表直接放行。平台真实群、单聊、通知及 SDK 重启的验收仍按验收基线执行。
+
+本轮复验全流程原生启动顺序、启动/切换/停止、任务中断历史、ONU 配置，以及项目菜单、模型和平台配置等 9 项原生回归，均通过。共享执行器和工作区 4 项空选与配置变化拦截、停止后资源等待、未知结果重新确认及中断保护通过；其余指定业务回归仍按原清单保留。现行打包结构、启动契约及路径迁移专项亦通过。未执行完整 Git 提交门禁，未进行真实平台或 DUT 操作，旧界面源码暂未放行删除。
+
 ## 主程序入口核对
 
 | 原业务入口 | Qt 当前实现及删前核对 |
@@ -39,7 +49,7 @@ Qt 是主程序唯一的源码入口和标准构建界面。本轮基于当前 `
 | `test_pipeline_start_hides_configuration_window_after_thread_starts` | `test_qt_pipeline_choices_prestart_original_serial_terminal_before_environment` 检查确认后后台复核拒绝时保留窗口、无串口和任务；成功受理后窗口收起，任务结束后可重新打开、再次操作。 |
 | `test_pipeline_thread_dispatches_completion_through_main_ui_queue` | 同一 Qt 原生用例用真实事件循环接收原流程完成回执，并更新反馈。`test_qt_start_switch_stop_and_exit_wait_for_original_job` 另外覆盖停止期间主事件循环继续响应。 |
 | `test_pipeline_confirmation_does_not_call_numbered_items_pipelines` | 同一 Qt 原生用例校验串口与环境检查顺序、确认文案使用「子任务」、拒绝后无动作。 |
-| `test_start_all_checks_recovers_stale_running_status` | Qt 用项目任务记录与实际执行状态更新按钮。全流程原生用例检查真实结束后可重新开始。结束状态不明时，`test_qt_unknown_task_review_requires_local_confirmation_and_preserves_verdict` 和 `test_qt_reviews_one_persisted_interrupted_job_in_bound_history` 检查保留资源保护及本机核实。 |
+| `test_start_all_checks_recovers_stale_running_status` | Qt 用项目任务记录与实际执行状态更新按钮。全流程原生用例检查真实结束后可重新开始。当前原生 `test_qt_history_shows_interrupted_job_without_a_review_action` 检查中断记录展示，服务层 `test_interrupted_power_worker_protects_original_resources_until_exit` 与 `test_unknown_result_allows_fresh_confirmation_without_retrying_old_job` 检查资源与重新确认入口；需按现行业务边界复验后放行。 |
 | `test_build_context_uses_saved_onu_config_after_services_text_is_destroyed` | Qt 全流程限定为环境检查、串口日志和开关机。ONU 改为独立入口。`test_qt_onu_profiles_discovery_and_stop_from_project_details` 检查 C300/C600 独立保存，关闭重开后加载已保存的 C600 PON 和服务模板。 |
 
 旧用例仍在指定清单内。上表登记了对应的现有断言与差异，方便补足再撤下旧主程序覆盖。

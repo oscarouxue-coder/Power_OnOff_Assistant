@@ -4,8 +4,9 @@ from PySide6.QtWidgets import QComboBox, QDialog, QGridLayout, QHBoxLayout, QSiz
 
 from src.models.ai_session_scope import dut_label
 from src.models.workbench_presentation import LogView
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.log_panel import LogPanel
-from src.ui.qt.theme import button, label
+from src.ui.qt.theme import BusyButtonAppearance, button, label
 
 
 class ArchivedLogsDialog(QDialog):
@@ -20,11 +21,12 @@ class ArchivedLogsDialog(QDialog):
         self.project_name = project.name if project else ''
         self.cursor = None
         self.busy = False
+        self._busy_appearance = BusyButtonAppearance(self)
         self.setMinimumSize(590, 340)
         available = self.screen().availableGeometry()
         self.resize(min(1050, int(available.width() * .94)), min(650, int(available.height() * .90)))
         layout = QVBoxLayout(self)
-        layout.addWidget(label('归档日志', 'title'))
+        layout.addWidget(ModuleHeader(self, 'projects'))
         top = QHBoxLayout()
         self.source = QComboBox()
         self.source.addItem('工作区日志', 'workspace')
@@ -119,6 +121,7 @@ class ArchivedLogsDialog(QDialog):
             self.feedback.setText('筛选条件已更改，点击查询最新事件')
 
     def set_busy(self, busy):
+        self._busy_appearance.update(busy, self.refresh_files, self.latest, self.older, self.logs.export_button)
         self.busy = busy
         source = self.source.currentData()
         has_files = source in ('project', 'serial')

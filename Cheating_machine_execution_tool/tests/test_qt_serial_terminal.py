@@ -219,6 +219,27 @@ class QtSerialTerminalTests(unittest.TestCase):
         self.assertGreater(item['dropped'], 0)
         self.assertTrue(any('界面显示事件繁忙' in line for line in self.logs))
 
+    def test_window_display_is_single_consumer_and_isolated_on_reopen(self):
+        self.call('open_all')
+        display = self.terminal.attach_display()
+        delivery = self.terminal.tabs['vlan116']['delivery']
+        delivery(SerialEvent('COM216', 'RX', b'', 'partial>'))
+        self.assertEqual(self.poll()['tabs'][0]['text'], '')
+        self.assertEqual(display.take('vlan122', 'COM222'), '')
+        self.assertEqual(display.take('vlan116', 'COM216'), 'partial>')
+        self.assertEqual(display.take('vlan116', 'COM216'), '')
+        delivery(SerialEvent('COM216', 'RX', b'', 'old-window'))
+        self.call('detach')
+        if self.terminal.token:
+            self.wait(lambda: not self.poll()['token'])
+        self.token = self.call('show')['token']
+        self.call('open_all')
+        current = self.terminal.attach_display()
+        self.assertIsNot(current, display)
+        self.terminal.tabs['vlan116']['delivery'](SerialEvent('COM216', 'RX', b'', 'new-window'))
+        self.assertEqual(display.take('vlan116', 'COM216'), '')
+        self.assertEqual(current.take('vlan116', 'COM216'), 'new-window')
+
     def test_directory_restore_preserves_geometry_and_existing_session_file(self):
         state = self.root / 'ui/serial.json'
         state.parent.mkdir()

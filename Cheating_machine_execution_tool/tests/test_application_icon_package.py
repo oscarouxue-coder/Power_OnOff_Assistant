@@ -47,6 +47,46 @@ class ApplicationIconPackageTests(unittest.TestCase):
             self.assertEqual(report["zip_crc"], "passed")
             self.assertEqual(report["zip_sha256"], hashlib.sha256(bundle.read_bytes()).hexdigest())
 
+    def test_versioned_qt_package_checks_launcher_payload_and_runtime_files(self):
+        from src.services.portable_update import PAYLOAD_MANIFEST, atomic_record, file_version, payload_files
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'DUTPilot_portable'
+            root.mkdir()
+            header = (ROOT / 'line_check_assistant/packaging_assets/QT_VERSION_INFO.txt').read_bytes()
+            (root / 'VERSION_INFO.txt').write_bytes(header)
+            release = file_version(root / 'VERSION_INFO.txt')
+            runtime = root / 'versions' / release
+            launcher = root / 'DUTPilot.exe'
+            launcher.write_bytes(b'launcher fixture')
+            for name in (*verifier.REQUIRED_QT_FILES, 'DUTPilot.exe', 'VERSION_INFO.txt', 'CONFIRMED_CASES.json'):
+                path = runtime / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'fixture')
+            (runtime / 'VERSION_INFO.txt').write_bytes(header)
+            (runtime / verifier.QT_ICON_RELATIVE_PATH).write_bytes((ROOT / verifier.QT_ICON_RELATIVE_PATH).read_bytes())
+            (root / 'CONFIRMED_CASES.json').write_bytes(b'fixture')
+            atomic_record(runtime / PAYLOAD_MANIFEST, payload_files(runtime))
+            bundle = root.parent / 'portable.zip'
+            with zipfile.ZipFile(bundle, 'w') as archive:
+                for path in root.rglob('*'):
+                    if path.is_file():
+                        archive.write(path, path.relative_to(root.parent))
+            boot = Mock(toc={'run_dutpilot_launcher': None, 'PYZ-01.pyz': None})
+            boot.open_embedded_archive.return_value.toc = dict.fromkeys(
+                ('src.services.portable_update', 'src.core.host_resource_lock'))
+            app = Mock(toc={'run_dutpilot_qt': None, 'pyi_rth_pyside6': None})
+            app.open_embedded_archive.return_value.toc = dict.fromkeys(
+                (*verifier.REQUIRED_QT_MODULES, 'src.services.portable_update'))
+            with patch.object(verifier, 'CArchiveReader', side_effect=[boot, app]), \
+                    patch.object(verifier, 'inspect_qt_imports', return_value={}), \
+                    patch.object(verifier, 'verify_qt_executable') as check_pe:
+                report = verifier.inspect_qt_directory(launcher, bundle, ['numpy'])
+                self.assertEqual(report['product_version'], release)
+                self.assertEqual([call.args[0] for call in check_pe.call_args_list], [launcher, runtime / 'DUTPilot.exe'])
+            (runtime / 'python39.dll').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                verifier.inspect_qt_directory(launcher, bundle, [])
+
     def test_old_portable_root_cannot_pass_new_build_verification(self):
         with tempfile.TemporaryDirectory() as directory:
             exe, bundle = self.portable_fixture(directory, root="LineCheckAssistant_portable/")

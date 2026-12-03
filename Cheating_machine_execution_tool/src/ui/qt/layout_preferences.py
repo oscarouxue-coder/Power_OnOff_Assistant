@@ -33,6 +33,15 @@ def window_ratios(window):
     return ratios if all(0 < value <= 1 for value in ratios) else ()
 
 
+def prepare_window_layout(window):
+    if not window.isWindow() or not window_key(window) or window.property('layoutPrepared'):
+        return
+    ratios = window_ratios(window)
+    if ratios:
+        restore_placement(window, None, ratios=ratios)
+    window.setProperty('layoutPrepared', True)
+
+
 class WindowSizingEvents(QAbstractNativeEventFilter):
     """Capture a change of client size across a native Windows move/size loop."""
     def __init__(self, store):
@@ -65,12 +74,8 @@ class WindowSizingEvents(QAbstractNativeEventFilter):
 
 class WindowLayoutEvents(QObject):
     def eventFilter(self, widget, event):
-        if (event.type() == QEvent.Type.Show and isinstance(widget, (QMainWindow, QDialog))
-                and widget.isWindow() and window_key(widget) and not widget.property('layoutPrepared')):
-            ratios = window_ratios(widget)
-            if ratios:
-                restore_placement(widget, None, ratios=ratios)
-            widget.setProperty('layoutPrepared', True)
+        if event.type() == QEvent.Type.Show and isinstance(widget, (QMainWindow, QDialog)):
+            prepare_window_layout(widget)
         return False
 
 

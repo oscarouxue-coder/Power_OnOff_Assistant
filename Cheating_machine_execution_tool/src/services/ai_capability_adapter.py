@@ -66,9 +66,27 @@ class AiCapabilityAdapter:
             gateway = getattr(self.owner, "gateway", None)
             if gateway is None or not gateway.authorized_source(source, session):
                 raise CapabilityError("relay_identity_required", "统一接入实例未验证当前来源及范围")
+        direct = ''
+        peer = None
+        if source.get('gateway_instance_id') and getattr(self.owner, 'project_peer_enabled', False):
+            if not self.owner.project_business_authorized(source, session):
+                raise CapabilityError('project_forbidden', '项目对等来源或项目授权已变化')
+            direct = self.service.project_context.identity.project_id
+            peer = self.owner.gateway
+        if (kind in ('dingtalk', 'feishu') and not source.get('gateway_instance_id')
+                and getattr(self.owner, 'direct_authority', None)):
+            if not self.owner.direct_authority(source):
+                raise CapabilityError('project_forbidden', '直连平台身份或项目范围已变化')
+            direct = self.service.project_context.identity.project_id
+        if direct:
+            resolver = getattr(peer, 'member_permission', None) if peer else getattr(self.owner, 'direct_business_permission', None)
+            if resolver:
+                permission = resolver(source, session.get('platform_conversation_id', '')) or permission
         return CapabilityAuthority(fingerprint(business_source_identity(source)), identifier, operation_id,
             tuple(int(t["channel"]) for t in targets), kind, permission["mode"], permission.get("grant_id", ""), approved,
-            tuple((int(t["channel"]), t["bind_ip"], t["host"], int(t.get("telnet_port", 23))) for t in targets))
+            tuple((int(t["channel"]), t["bind_ip"], t["host"], int(t.get("telnet_port", 23))) for t in targets),
+            remote_project_id=direct, peer_capabilities=tuple(sorted(peer.capability_ids)) if peer else (),
+            peer_channels=tuple(peer.channel_ids) if peer else ())
 
     def accept_confirmation(self, identifier, text):
         match = re.fullmatch(r"确认固件适配\s+([0-9a-f]{8})", text.strip())
@@ -100,17 +118,29 @@ class AiCapabilityAdapter:
                        and (getattr(self.service, "require_job_review", True) or r["feature_id"] != "projects.resolve_unknown")
                        and (not module or r["feature_id"].split(".")[0] == module)
                        and (not query or query.casefold() in (r["feature_id"] + r["name"]).casefold())]
-            return dict(capabilities=self.service.registry.list(module, query), pending_or_manual=pending,
+            records = self.service.registry.list(module, query)
+            if authority.remote_project_id:
+                records = [row for row in records if authority.source in self.service.registry.get(row['capability_id']).sources
+                           and (not authority.peer_capabilities or row['capability_id'] in authority.peer_capabilities)]
+            return dict(capabilities=records, pending_or_manual=pending,
                         enabled_modules=sorted(self.service.enabled_modules),
                         revision=self.service.registry.revision, notice="未接入项见Capability Coverage Matrix；登记不等于可执行")
         if name == "describe_capability":
+            if authority.peer_capabilities and params["capability_id"] not in authority.peer_capabilities:
+                raise CapabilityError('relay_capability_forbidden', '该项目对等入口未开放此业务。')
             return self.service.registry.describe(params["capability_id"])
         if name in ("get_job_status", "get_job_result"):
             return self.service.jobs.status(params["job_id"], authority, params.get("after_event", 0))
         capability = FAST_CAPABILITIES[name][0] if name in FAST_CAPABILITIES else params.get("capability_id")
         arguments = params if name in FAST_CAPABILITIES else params.get("arguments", {})
         if name == "validate_capability":
+            if authority.peer_capabilities and capability not in authority.peer_capabilities:
+                raise CapabilityError('relay_capability_forbidden', '该项目对等入口未开放此业务。')
             return self.service.validate(capability, arguments, authority)
+        if authority.remote_project_id and capability == 'onu.register':
+            request = getattr(self.owner, 'direct_requests', {}).get(identifier)
+            if not request or request[0] != 'onu.register' or not arguments.get('preview_digest'):
+                raise CapabilityError('preview_required', '请从项目对话发送“ONU注册”，核对本次预览后办理。')
         spec = None if name == "cancel_job" else self.service.registry.validate(capability, arguments)
         risk = "dangerous" if spec is None else spec.risk
         scope = spec.resource_scope(arguments) if spec is not None and spec.resource_scope is not None else None
@@ -123,6 +153,8 @@ class AiCapabilityAdapter:
         if risk == "read" and not needs_scope and not unknown:
             return self.service.execute(capability, arguments, replace(authority,
                 operation_id=self._operation(identifier, capability, arguments)))
+        bind_project = authority.remote_project_id or getattr(self, 'global_project', False) is True
+        project_binding = self.owner.execution._binding() if bind_project else None
         # Close only this conversation's transport before a job preflight checks COM
         # ownership. ASK/AUTO must be able to hand off a connection just like FULL.
         if spec is not None and spec.execution_mode == 'job':
@@ -135,16 +167,32 @@ class AiCapabilityAdapter:
         action = self.owner.actions._prepare(identifier, name, params)
         action.update(permission_mode=authority.mode, authorization_id=authority.grant_id,
                       authorization_source=authority.source, principal=authority.principal)
-        if needs_scope:
+        from src.services.chat_project_management import LOCAL_REVIEW
+        local_location = bool(authority.remote_project_id and capability in
+                              {'project.manage.' + op for op in LOCAL_REVIEW})
+        manual_handoff = bool(authority.remote_project_id and capability == 'product.business.handoff')
+        if manual_handoff:
+            action['local_only'] = True
+        if needs_scope or local_location:
             action.update(local_only=True, scope_extension=scope)
         action["fingerprint"] = action_fingerprint(action)
         self.owner.store.change_action(action["id"], ("reviewing",), "reviewing", **{
             k: action[k] for k in ("permission_mode", "authorization_id", "authorization_source", "principal", "fingerprint", "local_only", "scope_extension") if k in action})
         approved = False
-        if authority.mode != FULL or needs_scope or unknown:
-            assessment = ActionAssessment("dangerous", "本地负责人审阅新增资源范围：" + str(scope)) if needs_scope else (
-                ActionAssessment("dangerous", "受控业务操作：" + (spec.name if spec else "停止业务任务"))
-                if risk == "dangerous" or (unknown and authority.mode == FULL) else review(action))
+        explicit_review = bool(authority.remote_project_id and capability and
+                               (capability.startswith('project.manage.') or capability == 'onu.register' or manual_handoff))
+        if authority.mode != FULL or needs_scope or unknown or explicit_review:
+            if needs_scope:
+                assessment = ActionAssessment("dangerous", "本地负责人审阅新增资源范围：" + str(scope))
+            elif risk == "dangerous" or (unknown and authority.mode == FULL):
+                assessment = ActionAssessment("dangerous", "受控业务操作：" + (spec.name if spec else "停止业务任务"))
+            else:
+                try:
+                    assessment = review(action)
+                except InterruptedError:
+                    raise
+                except Exception:
+                    assessment = ActionAssessment("unknown", "本次独立风险审查未完成，需要操作员核对具体操作")
             if unknown:
                 assessment = ActionAssessment("blocked" if assessment.risk == "blocked" else "dangerous",
                     assessment.reason + "；先前任务结果待核实，请确认是否重试：" + "、".join(unknown))
@@ -156,10 +204,12 @@ class AiCapabilityAdapter:
             approved = True
         self.owner.actions._eligible(identifier, stop)
         current = self.authority(identifier, action["id"], approved)
+        if project_binding is not None and self.owner.execution._binding() != project_binding:
+            raise CapabilityError('configuration_changed', '批准期间项目配置发生变化，请重新核对。')
         if (current.mode, current.grant_id, current.channels, current.principal, current.target_endpoints) != (
                 authority.mode, authority.grant_id, authority.channels, authority.principal, authority.target_endpoints):
             raise CapabilityError("authorization_changed", "批准期间授权或目标已变化，未执行")
-        if needs_scope:
+        if needs_scope or local_location:
             decided = self.owner.store.action(action["id"])
             if decided.get("approval_source") not in ("operator", "local"):
                 raise CapabilityError("local_scope_approval_required", "缺少真实本地资源审阅记录")

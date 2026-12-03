@@ -22,6 +22,25 @@ class IdentityTests(unittest.TestCase):
         self.addCleanup(value.close)
         return value
 
+    def test_peer_id_command_reads_existing_identity_without_changing_it(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from scripts.run_project_peer import main
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, LOCALAPPDATA=folder):
+            app = Path(folder) / 'installation'
+            identity = RemoteInstanceIdentity(app, slot=3)
+            record = identity.directory / 'identity.json'
+            original, expected = record.read_bytes(), identity.instance_id
+            identity.close()
+            result = io.StringIO()
+            with redirect_stdout(result):
+                self.assertEqual(main(['peer-id', '--app-dir', str(app), '--slot', '3']), 0)
+            self.assertEqual(result.getvalue().strip(), expected)
+            self.assertEqual(record.read_bytes(), original)
+
     def test_restart_preserves_permanent_id_and_changes_run(self):
         first = self.identity(slot=1)
         permanent, boot = first.instance_id, first.run_id

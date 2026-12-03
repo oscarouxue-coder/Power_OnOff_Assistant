@@ -4,6 +4,7 @@ from functools import partial
 from html import escape
 import re
 
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.layout_preferences import SplitterLayout
 from PySide6.QtGui import QColor, QFont, QIcon
 from PySide6.QtCore import QRect, QEvent, QSignalBlocker, QSize, Qt, Signal
@@ -936,6 +937,7 @@ class ProjectDetail(QWidget):
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.setWindowTitle(f'DUT{number:02d} · 通道快照')
         layout = QVBoxLayout(dialog)
+        layout.addWidget(ModuleHeader(dialog, 'devices'))
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         for key, value in (('样机', f'DUT{number:02d}'), ('状态', ChannelTableModel.STATES.get(channel.state, '未知')),

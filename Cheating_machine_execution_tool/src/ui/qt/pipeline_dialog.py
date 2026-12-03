@@ -4,8 +4,9 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QGridLayout, QHBoxLayout, QVBo
 
 from src.models.project_review import ReviewTarget
 from src.services.qt_execution_adapter import PIPELINE_TASKS
+from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
-from src.ui.qt.theme import button, label, status_style
+from src.ui.qt.theme import button, card, label, status_style
 
 
 class PipelineDialog(QDialog):
@@ -22,7 +23,9 @@ class PipelineDialog(QDialog):
         self.ready, self.reviews = {}, {}
         self.available = False
         layout = QVBoxLayout(self)
-        grid = QGridLayout()
+        layout.addWidget(ModuleHeader(self, 'queue'))
+        panel = card()
+        grid = QGridLayout(panel)
         grid.setColumnStretch(0, 1)
         for index, (code, name) in enumerate(PIPELINE_TASKS.items(), 1):
             check = self.checks[code] = QCheckBox(f'{index}. {name}')
@@ -34,7 +37,7 @@ class PipelineDialog(QDialog):
             status = self.statuses[code] = label('等待检查', 'muted')
             status.setWordWrap(True)
             grid.addWidget(status, 2 * index - 1, 0, 1, 2)
-        layout.addLayout(grid)
+        layout.addWidget(panel)
         layout.addStretch()
         self.feedback = ReviewFeedback(role='muted')
         self.feedback.setWordWrap(True)

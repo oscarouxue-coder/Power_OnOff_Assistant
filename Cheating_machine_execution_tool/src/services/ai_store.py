@@ -359,13 +359,20 @@ class DiagnosticStore:
             self.db.execute("BEGIN IMMEDIATE")
             for identifier in identifiers:
                 self.chat(identifier)  # 不允许失效选择造成部分删除。
-            parameters = [(identifier,) for identifier in identifiers]
-            for table in ("chat_supplement_receipts", "chat_messages", "chat_groups", "chat_evidence", "chat_actions"):
-                self.db.executemany("DELETE FROM " + table + " WHERE session_id=?", parameters)
-            self.db.executemany("DELETE FROM chat_sessions WHERE id=?", parameters)
-            self.db.executemany("DELETE FROM settings WHERE name=?",
-                                [("ai_display_title:chat:" + identifier,) for identifier in identifiers])
+            self.delete_chat_rows(self.db, identifiers)
         return len(identifiers)
+
+    @staticmethod
+    def delete_chat_rows(db, identifiers, *, legacy=False):
+        """Delete exact session IDs inside the caller's write transaction."""
+        parameters = [(identifier,) for identifier in identifiers]
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} if legacy else None
+        for table in ("chat_supplement_receipts", "chat_messages", "chat_groups", "chat_evidence", "chat_actions"):
+            if tables is None or table == "chat_messages" or table in tables:
+                db.executemany("DELETE FROM " + table + " WHERE session_id=?", parameters)
+        db.executemany("DELETE FROM chat_sessions WHERE id=?", parameters)
+        db.executemany("DELETE FROM settings WHERE name=?",
+                       [("ai_display_title:chat:" + identifier,) for identifier in identifiers])
 
     def append_chat(self, identifier, payload, group=False, *, supplement_receipt=None):
         if supplement_receipt is not None:

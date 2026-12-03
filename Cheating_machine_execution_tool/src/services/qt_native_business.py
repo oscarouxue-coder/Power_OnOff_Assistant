@@ -1,10 +1,10 @@
 """One explicit local business request, frozen target set and original job receipt."""
 import re
 
-from src.models.ai_session_scope import DUT_PREFIX, dut_labels
+from src.models.ai_session_scope import DUT_PREFIX, dut_labels, source_identity
 from src.models.ai_actions import ActionAssessment
 from src.models.ai_diagnostics import DiagnosticTarget
-from src.services.ai_chat_targets import fingerprint as target_fingerprint
+from src.services.ai_chat_targets import fingerprint as target_fingerprint, same_thread
 from src.models.capabilities import CapabilityError, object_schema
 from src.services.ai_capability_adapter import AiCapabilityAdapter, FAST_CAPABILITIES
 from src.services.ai_pc_conversation import PcConversationExecutor
@@ -27,6 +27,14 @@ RESULT = '查看任务结果'
 JOB_STATES = {'queued': '排队中', 'running': '执行中', 'stop_requested': '正在停止',
               'succeeded': '已完成', 'failed': '失败', 'stopped': '已停止', 'unknown': '待核实', 'skipped': '已跳过'}
 OPERATION_LABELS = {tool: name for name, tool in BUSINESS_OPERATIONS.items()}
+_RECONCILE = re.compile(
+    r'^(?:帮我)?核对(?:原任务|上一笔任务|上个任务|任务\s+(?P<job>[0-9a-f]{32}))'
+    r'(?:的?结果)?(?:[，,\s]+目标(?:软件)?版本[：:\s]+(?P<version>[^\s，,。]{1,100}))?[。？?]?$', re.I)
+_RECONCILE_READ = {'firmware.upgrade': 'device.version', 'dut.wan.configure': 'dut.wan.query'}
+_WAN_READ_FIELDS = ('mode', 'service_type', 'vlan_id', 'multicast_vlan_id', 'vlan_priority',
+                    'port_bind', 'mtu', 'nat_enabled', 'access_type', 'ip_protocol', 'ipv4_type',
+                    'ipv4_address', 'ipv4_netmask', 'ipv4_gateway', 'ipv4_primary_dns', 'ipv4_secondary_dns',
+                    'ipv6_type', 'ipv6_address', 'ipv6_prefix', 'ipv6_gateway', 'ipv6_primary_dns', 'ipv6_secondary_dns')
 
 _UPGRADE_STAGES = {
     'preparing': '正在准备升级', 'engine': '正在执行升级流程', 'entering_boot': '正在进入 Boot',
@@ -117,6 +125,47 @@ def local_business_request(text):
     if len(set(numbers)) != len(numbers) or any(not 1 <= n <= 16 for n in numbers):
         raise ValueError('目标无效：请提供不重复的 DUT01 至 DUT16。')
     return BUSINESS_OPERATIONS[operation], numbers
+
+
+def reconciliation_request(text):
+    return _RECONCILE.fullmatch(text.strip())
+
+
+def _readback_lines(original, observed, expected_version):
+    arguments = original['request']['arguments']
+    channels = arguments.get('channel_ids', ())
+    items = (observed.get('result') or {}).get('items', ())
+    if original['capability_id'] == 'firmware.upgrade':
+        by_channel = {item['channel']: item for item in items if item.get('status') == 'succeeded' and 'channel' in item}
+        result = []
+        for channel in channels:
+            values = [row.get('software_version') for section, row in by_channel.items()
+                      if str(section).rsplit('_', 1)[-1].lstrip('0') == str(channel)]
+            version = values[0] if len(values) == 1 else None
+            if not version:
+                outcome = '软件版本未读到'
+            elif not expected_version:
+                outcome = f'当前软件版本 {version}，缺少已核实的目标版本'
+            else:
+                relation = '一致' if version == expected_version else '不一致'
+                outcome = f'当前软件版本 {version}，与提供的目标版本 {expected_version} {relation}'
+            result.append(f'DUT{channel:02d} · {outcome}')
+        return result
+    settings = arguments.get('settings') or {}
+    if len(channels) != 1 or len(items) != 1 or not items[0].get('ok') or settings.get('operation') != 'modify':
+        return ['请在原任务记录中按 DUT 核对连接及明确修改的字段。']
+    index = str(settings.get('connection_index') or '')
+    connections = [row for row in items[0].get('connections', ()) if index and str(row.get('index')) == index]
+    if len(connections) != 1:
+        return ['查询回执无法唯一核对原 WAN 连接。']
+    row, = connections
+    lines = []
+    for field in _WAN_READ_FIELDS:
+        if field in settings:
+            actual = row.get(field)
+            state = '未读到' if actual is None or actual == '' else '一致' if actual == settings[field] else '不一致'
+            lines.append(f'{field} · {state}')
+    return lines or ['原请求没有可直接核对的字段。']
 
 
 class QtNativeBusinessAdapter(AiCapabilityAdapter):
@@ -297,6 +346,55 @@ class QtNativeBusinessAdapter(AiCapabilityAdapter):
             return notice or '未查到原业务任务的准入回执；请核对审批和执行日志。'
         return self.format_receipt(row)
 
+    def reconciliation_text(self, session, request, *, archived=False):
+        store = self.owner.store
+        rows = []
+        capabilities = set(_RECONCILE_READ) | set(_RECONCILE_READ.values())
+        for row in store.chats():
+            if (not same_thread(row, session) or source_identity(row.get('source')) != source_identity(None)
+                    or (row.get('profile') or {}).get('protocol') == 'zcode'):
+                continue
+            dispatched = row.get('native_dispatch') or {}
+            if dispatched.get('capability') in capabilities:
+                receipt = self.receipt(row['id'])
+                if receipt is not None:
+                    targets = tuple(sorted(target_fingerprint(DiagnosticTarget(**t)) for t in row.get('batch_targets', ())))
+                    rows.append((receipt, targets))
+        requested = request['job']
+        originals = [(receipt, targets) for receipt, targets in rows if receipt['capability_id'] in _RECONCILE_READ
+                     and (not requested or receipt['job_id'] == requested.lower())]
+        if not originals:
+            return '本会话没有匹配的固件升级或 WAN 修改任务。可在任务历史核对原任务编号。'
+        original, targets = max(originals, key=lambda item: item[0]['created'])
+        args = original['request']['arguments']
+        lines = [f"原任务 {original['job_id']} · {JOB_STATES[original['state']]}",
+                 '原目标 ' + dut_labels(args.get('channel_ids', ()))]
+        stage = original.get('stage')
+        if stage:
+            lines.append('最后记录阶段 ' + _UPGRADE_STAGES.get(stage, stage))
+        if args.get('firmware_sha256'):
+            lines.append('固件文件 SHA256 ' + args['firmware_sha256'])
+        if original['state'] not in TERMINAL:
+            return '\n'.join(lines + ['任务尚未结束，请继续查看原回执。'])
+        reads = [row for row, binding in rows if targets and targets == binding and row['state'] == 'succeeded'
+                 and row['capability_id'] == _RECONCILE_READ[original['capability_id']]
+                 and row['created'] >= original['updated']]
+        if reads:
+            observed = max(reads, key=lambda row: row['created'])
+            lines.append('依据 ' + observed['job_id'] + ' 的查询回执：')
+            lines.extend(_readback_lines(original, observed, request['version']))
+        else:
+            label = '版本查询' if original['capability_id'] == 'firmware.upgrade' else 'WAN 查询'
+            lines.append(f'缺少原任务结束后、目标一致的成功{label}回执。')
+            if not archived:
+                query = '查询' + dut_labels(args.get('channel_ids', ())) + ('的版本' if original['capability_id'] == 'firmware.upgrade' else '的 WAN')
+                lines.append(f'可在本会话发送「{query}」，沿用现有授权和预检。')
+            if archived or original['state'] == 'unknown':
+                lines.append('请在任务历史交由本机负责人核实原任务及资源状态。')
+        if original['state'] == 'unknown':
+            lines.append('原任务保留待核实，由本机负责人在任务历史确认结果及依据。')
+        return '\n'.join(lines)
+
     @staticmethod
     def format_receipt(row):
         lines = [f"原任务 {row['job_id']} · {row['state']} · {row.get('stage', '')}"]
@@ -309,6 +407,13 @@ class QtNativeBusinessAdapter(AiCapabilityAdapter):
                     lines.append('WAN 连接：' + ('、'.join(item.get('connection_names', ())) or item.get('message', '无连接')))
             if result.get('error'):
                 lines.append(str(result['error']))
+            if row['capability_id'].startswith('onu.'):
+                if result.get('message'):
+                    lines.append(str(result['message']))
+                for item in (*result.get('onus', ()), *result.get('registered_onus', ())):
+                    lines.append(' · '.join(str(item[k]) for k in ('serial_number', 'pon_interface', 'state') if item.get(k)))
+                if row['capability_id'] == 'onu.register' and row['state'] == 'succeeded':
+                    lines.append('OLT 启动配置另行保存。')
             if row['capability_id'] == 'firmware.upgrade':
                 if result.get('notice'):
                     lines.append(str(result['notice']))

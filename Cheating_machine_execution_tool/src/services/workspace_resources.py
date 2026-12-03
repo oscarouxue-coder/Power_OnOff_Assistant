@@ -5,6 +5,7 @@ import ipaddress
 import os
 import sqlite3
 import threading
+from weakref import WeakSet
 import uuid
 import json
 
@@ -62,6 +63,7 @@ class WorkspaceResources:
     def __init__(self, directory):
         self.lock = threading.RLock()
         self.owners = {}
+        self._serial_managers = WeakSet()
         self.registrations = {}
         self.labels = {}
         self.guards = {}
@@ -84,6 +86,14 @@ class WorkspaceResources:
         # Sampling must not wait behind another process's writer on the command thread.
         database = (Path(directory) / 'resource_fence.sqlite3').resolve()
         self._lease_reader = sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=0, check_same_thread=False)
+
+    def register_serial_manager(self, manager):
+        with self.lock:
+            self._serial_managers.add(manager)
+
+    def serial_managers(self):
+        with self.lock:
+            return tuple(self._serial_managers)
 
     def register_adapter(self, alias, guid):
         if alias and guid:
@@ -276,6 +286,19 @@ class WorkspaceResources:
     def _recover_group(self, group, project_id, entries, fenced, requested, foreign):
         from src.services.power_worker_lifetime import power_worker_notice
 
+        if project_id.startswith('public-chat-'):
+            # These ephemeral transports have no project directory or descendant
+            # task. Only retire a former process's fence after taking every OS lock.
+            if not foreign:
+                return '当前进程的临时连接尚未确认关闭'
+            try:
+                with HostResourceLock(fenced, reentrant=False), self.fence.db:
+                    self.fence.db.execute("UPDATE workspace_owners SET state='done' WHERE group_id=?", (group,))
+                    self._refresh_fence(group)
+                self.emit('[资源保护] 已释放上次进程留下的临时连接占用')
+            except HostResourceBusy:
+                return '临时连接仍被原进程占用，请等待释放'
+            return ''
         context, own_project_lease = self.recovery_context(project_id)
         if context is None:
             return '无法读取旧占用所属项目，待项目路径可用后重试'

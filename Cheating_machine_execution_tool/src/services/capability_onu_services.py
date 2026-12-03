@@ -38,7 +38,8 @@ class OnuCapabilities:
         operations = {
             "connection": ({}, ()), "unregistered": ({}, ()),
             "templates": ({"kind": dict(type="string", enum=["onu_type", "dba"])}, ("kind",)),
-            "preview": (provision, ("serial_numbers",)), "register": (provision, ("serial_numbers",)),
+            "preview": (provision, ("serial_numbers",)), "register": (dict(provision,
+                preview_digest=dict(type="string", minLength=64, maxLength=64)), ("serial_numbers",)),
             "cleanup_query": (provision, ("serial_numbers",)), "registered": ({}, ()),
             "delete": ({"onu_interfaces": serials}, ("onu_interfaces",)), "save": ({}, ())}
         for operation, (extra, required) in operations.items():
@@ -85,11 +86,14 @@ class OnuCapabilities:
         if not discovered.ok:
             raise CapabilityError("onu_discovery_failed", discovered.message)
         serials = [s.strip().upper() for s in arguments["serial_numbers"]]
+        expected_port = ("gpon-olt_" if arguments["family"] == "C300" else "gpon_olt-") + f"{discovery.shelf}/{discovery.slot}/{discovery.pon}"
         selected = []
         for serial in serials:
             candidates = [o for o in discovered.onus if o.serial_number.strip().upper() == serial]
             if len(candidates) != 1:
                 raise CapabilityError("onu_identity_changed", "指定SN未在本次查询中唯一命中：" + serial)
+            if candidates[0].family != arguments["family"] or candidates[0].pon_interface.lower() != expected_port:
+                raise CapabilityError("onu_identity_changed", "发现的 ONU 与确认的 OLT 型号或 PON 不一致。")
             selected.append(candidates[0])
         prefix = arguments["family"].lower() + "_"
         def value(name, default=None):
@@ -145,8 +149,13 @@ class OnuCapabilities:
                     arguments["family"], connection, pon, chosen, context.stop.event)
             else:
                 requests, plans = self._requests(operation, arguments, config, connection, discovery, registration, context)
+                rendered = [dict(serial_number=p.request.onu.serial_number, pon=p.request.onu.pon_interface,
+                                 commands=list(p.commands)) for p in plans]
+                digest = fingerprint(dict(connection=asdict(connection), family=arguments["family"], plans=rendered))
                 if operation == "preview":
-                    return dict(ok=True, plans=[dict(serial_number=p.request.onu.serial_number, commands=list(p.commands)) for p in plans])
+                    return dict(ok=True, plans=rendered, preview_digest=digest)
+                if "preview_digest" in arguments and arguments["preview_digest"] != digest:
+                    raise CapabilityError("onu_preview_changed", "ONU 身份、连接或命令预览已变化，请重新预览。")
                 if operation == "cleanup_query":
                     if arguments["family"] != "C300" or len(requests) != 1:
                         raise CapabilityError("invalid_parameters", "离线清理候选只支持明确单台C300")

@@ -132,6 +132,8 @@ class TurnDisplayTests(unittest.TestCase):
         activity = QtAiChat._ordinary_activity(session, None, False, True, True, (old, user), None)
         self.assertEqual((activity.source, activity.request_id), ('conversation', ''))
         self.assertIn('编号尚未分配', activity.status_message().text)
+        cancelling = QtAiChat._ordinary_activity(session, None, True, True, True, (old, user), None)
+        self.assertEqual(cancelling.state, 'cancelling')
         draft = {'reply_id': 'real-id', 'text': 'partial'}
         activity = QtAiChat._ordinary_activity(session, draft, False, False, True, (user,), None)
         self.assertEqual((activity.source, activity.request_id, activity.state), ('model_reply', 'real-id', 'running'))

@@ -7,6 +7,7 @@ from src.models.ai_session_scope import dut_label
 from src.models.qt_window_placement import (DUT_STATUS_DEFAULT_ROWS, DUT_STATUS_FEATURES, DUT_STATUS_MAX_ROWS,
                                              DUT_STATUS_MIN_ROWS, dut_status_rows)
 from src.ui.qt.blocker_review import focus_widget
+from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
 from src.ui.qt.theme import BACKGROUND, assert_gui_thread, button, card, label
 
 
@@ -44,7 +45,7 @@ class DutConfigurationDialog(QDialog):
         self.setMinimumSize(530, 430)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 12)
-        layout.addWidget(label('DUT 配置 · ' + snapshot['project_name'], 'title'))
+        layout.addWidget(ModuleHeader(self, 'devices'))
         tabs = QTabBar()
         tabs.setExpanding(False)
         self.tabs = tabs
@@ -53,6 +54,7 @@ class DutConfigurationDialog(QDialog):
         page.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.page_scroll = page
         body = QWidget()
+        body.setProperty('moduleWorkspace', True)
         page.setWidget(body)
         tabs.addTab('Telnet')
         for title in ('WAN', '2.4G WiFi', '5G WiFi', '语音', 'TR069'):
@@ -68,10 +70,7 @@ class DutConfigurationDialog(QDialog):
         self.username = QLineEdit(snapshot['username'])
         self.password = QLineEdit(snapshot['password'])
         self.saved_parameter_login = snapshot['saved_parameter_login']
-        self.password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.show_password = QCheckBox('显示密码')
-        self.show_password.toggled.connect(lambda checked: self.password.setEchoMode(
-            QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password))
+        configure_password_field(self.password)
         self.parallel = QSpinBox()
         self.parallel.setRange(1, 8)
         self.parallel.setValue(snapshot.get('parallel_count', 1))
@@ -79,7 +78,6 @@ class DutConfigurationDialog(QDialog):
             field.setMaximumWidth(380)
             field.setMinimumWidth(0)
             form.addRow(title, field)
-        form.addRow('', self.show_password)
         content.addWidget(self.form_card)
         from src.ui.qt.dut_wan_panel import DutWanPanel
         self.wan = DutWanPanel()
@@ -121,6 +119,7 @@ class DutConfigurationDialog(QDialog):
         self.target_layout = QVBoxLayout(self.target_area)
         self.target_layout.setContentsMargins(4, 4, 4, 4)
         self.target_layout.addStretch()
+        self.target_area.setProperty('moduleSurface', True)
         self.scroll.setWidget(self.target_area)
         splitter.addWidget(self.scroll)
         self.status = QPlainTextEdit()

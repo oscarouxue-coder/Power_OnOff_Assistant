@@ -33,6 +33,7 @@ class FeishuRemoteService:
         self.mailbox = FeishuMailbox(config_store.directory)
         self.transport_factory, self.lease_factory, self.api_factory = transport_factory, lease_factory, api_factory
         self.clock, self.send_interval, self.project_guarded = clock, send_interval, project_guarded
+        self.authorized_reply = lambda message: True
         self.api = api_factory(self.config["app_id"], self.config["app_secret"])
         self.lock = threading.RLock()
         self.transport, self.lease = None, None
@@ -70,9 +71,6 @@ class FeishuRemoteService:
                         binding=bool(self.binding_code and self.clock() < self.binding_deadline))
 
     def start(self):
-        guard = getattr(self, "direct_admission", None)
-        if guard is not None:
-            guard("feishu", self.config)
         if self.stop_event.is_set():
             raise ValueError("飞书接入正在退出")
         if self.transport is not None:
@@ -144,10 +142,6 @@ class FeishuRemoteService:
         self.emit("已取消群绑定")
 
     def enable(self, kind, enabled, *, persist=True):
-        if enabled:
-            guard = getattr(self, "direct_admission", None)
-            if guard is not None:
-                guard("feishu", self.config)
         if kind not in ("group", "p2p"):
             raise ValueError("飞书会话类型无效")
         self.conversation.router.cancel_platform("feishu", kind)
@@ -440,6 +434,8 @@ class FeishuRemoteService:
         return sanitize(text, self.project_path, (self.config["app_secret"],), self.conversation, streaming=streaming)
 
     def _stream_allowed(self, message, generation):
+        if not self.authorized_reply(message):
+            return False
         with self.lock:
             return self._allowed(message) and generation == self.generations[message.chat_type]
 
@@ -447,7 +443,8 @@ class FeishuRemoteService:
         return FeishuReplyCard(self.api, lambda: self._stream_allowed(message, generation), self.emit)
 
     def _stream_title(self, message, session):
-        return f"项目：{load_push_project_name(self.project_path)} | {target_label(session)} | {message.nickname}"
+        project = getattr(self, 'workspace_project_label', '') or load_push_project_name(self.project_path)
+        return f"项目：{project} | {target_label(session)} | {message.nickname}"
 
     def _send_stream_final(self, message, title, text, identifier, generation):
         for index, post in enumerate(reply_posts(message.group, title, text)):
@@ -461,7 +458,7 @@ class FeishuRemoteService:
         if not text:
             return True
         try:
-            project = load_push_project_name(self.project_path)
+            project = getattr(self, 'workspace_project_label', '') or load_push_project_name(self.project_path)
             header = f"项目：{project}" + ((f" | {dut_label(channel)}" if isinstance(channel, int) else f" | {channel}") if channel is not None else "")
             title = self._sanitize(header + " | " + message.nickname)
             chunks = reply_posts(message.group, title, self._sanitize(text), markdown=markdown)
@@ -513,7 +510,7 @@ class FeishuRemoteService:
             try:
                 with self.lock:
                     allowed = self._allowed(message) and generation == self.generations[message.chat_type]
-                if not allowed:
+                if not allowed or not self.authorized_reply(message):
                     continue
                 self.emit("下发飞书回复：POST /open-apis/im/v1/messages（凭据省略）")
                 self.api.send_post(message.group, post)

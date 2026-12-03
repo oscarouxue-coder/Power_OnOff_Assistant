@@ -39,6 +39,7 @@ class WorkspaceResourceDetailsTests(unittest.TestCase):
         resources = self.resources
         keys = ('adapter:fixture', 'serial:COM1800')
         access = object.__new__(QtDeviceDiagnostics)
+        access.chat = SimpleNamespace(conversation=SimpleNamespace(global_access=None))
         access.execution = SimpleNamespace(closed=False, closing=False, workspace_close_requested=lambda: False,
             workspace=SimpleNamespace(maintenance=SimpleNamespace(active=False), resources=resources),
             editor_open=False, other_jobs_active=lambda: False,

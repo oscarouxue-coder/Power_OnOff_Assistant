@@ -48,10 +48,12 @@ def _interface_binding(row, channel, interfaces):
 
 class ServiceAging:
     def __init__(self, context, *, clock=time.time, monotonic=time.monotonic, inventory=adapters_ipv4,
-                 probe=bound_echo, sample_interval=30, wait=None, emit=lambda message: None, emit_event=None):
+                 probe=bound_echo, sample_interval=30, wait=None, emit=lambda message: None, emit_event=None,
+                 property_notify=None):
         self.context, self.monotonic, self.inventory = context, monotonic, inventory
         self.probe, self.interval, self.emit = probe, float(sample_interval), emit
         self.emit_event = emit_event
+        self.property_notify = property_notify
         if self.interval <= 0:
             raise ValueError('采样间隔必须大于零')
         self.wait = wait or (lambda stop, delay: stop.event.wait(delay))
@@ -132,8 +134,18 @@ class ServiceAging:
         return data
 
     def prepare(self, *, require_legacy_identity=False):
-        return self._plan(self.context.saved_root / 'Auto_power_on_off_tool/config',
-                          require_legacy_identity=require_legacy_identity)
+        directory = self.context.saved_root / 'Auto_power_on_off_tool/config'
+        plan = self._plan(directory, require_legacy_identity=require_legacy_identity)
+        self._check_property_baselines(directory, plan)
+        return plan
+
+    def _check_property_baselines(self, directory, plan):
+        from src.services.property_consistency_run import check_pretest_baselines
+        try:
+            check_pretest_baselines(self.context.identity.project_id, self.context.history, directory,
+                plan['channel_ids'])
+        except (OSError, ValueError) as error:
+            raise ReviewRequired('configuration_incomplete', str(error), 'configuration', 'property_consistency') from None
 
     def _sample(self, dut, job):
         binding = dut['binding']
@@ -159,12 +171,14 @@ class ServiceAging:
         frozen = self._plan(Path(job.configuration_root) / 'Auto_power_on_off_tool/config')
         if frozen != plan:
             raise ValueError('运行快照或网卡身份已变化，请重新核对')
+        self._check_property_baselines(Path(job.configuration_root) / 'Auto_power_on_off_tool/config', plan)
         start = self.monotonic()
         probes = [d for d in plan['duts'] if d['binding']]
         freshness = self.interval * 2 + len(probes) * 2
         started_at = self.history.begin(job.job_id, plan, freshness)
         target = plan['target_hours'] * 3600 if plan['target_hours'] else None
         state = 'interrupted'
+        properties = None
         try:
             job.event('service_aging', f"开始持续监测 · {len(plan['duts'])} 台 DUT")
             reader = None
@@ -175,6 +189,16 @@ class ServiceAging:
                 if dut['reason']:
                     job.event('service_aging', f"{dut['label']} LAN Ping 未接入：{dut['reason']}",
                               dut_id=dut['dut_id'], channel=dut['channel'], step='lan_ping', level='WARN')
+            from src.services.property_consistency_run import PropertyRun, PropertyRunSource
+            source = PropertyRunSource(job.project_id, job.job_id, self.context.history,
+                tuple(key.casefold() for key in plan['resources'] if key.startswith('adapter:')))
+            def property_log(message):
+                if self.emit_event is not None:
+                    self.emit_event('[属性一致性] ' + message, job_id=job.job_id, step='property_consistency')
+                else:
+                    self.emit('[属性一致性] ' + message)
+            properties = PropertyRun.open(source, Path(job.configuration_root) / 'Auto_power_on_off_tool/config',
+                job.stop, property_log, notify=self.property_notify, inventory=self.inventory)
             while not job.stop.is_set():
                 elapsed = self.monotonic() - start
                 if target is not None and elapsed >= target:
@@ -190,6 +214,8 @@ class ServiceAging:
                               channel=dut['channel'], step='lan_ping', level='INFO' if outcome == 'healthy' else 'WARN')
                 if reader is not None:
                     reader.poll()
+                if properties is not None:
+                    properties.poll_aging()
                 elapsed = self.monotonic() - start
                 self.history.tick(job.job_id, elapsed)
                 self.wait(job.stop, self.interval if target is None else max(0, min(self.interval,target-elapsed)))
@@ -198,7 +224,12 @@ class ServiceAging:
         except UpgradeStopped:
             state = 'stopped'
         finally:
-            self.history.tick(job.job_id, self.monotonic() - start, state)
+            elapsed = self.monotonic() - start
+            try:
+                self.history.tick(job.job_id, elapsed, state)
+            finally:
+                if properties is not None:
+                    properties.close()
         message = '已到计划时长，待核对末检及原始证据' if state == 'target_reached' else '持续监测已停止'
         job.event('service_aging', message)
         return dict(ok=state=='target_reached',state='succeeded' if state=='target_reached' else 'stopped',

@@ -320,6 +320,9 @@ class TelnetClient():
                 self.login_host(self.host, username='username', password='password', file_no=f)
             else:
                 if Fuzzy_Match(command, value, response, f):
+                    capture = getattr(self, 'property_capture', None)
+                    if capture is not None:
+                        capture(command, response)
                     flag = 1
                     break
                 else:

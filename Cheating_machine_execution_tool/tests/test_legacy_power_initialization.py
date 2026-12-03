@@ -29,7 +29,7 @@ class ImmediateEvent(threading.Event):
 class SelectedPowerInitializationTests(unittest.TestCase):
     def run_worker(self, numbers, communication="telnet", *, initialize_power=True,
                    stop_after=None, fail_at=None, initially_stopped=False, wifi_cancel=False, shared_power=False,
-                   serial_port="COM105", cycle_power=False, power_bindings=()):
+                   serial_port="COM105", cycle_power=False, power_bindings=(), property_runner=None):
         event = ImmediateEvent()
         if initially_stopped:
             event.set()
@@ -76,6 +76,8 @@ class SelectedPowerInitializationTests(unittest.TestCase):
                 timeline.append(("run", channel))
                 if cycle_power:
                     self.serial.write(legacy.channel_power_frame(channel, True))
+                    if hasattr(self, 'property_window'):
+                        self.property_window(channel, 1, 2)()
                     self.serial.write(legacy.channel_power_frame(channel, False))
                 if wifi_cancel:
                     assert isinstance(self.wifi_scheduler, legacy.PowerTestWifiScheduler)
@@ -97,13 +99,14 @@ class SelectedPowerInitializationTests(unittest.TestCase):
                 _write_config_tree(Path(temporary), serial_port=serial_port),
                 tuple(legacy.LegacyPowerChannel(n, f"192.168.1.{100 + n}") for n in numbers),
             ), communication_method=communication, connect_wifi_enable=False, shared_power=shared_power,
-                power_bindings=power_bindings)
+                power_bindings=power_bindings, property_source='fixture-scope' if property_runner else None)
             from src.core.power_supply import ProgrammablePowerSupply
             with patch.dict(sys.modules, modules), patch.object(sys, "path", list(sys.path)), \
                     patch('src.core.power_supply.ProgrammablePowerSupply', partial(ProgrammablePowerSupply, serial_factory=Serial)), \
                     patch.object(legacy.os, "chdir"), \
                     patch.object(legacy, "_install_headless_legacy_stubs"), \
                     patch.object(legacy, "_connect_legacy_log_signals"), \
+                    patch('src.services.property_consistency_run.PropertyRun.open', return_value=property_runner), \
                     patch.object(legacy, "_install_legacy_result_log_forwarder", return_value=lambda: None):
                 legacy._legacy_start_all_worker(request, messages, event, initialize_power=initialize_power)
         output = list(messages.queue)
@@ -114,6 +117,26 @@ class SelectedPowerInitializationTests(unittest.TestCase):
         if not shared_power:
             self.assertEqual(timeline[-1], ("close",))
         return frames, timeline, output, event
+
+    def test_property_observer_branch_keeps_power_frames_waits_and_worker_verdict(self):
+        for communication in ('telnet', 'ssh'):
+            with self.subTest(communication=communication):
+                close_window = Mock()
+                collector = Mock()
+                collector.power_window.return_value = close_window
+                basic_frames, basic_timeline, basic_output, basic_event = self.run_worker((5,), communication,
+                                                                                          cycle_power=True)
+                frames, timeline, output, event = self.run_worker((5,), communication, cycle_power=True,
+                                                                  property_runner=collector)
+                lifecycle = [row['active'] for row in output if row['type'] == 'property_lifecycle']
+                output = [row for row in output if row['type'] != 'property_lifecycle']
+                self.assertEqual((frames, timeline, output, event.waits),
+                                 (basic_frames, basic_timeline, basic_output, basic_event.waits))
+                self.assertEqual(lifecycle, [True, False])
+                collector.power_window.assert_called_once_with(5, 1, 2)
+                close_window.assert_called_once()
+                collector.cancel.assert_called_once()
+                collector.close.assert_called_once()
 
     def test_shared_power_worker_closes_each_selected_frame_before_next_channel(self):
         for communication in ('telnet', 'ssh'):

@@ -8,7 +8,7 @@ from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox
 from src.ui.qt.column_widths import install_column_width_preferences
 from src.ui.qt.demo_data import logs, projects
-from src.ui.qt.layout_preferences import install_window_layout
+from src.ui.qt.layout_preferences import install_window_layout, prepare_window_layout
 from src.ui.qt.main_window import MainWindow
 from src.ui.qt.theme import apply_theme
 
@@ -88,6 +88,7 @@ def run_workspace(project_path=None):
     source_root = runtime_root()
     instance = WorkspaceInstance(workspace_data_dir(), machine_wide=getattr(sys, 'frozen', False))
     restart = None
+    portable_restart = None
     safe_to_release = True
     try:
         if not instance.start(project_path):
@@ -95,7 +96,7 @@ def run_workspace(project_path=None):
         app = _create_application(column_width_file=workspace_data_dir().parent / 'qt-column-widths.ini')
         window = MainWindow(demo=False)
         safe_to_release = False
-        controller = WorkspaceController(window, source_root, start_configured_gateway=True)
+        controller = WorkspaceController(window, source_root, start_remote_access=True)
         controller.closing_changed.connect(lambda closing: instance.closing_requested.set()
                                            if closing else instance.closing_requested.clear())
         source_arguments = tuple(sys.argv[1:])
@@ -126,19 +127,32 @@ def run_workspace(project_path=None):
         controller.timer.timeout.connect(forwarded)
         available = app.primaryScreen().availableGeometry()
         window.resize(min(1600, int(available.width() * .94)), min(900, int(available.height() * .92)))
-        window.show()
+        prepare_window_layout(window)
+        window.showMaximized()
         result = app.exec()
         if not controller.adapter.wait_closed(5):
             raise RuntimeError('项目文件操作尚未结束，不能确认工作区已安全退出')
         safe_to_release = True
         if controller.feishu_repair.restart_requested:
             restart = (source_arguments, source_cwd)
+        if controller.app_update.restart_version and controller.adapter.update_close_complete:
+            portable_restart = (controller.app_update.worker.portable, controller.app_update.restart_version)
         controller.dispose_closed_window()
     finally:
         if safe_to_release:
             instance.close()
         else:
             instance.close(release=False)
+    if portable_restart:
+        from src.services.portable_update import RESTART_FOR_UPDATE, file_version
+        portable, release = portable_restart
+        try:
+            portable.queue_activation(release, file_version(source_root / 'VERSION_INFO.txt'))
+        except (ValueError, OSError) as error:
+            from run_dutpilot_qt import report_startup_error
+            report_startup_error(f'未能切换新版，请从原入口重新启动：{error}')
+            return 1
+        return RESTART_FOR_UPDATE
     if restart is not None:
         from src.core.source_restart import launch_restart_helper, report_restart_failure
         try:

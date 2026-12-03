@@ -14,6 +14,10 @@ class ConfigurationDraft:
     recovered_values: Optional[dict] = field(default=None, repr=False)
     recovery_warning: str = ''
     legacy_recovery: bool = False
+    property_duts: tuple = ()
+    property_error: str = ''
+    property_history: dict = field(default_factory=dict, repr=False)
+    project_test_type: str = ''
 
 
 @dataclass(frozen=True)

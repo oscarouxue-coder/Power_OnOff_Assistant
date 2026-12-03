@@ -35,6 +35,15 @@ DEFAULT_CONNECT_TIMEOUT_SECONDS = 15.0
 DEFAULT_READ_TIMEOUT_SECONDS = 5.0
 
 
+def open_bound_telnet_socket(bind_ip: str, device_host: str, device_port: int, timeout: float):
+    """Open one TCP connection through the operator-selected local interface."""
+    if not ip_is_bindable_locally(bind_ip):
+        raise RuntimeError(f"Telnet 探测源 IP 不属于本机网卡：{bind_ip}。"
+                           "请检查对应 VLAN 网卡和 network_card_ip.ini。")
+    return socket.create_connection((device_host, int(device_port)), source_address=(bind_ip, 0),
+                                    timeout=float(timeout))
+
+
 def probe_telnet_port(
     bind_ip: str,
     device_host: str,
@@ -42,17 +51,8 @@ def probe_telnet_port(
     timeout: float = 5.0,
 ) -> None:
     """严格绑定指定源 IP 探测 Telnet TCP 端口；成功后立即关闭连接。"""
-    if not ip_is_bindable_locally(bind_ip):
-        raise RuntimeError(
-            f"Telnet 探测源 IP 不属于本机网卡：{bind_ip}。"
-            "请检查对应 VLAN 网卡和 network_card_ip.ini。"
-        )
     try:
-        with socket.create_connection(
-            (device_host, int(device_port)),
-            source_address=(bind_ip, 0),
-            timeout=float(timeout),
-        ):
+        with open_bound_telnet_socket(bind_ip, device_host, device_port, timeout):
             return
     except OSError as exc:
         raise RuntimeError(

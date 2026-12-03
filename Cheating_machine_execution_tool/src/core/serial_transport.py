@@ -189,6 +189,22 @@ class PySerialSession:
             start = slice(cursor, None).indices(end)[0]
         return self._history_chunks(start, end)
 
+    def read_rx_chunk(self, cursor: int, timeout: float) -> bytes:
+        """Wait for fresh RX at an absolute byte offset, returning at most READ_CHUNK."""
+        with self._condition:
+            if not 0 <= cursor <= self.cursor():
+                raise ValueError("串口接收游标超出历史范围")
+            self._condition.wait_for(
+                lambda: self.cursor() > cursor or self.error or self._stop.is_set(), timeout)
+            if self._history_error:
+                raise RuntimeError(self._history_error)
+            end = self.cursor()
+            if cursor == end:
+                if self.error or self._stop.is_set():
+                    raise RuntimeError(f"串口 {self.settings.port} 已停止接收：{self.error or '已关闭'}")
+                return b""
+        return next(self._history_chunks(cursor, min(end, cursor + self.READ_CHUNK)))
+
     def peek_since(self, cursor: int) -> str:
         """从指定游标读取到当前的全部历史数据的解码字符串。
 
@@ -358,7 +374,9 @@ class PySerialSession:
                 data = self._serial.read(waiting or 1)
             except Exception as exc:
                 if not self._stop.is_set():
-                    self.error = exc
+                    with self._condition:
+                        self.error = exc
+                        self._condition.notify_all()
                     self._emit("ERROR", str(exc).encode("utf-8", errors="replace"), f"串口读取失败：{exc}")
                 break
             if not data:
@@ -491,6 +509,9 @@ class SerialSessionManager:
         self._closing: dict[str, SerialCloseTicket] = {}
         self._resource_coordinator = resource_coordinator
         self._project_id, self._project_name = project_id, project_name
+        register = getattr(resource_coordinator, 'register_serial_manager', None)
+        if register:
+            register(self)
 
     def _workspace_owner(self, port):
         return 'serial-session:' + self._project_id + ':' + port
@@ -608,6 +629,11 @@ class SerialSessionManager:
             if session is not None and session.settings != settings:
                 raise RuntimeError("已打开串口参数与目标配置不一致")
             return session
+
+    def passive_session(self, port: str) -> PySerialSession | None:
+        """Observe a reader at its existing baud rate without acquiring control."""
+        with self._lock:
+            return self._sessions.get(port.upper())
 
     def acquire_existing_control(self, owner: str, settings: SerialSettings) -> PySerialSession:
         with self._lock:

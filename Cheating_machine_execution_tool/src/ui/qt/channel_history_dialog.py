@@ -3,7 +3,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QPlainTextEdit, QVBoxLayout
 
 from src.models.ai_session_scope import dut_label
-from src.ui.qt.theme import button, label
+from src.ui.qt.showcase_components import ModuleHeader
+from src.ui.qt.theme import BusyButtonAppearance, button, label
 
 
 STATUS_LABELS = {'retry': '重试', 'failed': '失败', 'success': '重试后成功', 'resume': '续跑'}
@@ -16,10 +17,11 @@ class ChannelHistoryDialog(QDialog):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.target = (project.project_id, job, number)
-        self.setWindowTitle(f'{project.name} · {dut_label(number)} 重试/失败历史')
+        self.setWindowTitle(f'重试/失败历史 · {project.name} · {dut_label(number)}')
         available = self.screen().availableGeometry()
         self.resize(min(740, int(available.width() * .94)), min(380, int(available.height() * .90)))
         layout = QVBoxLayout(self)
+        layout.addWidget(ModuleHeader(self, 'clock'))
         title = label(f'{dut_label(number)} 本次重试/失败历史 · 批次 {job[:8]}', 'section')
         title.setToolTip(job)
         layout.addWidget(title)
@@ -32,6 +34,7 @@ class ChannelHistoryDialog(QDialog):
         actions = QHBoxLayout()
         actions.addStretch()
         self.next_cursor = None
+        self._busy_appearance = BusyButtonAppearance(self)
         self.following = True
         self.newest = button('最新记录', lambda: self.page_requested.emit(None))
         self.older = button('更早记录', lambda: self.page_requested.emit(self.next_cursor))
@@ -40,6 +43,7 @@ class ChannelHistoryDialog(QDialog):
         layout.addLayout(actions)
 
     def set_busy(self, busy):
+        self._busy_appearance.update(busy, self.newest, self.older)
         self.newest.setEnabled(not busy)
         self.older.setEnabled(not busy and self.next_cursor is not None)
 

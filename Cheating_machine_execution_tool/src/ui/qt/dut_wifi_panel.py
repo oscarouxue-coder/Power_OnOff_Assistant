@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QLineEdit, QSizePoli
 from src.models.dut_config_models import DutWifiSettings, DutWifiRadioSettings
 from src.models.dut_wifi_form import wifi_editor_defaults, wifi_status_form_values, wifi_choice_options, WIFI_SSID_INDEX_OPTIONS
 from src.ui.qt.dut_wan_panel import AdaptiveWanForm
+from src.ui.qt.showcase_components import configure_password_field
 from src.ui.qt.theme import label
 
 
@@ -26,7 +27,6 @@ class DutWifiPanel(QFrame):
         values = wifi_status_form_values(default)
         values['ssid_increment'] = False
         choices = wifi_choice_options(default)
-        self.show_password = QCheckBox('显示 WiFi 密码')
         titles = {'ssid_index':'SSID 索引', 'ssid':'WiFi 名称', 'password':'WiFi 密码',
             'security_mode':'认证 / 加密模式', 'enabled':'启用 WiFi', 'hidden':'隐藏 SSID',
             'dual_band_enabled':'双频合一', 'ssid_increment':'SSID 递增', 'channel':self.band+' 信道',
@@ -58,11 +58,7 @@ class DutWifiPanel(QFrame):
                 widget.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
             self.inputs[key] = widget
             self.form.addRow('' if isinstance(widget,QCheckBox) else title,widget)
-            if key == 'password':
-                self.form.addRow('', self.show_password)
-        self.inputs['password'].setEchoMode(QLineEdit.EchoMode.Password)
-        self.show_password.toggled.connect(lambda checked:self.inputs['password'].setEchoMode(
-            QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password))
+        configure_password_field(self.inputs['password'])
         self.feedback = label('','muted')
         self.feedback.setWordWrap(True)
         self.form.addRow(self.feedback)
@@ -115,7 +111,6 @@ class DutWifiPanel(QFrame):
             self._choices()
             secured=self.text('security_mode')!='None'
             self.form.setRowVisible(self.inputs['password'],secured)
-            self.form.setRowVisible(self.show_password,secured)
             dual=self.inputs['dual_band_enabled'].isChecked()
             for key in ('peer_channel','peer_channel_bandwidth','peer_operating_mode'):
                 self.form.setRowVisible(self.inputs[key],dual)

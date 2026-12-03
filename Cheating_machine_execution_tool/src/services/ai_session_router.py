@@ -205,7 +205,7 @@ class AiSessionRouter:
             if not draft and current and current.get('pending') and current.get('qt_business_tool'):
                 draft = dict(operation=current['qt_business_tool'], question=current['pending']['question'])
             payload.update(selected_duts=selected_channels(root), business_draft=draft,
-                           recent_business=self.owner.store.recent_business_turns(root['id']) if root else [],
+                           recent_business=self.owner.store.recent_business_turns(root['id']) if root.get('id') else [],
                            business_operations=root.get('business_operations', {}))
         client = self.owner.diagnostic.client_factory(profile, key, self.owner.redactor)
         route_started = time.monotonic()
@@ -309,6 +309,70 @@ class AiSessionRouter:
         # 本地可人工阅读远程历史，但自动路由不接管其它入口的会话。
         if current and source_identity(current.get("source")) != source_identity(source):
             current = None
+        if (source.get('kind') in ('dingtalk', 'feishu') and (not source.get('gateway_instance_id')
+                or getattr(self.owner, 'project_peer_enabled', False))
+                and hasattr(self.owner, 'remote_configuration_reply')):
+            from src.services.chat_project_configuration import configuration_question
+            previous = current and current.get('last_configuration_query') if not fresh else None
+            from src.services.chat_direct_business import explicit_request, route_product, submit_direct
+            choice = current and current.get('direct_onu_choice') if not fresh else None
+            request = explicit_request(text, choice)
+            if choice and request is None:
+                self.owner.store.update_chat(current['id'], direct_onu_choice=None)
+            if request:
+                if stop.is_set() or (guard and not guard()) or not self.owner.project_business_authorized(source):
+                    raise ValueError('直连来源或项目授权已变化。')
+                if choice and (choice['binding'] != self.owner.execution._binding() or choice['run'] != run_id):
+                    self.owner.store.update_chat(current['id'], direct_onu_choice=None)
+                    raise ValueError('原 ONU 候选已失效，请重新查询。')
+                if request[0] == 'cancel_selection':
+                    if on_selected:
+                        on_selected(current['id'])
+                    self.owner.store.update_chat(current['id'], direct_onu_choice=None)
+                    notice = '已取消待选择的 ONU 注册请求。'
+                    self.owner.message(current['id'], 'user', text)
+                    self.owner.message(current['id'], 'assistant', notice)
+                    return dict(identifier=current['id'], notice=notice, submitted=False)
+                if request[0] == 'consult':
+                    sid = self.owner.create_session(None, profile, scope='general', source=source,
+                        default_permission='ask' if source.get('gateway_instance_id') else None)
+                    if on_selected:
+                        on_selected(sid)
+                    self.select(sid, source)
+                    notice = '可以通过本项目 ONU 注册模块测试 OLT 登录。执行时会核对项目保存的连接与授权范围。'
+                    self.owner.message(sid, 'user', text)
+                    self.owner.message(sid, 'assistant', notice)
+                    return dict(identifier=sid, notice=notice, submitted=False)
+                if choice:
+                    self.owner.store.update_chat(current['id'], direct_onu_choice=None)
+                if request[0] in ('get_job_status', 'cancel_job') and current:
+                    original = self.owner.capabilities_for(current['id'])
+                    if original is None:
+                        raise ValueError('原会话的项目访问权限已变化。')
+                    job = original.service.jobs.status(request[1]['job_id'], original.authority(current['id']))
+                    request = (request[0], dict(request[1], channel_ids=job['request']['arguments'].get('channel_ids', [])))
+                return submit_direct(self, source, profile, text, request, targets, guard, on_selected)
+            query = configuration_question(text, previous)
+            if query is not None:
+                if stop.is_set() or (guard and not guard()):
+                    raise InterruptedError('入口已停用')
+                if fresh or not current or current.get('run_id') != run_id or current.get('profile') != asdict(profile):
+                    sid = self.owner.create_session(None, profile, scope='general', source=source,
+                        default_permission='ask' if source.get('gateway_instance_id') else None)
+                    current = self.owner.store.chat(sid)
+                sid = current['id']
+                if on_selected:
+                    on_selected(sid)
+                notice = self.owner.remote_configuration_reply(current, query, targets)
+                if stop.is_set() or (guard and not guard()):
+                    raise InterruptedError('入口已停用')
+                self.owner.message(sid, 'user', text)
+                self.owner.message(sid, 'assistant', notice, 'business_feedback')
+                self.select(sid, source)
+                return dict(identifier=sid, notice=notice, submitted=False)
+            routed = route_product(self, text, current, targets, profile, stop, source, fresh, guard, on_selected)
+            if routed is not None:
+                return routed
         threaded = bool(source.get('kind') != 'local' or getattr(self.owner, 'local_mode', None))
         if threaded and current is None and not fresh and needs_device_selection(text):
             if stop.is_set() or (guard and not guard()):
@@ -527,6 +591,10 @@ def dispatch_remote(remote, message, kind, value, platform, guard):
         else:
             remote.conversation.router.select(legacy, source)
     def register(identifier):
+        register_turn = getattr(remote, 'register_global_turn', None)
+        if register_turn is not None:
+            root = register_turn(message, identifier, len(remote.store.chat_items(identifier)))
+            remote.store.update_chat(identifier, platform_conversation_id=root)
         if not any(route[0] == identifier for route in remote.mailbox.routes().values()):
             key = json.dumps(("conversation", source_identity(source), identifier), ensure_ascii=False)
             remote.mailbox.route(key, identifier, len(remote.store.chat_items(identifier)))
@@ -537,8 +605,15 @@ def dispatch_remote(remote, message, kind, value, platform, guard):
         text = f"通道{channel}" + (" " + question if question else "")
     get_profile = getattr(remote.conversation, 'remote_route_profile', None)
     profile = get_profile() if get_profile else remote.conversation.diagnostic.profile
+    fresh = kind == '新会话'
+    get_root = getattr(remote, 'global_message_root', None)
+    if get_root and remote.conversation.router.current(source):
+        from src.models.remote_gateway import RemotePrincipal
+        previous = remote.store.chat(remote.conversation.router.current(source))
+        old_root = previous.get('platform_conversation_id') or RemotePrincipal.from_message(platform, message).conversation_id
+        fresh = fresh or old_root != get_root(message)
     result = remote.conversation.router.send(text, profile,
-        source=source, fresh=kind == "新会话", guard=guard, on_selected=register)
+        source=source, fresh=fresh, guard=guard, on_selected=register)
     session = remote.store.chat(result["identifier"])
     if result.get('selection_only'):
         remote.reply(message, result['notice'], '会话目标')

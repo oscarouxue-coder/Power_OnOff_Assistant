@@ -36,14 +36,10 @@ POST_TFTP_NO_FACTORY_SETTLE_SECONDS = 3
 UPGRADE_POWER_OFF_DELAY_SECONDS = 1.0
 UPGRADE_POWER_ON_DELAY_SECONDS = 1.0
 BOOT_LOGIN_TIMEOUT_SECONDS = 600
-# Tftp指令 单次尝试超时:5 分钟内应能看到 done+write 或 ARP 失败 + U-Boot>；
-# 超过 5 分钟视为异常等待，由下次重试或上层决定。
-TFTP_COMMAND_TIMEOUT_SECONDS = 300
+# 首次发送计入每台三次尝试的总预算。
+TFTP_COMMAND_TIMEOUT_SECONDS = 600
 TFTP_COMMAND_MAX_RETRIES = 3
-TFTP_COMMAND_POLL_SECONDS = 1.0
 TFTP_COMMAND_RETRY_DELAY_SECONDS = 1.0
-TFTP_ARP_FAILURE_MARKER = "arp retry count exceeded"
-TFTP_RETRY_PROMPT_MARKER = "u-boot>"
 TFTP_PUT_TIMEOUT_SECONDS = 600
 FINAL_LOGIN_TIMEOUT_SECONDS = 1200
 TFTP_SUBNET_MASK = "255.255.255.0"
@@ -170,6 +166,52 @@ class UpgradePowerCycleCoordinator:
             except Exception:
                 # 关闭失败不抛：批次结束语义以"已尝试关闭"为准。
                 pass
+
+
+class _TftpAttempt:
+    """Incremental markers from RX after one command, in wire order."""
+
+    markers = re.compile(
+        rb"(?:ARP )?Retry count exceeded(?:; starting again)?|(?:^|[\r\n])[ \t]*U-Boot>"
+        rb"|done|write|writing|eras(?:e|ing)|flashing|programming", re.I)
+    overlap = len(b"ARP Retry count exceeded; starting again") - 1
+
+    def __init__(self, cursor):
+        self.cursor = cursor
+        self.tail = b""
+        self.done = False
+        self.write = False
+        self.flash_started = False
+        self.error = ""
+        self.returned_to_boot = False
+
+    def feed(self, block):
+        data = self.tail + block
+        for match in self.markers.finditer(data):
+            if match.end() <= len(self.tail):
+                continue
+            token = match.group().strip().lower()
+            if b"retry count exceeded" in token:
+                self.error = match.group().decode("ascii")
+                self.returned_to_boot = False
+            elif token == b"u-boot>":
+                self.returned_to_boot = bool(self.error)
+            elif token == b"done":
+                self.done = True
+            else:
+                self.flash_started = True
+                if token == b"write":
+                    self.write = True
+        self.tail = data[-self.overlap:]
+        self.cursor += len(block)
+
+    @property
+    def complete(self):
+        return self.done and self.write
+
+    @property
+    def retryable(self):
+        return self.returned_to_boot and not self.flash_started
 
 
 class SerialUpgradeController:
@@ -301,110 +343,62 @@ class SerialUpgradeController:
         command: str,
         on_output: Callable[[str], None] | None = None,
     ) -> CommandResult:
-        """发送 tftp 指令并等待完成标记；命中 ARP 失败 + U-Boot> 时自动重试。
-
-        单次尝试窗口 TFTP_COMMAND_TIMEOUT_SECONDS；总尝试次数 TFTP_COMMAND_MAX_RETRIES。
-        on_output 用于在主程序执行日志里打印重试/成功提示，行为与
-        restore_factory_if_enabled 的 on_command_sent 一致；不传则不打印。
-        """
-        last_failure: str | None = None
+        """Resend only after a device error followed by a fresh boot prompt."""
+        emit = on_output or (lambda _message: None)
         for attempt in range(1, TFTP_COMMAND_MAX_RETRIES + 1):
-            cursor = self.session.cursor()
-            if on_output and attempt > 1:
-                on_output(
-                    f"自动重试 TFTP 命令：第 {attempt}/{TFTP_COMMAND_MAX_RETRIES} 次发送 {command}"
-                )
             if self.stop_control:
                 self.stop_control.checkpoint()
-            # Once admitted, keep the current transfer alive until its existing boundary.
+            observation = _TftpAttempt(self.session.cursor())
             with self.stop_control.protect() if self.stop_control else nullcontext():
                 self.firmware_submitted = True
                 self.session.send_line(command)
-                completed, arp_failed = self._wait_for_tftp_completion_or_arp_failure(
-                    cursor, TFTP_COMMAND_TIMEOUT_SECONDS
-                )
+                deadline = self._monotonic_fn() + TFTP_COMMAND_TIMEOUT_SECONDS
+                action = "自动重试 TFTP 命令" if attempt > 1 else "TFTP 命令"
+                emit(f"{action}：第 {attempt}/{TFTP_COMMAND_MAX_RETRIES} 次发送 {command}")
+                self._wait_for_tftp_result(observation, deadline, emit)
             if self.stop_control:
                 self.stop_control.checkpoint("固件已提交/命令已下发，当前传输等待结束；设备结果待确认，跳过重试、重启和恢复出厂。")
-            if completed:
-                if on_output and attempt > 1:
-                    on_output(
-                        f"TFTP 命令在第 {attempt} 次尝试时检测到完成标记 done + write。"
-                    )
-                return CommandResult(True, "检测到 TFTP 传输完成标记 done + write。")
-
-            if arp_failed:
-                last_failure = (
-                    f"第 {attempt} 次传输因 ARP Retry count exceeded 失败且样机返回 U-Boot> 提示符"
-                )
-                if on_output:
-                    if attempt < TFTP_COMMAND_MAX_RETRIES:
-                        on_output(
-                            f"检测到 {last_failure}，剩余 {TFTP_COMMAND_MAX_RETRIES - attempt} 次自动重试。"
-                        )
-                    else:
-                        on_output(
-                            f"检测到 {last_failure}，已达最大重试次数 {TFTP_COMMAND_MAX_RETRIES}。"
-                        )
-                if attempt >= TFTP_COMMAND_MAX_RETRIES:
-                    break
+            if observation.retryable and attempt < TFTP_COMMAND_MAX_RETRIES:
+                emit(f"样机已返回 U-Boot>，剩余 {TFTP_COMMAND_MAX_RETRIES - attempt} 次自动重试。")
                 self.sleep(TFTP_COMMAND_RETRY_DELAY_SECONDS)
-                continue
+                # Drain RX received during backoff before authorizing another command.
+                end = self.session.cursor()
+                while observation.cursor < end:
+                    observation.feed(self.session.read_rx_chunk(observation.cursor, 0))
+                if not observation.complete and not observation.retryable:
+                    with self.stop_control.protect() if self.stop_control else nullcontext():
+                        self._wait_for_tftp_result(observation, deadline, emit)
+                    if self.stop_control:
+                        self.stop_control.checkpoint()
+                if observation.retryable:
+                    continue
+            if observation.complete:
+                message = f"TFTP 命令在第 {attempt} 次尝试时检测到完成标记 done + write。"
+                emit(message)
+                return CommandResult(True, message)
+            if observation.retryable:
+                reason = f"已达最大尝试次数 {attempt}（含首次）"
+            elif observation.flash_started:
+                reason = "已有写入迹象，未集齐完成标记，跳过重发"
+            else:
+                reason = "等待样机串口 TFTP 完成标记超时"
+            detail = f"，设备回报 {observation.error}" if observation.error else ""
+            message = f"第 {attempt} 次 TFTP 失败：{reason}{detail}。"
+            emit(message)
+            return CommandResult(False, message)
 
-            return CommandResult(False, "等待样机串口 TFTP 完成标记超时。")
-
-        return CommandResult(
-            False,
-            f"TFTP 命令已重试 {TFTP_COMMAND_MAX_RETRIES} 次仍未成功：{last_failure or '原因未明'}。",
-        )
-
-    def _wait_for_tftp_completion_or_arp_failure(
-        self,
-        cursor: int,
-        timeout_seconds: float,
-    ) -> tuple[bool, bool]:
-        """按秒轮询：等待 done+write 完成标记，或识别 ARP 失败 + U-Boot> 模式。
-
-        主动轮询而非直接阻塞到 timeout_seconds：避免已知快速失败场景
-        （ARP 失败 + 样机返回提示符通常在数十秒内完成）消耗整段超时。
-
-        返回 (completed, arp_failed)：
-        - completed=True 表示在窗口内检测到 done + write。
-        - arp_failed=True 表示在窗口内检测到 ARP retry count exceeded + u-boot>。
-        - 两者皆 False 表示总等待超时仍未命中任何标记。
-        """
-        deadline = self._monotonic_fn() + timeout_seconds
-        poll_markers = (
-            "done",
-            "write",
-            TFTP_ARP_FAILURE_MARKER,
-            TFTP_RETRY_PROMPT_MARKER,
-        )
-        while self._monotonic_fn() < deadline:
-            # 先用 0 秒超时立即检查当前历史是否已命中完成标记。
-            if self.session.wait_for_all(("done", "write"), 0, cursor):
-                return True, False
-            # 检查是否已出现 ARP retry + U-Boot> 模式。
-            recent_text = self.session.peek_since(cursor).lower()
-            if (
-                TFTP_ARP_FAILURE_MARKER in recent_text
-                and TFTP_RETRY_PROMPT_MARKER in recent_text
-            ):
-                return False, True
-            # 让步：等最多 1 秒数据后再检查。
-            remaining = deadline - self._monotonic_fn()
-            if remaining <= 0:
-                break
-            self.session.wait_for_any(poll_markers, min(TFTP_COMMAND_POLL_SECONDS, remaining), cursor)
-        # 超时后再校验一次，避免边界遗漏。
-        if self.session.wait_for_all(("done", "write"), 0, cursor):
-            return True, False
-        recent_text = self.session.peek_since(cursor).lower()
-        if (
-            TFTP_ARP_FAILURE_MARKER in recent_text
-            and TFTP_RETRY_PROMPT_MARKER in recent_text
-        ):
-            return False, True
-        return False, False
+    def _wait_for_tftp_result(self, observation, deadline, emit):
+        while True:
+            remaining = max(0, deadline - self._monotonic_fn())
+            block = self.session.read_rx_chunk(observation.cursor, remaining)
+            if not block:
+                return
+            previous_error = observation.error
+            observation.feed(block)
+            if observation.error and not previous_error:
+                emit(f"样机串口报告 {observation.error}，核对后续 Boot 提示及写入状态。")
+            if observation.complete or observation.retryable or remaining == 0:
+                return
 
     def monitor_post_tftp(self, seconds: float = POWER_RECYCLE_AFTER_UPGRADE_SECONDS) -> bool:
         cursor = self.session.cursor()
@@ -805,6 +799,7 @@ def _run_tftp_command_with_power_supply(
         request.firmware_path,
         allow_any_fallback=not strict_tftp_bind,
         on_file_requested=lambda: emit("TFTP 已收到固件请求，开始提供固件。"),
+        on_diagnostic=emit,
     )
     try:
         server.start()

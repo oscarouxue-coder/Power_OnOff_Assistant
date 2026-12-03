@@ -229,3 +229,24 @@ class ControlledResumePipeline:
         if ok:
             self._record(number, 100, 'success')
         return SimpleNamespace(ok=ok)
+
+def workspace_action_reply(action, **arguments):
+    import json
+    from src.models.ai_diagnostics import ModelReply
+
+    call = dict(name='workspace_request', arguments=json.dumps(dict(action=action, **arguments)))
+    return ModelReply('', [call], [])
+
+def model_for_project_handoff(test):
+    """The workstation model requests the original project backend in project workflow tests."""
+    from unittest.mock import patch
+    from src.core.ai_client import DiagnosticModelClient
+
+    class WorkbenchClient(DiagnosticModelClient):
+        def complete(self, history, tools=(), stop=None, on_text=None):
+            test.assertEqual([tool['name'] for tool in tools], ['workspace_request'])
+            return workspace_action_reply('project_request')
+
+    fake = patch('src.services.qt_workspace_chat.DiagnosticModelClient', WorkbenchClient)
+    fake.start()
+    test.addCleanup(fake.stop)

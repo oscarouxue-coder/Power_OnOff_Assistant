@@ -27,7 +27,7 @@ ordinary自动执行；dangerous或unknown须操作员批准具体操作。不�
 
 TERMINAL_STATES = ("succeeded", "failed", "unknown", "rejected", "cancelled", "blocked")
 INCOMPLETE_STATES = ("reviewing", "waiting_approval", "approved", "executing")
-DEVICE_TOOLS = ("read_dut_state", "read_serial_system", "capture_packets", "follow_logs", "kernel_debug", "run_dut_command")
+DEVICE_TOOLS = ("read_dut_state", "read_serial_system", "connect_dut_telnet", "capture_packets", "follow_logs", "kernel_debug", "run_dut_command")
 _DANGEROUS = re.compile(
     r"(?i)\b(reboot|shutdown|poweroff|halt|sysupgrade|firstboot|jffs2reset|mtd|flash_erase|"
     r"insmod|rmmod|modprobe|ifconfig|iptables|nft|uci\s+(?:set|delete|commit)|"
@@ -187,6 +187,10 @@ class AiActionService:
 
     def execute(self, identifier, name, params, target, stop, executor, review):
         context = self._context(identifier)
+        if name == 'connect_dut_telnet':
+            state = self.owner.collection_status(identifier)
+            if not (state.get('global_project') and state.get('fixed_device')):
+                raise ValueError('Telnet 连接需要当前本机会话的明确设备目标')
         if context.get("diagnosis_only"):
             from src.models.ai_batch import READ_ONLY_TOOLS
             if name not in READ_ONLY_TOOLS:

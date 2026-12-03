@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QToolBar
 from qt_test_guard import install_qt_test_scope
 from test_qt_channel_evidence import EvidenceFixture
-from src.models.qt_ai_chat import ChatActivityView, ChatMessageView, ChatSessionView, ChatWorkspaceView
+from src.models.qt_ai_chat import WorkspaceChatRoute, ChatActivityView, ChatMessageView, ChatSessionView, ChatWorkspaceView
 from src.models.workbench_presentation import ProjectView
 from src.services.qt_workspace_adapter import ProjectCommandResult, QtWorkspaceAdapter
 from src.ui.qt.ai_chat_controller import AiChatController
@@ -72,7 +72,9 @@ class ChannelEvidenceEntryTests(unittest.TestCase):
         self.window.show()
         self.requests = []
         self.chat_requests = []
+        self.workspace_results = []
         workspace = SimpleNamespace(window=self.window, ready=True, closing=False, submit=self.submit,
+            adapter=SimpleNamespace(record_ai_window_state=lambda _: None),
             _current=lambda: next((p for p in self.window.projects if p.project_id == self.window.selected_project), None))
         workspace.blocker_review = BlockerReview(workspace)
         self.controller = AiChatController(workspace)
@@ -100,6 +102,21 @@ class ChannelEvidenceEntryTests(unittest.TestCase):
         self.window.detail.test_type_panel.table.selectRow(0)
 
     def submit(self, operation, *args):
+        if operation == 'workspace_chat_project_send':
+            # Simulate the model's project_request handoff; evidence retrieval itself must stay local.
+            project, session, question, _generation = args
+            panel = self.controller.windows[project]
+            self.assertEqual(session, panel.view.selected)
+            root = 'workspace-' + session
+            local = ChatWorkspaceView((replace(panel.view.sessions[0], identifier=root),), root, (),
+                                      writable=True, ordinary_chat=True)
+            route = WorkspaceChatRoute(root, project, panel.view, local, forward_text=question)
+            self.workspace_results.append(ProjectCommandResult(-10001, operation, '', payload=route))
+            return -10001
+        if operation.startswith('workspace_chat_'):
+            # These tests exercise the existing project-bound evidence route.
+            # The unified list's idle workspace requests are separate fake receipts.
+            return -10000
         if operation in ('ai_chat_open', 'ai_chat_send', 'ai_chat_commands'):
             self.chat_requests.append((operation, args))
             return -len(self.chat_requests)
@@ -160,7 +177,10 @@ class ChannelEvidenceEntryTests(unittest.TestCase):
         self.assertFalse(self.requests)
 
     def open_chat(self, project, *, ordinary=True):
-        self.tool.click()
+        if self.controller.host is None:
+            self.tool.click()
+        else:
+            self.controller.select_workspace_project(project.target.project_id)
         dialog = self.controller.windows[project.target.project_id]
         session = 'general' if ordinary else 'pc-diagnosis'
         row = ChatSessionView(session, '测试会话', '普通问答' if ordinary else '本机电脑', 'Fake', '可继续')
@@ -178,6 +198,8 @@ class ChannelEvidenceEntryTests(unittest.TestCase):
             QTest.keyClick(dialog.composer, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
         else:
             dialog.send_button.click()
+        while self.workspace_results:
+            self.controller.handle_result(self.workspace_results.pop(0))
 
     def test_agent_goal_uses_active_project_and_resumes_the_same_report(self):
         from src.services.ai_store import DiagnosticStore
@@ -227,6 +249,44 @@ class ChannelEvidenceEntryTests(unittest.TestCase):
             self.assertEqual(review.call_args.kwargs['review_channels'], (3,))
             self.assertEqual(review.call_args.args[2], question + '\n指定通道：3')
         self.assertEqual([op for op, _ in self.chat_requests], ['ai_chat_open'])
+
+    def test_native_comparison_reads_only_the_authorized_peer_and_keeps_zcode_route(self):
+        from datetime import datetime
+        from src.services.ai_store import DiagnosticStore
+
+        store = DiagnosticStore(self.root / 'native_comparison_chat')
+        self.addCleanup(store.close)
+        store.create_chat(dict(id='general', created='now'))
+        owner = SimpleNamespace(store=store, selected='general', access=SimpleNamespace(permission_revision='granted'),
+                                incident_peer_channels=lambda session: (4,), conversation=SimpleNamespace(
+                                    local_mode=lambda session: 'general', notify=lambda session: None))
+        self.adapter._ai_chats = {self.a.target.project_id: owner}
+        dialog = self.open_chat(self.a)
+        view = replace(dialog.view, incident_peer_channels=(4, 5))
+        dialog.show_view(view)
+        previous_night = datetime(2026, 11, 30, 23).timestamp()
+        self.a.row('dut_presence', 'abnormal', 'target-offline', at=previous_night)
+        self.a.row('dut_presence', 'healthy', 'target-recovered', at=previous_night + 20)
+        ref = self.a.row('dut_presence', 'abnormal', 'peer-offline', at=previous_night + 7, dut=self.a.other)
+        question = 'DUT03 昨晚掉线三次，看看是不是它自己的问题。'
+        with patch('src.ui.qt.ai_chat_controller.time.time', return_value=previous_night + 7200):
+            self.send(dialog, question)
+            self.controller.handle_result(self.result())
+        self.assertIn('DUT04 · 同批对照', dialog.transcript.toPlainText())
+        self.assertIn(f'有同期离线观测 · 观测 #{ref}', dialog.transcript.toPlainText())
+        dialog.show_view(replace(view, incident_channels=(3, 4)))
+        self.send(dialog, f'查看观测 #{ref}')
+        self.controller.handle_result(self.result())
+        self.assertIn('peer-offline', dialog.transcript.toPlainText())
+
+        owner.access.permission_revision = 'revoked'
+        dialog.show_view(replace(view, incident_channels=(3, 4)))
+        with self.assertRaisesRegex(ValueError, '授权已变化'):
+            self.adapter._request_history(99, 'channel_evidence', (*self.requests[0][:5], True))
+        dialog.show_view(replace(view, sessions=(replace(view.sessions[0], engine='zcode'),)))
+        self.send(dialog, question)
+        self.assertEqual(self.chat_requests[-1], ('ai_chat_send', (self.a.target.project_id, 'general', question)))
+        self.assertEqual(len(self.requests), 2)
 
     def test_drafts_and_command_selection_stay_in_the_selected_session(self):
         dialog = self.open_chat(self.a)

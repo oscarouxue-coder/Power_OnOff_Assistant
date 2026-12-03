@@ -58,7 +58,7 @@ class QtMigrationContractTests(unittest.TestCase):
             self.assertEqual(run_dutpilot_qt.main([]), 0)
             app.run_workspace.assert_called_with(None)
             app.run_workspace.reset_mock()
-            for slot in ('0', '65'):
+            for slot in ('0', '1', '65'):
                 with self.subTest(slot=slot), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                     run_dutpilot_qt.main(['--gateway-slot', slot])
             with redirect_stderr(StringIO()) as message:
@@ -68,7 +68,7 @@ class QtMigrationContractTests(unittest.TestCase):
 
     def test_missing_qt_forwards_arguments_once_or_reports_setup(self):
         import run_dutpilot_qt
-        argv = ['工程 副本/project.linecheck.json', '--gateway-slot', '64']
+        argv = ['工程 副本/project.linecheck.json', '--project-peers', 'peers.json']
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'LOCALAPPDATA': folder}), \
                 patch.dict(sys.modules, {'PySide6.QtCore': None}), patch('subprocess.call', return_value=7) as launch:
             sys.modules.pop('src.ui.qt.application', None)

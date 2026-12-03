@@ -13,16 +13,18 @@ project_root = Path(SPECPATH).resolve().parents[1]
 sys.path.insert(0, str(project_root))
 from scripts.check_build_environment import EXCLUDED_MODULES, check_environment
 from src.services.ai_case_store import validate_snapshot
+from src.services.portable_update import file_version
 
 check_environment(project_root, gui='Qt')
 case_snapshot = Path(os.environ['LINECHECK_CASE_SNAPSHOT'])
 validate_snapshot(json.loads(case_snapshot.read_text(encoding='utf-8')))
 assets = project_root / 'line_check_assistant/packaging_assets'
+release = file_version(assets / 'QT_VERSION_INFO.txt')
 icon = project_root / 'assets/icons/DUTPilot-01.ico'
 build_info = Path(workpath) / 'BUILD_INFO.txt'
 build_info.parent.mkdir(parents=True, exist_ok=True)
 build_info.write_text(
-    'DUTPilot V1.3.0 PySide6 workspace\n'
+    f'DUTPilot V{release} PySide6 workspace\n'
     f'Build date: {date.today().isoformat()}\n'
     'Toolchain: CPython 3.9.10 x64 / PyInstaller 5.10.1 / Qt for Python 6.8.3\n'
     'Dependency locks: requirements-build.txt and requirements-qt.txt\n'
@@ -50,7 +52,11 @@ a = Analysis(
            (str(icon), 'assets/icons'),
            (str(project_root / 'assets/translations/scrollbar_zh_CN.qm'), 'assets/translations'),
            (str(icon.with_name('menu-chevron.svg')), 'assets/icons'),
-           (str(icon.with_name('menu-chevron-disabled.svg')), 'assets/icons')] + license_data,
+           (str(icon.with_name('menu-chevron-disabled.svg')), 'assets/icons'),
+           (str(icon.with_name('spin-up.svg')), 'assets/icons'),
+           (str(icon.with_name('spin-down.svg')), 'assets/icons'),
+           (str(icon.with_name('spin-up-disabled.svg')), 'assets/icons'),
+           (str(icon.with_name('spin-down-disabled.svg')), 'assets/icons')] + license_data,
     hiddenimports=hidden,
     hookspath=[str(project_root / 'line_check_assistant/packaging_hooks')],
     hooksconfig={},
@@ -72,4 +78,12 @@ addon_plugins = {
 destinations = {Path(name).as_posix().casefold() for name, _, _ in a.binaries}
 unusable_plugins = {plugin for plugin, library in addon_plugins.items() if library not in destinations}
 binaries = [entry for entry in a.binaries if Path(entry[0]).as_posix().casefold() not in unusable_plugins]
-coll = COLLECT(exe, binaries, a.zipfiles, a.datas, strip=False, upx=False, name='DUTPilot_portable')
+coll = COLLECT(exe, binaries, a.zipfiles, a.datas, strip=False, upx=False, name='workbench')
+
+launcher = Analysis([str(project_root / 'run_dutpilot_launcher.py')], pathex=[str(project_root)],
+                    binaries=[], datas=[], hiddenimports=[], hookspath=[], runtime_hooks=[],
+                    excludes=list(EXCLUDED_MODULES) + ['PySide6', 'tkinter'], noarchive=False)
+launcher_pyz = PYZ(launcher.pure, launcher.zipped_data)
+launcher_exe = EXE(launcher_pyz, launcher.scripts, launcher.binaries, launcher.zipfiles,
+                   launcher.datas, [], name='DUTPilotLauncher', debug=False, strip=False,
+                   upx=False, console=False, icon=str(icon), version=str(assets / 'QT_PE_VERSION.txt'))

@@ -5,6 +5,7 @@ from src.models.dut_config_models import DutWanConnectionInfo, DutWanSettings
 from src.models.dut_wan_form import (WAN_ROUTER_SERVICE_TYPES, WAN_BRIDGE_SERVICE_TYPES,
     WAN_LAN_PORT_MASK, _port_bind_mask_value, normalize_wan_address_modes, resolve_wan_form_rules,
     wan_connection_form_values, wan_lan_ports_from_port_bind, wan_port_bind_from_lan_ports)
+from src.ui.qt.showcase_components import configure_password_field
 from src.ui.qt.theme import label
 
 
@@ -121,11 +122,7 @@ class DutWanPanel(QFrame):
                 widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             self.inputs[key] = widget
             self.form.addRow('' if key == 'nat_enabled' else title, widget)
-        self.inputs['pppoe_password'].setEchoMode(QLineEdit.EchoMode.Password)
-        self.password_visible = QCheckBox('显示 PPPoE 密码')
-        self.password_visible.toggled.connect(lambda checked: self.inputs['pppoe_password'].setEchoMode(
-            QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password))
-        self.form.addRow('', self.password_visible)
+        configure_password_field(self.inputs['pppoe_password'])
         self.lan_group = QWidget()
         lan = QGridLayout(self.lan_group)
         lan.setContentsMargins(0, 0, 0, 0)
@@ -192,7 +189,6 @@ class DutWanPanel(QFrame):
             for key, show in visible.items():
                 self.form.setRowVisible(self.inputs[key], show)
             self.form.setRowVisible(self.lan_group, rules.show_config)
-            self.form.setRowVisible(self.password_visible, rules.show_pppoe_credentials)
         finally:
             self._updating = False
 

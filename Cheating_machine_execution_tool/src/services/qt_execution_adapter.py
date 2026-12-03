@@ -48,6 +48,7 @@ class ExecutionConfirmation:
     serial_directory: str = ''
     power_target: Optional[SinglePowerTarget] = None
     aging_binding: str = ''
+    notice: Optional[dict] = None
 
 
 class QtExecutionAdapter:
@@ -77,6 +78,7 @@ class QtExecutionAdapter:
         self.onu = None
         self.pretest = None
         self.version_query = None
+        self.property_capture = None
         self.push_trial = None
         self.session = uuid.uuid4().hex
         self.pending = None
@@ -176,7 +178,8 @@ class QtExecutionAdapter:
             device_ip=data['device_ip'],
             serial_log_dir=str(self.terminal.log_directory() if self.terminal else self.context.root / 'logs/serial'),
             configuration_editor_open=self.editor_open,
-            upgrade_editor_open=False, onu_editor_open=False)
+            upgrade_editor_open=bool(self.upgrade and self.upgrade.token),
+            onu_editor_open=bool(self.onu and self.onu.token))
 
     def _admissible_job(self, owner, keys):
         if self.closing or self.workspace.maintenance.active:
@@ -199,6 +202,10 @@ class QtExecutionAdapter:
             project_id=self.context.identity.project_id, project_name=self.context.identity.name)
         modules = {'devices', 'channels', 'parameters', 'onu'}
         configured = os.environ.get('LINECHECK_CAPABILITY_MODULES')
+        additions = {'observations', 'notifications', 'updates', 'configuration', 'ai_data'}
+        if os.environ.get('LINECHECK_DISABLE_CAPABILITIES') != '1':
+            modules.update(additions if configured is None else additions.intersection(
+                name.strip() for name in configured.split(',')))
         if os.environ.get('LINECHECK_DISABLE_CAPABILITIES') != '1' and (
                 configured is None or 'extensions' in {item.strip() for item in configured.split(',')}):
             modules.add('extensions')
@@ -206,9 +213,20 @@ class QtExecutionAdapter:
             self._snapshot, admissible=self._admissible_job,
             emit=self._log, tool_root=self.context.working_root, enabled_modules=modules,
             onu_configuration=self._onu_configuration,
+            settings_commit=self._commit_chat_settings,
             resource_coordinator=self.workspace.resources, project_context=self.context,
             status_service=self.workspace.status, require_job_review=False)
         self.capabilities.jobs.event_output = self._log_job_event
+        self.capabilities.devices.gui_batch_workspace = self.workspace
+        self.capabilities.devices.gui_batch_feishu_blocked = (
+            lambda: self.feishu_notifications.auto_blocked or self.feishu_notifications.closing)
+        from src.services.chat_project_configuration import ChatProjectConfiguration
+        ChatProjectConfiguration(self)
+        from src.services.chat_business_catalog import register_help
+        register_help(self)
+        if hasattr(self, 'chat_workspace_command'):
+            from src.services.chat_project_management import ChatProjectManagement
+            ChatProjectManagement(self)
         self.capabilities.jobs.structured_event_output = self._log_job_event
         self.single_power.register()
         self.capabilities.maintenance = self.workspace.maintenance
@@ -241,7 +259,20 @@ class QtExecutionAdapter:
 
     def instance_registry(self):
         self._ensure_runtime()
+        self.aging_monitor()
+        conversation = getattr(self, 'chat_conversation', None)
+        if (conversation is not None and 'ai_data' in self.capabilities.enabled_modules
+                and not hasattr(self.capabilities, 'ai_data')):
+            from src.services.capability_ai_data_service import AiDataCapabilities
+            self.capabilities.ai_data = AiDataCapabilities(self.capabilities, conversation)
         return self.capabilities.registry
+
+    def _commit_chat_settings(self, prepared):
+        if self.editor_open or not self.jobs_idle:
+            raise ValueError('请先关闭编辑器并等待项目任务结束。')
+        # Qt reads the option stores on open; no live editor model needs reflecting.
+        return self.capabilities.settings.commit(prepared, self._snapshot(), self._onu_configuration(),
+                                                 lambda domain, values: None)
 
     def dut_command(self, suffix, arguments):
         self._ensure_runtime()
@@ -330,8 +361,10 @@ class QtExecutionAdapter:
             raise CapabilityError('resource_busy', '已有等待续跑的通道，请等待或停止')
         pretest = suffix.startswith('pretest_')
         version = suffix.startswith('version_')
+        property_capture = suffix in ('property_capture', 'property_stop', 'property_confirm')
         push = suffix.startswith('push_')
         if suffix not in ('open', 'reload', 'close', 'checkpoint', 'defaults', 'save', 'wifi_interfaces',
+                          'property_history', 'property_export', 'property_capture', 'property_stop', 'property_confirm',
                           'pretest_preview', 'pretest_execute', 'pretest_cancel', 'pretest_stop',
                           'version_preview', 'version_execute', 'version_cancel',
                           'push_preview', 'push_execute', 'push_cancel'):
@@ -343,6 +376,13 @@ class QtExecutionAdapter:
         if version and self.version_query is None:
             from src.services.qt_version_query import QtVersionQuery
             self.version_query = QtVersionQuery(self)
+        if property_capture and self.property_capture is None:
+            from src.services.qt_property_capture import QtPropertyCapture
+            self.property_capture = QtPropertyCapture(self)
+        if suffix in ('close', 'reload', 'save') and self.property_capture is not None:
+            view = self.property_capture.snapshot()
+            if view and view['active']:
+                raise CapabilityError('resource_busy', '属性基准采集仍在收尾，请等待')
         if push and self.push_trial is None:
             from src.services.qt_push_trial import QtPushTrial
             self.push_trial = QtPushTrial(self)
@@ -364,11 +404,14 @@ class QtExecutionAdapter:
             self.push_trial.pending = None
         authority = CapabilityAuthority('local-operator:' + self.context.identity.project_id,
             self.session, uuid.uuid4().hex, (), source='gui',
-            approved=suffix in ('save', 'pretest_execute', 'pretest_stop', 'version_execute', 'push_execute'))
+            approved=suffix in ('save', 'pretest_execute', 'pretest_stop', 'version_execute', 'push_execute',
+                                'property_capture', 'property_stop', 'property_confirm'))
         if pretest:
             identifier = 'pretest.editor.' + suffix.removeprefix('pretest_')
         elif version:
             identifier = 'version.editor.' + suffix.removeprefix('version_')
+        elif property_capture:
+            identifier = 'property.editor.' + suffix.removeprefix('property_')
         elif push:
             identifier = 'notifications.editor.' + suffix.removeprefix('push_')
         else:
@@ -467,6 +510,11 @@ class QtExecutionAdapter:
         if not channels:
             raise ReviewRequired('invalid_target', '未选择测试通道，请先配置并保存项目', 'channels', 'enabled')
         tasks = tuple(tasks)
+        if operation == 'aging.start' and tasks:
+            enabled = {int(c['section'].rsplit('_', 1)[1]) for c in channels}
+            if any(type(number) is not int for number in tasks) or set(tasks) != enabled:
+                raise ReviewRequired('target_changed', '本次请求后已保存参测通道发生变化，请重新核对', 'channels', 'enabled')
+            tasks = ()
         if operation == 'pipeline.start':
             if not tasks or any(not isinstance(task, str) or task not in PIPELINE_TASKS for task in tasks) or len(set(tasks)) != len(tasks):
                 raise ReviewRequired('invalid_parameters', '请选择明确定义的全流程子任务', 'pipeline')
@@ -504,7 +552,20 @@ class QtExecutionAdapter:
         config = self._pipeline_context(data, [row for row in data['channels'] if row['enabled']])
         return {code: asdict(value) for code, value in compute_all_subtask_statuses(config, tuple(PIPELINE_TASKS)).items()}
 
-    def _prepare_pipeline(self, operation, data, channels, tasks, preview_binding):
+    def power_configuration_status(self):
+        """Read the same saved configuration as a start preview, without creating a confirmation."""
+        if self.editor_open or self.workspace.projects.dirty(self.context):
+            return '请先保存项目配置并关闭配置编辑器。'
+        data = self._snapshot()
+        channels = [row for row in data['channels'] if row['enabled']]
+        if not channels:
+            return '请在环境配置中选择并保存参测通道。'
+        try:
+            return self._prepare_pipeline('aging.start', data, channels, (), None, inspect_only=True)
+        except (ValueError, OSError) as error:
+            return str(error)
+
+    def _prepare_pipeline(self, operation, data, channels, tasks, preview_binding, *, inspect_only=False):
         from src.services.pipeline_orchestrator import compute_all_subtask_statuses, execution_order_for
         code, title = self.OPERATIONS[operation]
         config = self._pipeline_context(data, channels)
@@ -521,6 +582,13 @@ class QtExecutionAdapter:
         parameters = ()
         version_note = ''
         if 'legacy_power_test' in codes:
+            from src.services.property_consistency_run import check_pretest_baselines
+            try:
+                check_pretest_baselines(self.context.identity.project_id, self.context.history,
+                    self.context.saved_root / 'Auto_power_on_off_tool/config',
+                    [int(c['section'].rsplit('_', 1)[1]) for c in channels])
+            except (OSError, ValueError) as error:
+                raise ReviewRequired('configuration_incomplete', str(error), 'configuration', 'property_consistency') from None
             from src.services.legacy_power_test_service import LegacyPowerChannel, prepare_legacy_power_test_request
             request = prepare_legacy_power_test_request(config.legacy_tool_root,
                 [LegacyPowerChannel(int(c['section'].rsplit('_', 1)[1]), c['network_card_ip']) for c in channels],
@@ -565,6 +633,8 @@ class QtExecutionAdapter:
             lines.append(statuses[code].summary)
         lines.append('；'.join(key + '=' + value for key, value in parameters))
         lines.extend(target_lines)
+        if inspect_only:
+            return '已核对保存的挂测配置。\\n' + '\\n'.join(filter(None, lines))
         lines.append('将调用原业务流程，可能改变设备供电或网卡配置。是否执行？')
         serial_directory = data['serial_log_dir'] if 'serial_terminal' in codes else ''
         confirmation = ExecutionConfirmation(uuid.uuid4().hex, self.context.identity.project_id, operation,
@@ -577,9 +647,11 @@ class QtExecutionAdapter:
         self._log('[Qt测试] 已准备确认：' + title + '；样机=' + dut_labels(ids))
         return confirmation
 
-    def confirm(self, token):
+    def confirm(self, token, *, global_power_authority=None):
         resume = self.resume.pending
         if resume is not None and resume.token == token:
+            if global_power_authority is not None:
+                raise CapabilityError('invalid_operation', '本次授权仅用于正式开关机挂测')
             authority = CapabilityAuthority('local-operator:' + self.context.identity.project_id,
                 self.session, token, (resume.channel,), source='gui', approved=True)
             return self.capabilities.execute('aging.qt_resume.confirm', {'token': token}, authority)
@@ -600,7 +672,15 @@ class QtExecutionAdapter:
                                  'serial', 'directory_button')
         authority = CapabilityAuthority('local-operator:' + self.context.identity.project_id,
             self.session, confirmation.token, confirmation.channel_ids, source='gui', approved=True)
-        self._log('[Qt测试] 本机已确认，提交原受控入口：' + confirmation.operation)
+        if global_power_authority is not None:
+            authority = global_power_authority()
+            if (confirmation.operation != 'aging.start' or authority.source != 'local' or not authority.verified_power_plan
+                    or authority.mode != 'full_access' or not authority.grant_id
+                    or set(authority.channels) != set(confirmation.channel_ids)):
+                raise CapabilityError('authorization_changed', '全局会话授权或已保存参测通道已变化')
+            self._log('[Qt测试] 已核对会话完全访问及保存的参测通道，提交正式开关机挂测')
+        else:
+            self._log('[Qt测试] 本机已确认，提交原受控入口：' + confirmation.operation)
         self._admission_binding = binding
         try:
             arguments = {'channel_ids': list(confirmation.channel_ids)}
@@ -611,6 +691,13 @@ class QtExecutionAdapter:
             else:
                 if confirmation.operation == 'pipeline.start':
                     arguments['tasks'] = list(confirmation.tasks)
+                    if confirmation.notice is not None:
+                        from src.services.batch_power_notifications import destination_binding
+                        notice = confirmation.notice
+                        destination = destination_binding(self.workspace, self.context.config_dir, notice)
+                        if (destination['digest'] if destination else '') != notice['target']:
+                            raise CapabilityError('target_changed', '通知配置变化，请重新预览后确认')
+                        arguments['batch_notice'] = notice
                 result = self.capabilities.execute(confirmation.operation, arguments, authority)
         finally:
             self._admission_binding = None
@@ -801,6 +888,7 @@ class QtExecutionAdapter:
             pipeline_detail=pipeline_detail,
             pretest_run=pretest_run,
             version_query=self.version_query.snapshot() if self.version_query is not None else None,
+            property_capture=self.property_capture.snapshot() if self.property_capture is not None else None,
             task_stage=stages.get(status['stage'] if active else state, '原业务执行中'))
         return self.resume.present(view)
 

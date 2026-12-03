@@ -1,0 +1,471 @@
+"""Property checks use temporary projects, synthetic DUTs and loopback-only protocol fixtures."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from src.core.ubus_http_client import UbusHttpClient, UbusTransportError
+from src.models.property_consistency import FILE_NAME, defaults, equal, normalize, template_item, validate
+from src.services.property_consistency_config import load_property_settings
+from src.services.property_consistency_history import PropertyHistory
+from src.services.property_consistency_query import QueryBudget
+from src.services.property_consistency_run import (PropertyRun, PropertyRunSource, capture_baseline_rows,
+    check_pretest_baselines)
+from src.services.project_store import atomic_json
+
+
+DUT1 = dict(dut_id='stable-a', label='DUT01', channel=1, hardware_id='SN-A', network_adapter='lab-a', vlan='')
+DUT2 = dict(dut_id='stable-b', label='DUT02', channel=2, hardware_id='SN-B', network_adapter='lab-a', vlan='')
+NIC = dict(name='lab-a', guid='fake-nic-guid', index=9, up=True, addresses=(('192.0.2.2', 24),))
+MAC_A, MAC_B = '02:01:02:03:04:05', '02:01:02:03:04:07'
+
+
+def property_settings(template='lan_mac'):
+    config = defaults()
+    config['enabled'] = True
+    config['ubus_credentials'] = dict(username='fixture-property-user', password='fixture-property-secret')
+    config['items'] = [dict(template_item(template), enabled=True)]
+    return config
+
+
+def write_fake_channels(directory):
+    (directory / 'network_card_ip.ini').write_text(
+        '[channel_1]\nadapter_alias=lab-a\nnetwork_card_ip=192.0.2.2\n'
+        'device_manage_ip=192.0.2.1\nenabled=1\n'
+        '[channel_2]\nadapter_alias=lab-a\nnetwork_card_ip=192.0.2.2\n'
+        'device_manage_ip=192.0.2.1\nenabled=1\n', encoding='utf-8')
+
+
+class PropertyConfigurationTests(unittest.TestCase):
+    def test_missing_file_stays_disabled_and_unknown_fields_survive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / FILE_NAME
+            self.assertEqual(load_property_settings(directory), defaults())
+            self.assertFalse(path.exists())
+            value = property_settings()
+            value['future_extension'] = {'flags': [1, 2]}
+            value['items'][0]['future_value'] = 'keep'
+            atomic_json(path, value)
+            self.assertEqual(load_property_settings(directory), value)
+            value['schema_version'] = 2
+            atomic_json(path, value)
+            with self.assertRaisesRegex(ValueError, '版本'):
+                load_property_settings(directory)
+            self.assertIn('"schema_version": 2', path.read_text(encoding='utf-8'))
+
+    def test_old_credentials_are_only_initialized_for_local_editor_and_never_overwrite(self):
+        from dataclasses import replace
+        from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettingsStore
+        from src.services.power_setup_plan import public_value
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = SampleUpgradeSettingsStore(root / 'sample_upgrade_settings.ini')
+            store.save(replace(store.load(), parameter_initial_username='old-user',
+                               parameter_initial_password='old-secret'))
+            self.assertEqual(load_property_settings(root, migrate_legacy=True), defaults())
+            value = property_settings()
+            value.pop('ubus_credentials')
+            atomic_json(root / FILE_NAME, value)
+            self.assertEqual(load_property_settings(root)['ubus_credentials'], defaults()['ubus_credentials'])
+            editor = load_property_settings(root, migrate_legacy=True)
+            self.assertEqual(editor['ubus_credentials'], dict(username='old-user', password='old-secret'))
+            self.assertNotIn('ubus_credentials', public_value(editor))
+            self.assertNotIn('ubus_credentials', value)
+            store.config_path.write_text('invalid ini', encoding='utf-8')
+            self.assertEqual(load_property_settings(root, migrate_legacy=True)['ubus_credentials'],
+                             defaults()['ubus_credentials'])
+            store.config_path.unlink()
+            atomic_json(root / FILE_NAME, validate(editor, require_credentials=True))
+            store.save(replace(store.load(), parameter_initial_username='new-writer',
+                               parameter_initial_password='new-secret'))
+            self.assertEqual(load_property_settings(root, migrate_legacy=True), editor)
+            editor['ubus_credentials'] = dict(username='', password='')
+            editor['enabled'] = False
+            atomic_json(root / FILE_NAME, validate(editor, require_credentials=True))
+            self.assertEqual(load_property_settings(root, migrate_legacy=True), editor)
+            editor['enabled'] = True
+            with self.assertRaisesRegex(ValueError, 'UBUS'):
+                validate(editor, require_credentials=True)
+
+    def test_normalization_respects_explicit_format_and_supported_selectors(self):
+        row = template_item('lan_mac')
+        self.assertEqual(normalize('0201.0203.0405', row), MAC_A)
+        for invalid in ('00:00:00:00:00:00', 'ff:ff:ff:ff:ff:ff', '02:01-02:03:04:05', '', None):
+            with self.assertRaises(ValueError):
+                normalize(invalid, row)
+        text = template_item('software_version')
+        self.assertEqual(normalize(' Value ', text), ' Value ')
+        text['comparison'] = 'strip_casefold'
+        self.assertEqual(normalize(' Value ', text), 'value')
+        numeric = dict(text, value_type='number', comparison='tolerance', unit='版本刻度', tolerance='0.1')
+        self.assertTrue(equal(normalize('1.05', numeric), normalize('1.10', numeric), numeric))
+        self.assertFalse(equal('1.25', '1.10', numeric))
+        with self.assertRaises(ValueError):
+            normalize('NaN', numeric)
+        invalid = property_settings('wan_mac')
+        with self.assertRaisesRegex(ValueError, '第 1 行'):
+            validate(invalid)
+        invalid['items'][0]['selector'] = 'eth-wan'
+        self.assertEqual(validate(invalid), invalid)
+
+
+class PropertyHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.now = 1786800000.
+        self.store = PropertyHistory('project-A', self.directory.name, lambda: self.now)
+        self.item = dict(template_item('lan_mac'), on_mismatch='alert')
+
+    def record(self, cycle, raw=MAC_A, dut=DUT1, run='run-A', scope='scope', **fields):
+        self.now += 10
+        return self.store.record(run, dut, self.item, str(cycle), cycle, scope, self.now - 1,
+                                 cycle * 10, .1, raw=raw, attempted=True, **fields)
+
+    def test_freeze_deduplicate_recover_and_display_incident_across_unknown(self):
+        initial = self.record(1)
+        self.assertEqual(initial['state'], 'BASELINE_CAPTURED')
+        self.assertIsNone(self.record(1, MAC_B))
+        self.assertEqual(self.record(1, MAC_B, dut=DUT2)['state'], 'BASELINE_CAPTURED')
+        self.assertEqual(self.record(2, MAC_A, dut=DUT2)['state'], 'MISMATCH')
+        mismatch = self.record(2, MAC_B)
+        self.assertEqual((mismatch['state'], mismatch['alert']), ('MISMATCH', 'opened'))
+        ongoing = self.record(3, MAC_B)
+        self.assertEqual(ongoing['confirmed_seconds'], 10)
+        self.assertFalse(ongoing.get('alert'))
+        unknown = self.record(4, None, state='UNKNOWN', reason='timeout')
+        self.assertFalse(unknown['recovered_at'])
+        self.assertTrue(unknown['unknown_since'])
+        self.store = PropertyHistory('project-A', self.directory.name, lambda: self.now)
+        recovered = self.record(5)
+        self.assertEqual((recovered['state'], recovered['alert'], recovered['confirmed_seconds']),
+                         ('PASS', 'recovered', 10))
+        self.assertEqual(recovered['incident_id'], mismatch['incident_id'])
+        self.assertEqual(recovered['unknown_since'], unknown['finished_at'])
+        self.assertEqual(initial['baseline_at'], recovered['baseline_at'])
+        self.assertEqual((mismatch['expected'], mismatch['actual']), (MAC_A, MAC_B))
+        self.assertEqual((recovered['expected'], recovered['actual']), (MAC_A, MAC_A))
+        self.assertIn(MAC_A, str(self.store.page()))
+        self.assertEqual(self.store.page(limit=1)['attempted'], 5)
+        before = self.store.page(limit=1)['before']
+        self.assertLess(self.store.page(before=before, limit=1)['rows'][0]['id'], before)
+        self.assertFalse(PropertyHistory('other-project', self.directory.name).page()['rows'])
+        target = Path(self.directory.name) / 'property.csv'
+        self.assertEqual(self.store.export(target), 7)
+        self.assertIn(MAC_B, target.read_text(encoding='utf-8-sig'))
+
+    def test_serial_and_legacy_masked_baselines_remain_comparable(self):
+        self.item = template_item('serial_number')
+        self.assertEqual(self.record(1, 'fixture-serial-A')['actual'], 'fixture-serial-A')
+        changed = self.record(2, 'fixture-serial-B')
+        self.assertEqual((changed['state'], changed['expected'], changed['actual']),
+                         ('MISMATCH', 'fixture-serial-A', 'fixture-serial-B'))
+
+        self.item = template_item('lan_mac')
+        protected = PropertyHistory._protected(MAC_A, self.item, 'scope')
+        protected['display'] = '02:••:••:••:••:05'
+        with patch.object(PropertyHistory, '_protected', return_value=protected):
+            self.record(1, run='legacy')
+        same = self.record(2, run='legacy')
+        self.assertEqual((same['state'], same['actual']), ('PASS', MAC_A))
+        changed = self.record(3, MAC_B, run='legacy')
+        self.assertEqual((changed['state'], changed['expected'], changed['actual']),
+                         ('MISMATCH', protected['display'], MAC_B))
+        self.assertEqual(self.store.page(run='legacy')['rows'][-1]['actual'], protected['display'])
+
+    def test_manual_reference_historical_and_changed_identity_are_distinct(self):
+        self.item.update(baseline_source='manual', expected={DUT1['dut_id']: MAC_A})
+        self.assertEqual(self.record(1)['state'], 'PASS')
+        self.assertEqual(self.record(2, dut=DUT2)['reason'], 'baseline_missing')
+        self.assertEqual(self.record(2, scope='new-device')['state'], 'PENDING_BASELINE')
+        self.item['history_run'] = 'run-A'
+        self.assertEqual(self.record(1, run='run-B')['state'], 'PASS')
+        self.assertEqual(self.record(1, run='run-C', scope='changed')['reason'], 'historical_baseline_mismatch')
+        self.item.update(baseline_source='reference', history_run='')
+        self.assertEqual(self.record(1, run='ref', reference=MAC_B)['state'], 'MISMATCH')
+        self.assertEqual(self.record(2, run='ref', reference=MAC_A)['state'], 'MISMATCH')
+
+    def test_database_transaction_failure_commits_neither_baseline_nor_result(self):
+        from unittest.mock import patch
+        with patch.object(self.store, '_incident', side_effect=RuntimeError('fixture write error')):
+            with self.assertRaises(RuntimeError):
+                self.record(1)
+        self.assertEqual(self.store.page()['rows'], [])
+        self.assertEqual(self.record(2)['state'], 'BASELINE_CAPTURED')
+
+    def test_invalid_first_capture_does_not_count_as_comparison_attempt(self):
+        before = self.record(1, None, state='UNKNOWN', reason='field_missing')
+        self.assertFalse(before['comparison_attempted'])
+        self.assertEqual(self.record(2)['state'], 'BASELINE_CAPTURED')
+        after = self.record(3, None, state='UNKNOWN', reason='timeout')
+        self.assertTrue(after['comparison_attempted'])
+        self.assertEqual(self.store.page()['attempted'], 1)
+
+
+class PropertyRunTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        write_fake_channels(self.root)
+        self.source = PropertyRunSource('project-A', 'run-A', self.root / 'history', ('adapter:lab-a',))
+        self.stop = threading.Event()
+        self.logs = []
+
+    def make_run(self, query, *, settings=None, targets=(DUT1,), **kwargs):
+        run = PropertyRun(self.source, self.root, settings or property_settings(), targets,
+                          self.stop, self.logs.append, inventory=lambda: [NIC], query=query, **kwargs)
+        self.addCleanup(run.close)
+        return run
+
+    def test_disabled_creates_no_worker_or_result_db(self):
+        self.assertIsNone(PropertyRun.open(self.source, self.root, self.stop, self.logs.append))
+        self.assertFalse((self.root / 'history').exists())
+
+    def test_confirmed_pretest_capture_is_compared_on_first_cycle_and_requires_matching_scope(self):
+        settings = property_settings()
+        settings['items'][0]['baseline_source'] = 'pretest_capture'
+        atomic_json(self.root / FILE_NAME, settings)
+        history = PropertyHistory('project-A', self.root / 'history')
+        query = Mock(side_effect=[({'lan_mac': MAC_A}, '', True), ({'lan_mac': MAC_B}, '', True)])
+        with patch('src.services.property_consistency_run.read_project_profile', return_value={'duts': [DUT1, DUT2]}):
+            with self.assertRaisesRegex(ValueError, '缺失'):
+                check_pretest_baselines('project-A', self.root / 'history', self.root, [1, 2])
+            rows = capture_baseline_rows('project-A', self.root, [1, 2], self.stop, self.logs.append,
+                query=query, inventory=lambda: [NIC])
+            self.assertEqual([row['state'] for row in rows], ['BASELINE_CAPTURED', 'BASELINE_CAPTURED'])
+            self.assertEqual([row['actual'] for row in rows], [MAC_A, MAC_B])
+            self.assertEqual(history.page()['rows'], [])
+            history.save_capture('capture-A', rows)
+            with self.assertRaisesRegex(ValueError, '缺失'):
+                check_pretest_baselines('project-A', self.root / 'history', self.root, [1, 2])
+            item = settings['items'][0]
+            item['history_run'] = 'capture-A'
+            atomic_json(self.root / FILE_NAME, settings)
+            check_pretest_baselines('project-A', self.root / 'history', self.root, [1, 2])
+            self.assertEqual(history.page()['attempted'], 0)
+            result = history.record('run-A', DUT1, item, '1', 1, rows[0]['scope'], time.time(), 0, .1,
+                raw=MAC_B, attempted=True)
+            self.assertEqual(result['state'], 'MISMATCH')
+            self.assertEqual((result['expected'], result['actual']), (MAC_A, MAC_B))
+            self.assertTrue(result['comparison_attempted'])
+            item['selector'] = 'different-interface'
+            atomic_json(self.root / FILE_NAME, settings)
+            with self.assertRaisesRegex(ValueError, '失效'):
+                check_pretest_baselines('project-A', self.root / 'history', self.root, [1])
+            settings['enabled'] = False
+            atomic_json(self.root / FILE_NAME, settings)
+            check_pretest_baselines('project-A', self.root / 'history', self.root, [1, 2])
+
+    def test_failed_or_cancelled_capture_cannot_replace_confirmed_history(self):
+        settings = property_settings()
+        settings['items'][0]['baseline_source'] = 'pretest_capture'
+        atomic_json(self.root / FILE_NAME, settings)
+        history = PropertyHistory('project-A', self.root / 'history')
+        with patch('src.services.property_consistency_run.read_project_profile', return_value={'duts': [DUT1, DUT2]}):
+            query = Mock(side_effect=[({'lan_mac': MAC_A}, '', True), ({}, 'timeout', True)])
+            rows = capture_baseline_rows('project-A', self.root, [1, 2], self.stop, self.logs.append,
+                query=query, inventory=lambda: [NIC])
+            self.assertEqual([row['state'] for row in rows], ['BASELINE_CAPTURED', 'UNKNOWN'])
+            with self.assertRaises(ValueError):
+                history.save_capture('incomplete', rows)
+            self.stop.set()
+            query.reset_mock()
+            rows = capture_baseline_rows('project-A', self.root, [1, 2], self.stop, self.logs.append,
+                query=query, inventory=lambda: [NIC])
+            self.assertEqual([row['state'] for row in rows], ['CANCELLED', 'CANCELLED'])
+            query.assert_not_called()
+            self.assertEqual(history.page()['rows'], [])
+
+    def test_power_window_cancels_late_result_and_keeps_cycle_identity(self):
+        entered, release = threading.Event(), threading.Event()
+        def fake_query(*_args):
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError('fixture failed to release')
+            return {'lan_mac': MAC_A}, '', True
+        run = self.make_run(fake_query)
+        close = run.power_window(1, 1, 2, ready_host='192.0.2.1')
+        self.assertTrue(entered.wait(1))
+        run.power_window(1, 2, 2, ready_host='192.0.2.1')
+        close()
+        release.set()
+        run.pending.join()
+        run.power_window(1, 3, 3, ready_host='192.0.2.1')
+        run.pending.join()
+        self.assertEqual([(r['cycle'], r['state'], r['reason']) for r in reversed(run.history.page()['rows'])],
+                         [(1, 'CANCELLED', 'window_closed'), (2, 'SKIPPED', 'resource_busy'), (3, 'BASELINE_CAPTURED', '')])
+
+    def test_final_cycle_uses_verified_existing_read_and_never_starts_new_query(self):
+        readback = {}
+        PropertyRun.keep_verified_read(readback, 'echo version', "option software_version 'wrong'")
+        self.assertEqual(readback, {})
+        PropertyRun.keep_verified_read(readback, 'cat /etc/config/deviceinfo', "option software_version '9.2.1'")
+        query = Mock()
+        run = self.make_run(query, settings=property_settings('software_version'))
+        run.power_window(1, 1, 0, 'no_final_cycle_window', '192.0.2.1', readback)
+        run.pending.join()
+        result = run.history.page()['rows'][0]
+        self.assertEqual((result['state'], result['acquisition']), ('BASELINE_CAPTURED', 'existing_read'))
+        query.assert_not_called()
+
+    def test_aging_monotonic_merge_lease_failure_and_unsupported_fields(self):
+        clock = [0.]
+        query = Mock(return_value=({'lan_mac': MAC_B}, '', True))
+        settings = property_settings()
+        settings['items'].append(dict(template_item('wifi_bssid'), enabled=True, selector='6G/1'))
+        run = self.make_run(query, settings=settings, targets=(DUT1,DUT2), monotonic=lambda: clock[0])
+        run.poll_aging()
+        run.pending.join()
+        clock[0] = 10000
+        run.poll_aging()
+        run.poll_aging()
+        run.pending.join()
+        self.assertEqual(query.call_count, 4)
+        self.assertEqual(run.history.page()['counts'], {'BASELINE_CAPTURED': 2, 'PASS': 2, 'UNKNOWN': 4, 'SKIPPED': 4})
+        self.assertEqual({result['reason'] for result in run.history.page()['rows'] if result['state'] == 'UNKNOWN'},
+                         {'unsupported'})
+        run.source = PropertyRunSource('project-A', 'run-A', self.root / 'history', ())
+        clock[0] += 300
+        run.poll_aging()
+        run.pending.join()
+        self.assertEqual(query.call_count, 4)
+        self.assertEqual(run.history.page()['counts']['SKIPPED'], 8)
+
+    def test_stop_waits_for_owned_worker_and_leaves_other_run_available(self):
+        started, release = threading.Event(), threading.Event()
+        def block(_directory, _binding, _items, _deadline, cancelled, _emit):
+            started.set()
+            while not release.wait(.005) and not cancelled():
+                pass
+            return {'lan_mac': MAC_A}, '', True
+        first = self.make_run(block)
+        first.poll_aging()
+        self.assertTrue(started.wait(1))
+        other_stop = threading.Event()
+        other_source = PropertyRunSource('project-B', 'run-B', self.root / 'other', ('adapter:lab-a',))
+        other = PropertyRun(other_source, self.root, property_settings(), (DUT1,), other_stop, lambda _: None,
+                            inventory=lambda: [NIC], query=lambda *_: ({'lan_mac': MAC_B}, '', True))
+        self.addCleanup(other.close)
+        other.poll_aging()
+        other.pending.join()
+        self.assertEqual(other.history.page()['counts'], {'BASELINE_CAPTURED': 1})
+        self.stop.set()
+        first.close()
+        self.assertFalse(first.worker.is_alive())
+        self.assertEqual(first.pending.qsize(), 0)
+        self.assertEqual(first.history.page()['counts'], {'CANCELLED': 1})
+
+
+class PropertyTransportTests(unittest.TestCase):
+    def test_registered_queries_extract_only_exact_fields_and_use_saved_web_login(self):
+        from dataclasses import replace
+        from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettingsStore
+        from src.services.property_consistency_query import query_properties
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = SampleUpgradeSettingsStore(root / 'sample_upgrade_settings.ini')
+            binding = {'source': '192.0.2.2', 'target': '192.0.2.1'}
+            items = [template_item('lan_mac'), template_item('serial_number'), template_item('software_version')]
+            fake = Mock()
+            self.assertEqual(query_properties(root, binding, items, time.monotonic() + 2, lambda: False,
+                                             lambda _: None, client_factory=fake),
+                             ({}, 'credentials_unconfigured', False))
+            fake.assert_not_called()
+            store.save(replace(store.load(), parameter_initial_username='fixture-web-user',
+                               parameter_initial_password='fixture-web-secret'))
+            self.assertEqual(query_properties(root, binding, items, time.monotonic() + 2, lambda: False,
+                                             lambda _: None, client_factory=fake),
+                             ({}, 'credentials_unconfigured', False))
+            fake.assert_not_called()
+            from src.services.project_store import ProjectStore
+            atomic_json(root / FILE_NAME, property_settings())
+            snapshot = root / 'snapshot'
+            snapshot.mkdir()
+            ProjectStore._copy_config(root, snapshot)
+            changed = property_settings()
+            changed['ubus_credentials'] = dict(username='other-property', password='other-secret')
+            atomic_json(root / FILE_NAME, changed)
+            client = fake.return_value
+            client.login.return_value = 'fixture-session'
+            by_path = {'Device.Ethernet.Link.': {'Link': [{'Name': 'br-lan', 'MACAddress': MAC_A},
+                       {'Name': 'different-interface', 'MACAddress': MAC_B}], 'Secret': 'raw-output-fixture'},
+                       'Device.DeviceInfo.SerialNumber': {'SerialNumber': 'fixture-serial'},
+                       'Device.DeviceInfo.SoftwareVersion': {}}
+            client.bbfdm_get.side_effect = lambda session, path, _: [0, by_path[path]]
+            logs = []
+            result = query_properties(snapshot, binding, items, time.monotonic() + 2, lambda: False,
+                                      logs.append, client_factory=fake)
+            self.assertEqual(result, ({'lan_mac': MAC_A, 'serial_number': 'fixture-serial'}, 'field_missing', True))
+            client.login.assert_called_once_with('fixture-property-user', 'fixture-property-secret')
+            client.close.assert_called_once()
+            self.assertEqual({call.args[1] for call in client.bbfdm_get.call_args_list}, set(by_path))
+            self.assertNotIn('fixture-web-secret', str(logs))
+            self.assertNotIn('fixture-property-secret', str(logs))
+            self.assertNotIn('raw-output-fixture', str(logs))
+
+    def test_wifi_mapping_and_wan_vlan_query_avoid_access_point_and_ppp_config(self):
+        from dataclasses import replace
+        from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettingsStore
+        from src.services.property_consistency_query import query_properties
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = SampleUpgradeSettingsStore(root / 'sample_upgrade_settings.ini')
+            store.save(replace(store.load(), parameter_initial_username='fixture', parameter_initial_password='fake'))
+            atomic_json(root / FILE_NAME, property_settings())
+            paths = {'Device.WiFi.X_SDMC_Mapping_5G': {'X_SDMC_Mapping_5G': '1,1,1'},
+                     'Device.WiFi.SSID.': {'SSID': [{'X_SDMC_Instance': 11}]},
+                     'Device.WiFi.SSID.11.BSSID': {'BSSID': MAC_A},
+                     'Device.IP.Interface.': {'Interface': [{'Name': 'WAN-1',
+                         'LowerLayers': 'Device.Ethernet.VLANTermination.12.'}]},
+                     'Device.Ethernet.VLANTermination.12.VLANID': {'VLANID': '600'}}
+            factory = Mock()
+            client = factory.return_value
+            client.bbfdm_get.side_effect = lambda _, path, optional=None: [0, paths[path]]
+            items = [dict(template_item('wifi_bssid'), selector='5G/1'),
+                     dict(template_item('wan_service'), selector='WAN-1')]
+            values, _, attempted = query_properties(root, {'source': '192.0.2.2', 'target': '192.0.2.1'},
+                items, time.monotonic() + 2, lambda: False, lambda _: None, client_factory=factory)
+            self.assertTrue(attempted)
+            self.assertEqual(values, {'wifi_bssid': MAC_A, 'wan_service': {'vlan': '600', 'mode': 'router'}})
+            self.assertEqual({call.args[1] for call in client.bbfdm_get.call_args_list}, set(paths))
+            client.call.assert_not_called()
+
+    def test_absolute_deadline_aborts_dripping_http_response(self):
+        class DripHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                self.send_response(200)
+                self.send_header('Content-Length', '80')
+                self.end_headers()
+                try:
+                    for _ in range(80):
+                        self.wfile.write(b'x')
+                        self.wfile.flush()
+                        time.sleep(.045)
+                except OSError:
+                    pass
+        with ThreadingHTTPServer(('127.0.0.1', 0), DripHandler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                start = time.monotonic()
+                from unittest.mock import patch
+                with patch('src.core.ubus_http_client.ip_is_bindable_locally', return_value=True):
+                    with QueryBudget(start + .22, lambda: False) as budget:
+                        client = UbusHttpClient('127.0.0.1', '127.0.0.1', server.server_port, read_budget=budget)
+                        try:
+                            with self.assertRaises((UbusTransportError, TimeoutError)):
+                                client.bbfdm_get('session-fake', 'Device.DeviceInfo.SoftwareVersion')
+                        finally:
+                            client.close()
+                    self.assertLess(time.monotonic() - start, 1.5)
+            finally:
+                server.shutdown()
+                worker.join()
