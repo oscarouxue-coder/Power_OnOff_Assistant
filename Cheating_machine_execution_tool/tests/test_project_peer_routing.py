@@ -104,6 +104,41 @@ class ProjectPeerTests(unittest.TestCase):
             platform.collect_results()
             platform.send_one()
 
+    def test_private_business_reply_only_reaches_host_with_original_request(self):
+        from unittest.mock import Mock
+        from src.models.capabilities import CapabilityAuthority, CapabilitySpec, object_schema
+        from src.services.chat_business_inputs import BusinessInputs, WaitingForBusinessInput, remote_reply
+        target, receiver = self.routers
+        source = self.principal.source(target.local, target.identity.run_id)
+        session = dict(id='origin', source=source, gateway_request_id='original-query')
+        owner = SimpleNamespace(store=SimpleNamespace(chat=lambda sid: session), running={}, send=Mock(), message=Mock(),
+                                project_business_authorized=Mock(return_value=True))
+        manager = BusinessInputs(owner)
+        self.addCleanup(manager.close)
+        authority = CapabilityAuthority('member', 'origin', 'query', (1,), source=source['kind'])
+        spec = CapabilitySpec('parameters.preflight', '参数表预检', 'fixture',
+                              object_schema({'table_path': {'type': 'string'}}, ('table_path',)), Mock())
+        adapter = SimpleNamespace(authority=lambda sid: authority, service=SimpleNamespace(
+            project_context=None, registry=SimpleNamespace(get=lambda op: spec)))
+        with self.assertRaises(WaitingForBusinessInput):
+            manager.check(adapter, 'origin', 'execute_capability', spec.capability_id, {}, authority)
+        req = manager.pending('origin')
+        self.assertTrue(req.token.startswith(target.local + '.'))
+        def send(member):
+            msg = SimpleNamespace(text=f'/补参 {req.token} 参数表路径=offline.xlsx', sender=member,
+                                  corp=source['corp'], robot=source['robot'], group='dm', id='private-id')
+            return remote_reply(source['kind'], msg, True, receiver)
+        self.assertTrue(send('other-member'))
+        owner.project_business_authorized.return_value = False
+        self.assertTrue(send(source['sender']))
+        owner.send.assert_not_called()
+        owner.project_business_authorized.return_value = True
+        self.assertTrue(send(source['sender']))
+        self.assertTrue(send(source['sender']))
+        owner.send.assert_called_once()
+        self.assertEqual(req.arguments, {'table_path': 'offline.xlsx'})
+        self.assertNotIn('offline.xlsx', str(owner.send.call_args))
+
     def test_platform_received_on_b_only_a_executes_once_and_returns_version(self):
         self.dispatch(1, 'msg-1', '项目A 查版本')
         self.dispatch(0, 'msg-1', '项目A 查版本')

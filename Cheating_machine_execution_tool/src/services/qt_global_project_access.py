@@ -12,6 +12,7 @@ from src.services.ai_capability_adapter import AiCapabilityAdapter, FAST_CAPABIL
 from src.services.ai_chat_targets import thread_id
 from src.services.ai_pc_conversation import PcConversationExecutor
 from src.services.chat_business_catalog import routed_products
+from src.services.qt_version_chat_receipts import version_submission
 from src.utils.ai_redaction import scrub_device_credentials
 
 
@@ -20,6 +21,60 @@ _TARGET_REQUEST = re.compile(
     rf'^(?:请|帮我|麻烦|现在|接下来|再|给|对|将|把|在|通过|使用|用|Telnet|串口|直接|打开|连接到|连接|登录|选择|切换到|查看|读取|检查|查询|监控|分析|启动|停止|测一下|\s)*'
     rf'(?P<targets>{_TARGET_LIST})(?![a-z0-9_])', re.I)
 _TELNET_REQUEST = re.compile(r'(?:通过|使用|用|指定)\s*telnet|telnet\s*(?:登录|登陆|连|到|DUT|CH|样机|光猫|通道)|(?:登录|连接)\s*telnet', re.I)
+_QUERY_LEAD = re.compile(
+    r'^(?:可以\s*)?(?:(?:请|帮我|麻烦|给我)\s*)*(?:再|继续)?\s*'
+    r'(?:(?P<once>这次|本次|本条|本轮|这一轮)\s*(?:只|仅)\s*)?'
+    r'(?P<verb>查询|查看|核对|读取|检查|排查|分析|查|看|读)(?:一下)?\s*')
+
+
+_BEFORE_DUT = rf'\s*(?:中|内|里)?\s*的?\s*(?=(?i:{DUT_PREFIX})\s*\d)'
+_QUOTED_PROJECT = re.compile(r'(?:项目\s*)?《([^《》\r\n]+)》\s*(?:项目)?' + _BEFORE_DUT)
+_LABELED_PROJECT = re.compile(r'([^《》\r\n、，,。！？]+?)项目' + _BEFORE_DUT)
+
+
+@dataclass(frozen=True)
+class ProjectDutQuestion:
+    text: str
+    temporary: bool = False
+    project_name: str = ''
+
+
+def project_dut_question(text, project_names):
+    """Read only the project and DUT operands following an operator's query verb."""
+    # A separate identity statement supplies context for this query, not a second DUT operation.
+    from src.services.chat_version_settings import source_reference
+    parts = re.split(r'[，,。；;\n]', text, maxsplit=1)
+    if (len(parts) == 2 and '版本' in parts[0] and source_reference(parts[1])
+            and re.fullmatch(r'(?:这台(?:设备|样机)?|它|两台设备|两台样机)?\s*(?:跟|和|与)?\s*'
+                             r'《[^》\n]+》\s*(?:的\s*)?DUT\s*\d+\s*(?:实际|确实)?(?:是|为)同一台(?:样机|设备)?[。！! ]*',
+                             parts[1].strip(), re.I)):
+        text = parts[0].strip()
+    lead = _QUERY_LEAD.match(text)
+    if not lead:
+        return ProjectDutQuestion(text)
+    operand = text[lead.end():]
+    qualifier = _QUOTED_PROJECT.match(operand)
+    project_name = ''
+    if qualifier:
+        project_name = qualifier[1]
+    else:
+        for name in sorted({n for n in project_names if n and n in operand}, key=len, reverse=True):
+            marker = r'(?=项目|[中内里]?的)' if re.fullmatch(DUT_REFERENCE, name, re.I) else ''
+            qualifier = re.match(rf'(?:项目\s*)?{re.escape(name)}\s*' + marker + r'(?:项目)?' + _BEFORE_DUT, operand)
+            if qualifier:
+                project_name = name
+                break
+        if not qualifier and not re.match(DUT_REFERENCE, operand, re.I):
+            qualifier = _LABELED_PROJECT.match(operand)
+            if qualifier:
+                project_name = qualifier[1].strip()
+    if qualifier:
+        operand = operand[qualifier.end():]
+    if not re.match(rf'{DUT_PREFIX}\s*\d', operand, re.I):
+        return ProjectDutQuestion(text)
+    # Use this form only for local recognition. History and model input keep the operator's words.
+    verb = {'看': '查看', '读': '读取'}.get(lead['verb'], lead['verb'])
+    return ProjectDutQuestion(verb + operand, bool(lead['once']), project_name)
 
 
 def requested_project_duts(text):
@@ -132,10 +187,9 @@ class GlobalProjectCapabilities(AiCapabilityAdapter):
         operation, arguments = turn.fixed
         executor = PcConversationExecutor(stop, self.owner.emit)
         try:
-            result = self.execute(identifier, 'execute_capability', dict(capability_id=operation, arguments=arguments),
-                                  stop, executor, lambda action: self.owner._review_action(identifier, action, profile, key, stop))
-            self.owner.message(identifier, 'assistant', self.owner.redactor.dumps(self.for_model(identifier, result)),
-                               'business_feedback')
+            self.execute(identifier, 'execute_capability', dict(capability_id=operation, arguments=arguments),
+                         stop, executor, lambda action: self.owner._review_action(identifier, action, profile, key, stop),
+                         fixed_reply=True)
         finally:
             executor.close()
         self.owner.store.update_chat(identifier, status='可继续')
@@ -183,7 +237,7 @@ class GlobalProjectCapabilities(AiCapabilityAdapter):
         return [t for t in capability_tools(self.service, text) if t['name'] not in FAST_CAPABILITIES
                 or FAST_CAPABILITIES[t['name']][0] in products]
 
-    def execute(self, identifier, name, params, stop, executor, review):
+    def execute(self, identifier, name, params, stop, executor, review, *, fixed_reply=False):
         products = self._products()
         operation = FAST_CAPABILITIES[name][0] if name in FAST_CAPABILITIES else params.get('capability_id')
         if operation and operation not in products:
@@ -191,6 +245,12 @@ class GlobalProjectCapabilities(AiCapabilityAdapter):
         result = super().execute(identifier, name, params, stop, executor, review)
         if name == 'list_capabilities':
             result['capabilities'] = [row for row in result['capabilities'] if row['capability_id'] in products]
+        if fixed_reply:
+            # Publish admission before a fast job becomes visible to the completion poll.
+            safe = self.for_model(identifier, result)
+            reply = (version_submission(safe, params['arguments']['channel_ids']) if operation == 'device.version'
+                     else self.owner.redactor.dumps(safe))
+            self.owner.message(identifier, 'assistant', reply, 'business_feedback')
         if operation and result.get('job_id'):
             with self.owner.store.lock:
                 session = self.owner.store.chat(identifier)

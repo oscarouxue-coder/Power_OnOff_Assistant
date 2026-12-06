@@ -61,8 +61,8 @@ PLATFORM_CONFIG_OPERATIONS = {
     'platform_trial_state': 'trial_state',
 }
 MODEL_PROBES = frozenset(('ai_model_refresh', 'ai_model_test', 'ai_model_zcode_test'))
-MODEL_OPERATIONS = MODEL_PROBES | {'ai_model_open', 'ai_model_save', 'ai_model_select', 'ai_model_provider',
-    'ai_model_delete', 'ai_model_sources', 'ai_model_source_check', 'ai_model_zcode_path', 'ai_model_zcode_follow'}
+MODEL_OPERATIONS = MODEL_PROBES | {'ai_model_open', 'ai_model_save', 'ai_model_browse', 'ai_model_select', 'ai_model_provider',
+    'ai_model_delete', 'ai_model_sources', 'ai_model_source_check', 'ai_model_zcode_path'}
 AI_WORKSPACE_OPERATIONS = CHAT_OPERATIONS | CASE_OPERATIONS | REPORT_OPERATIONS | REPORT_HANDOFF_OPERATIONS
 
 
@@ -210,6 +210,7 @@ class QtWorkspaceAdapter:
         self._history_reads = {}
         self._material_report_cache = {}
         self._model_settings = None
+        self._model_test_progress = None
         self._power_setup = None
         self._workspace_chat = None
         self._ai_chats = {}
@@ -320,6 +321,10 @@ class QtWorkspaceAdapter:
         # An open/ready receipt must always see at least the snapshot it announced.
         with self.lock:
             projects = self._snapshot
+            # Progress shares a request ID with its final receipt, not another command ticket.
+            if self._model_test_progress is not None:
+                results.insert(0, self._model_test_progress)
+                self._model_test_progress = None
             logs = tuple(self._logs)
             self._logs.clear()
             self._log_chars = 0
@@ -520,6 +525,10 @@ class QtWorkspaceAdapter:
         self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', '', 'AI 助手',
                              '[AI 助手] ' + state))
 
+    def record_ai_receipt_error(self, identifier, operation, error_type):
+        message = f'[AI 助手] 回执显示失败 · 请求 #{identifier} · {operation} · {error_type}'
+        self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'ERROR', '', 'AI 助手', message))
+
     def remember_window_placement(self, project_id, window, placement=None, *, status_heights=None):
         with self.lock:
             if self._accepting:
@@ -673,7 +682,8 @@ class QtWorkspaceAdapter:
             def emit(line):
                 self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', key, context.identity.name, line))
             execution = self._execution(context)
-            chat = QtAiChat(self._models().store(context), self._service, emit, context, execution)
+            chat = QtAiChat(self._models().store(context), self._service, emit, context, execution,
+                            model_store=self._models().store(None))
             self._ai_chats[key] = chat
             execution.ai_event_listener = chat.diagnostic.observe
         return self._ai_chats[key]
@@ -751,11 +761,19 @@ class QtWorkspaceAdapter:
             self._module_window_sizes.pop(project_id, None)
             self._power_worker_checks.pop(project_id, None)
 
+    def _refresh_monitor_models(self):
+        for chat in self._ai_chats.values():
+            chat.diagnostic.monitor.refresh_selection()
+
     def _models(self):
         if self._model_settings is None:
             from src.services.qt_model_settings import QtModelSettings
-            self._model_settings = QtModelSettings(self._service, self._emit)
+            self._model_settings = QtModelSettings(self._service, self._emit, self._publish_model_test_progress)
         return self._model_settings
+
+    def _publish_model_test_progress(self, request, project, rows):
+        with self.lock:
+            self._model_test_progress = ProjectCommandResult(request, 'ai_model_test_progress', project, payload=rows)
 
     def _other_active(self, identifier):
         return [item for key, item in self._executions.items() if key != identifier and not item.idle]
@@ -1924,6 +1942,7 @@ class QtWorkspaceAdapter:
                     model_result = self._model_settings.take_result()
                     if model_result is not None:
                         request, action, project, view, problem = model_result
+                        self._refresh_monitor_models()
                         self.results.put_nowait(ProjectCommandResult(request, action, project, problem, view))
                 try:
                     identifier, operation, args = self.commands.get(timeout=.1)
@@ -2020,12 +2039,14 @@ class QtWorkspaceAdapter:
                             raise ValueError('项目正在关闭，AI 会话操作已取消')
                         if chat is None:
                             if operation != 'ai_chat_open':
-                                raise ValueError('请先在本机打开项目 Ai助手')
+                                raise ValueError('请先在本机选中项目，再从工作台顶栏打开「Ai助手」')
                             chat = self._project_chat(context)
                         if operation in ('ai_chat_new', 'ai_chat_new_pc') and args[-1] == 'workspace-model':
-                            payload = chat.execute(operation, args[1:-1], new_session_store=self._models().store(None))
+                            payload = chat.execute(operation, args[1:-1])
                         else:
                             payload = chat.execute(operation, args[1:])
+                        if operation == 'ai_chat_send' and self._workspace_chat is not None and args[1]:
+                            self._workspace_chat.record_cli_model(project_id, args[1], chat.store.chat(args[1]).get('profile'))
                         if operation == 'ai_chat_targets' and self._workspace_chat is not None:
                             self._workspace_chat.selected_project_duts(project_id, args[1])
                         continue
@@ -2051,6 +2072,8 @@ class QtWorkspaceAdapter:
                             deferred = payload is None
                         else:
                             payload = models.execute(context, operation, args[1:])
+                        if operation in ('ai_model_select', 'ai_model_save', 'ai_model_delete', 'ai_model_test', 'ai_model_refresh'):
+                            self._refresh_monitor_models()
                         continue
                     if operation in ARCHIVE_READS:
                         project_id = args[0]

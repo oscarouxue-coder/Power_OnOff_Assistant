@@ -13,14 +13,19 @@ from src.services.project_store import ProjectStore
 
 def _project_database(owner, project, stack):
     host = owner.host
-    context, opened = host._service._resource_project(project)
-    if context is None or project in host._project_closes:
-        raise ValueError('关联项目目录不可用或正在关闭')
+    if project in host._project_closes:
+        raise ValueError('关联项目正在关闭，请稍后重试')
+    context, opened = host._service._resource_project(project, require_valid_manifest=True)
     if not opened:
         try:
             stack.enter_context(HostResourceLock(['project:' + project], reentrant=False))
         except HostResourceBusy:
-            raise ValueError(context.identity.name + '正由其他实例使用') from None
+            name = context.identity.name if context else '关联项目'
+            raise ValueError(name + '正由其他实例使用') from None
+    if context is None:
+        if project in host._ai_chats:
+            raise ValueError('项目 AI 正在收尾')
+        return None, None
     descriptor = context.root / PROJECT_FILE
     if descriptor.resolve() != descriptor:
         raise ValueError('项目清单指向其他位置')
@@ -95,7 +100,7 @@ def _check_setup(owner, row):
 
 
 def delete_workspace_record(owner, row):
-    """Reserve every target before writing. Persist the exact intent before the first commit."""
+    """Return unavailable project IDs if deletion was confined to the workspace."""
     root = row['id']
     if root in owner.pending or any(key[0] == root for key in owner.detached):
         raise ValueError('模型正在回复或收尾')
@@ -109,9 +114,15 @@ def delete_workspace_record(owner, row):
             if other['id'] != root and any((other.get('links') or {}).get(p) == sid for p, sid in links.items()):
                 raise ValueError('项目聊天同时关联了其他全局会话')
     targets = {}
+    unavailable = []
     with ExitStack() as stack:
         for project, sid in sorted(links.items()):
             db, chat = _project_database(owner, project, stack)
+            if db is None:
+                if intent is not None:
+                    raise ValueError('关联项目目录不可用，恢复原项目后重试')
+                unavailable.append(project)
+                continue
             members = _members(db, sid, chat)
             if intent is not None:
                 frozen = intent[project]
@@ -121,6 +132,9 @@ def delete_workspace_record(owner, row):
                     raise ValueError('待恢复删除的项目会话范围已变化')
                 members = frozen
             targets[project] = (db, chat, members)
+        if unavailable:
+            # Keep every project's transcript intact, including reachable siblings.
+            targets.clear()
         for db, chat, members in targets.values():
             DiagnosticStore.delete_chat_rows(db, members, legacy=chat is None)
             db.executemany("DELETE FROM settings WHERE name GLOB 'ai_active_session:*' AND payload=?",
@@ -142,4 +156,4 @@ def delete_workspace_record(owner, row):
     for _, chat, members in targets.values():
         if chat:
             chat.finish_workspace_deletion(members)
-    return links
+    return tuple(unavailable)

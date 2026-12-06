@@ -141,7 +141,9 @@ class ChannelEvidenceTests(unittest.TestCase):
         self.assertIn('观测不足', report(window))
         for t in (1100, 1140, 1180):
             f.row('dut_presence', 'healthy', 'online', at=t)
-        self.assertIn('未发现掉线', report(window))
+        healthy = report(window)
+        self.assertIn('未发现掉线', healthy)
+        self.assertIn('时段边界观测 #1、#3', healthy)
         self.assertIn('观测不足', report(dict(window, at=1300)))
         for t in (1080, 1110, 1112, 1150, 1200):
             f.row('dut_presence', 'abnormal', 'offline', at=t)

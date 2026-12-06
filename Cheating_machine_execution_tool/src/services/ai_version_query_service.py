@@ -14,6 +14,7 @@ from src.services.capability_jobs import TERMINAL
 from src.services.ai_context_budget import context_capacity
 from src.services.ai_context_usage import request_usage, reply_usage
 from src.models.capabilities import CapabilityError
+from src.services.chat_business_inputs import WaitingForBusinessInput
 
 
 _NUMBERS = dict(zip("一二三四五六七八九十", range(1, 11)), 两=2,
@@ -145,6 +146,9 @@ class AiVersionQueryService:
         try:
             result = capability.execute(identifier, "query_device_version", arguments, stop, executor,
                 lambda action: owner._review_action(identifier, action, profile, key, stop))
+        except WaitingForBusinessInput:
+            self._record(identifier, state="waiting_input")
+            raise
         except Exception:
             # A failed/uncertain admission is looked up by operation id, never retried.
             self._record(identifier, state="lookup_required")

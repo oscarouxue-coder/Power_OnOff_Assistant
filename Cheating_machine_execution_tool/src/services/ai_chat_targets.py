@@ -64,7 +64,8 @@ def fingerprint(target):
 
 
 def same_thread(left, right):
-    return (thread_id(left) == thread_id(right) and left.get('profile') == right.get('profile')
+    return (thread_id(left) == thread_id(right)
+            and left.get('thread_initial_profile', left.get('profile')) == right.get('thread_initial_profile', right.get('profile'))
             and left.get('run_id') == right.get('run_id')
             and source_identity(left.get('source')) == source_identity(right.get('source')))
 
@@ -140,7 +141,7 @@ class ChatTargets:
     def bind(self, origin, identifier, targets, *, remember=False):
         session = self.store.chat(identifier)
         root = self.root(origin)
-        if (root['run_id'] != session['run_id'] or root['profile'] != session['profile']
+        if (root['run_id'] != session['run_id'] or (root['profile'] != session['profile'] and not same_thread(root, session))
                 or source_identity(root.get('source')) != source_identity(session.get('source'))):
             return
         if session.get('thread_root') and thread_id(session) != root['id']:

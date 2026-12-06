@@ -217,6 +217,9 @@ class FeishuRemoteService:
 
     def receive(self, data, bot_id):
         message = FeishuMessage.parse(data, self.config["app_id"], bot_id)
+        from src.services.chat_business_inputs import remote_reply
+        if remote_reply('feishu', message, message.chat_type == 'p2p' and self._allowed(message)):
+            return
         with self.lock:
             if self.stop_event.is_set():
                 return

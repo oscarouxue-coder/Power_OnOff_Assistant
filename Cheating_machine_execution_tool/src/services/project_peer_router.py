@@ -64,6 +64,9 @@ class ProjectPeerRouter:
 
     def rpc(self, sender, packet):
         op = packet['op']
+        if op in ('business_input_probe', 'business_input_reply'):
+            from src.services.chat_business_inputs import peer_input
+            return peer_input(self, sender, packet)
         if op in ('peer_host_info', 'peer_host_inventory', 'peer_device'):
             keys = self._peer_keys(sender)
             if sender not in self.peers or not keys or not self.bridge.enabled:

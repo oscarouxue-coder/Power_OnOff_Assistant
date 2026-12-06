@@ -2,7 +2,7 @@
 
 本表由 scripts/verify_capability_coverage.py 生成；登记、自动化验证和现场验收分别判断。
 
-业务清单 128 项；已有接口 79 项；部分接入 16 项；待接入 5 项；人工控制面 28 项。
+业务清单 130 项；已有接口 80 项；部分接入 16 项；待接入 5 项；人工控制面 29 项。
 现有诊断/交互接口不代表该组所有管理动作已开放；部分接入见限制列，不将分组数字称为最终覆盖率。
 
 | 功能ID | GUI业务 | 真实入口 | 业务实现 | AI接口 | 状态/限制 | 资源/风险 | 自动化测试入口 |
@@ -30,7 +30,7 @@
 | config.runtime | 开关机运行参数 | _build_test_item_ui_defaults_tab | LegacyUiDefaultsStore | configuration.runtime.patch | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | config.wifi | WiFi测试配置 | _build_test_item_wifi_tab | TestItemConfigStore | configuration.connect_wifi.patch | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | config.project | 项目信息和版本基准 | _build_test_item_project_info_tab | TestItemConfigStore | configuration.project_info.patch | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
-| device.version | 查询当前样机版本 | _start_project_info_query | query_device_project_info | device.version | connected：主动只读查询，明确版本请求共用受控多通道Job；保留登录授权和资源校验、逐台返回真实结果、不重放；现场验收待确认 | adapter/device/active_read | test_capability_devices.py, test_ai_version_query.py, test_ai_multichannel_dispatch.py, test_qt_native_business.py；Windows/真实模型及设备待验收 |
+| device.version | 查询当前样机版本 | _start_project_info_query | query_device_project_info | device.version | connected：原生对话先询问缺少的连接资料，补齐后复核原授权并逐台查询。确认同机后可沿用另一授权项目的登录资料，默认仅本次使用。现场验收待确认 | adapter/device/active_read | test_capability_devices.py, test_ai_version_query.py, test_ai_multichannel_dispatch.py, test_qt_native_business.py, test_qt_global_project_access.py；Windows/真实模型及设备待验收 |
 | config.reload_save | 配置保存/重新加载 | _open_test_item_config | TestItemConfigStore | configuration.read | partial：Qt 本机会话可按原配置修订重载、核对字段后保存；编辑中的草稿仍由原编辑器管理 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | notifications.config | 消息推送配置 | _open_test_item_config | MessagePushConfigService | notifications.read / notifications.patch | connected：已有受控接口，真实Windows/模型/DUT验收另列 | configuration/modify | test_capability_application.py；Windows/真实模型及设备待验收 |
 | notifications.test | 发送测试消息 | _open_test_item_config | send_test_message | notifications.test | connected：已有受控接口，真实Windows/模型/DUT验收另列 | external/dangerous | test_capability_application.py；Windows/真实模型及设备待验收 |
@@ -109,8 +109,10 @@
 | projects.remote_scope | 本机确认远程项目范围 | remote_project_range | WorkspaceService / ProjectStore | local_confirmation | manual_control：涉及本地目录所有权、配置版本、运行生命周期或远程授权，限本机操作员；AI不可模拟GUI或自行确认 | project/configuration/manual | test_project_management.py, test_project_workspace.py, test_workspace_platforms.py, test_project_completion.py, test_multi_project_business_validation.py；Windows/真实模型及设备待验收 |
 | projects.resolve_unknown | 本机核实GUI未知任务 | resolve_unknown | WorkspaceService / ProjectStore | local_confirmation | manual_control：涉及本地目录所有权、配置版本、运行生命周期或远程授权，限本机操作员；AI不可模拟GUI或自行确认 | project/configuration/manual | test_project_management.py, test_project_workspace.py, test_workspace_platforms.py, test_project_completion.py, test_multi_project_business_validation.py；Windows/真实模型及设备待验收 |
 | projects.imported_connection | 选择导入的接入配置 | imported_connection | WorkspaceService / ProjectStore | local_confirmation | manual_control：涉及本地目录所有权、配置版本、运行生命周期或远程授权，限本机操作员；AI不可模拟GUI或自行确认 | project/configuration/manual | test_project_management.py, test_project_workspace.py, test_workspace_platforms.py, test_project_completion.py, test_multi_project_business_validation.py；Windows/真实模型及设备待验收 |
-| ai.power_setup | 本机开关机挂测准备 | _confirm_setup | WorkspaceChat / QtPowerSetup / QtConfigurationService / QtExecutionAdapter | local_confirmation | manual_control：统一会话只收集草稿；本机操作员仍须确认建项、接线、配置及原业务，沿用原生 Agent 和任务收尾 | project/run/manual | test_qt_power_setup.py, test_qt_workspace_chat.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
-| ai.workspace_chat | 全局 AI 会话、权限与目标选择 | choose_workspace_target | WorkspaceChat / QtAiChat / WorkspacePublicTools | local_confirmation | manual_control：本机操作者设置会话权限或改变后续请求的目标。已受理任务保留原执行目标，各项目执行服务返回真实回执。公共操作接口见下方清单。 | project/run/manual | test_qt_workspace_chat.py, test_workspace_public_tools.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
+| ai.native_skills | 原生助手只读技能查询 | submit | WorkspaceSkills / run_review / QtExecutionAdapter / CapabilityJobs | native.skills.use | connected：本机原生会话在原项目、授权通道与批次范围内复盘、核对配置和读回，不提交设备写操作。 | project/run/read | test_native_skills.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
+| ai.native_skill_teaching | 教助手、修订和恢复操作习惯 | submit | WorkspaceSkills / native_skill_catalog | local_confirmation | manual_control：技能用法咨询只返回当前保存范围和教学说明。操作员确认草稿后，教法按本项目或本机通用分别保存。 | project/run/manual | test_native_skills.py, test_qt_workspace_chat.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
+| ai.power_setup | 本机开关机挂测准备 | open_setup | WorkspaceChat / QtPowerSetup / QtConfigurationService / QtExecutionAdapter | local_confirmation | manual_control：本机操作员在原对话核对自动预览并明确回复确认，修改、取消、失败重试及安全停止沿用原项目和任务 | project/run/manual | test_qt_power_setup.py, test_qt_workspace_chat.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
+| ai.workspace_chat | 全局 AI 会话、权限与目标选择 | select_workspace_session | WorkspaceChat / QtAiChat / WorkspacePublicTools | local_confirmation | manual_control：本机操作者设置会话权限或改变后续请求的目标。已受理任务保留原执行目标，各项目执行服务返回真实回执。公共操作接口见下方清单。 | project/run/manual | test_qt_workspace_chat.py, test_workspace_public_tools.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | remote.platform_direct | 本机启停钉钉和飞书直连排障 | change_direct | QtDirectPlatforms / WorkspacePlatformPool / 原平台服务 | local_confirmation | manual_control：启用要求本机授权项目，进入已绑定群或飞书企业单聊，实时核对原平台身份和权限。 | project/configuration/manual | test_qt_workspace_adapter.py；Windows/真实模型及设备待验收 |
 | remote.feishu_automatic_notifications | 启停飞书挂测通知 | change_notifications | QtFeishuNotifications / FeishuNotificationService | local_confirmation | manual_control：使用已绑定群和保存的项目名称，停用会阻止后续自动通知。 | project/configuration/manual | test_qt_workspace_adapter.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | jobs.local_safe_stop | 本机请求选中任务安全停止 | _request_stop | QtJobControl / CapabilityJobs | local_confirmation | manual_control：仅接受本进程当前项目内的活跃任务，选定任务独立收尾。 | project/run/manual | test_qt_workspace_adapter.py；Windows/真实模型及设备待验收 |
@@ -138,7 +140,7 @@
 
 ## GUI动作审查
 
-当前审查快照包含 920 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
+当前审查快照包含 905 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
 界面辅助动作（窗口显隐/最小化/置顶/滚动/复制/显密/清屏等）不计业务覆盖；动态控件须结合运行测试复核。
 Qt 拦截提示的「前往确认」是本机定位动作，使用原请求项目与结构化目标打开配置、对象或任务视图。保存、执行和人工批准继续使用原业务入口及权限检查。
 
@@ -161,16 +163,17 @@ Qt选择导入的接入配置沿用 projects.imported_connection 本机人工控
 Qt任务历史保留原结果、事件和原有核实依据，可对本进程运行中的原任务请求安全停止。Tk 兼容入口保留 projects.resolve_unknown 和 jobs.resolve_unknown。
 Qt工作台、本机 AI 和项目群内明确发起的业务复用同一资源准入。程序确认旧进程已退出及相关锁已释放后自动清理旧占用。新请求继续走原权限、审批和业务确认，同一请求仍关联原任务。
 Qt任务历史可以分页查看旧工作台运行记录。只读取已打开项目的原 GUI 运行记录，历史页没有设备控制操作，业务任务和事件继续使用原项目 Job 库。
-Qt AI 模型连接复用 ai.profiles、ai.source_ip、ai.models_test 对应的原共享模型存储、项目选择、出口枚举与模型客户端。本机配置编辑及加密密钥写入只出现在人工控制面。模型连接页分别测试原生和 ZCode 的无项目资料样例。本地聊天按所选引擎直接请求，执行设备工具时核对原有授权。
-Qt AI 助手从工作台和项目共用全局会话。会话能引用已有项目回执，目标项目内的对话与证据复用 AiConversationService，工作区公共操作见下表。本机环境读取调用 PcConversationExecutor，项目监控和多通道排查分别使用 AiMonitorService 和 AiBatchService。
+Qt AI 模型连接复用 ai.profiles、ai.source_ip、ai.models_test 对应的原共享模型存储、全局选择、出口枚举与模型客户端。本机配置编辑及加密密钥写入只出现在人工控制面。模型连接页分别测试原生和 ZCode 的无项目资料样例。本地聊天按所选引擎直接请求，执行设备工具时核对原有授权。
+通过工作台顶栏打开 Qt AI 助手，可通过对话切换或清除默认项目。会话能引用已有项目回执，目标项目内的对话与证据复用 AiConversationService，工作区公共操作见下表。本机环境读取调用 PcConversationExecutor，项目监控和多通道排查分别使用 AiMonitorService 和 AiBatchService。
 Qt 实时 AI 日志复用既有主界面摘要规则，在显示交接缓冲前压缩已知正常过程并保留可辨识异常。工作区归档仍保存原服务已过滤模型密钥的原文。显示处理不授予采集、执行或远程权限。
 Qt AI 会话与 Tk 共用原 Markdown 展示解析，链接和未支持标记保持为文字。会话状态与正文独立刷新。Enter / Ctrl+Enter 复用现有发送入口，Alt+Enter 插入换行；模型与设备权限沿用原入口。
 Qt 排查进展沿用当前项目及所选会话的留存记录，使用与 Tk 共用的只读展示逻辑。查看进展属于本地人工查阅，不启动诊断和采集。
 Qt 会话权限查询由本机操作员发起，通过原会话权限服务核对偏好、有效模式和取证资格，归入人工控制面。
+本地原生会话的公开互联网授权属于人工控制面。web.search、web.open、web.time 共用会话与模型连接授权，公开检索、原文和授时回执分别显示实际来源。
 原生全局会话由操作者选择三档权限，跨项目沿用同一会话授权。项目监控独立使用 diagnostics.qt.configure。项目操作在执行前复核实际目标、授权版本和资源状态。
 全局会话对明确的 DUT 请求使用当前会话权限，在原项目服务核对目标与配置。确认只恢复对应请求。历史独立项目聊天沿用原有诊断授权入口，项目监控保持自己的策略。
 Qt 具体操作审批由本机操作员核对所选项目会话、操作编号与指纹，然后调用原审批服务。
-Qt 统一会话管理列出全局会话和独立项目历史。仅选全局会话时直接处理选中项及其关联聊天；项目历史和跨来源多选先核对名单，再按原归属逐条办理。“清空当前来源”只作用于一个选定来源。此管理入口属于本机人工控制面。
+Qt 统一会话管理列出全局会话和独立项目历史。删除全局会话时，关联项目均可访问且空闲则同步删除关联聊天。任一项目目录不可用时只删除工作台记录，保留各项目聊天。项目历史和跨来源多选先核对名单，再按原归属逐条办理。“清空当前来源”只作用于一个选定来源。此管理入口属于本机人工控制面。
 Qt 诊断报告复用 ai.reports 对应的项目报告库、标题服务、删除保护和原报告接手服务。批量删除复核确认名单。旧报告由本机确认同通道目标并复核当前快照，接手只创建留存会话，主动诊断通过本机确认的当前通道会话进入。
 Qt 已确认案例沿用 ai.cases 的共享库、版本检查和启停/删除服务。从报告仅关联来源，新增和修订需操作者填写五项事实并本机确认，属于 ai.case_confirmation 人工控制面。
 Qt 检查与下载共用 updates.check / updates.download。便携版允许缓存和另存已核验 ZIP；重启切换版本、首次配置迁移与缺失项目重新定位由本机操作员确认。AI 和远程入口仅可检查或下载，不可重启工作台。
@@ -211,6 +214,9 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 
 | 接口 | 操作 | 必填参数 |
 |---|---|---|
+| web.open | 读取公开网页、动态正文或公开 API | target |
+| web.time | 查询当前网络时间 | 无 |
+| web.search | 检索公开互联网资料 | query |
 | host.inventory | 枚举本机网卡与串口 | 无 |
 | host.environment | 读取本机 Windows 地址、路由与无线状态 | 无 |
 | file.read_result | 读取操作员指定的本地测试日志或报告 | target |
@@ -302,16 +308,16 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | serial.read | read_serial_log | read_serial_log | read_serial_log | 原入口办理 | 项目详情 → 串口日志 |
 | serial.status | serial.status | serial.status | serial.status | serial.status | 项目详情 → 串口日志 |
 | serial.directory | /串口目录 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 串口日志 |
-| ai.profiles | ai.profiles.list | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → Ai助手 |
-| ai.source_ip | ai.source_ip.list / ai.profiles.list | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → Ai助手 |
-| ai.models_test | ai.models.query / ai.models.test | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → Ai助手 |
-| ai.conversation | 项目对话 | 项目对话 | 项目对话 | 原入口办理 | 项目详情 → Ai助手 |
-| ai.evidence | ai.evidence.import | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → Ai助手 |
-| ai.sessions | ai.sessions.list / ai.sessions.read / ai.sessions.rename / ai.sessions.delete | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → Ai助手 |
-| ai.sessions_create | ai.sessions.create | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → Ai助手 |
-| ai.reports | ai.reports.list / ai.reports.read / ai.reports.rename / ai.reports.delete | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → Ai助手 |
-| ai.continue_report | ai.reports.continue | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → Ai助手 |
-| ai.cases | ai.cases.query / ai.cases.set_active / ai.cases.delete | ai.cases.query | ai.cases.query | ai.cases.query | 项目详情 → Ai助手 |
+| ai.profiles | ai.profiles.list | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → AI 模型连接 |
+| ai.source_ip | ai.source_ip.list / ai.profiles.list | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → AI 模型连接 |
+| ai.models_test | ai.models.query / ai.models.test | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → AI 模型连接 |
+| ai.conversation | 项目对话 | 项目对话 | 项目对话 | 原入口办理 | 工作台 → Ai助手 |
+| ai.evidence | ai.evidence.import | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
+| ai.sessions | ai.sessions.list / ai.sessions.read / ai.sessions.rename / ai.sessions.delete | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
+| ai.sessions_create | ai.sessions.create | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
+| ai.reports | ai.reports.list / ai.reports.read / ai.reports.rename / ai.reports.delete | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
+| ai.continue_report | ai.reports.continue | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
+| ai.cases | ai.cases.query / ai.cases.set_active / ai.cases.delete | ai.cases.query | ai.cases.query | ai.cases.query | 工作台 → Ai助手 |
 | ai.case_confirmation | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | Ai助手 → 案例库 |
 | ai.monitor | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | Ai助手 → 监控设置 |
 | ai.permissions | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | Ai助手 → 会话权限 |
@@ -334,8 +340,10 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | projects.remote_scope | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 项目 |
 | projects.resolve_unknown | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 项目 |
 | projects.imported_connection | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 项目 |
+| ai.native_skills | 本机原生会话 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
+| ai.native_skill_teaching | 本机原生会话 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
 | ai.power_setup | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
-| ai.workspace_chat | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → Ai助手 |
+| ai.workspace_chat | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
 | remote.platform_direct | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 远程接入设置 |
 | remote.feishu_automatic_notifications | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 远程接入设置 |
 | jobs.local_safe_stop | /停止任务 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
@@ -352,10 +360,10 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | service_aging.history | service_aging.history.read / project.manage.export | project.manage.export | project.manage.export | project.manage.export | 项目详情 → 全业务老化 |
 | service_aging.channel_evidence | 按 DUT 查询证据 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 全业务老化 |
 | service_aging.incident_review | 按批次核对掉线 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 全业务老化 |
-| ai.zcode_connection | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 模型连接 |
-| ai.chat_targets | ai.sessions.targets | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → Ai助手 |
-| ai.chat_operator | /业务目录 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → Ai助手 |
-| ai.native_business | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | 项目详情 → Ai助手 |
+| ai.zcode_connection | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → AI 模型连接 |
+| ai.chat_targets | ai.sessions.targets | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
+| ai.chat_operator | /业务目录 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
+| ai.native_business | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | 工作台 → Ai助手 |
 | history.material_summary | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
 | history.material_report_save | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
 | history.material_reports | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |

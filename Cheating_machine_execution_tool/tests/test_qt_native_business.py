@@ -26,6 +26,8 @@ class NativeBusinessTests(unittest.TestCase):
     def setUp(self):
         version_fixture.VersionQueryTests.setUp(self)
         self.native = QtAiChat.__new__(QtAiChat)
+        self.native.model_store = self.store
+        self.store.set_setting('selected_profile', self.profile.id)
         self.native.store, self.native.diagnostic = self.store, self.diag
         self.native.conversation = self.service
         self.native.handoff = SimpleNamespace(configured_targets=lambda: self.targets)
@@ -357,9 +359,10 @@ class NativeBusinessTests(unittest.TestCase):
             self.native.selected = sid
             self.assertTrue(adapter.publish_terminal(sid))
             self.native._send(sid, '查看任务结果')
-            self.assertIn('S23', self.store.chat_items(sid)[-1]['text'])
-            self.assertIn('| DUT01 |', self.store.chat_items(sid)[-1]['text'])
-            self.assertIn('| DUT03 |', self.store.chat_items(sid)[-1]['text'])
+            reply = self.store.chat_items(sid)[-1]['text']
+            self.assertIn('DUT01 的软件版本是 S21。', reply)
+            self.assertIn('DUT03 的软件版本是 S23。', reply)
+            self.assertEqual(reply.count('内部软件版本 T1，编译时间 synthetic time。'), 2)
             self.assertEqual(self.seen, [self.targets[0].bind_ip, self.targets[2].bind_ip])
             self.assertEqual(len(self.capabilities.jobs.runtime_states()), 1)
             self.assertEqual(len([m for m in self.store.chat_items(sid) if m['kind'].startswith('native_job:')]), 1)

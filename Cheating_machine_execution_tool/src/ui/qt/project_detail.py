@@ -25,7 +25,7 @@ from src.ui.qt.theme import (BRAND, GAP, MUTED, V13_PALETTE, assert_gui_thread, 
 _MODULE_TABS = (
     ('运行概览', 'grid'), ('自动上/下电', 'power-cycle'), ('样机升级', 'upload'),
     ('写样机参数', 'edit'), ('ONU注册', 'network-unit'), ('串口日志', 'terminal'),
-    ('DUT配置', 'devices'), ('AI 模型连接', 'model-link'), ('Ai助手', 'chat'),
+    ('DUT配置', 'devices'),
 )
 
 
@@ -308,8 +308,6 @@ class ProjectDetail(QWidget):
     upgrade_requested = Signal()
     parameter_requested = Signal()
     onu_requested = Signal()
-    model_settings_requested = Signal()
-    ai_chat_requested = Signal()
     resume_requested = Signal(str, int)
     power_log_requested = Signal(str, int, str)
     channel_history_requested = Signal(str, str, int)
@@ -666,8 +664,7 @@ class ProjectDetail(QWidget):
 
     def _module_clicked(self, index):
         requests = (self.single_power_requested, self.upgrade_requested, self.parameter_requested,
-                    self.onu_requested, self.serial_requested, self.dut_requested,
-                    self.model_settings_requested, self.ai_chat_requested)
+                    self.onu_requested, self.serial_requested, self.dut_requested)
         if not 1 <= index <= len(requests):
             return
         # A request may synchronously disable its tab. Keep the overview selected

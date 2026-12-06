@@ -5,36 +5,19 @@ from functools import lru_cache
 
 from src.core.zcode_client import installed_cli, make_profile, project_account_id, provider_file, stored_profile
 from src.models.ai_diagnostics import ProviderProfile
-from src.services.ai_store import profile_fingerprint
+from src.services.ai_store import profile_fingerprint, selected_profile
 
 
 _PROJECT_CONNECTIONS = 'qt_zcode_project_connections'
 
 
-def follows_project_model(store):
-    value = store.setting('qt_zcode_follow_project', None)
-    if isinstance(value, bool):
-        return value
-    return workspace_default(store.models)
-
-
-def workspace_default(models):
-    return models.setting('qt_zcode_default_follow_project', not models.setting('qt_zcode_connection'))
-
-
 def save_cli_path(models, entry):
     legacy = models.setting('qt_zcode_connection')
     old_entry = models.setting('qt_zcode_path', legacy.get('base_url') if isinstance(legacy, dict) else None)
-    models.set_setting('qt_zcode_default_follow_project', workspace_default(models))
     if old_entry != entry:
         models.set_setting('qt_zcode_connection', None)
         models.set_setting(_PROJECT_CONNECTIONS, {})
     models.set_setting('qt_zcode_path', entry)
-
-
-def selected_project_model(store):
-    identifier = store.setting('selected_profile', '')
-    return next((model for model in store.profiles() if model.id == identifier), None)
 
 
 def _entry_stamp(path):
@@ -57,9 +40,7 @@ def _connection_for(store, source):
 
 
 def selected_zcode_profile(store):
-    if not follows_project_model(store):
-        return stored_profile(store)
-    source = selected_project_model(store)
+    source = selected_profile(store)
     return _connection_for(store, source) if source else None
 
 
@@ -88,11 +69,9 @@ def configured_zcode_profile(store, source):
 
 
 def chat_zcode_profile(store):
-    if not follows_project_model(store):
-        return configured_zcode_profile(store, None)
-    source = selected_project_model(store)
+    source = selected_profile(store)
     if source is None:
-        raise ValueError('请先保存并选择项目模型')
+        raise ValueError('请先在 AI 模型连接保存并选择全局模型')
     return configured_zcode_profile(store, source)
 
 
@@ -124,5 +103,5 @@ def project_credentials(store, frozen, *, source=None):
         if (current is None
                 or (source is None and frozen_zcode_profile(store, frozen) is None)
                 or (source is not None and profile_fingerprint(current) != profile_fingerprint(source))):
-            raise ValueError('DUTPilot 模型配置已变化或删除，请核对配置后新建会话')
+            raise ValueError('DUTPilot 模型配置已变化或删除，请在 AI 模型连接核对配置后重新发送')
         return current, store.key(current)

@@ -442,7 +442,7 @@ class FunctionIconTests(unittest.TestCase):
         window.show()
         window.select_project(POWER)
         tabs = window.detail.tabs
-        indices = (6, 7, 8)
+        indices = range(tabs.count() - 3, tabs.count())
         for index in indices:
             tabs.setTabEnabled(index, True)
         blank = QPoint(tabs.width() - 10, tabs.height() // 2)

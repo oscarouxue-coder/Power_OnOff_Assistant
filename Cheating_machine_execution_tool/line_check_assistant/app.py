@@ -8002,11 +8002,6 @@ class LineCheckAssistant(ProjectViewFrame):
         self._rebuild_channel_config_rows()
         self._persist_config()
 
-    def _on_current_enabled_changed(self) -> None:
-        self._capture_current_channel()
-        self._refresh_channel_list_item(self.current_index)
-        self._persist_config()
-
     def _set_all_channels_enabled(self, enabled: bool) -> None:
         self._capture_current_channel()
         for channel in self.channels:
@@ -8025,17 +8020,6 @@ class LineCheckAssistant(ProjectViewFrame):
             return int(section.lower().replace("channel_", ""))
         except ValueError:
             return 9999
-
-    def _unique_options(self, values: list[str]) -> list[str]:
-        seen = set()
-        unique = []
-        for value in values:
-            normalized = (value or "").strip()
-            if not normalized or normalized.lower() in seen:
-                continue
-            seen.add(normalized.lower())
-            unique.append(normalized)
-        return unique
 
     def _ensure_channel_slots(self) -> None:
         channels_by_section = {channel.section: channel for channel in self.channels}

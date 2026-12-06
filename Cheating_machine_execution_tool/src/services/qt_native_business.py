@@ -8,8 +8,9 @@ from src.services.ai_chat_targets import fingerprint as target_fingerprint, same
 from src.models.capabilities import CapabilityError, object_schema
 from src.services.ai_capability_adapter import AiCapabilityAdapter, FAST_CAPABILITIES
 from src.services.ai_pc_conversation import PcConversationExecutor
-from src.services.ai_version_query_service import result_table
 from src.services.capability_jobs import TERMINAL
+from src.services.chat_business_inputs import WaitingForBusinessInput
+from src.services.qt_version_chat_receipts import version_result, version_submission
 
 
 BUSINESS_OPERATIONS = {'查询版本': 'query_device_version', '固件升级': 'start_firmware_upgrade',
@@ -106,9 +107,9 @@ def business_list_entry(root, session):
 def local_business_request(text):
     text = text.strip()
     natural = re.fullmatch(
-        rf'(?:请|帮我|麻烦)?\s*(?:帮我\s*)?(?:再|继续)?\s*(?:查询|核对|查看|查|读取)\s*'
+        rf'(?:可以\s*)?(?:请|帮我|麻烦)?\s*(?:帮我\s*)?(?:再|继续)?\s*(?:查询|核对|查看|查|读取)\s*'
         rf'(?:一下\s*)?({_VERSION_CHANNELS})\s*(?:的\s*)?(?:样机\s*(?:的\s*)?)?'
-        rf'(?:系统软件|内部软件|软件|软|系统|固件)?版本(?:信息)?[？?。]?', text, re.I)
+        rf'(?:系统软件|内部软件|软件|软|系统|固件)?版本(?:信息)?(?:吗)?[？?。]?', text, re.I)
     if natural:
         operation, targets = '查询版本', natural[1]
     elif text.startswith('/业务'):
@@ -169,6 +170,16 @@ def _readback_lines(original, observed, expected_version):
 
 
 class QtNativeBusinessAdapter(AiCapabilityAdapter):
+    def review_request(self, identifier, action, stop):
+        session = self.owner.store.chat(identifier)
+        name = session['qt_business_tool']
+        if name == 'query_device_version':
+            return ActionAssessment('unknown', '固定版本读取；登录后可能执行已配置指令，请核对样机登录及目标通道')
+        if session.get('qt_business_arguments') is None or name in ('power_on', 'power_off'):
+            return ActionAssessment('dangerous', '请核对本次业务及目标通道')
+        profile = self.owner._profile(session)
+        return self.owner._review_action(identifier, action, profile, self.owner.store.key(profile), stop)
+
     def fixed_request(self, identifier, stop):
         session = self.owner.store.chat(identifier)
         name = session['qt_business_tool']
@@ -182,14 +193,8 @@ class QtNativeBusinessAdapter(AiCapabilityAdapter):
             if name.startswith('dut.'):
                 params = dict(capability_id=name, arguments=params)
                 name = 'execute_capability'
-            assessment = (ActionAssessment('unknown', '固定版本读取；登录后可能执行已配置指令，请核对样机登录及目标通道')
-                          if name == 'query_device_version' else
-                          ActionAssessment('dangerous', '请核对本次业务及目标通道'))
             def review(action):
-                if prepared is None or name in ('power_on', 'power_off', 'query_device_version'):
-                    return assessment
-                profile = self.owner._profile(session)
-                return self.owner._review_action(identifier, action, profile, self.owner.store.key(profile), stop)
+                return self.review_request(identifier, action, stop)
             try:
                 receipt = self.execute(identifier, name, params, stop, executor, review)
             except CapabilityError as error:
@@ -264,11 +269,15 @@ class QtNativeBusinessAdapter(AiCapabilityAdapter):
                 raise CapabilityError('target_changed', '工具参数与本次确认的通道不一致。')
             if session.get('native_dispatch'):
                 raise CapabilityError('already_requested', '本会话已处理过本次请求，请查看原任务结果。')
-            self.service.registry.validate(capability, arguments)
+            from src.models.capabilities import validate_schema
+            validate_schema(arguments, dict(self.service.registry.get(capability).input_schema, required=[]))
             operation = self._operation(identifier, capability, arguments)
             store.update_chat(identifier, native_dispatch=dict(capability=capability, operation=operation))
         try:
             receipt = super().execute(identifier, name, params, stop, executor, review)
+        except WaitingForBusinessInput:
+            store.update_chat(identifier, native_dispatch=None)
+            raise
         except CapabilityError as error:
             self._save_admission(identifier, error.result())
             raise
@@ -278,8 +287,9 @@ class QtNativeBusinessAdapter(AiCapabilityAdapter):
                 store.update_chat(identifier, native_job_id=job,
                                   native_job_state=store.chat(identifier).get('native_job_state') or receipt.get('state'))
                 label = task_description(session, arguments)
-                changed = store.save_job_reply(identifier, job, self.owner.redactor.text(
-                    f'已接到{label}任务，正在准备执行。'), initial=True)
+                reply = (version_submission(receipt, channels) if capability == 'device.version'
+                         else f'已接到{label}任务，正在准备执行。')
+                changed = store.save_job_reply(identifier, job, self.owner.redactor.text(reply), initial=True)
             if changed:
                 self.owner.notify(identifier)
         elif receipt.get('dispatched') is False:
@@ -313,7 +323,9 @@ class QtNativeBusinessAdapter(AiCapabilityAdapter):
         arguments = (row.get('request') or {}).get('arguments') or session.get('qt_business_arguments') or {}
         description = task_description(session, arguments)
         state = row['state']
-        if state in TERMINAL:
+        if row['capability_id'] == 'device.version':
+            text = self.format_receipt(row)
+        elif state in TERMINAL:
             outcome = '结果待核实' if state == 'unknown' else JOB_STATES[state]
             text = f'{description} · {outcome}\n' + self.format_receipt(row)
         elif state == 'stop_requested':
@@ -397,11 +409,13 @@ class QtNativeBusinessAdapter(AiCapabilityAdapter):
 
     @staticmethod
     def format_receipt(row):
+        if row['capability_id'] == 'device.version':
+            if row['state'] in TERMINAL:
+                return version_result(row)
+            return version_submission(row, row['request']['arguments']['channel_ids'])
         lines = [f"原任务 {row['job_id']} · {row['state']} · {row.get('stage', '')}"]
         result = row.get('result') or {}
         if isinstance(result, dict):
-            if row['capability_id'] == 'device.version' and result.get('items'):
-                lines.append(result_table(result['items']))
             if row['capability_id'] == 'dut.wan.query':
                 for item in result.get('items', ()):
                     lines.append('WAN 连接：' + ('、'.join(item.get('connection_names', ())) or item.get('message', '无连接')))

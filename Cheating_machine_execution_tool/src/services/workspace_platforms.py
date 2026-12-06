@@ -295,6 +295,10 @@ class WorkspacePlatformPool:
             credentials = (current.get('client_id'), current.get('client_secret')) if self.kind == 'dingtalk' else (current.get('app_id'), current.get('app_secret'))
             if credentials != self.credentials:
                 return
+        from src.services.chat_business_inputs import remote_reply
+        private = str(data.get('conversationType')) == '1' if self.kind == 'dingtalk' else message.chat_type == 'p2p'
+        if remote_reply(self.kind, message, private and (not current or self.kind == 'dingtalk' or current.get('p2p_enabled'))):
+            return
         # Binding keeps the existing local confirmation and token scope.
         for member in members:
             service = member.receive.__self__

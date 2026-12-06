@@ -44,6 +44,26 @@ class _FakeTelnetSession:
 
 
 class DeviceProjectInfoQueryServiceTests(unittest.TestCase):
+    def test_no_auth_version_checks_shell_without_sending_credentials(self):
+        from unittest.mock import Mock
+        from src.services.device_project_info_service import _login
+        from src.services.version_connection_inputs import required_inputs
+        from line_check_assistant.config_store import ChannelConfig
+        telnet = TelnetSettings(telnet_no_user_password_flag=1, user='', password='', input_user_flag='',
+                                input_password_flag='', login_success_flag='#')
+        channel = ChannelConfig('channel_1', network_card_ip='192.168.1.116', device_manage_ip='192.168.1.1')
+        self.assertEqual(required_inputs([channel], telnet), {})
+        session = Mock()
+        with patch('src.services.device_project_info_service.run_telnet_post_login') as post:
+            _login(session, telnet, lambda line: None)
+            session.wait_for_any.assert_called_once_with(['#'], 20.0, 0)
+            session.send_line.assert_not_called()
+            post.assert_called_once()
+            session.wait_for_any.return_value = None
+            with self.assertRaisesRegex(RuntimeError, '免密登录超时'):
+                _login(session, telnet, lambda line: None)
+            post.assert_called_once()
+
     def test_power_precheck_skips_empty_or_whitespace_regardless_of_project_name(self):
         for value in ("", " \t\n "):
             with self.subTest(value=value):

@@ -65,6 +65,7 @@ class PublicConnectionTests(unittest.TestCase):
         self.interfaces.return_value = [self.nic]
         self.resources.acquire.side_effect = ValueError('项目A占用')
         self.assertIn('项目A占用', self.send('telnet 192.168.1.1'))
+        self.assertEqual(self.chat._message.call_args.kwargs['operation_state'], 'failed')
         self.socket.assert_not_called()
 
     def test_switching_temporary_devices_keeps_previous_connection_on_failure(self):
@@ -85,6 +86,7 @@ class PublicConnectionTests(unittest.TestCase):
     def test_approval_freezes_endpoint_and_cannot_be_replayed(self):
         self.chat.permission.return_value = (ASK, 'rev2')
         self.send('telnet 192.168.1.1')
+        self.assertEqual(self.chat._message.call_args.kwargs['operation_state'], 'waiting_approval')
         token = self.tools.pending[self.session][0]
         self.socket.assert_not_called()
         self.interfaces.return_value = [dict(self.nic, guid='changed')]
@@ -203,10 +205,11 @@ class PublicConnectionTests(unittest.TestCase):
 
     def test_target_change_cancels_waiting_port_open(self):
         owner = PortOwner('project-a', 'a' * 32, 'COM5')
-        self.tools.waiting[self.session, 'token'] = (owner, self.chat.permission(), 0)
+        self.tools.waiting[self.session, 'token'] = (owner, self.chat.permission(), 0, {'workspace_request_id': 'original'})
         self.tools.leave_target(self.session)
         self.tools.poll()
         self.assertFalse(self.tools.waiting)
+        self.assertEqual(self.chat._message.call_args.kwargs['workspace_request_id'], 'original')
         self.assertFalse(self.tools.active)
         self.assertIn('当前目标已切换', self.chat._message.call_args.args[2])
 

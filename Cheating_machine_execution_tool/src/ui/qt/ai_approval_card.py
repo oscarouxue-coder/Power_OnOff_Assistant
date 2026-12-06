@@ -11,10 +11,11 @@ from src.ui.qt.theme import button, label
 class AiApprovalCard(QFrame):
     decided = Signal(str, object)
 
-    def __init__(self, monitor=False):
+    def __init__(self, monitor=False, *, project_name=''):
         super().__init__()
         self.setProperty('card', True)
         self.monitor = monitor
+        self.project_name = project_name
         self.request = None
         self.operator_review = None
         layout = QVBoxLayout(self)
@@ -47,7 +48,7 @@ class AiApprovalCard(QFrame):
         self.details.setVisible(expanded)
         self.expand.setText('收起详情' if expanded else '查看详情')
 
-    def display(self, session, action):
+    def display(self, session, action, *, project_name=None):
         self.operator_review = None
         if not action:
             self.request = None
@@ -67,7 +68,12 @@ class AiApprovalCard(QFrame):
             target_text = (f"DUT{target['channel']:02d} · {target['vlan']} · {target['port']} · "
                            f"{target['bind_ip']} → {target['host']}:{target['telnet_port']}")
         origin = '项目自动监控' if self.monitor else '当前会话'
-        self.summary.setText(f"{origin}待确认 · {target_text} · {params.get('capability_id', action['name'])}")
+        operation = params.get('capability_id', action['name'])
+        project_name = self.project_name if project_name is None else project_name
+        if project_name and channels and operation in ('device.version', 'query_device_version'):
+            self.summary.setText(f'待确认 · 查询《{project_name}》{dut_labels(channels)} 的软件版本')
+        else:
+            self.summary.setText(f"{origin}待确认 · {target_text} · {operation}")
         reason = (action.get('assessment') or {}).get('reason', '')
         brief = json.dumps(arguments, ensure_ascii=False)
         short_reason = ' '.join(reason.split())

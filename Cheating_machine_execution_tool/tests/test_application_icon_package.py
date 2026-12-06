@@ -1,6 +1,7 @@
 """Exercise the actual archive verifier using complete in-memory archive fixtures."""
 from pathlib import Path
 import hashlib
+import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -64,6 +65,7 @@ class ApplicationIconPackageTests(unittest.TestCase):
                 path.write_bytes(b'fixture')
             (runtime / 'VERSION_INFO.txt').write_bytes(header)
             (runtime / verifier.QT_ICON_RELATIVE_PATH).write_bytes((ROOT / verifier.QT_ICON_RELATIVE_PATH).read_bytes())
+            shutil.copytree(ROOT / 'assets/ai_skills', runtime / 'assets/ai_skills')
             (root / 'CONFIRMED_CASES.json').write_bytes(b'fixture')
             atomic_record(runtime / PAYLOAD_MANIFEST, payload_files(runtime))
             bundle = root.parent / 'portable.zip'

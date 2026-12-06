@@ -186,7 +186,7 @@ class WorkspaceService:
             self.emit('[资源保护] ' + context.identity.name + '：' + notice)
             raise CapabilityError('power_worker_unverified', notice)
 
-    def _resource_project(self, identifier):
+    def _resource_project(self, identifier, *, require_valid_manifest=False):
         context = self.projects.opened.get(identifier)
         if context is not None and identifier in self.projects.leases:
             return context, True
@@ -194,14 +194,19 @@ class WorkspaceService:
             if item.get('project_id') != identifier:
                 continue
             try:
-                root = Path(item['path']).resolve(strict=True)
+                try:
+                    root = Path(item['path']).resolve(strict=True)
+                except OSError:
+                    continue
                 descriptor = json.loads((root / PROJECT_FILE).read_text(encoding='utf-8'))
-                if descriptor['project_id'] == identifier:
-                    identity = ProjectIdentity(**{key: descriptor[key] for key in
-                        ('project_id', 'name', 'revision', 'format_version')})
-                    return ProjectContext(root, identity, self.source_root), False
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
+                if descriptor['project_id'] != identifier:
+                    raise ValueError('项目身份已变化')
+                identity = ProjectIdentity(**{key: descriptor[key] for key in
+                    ('project_id', 'name', 'revision', 'format_version')})
+                return ProjectContext(root, identity, self.source_root), False
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                if require_valid_manifest:
+                    raise ValueError('关联项目清单或身份无法核实') from error
         return None, False
 
     def write_session(self, session):

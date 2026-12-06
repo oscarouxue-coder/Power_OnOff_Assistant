@@ -12,7 +12,7 @@ import time
 from uuid import uuid4
 
 from line_check_assistant.subprocess_window import hidden_window_kwargs
-from src.core.ai_client import DiagnosticModelClient, ModelServiceError
+from src.core.ai_client import DiagnosticModelClient, ModelRequestTimeout, ModelServiceError
 from src.core.ai_local_executor import WindowsProcessJob
 from src.core.zcode_mcp import TurnBridge, serve_turn
 from src.core.zcode_model_relay import serve_model
@@ -201,7 +201,8 @@ class ZCodeClient:
             hint = f'{self.redactor.text(reason)[:360]}。最后阶段：{self.last_stage}。日志：{self.log_location} · {self.request_id}'
             if self.emit:
                 self.emit('[ZCode CLI] ' + hint)
-            raise ModelServiceError(hint) from error
+            error_type = ModelRequestTimeout if isinstance(error, (TimeoutError, ModelRequestTimeout)) else ModelServiceError
+            raise error_type(hint) from error
 
     def _complete(self, history, tools, stop, on_text):
         source = key = None

@@ -83,7 +83,11 @@ class PowerSetupDialog(QDialog):
     def _format_material(view):
         if view.get('project_material') is not None:
             return view['project_material']
+        if view.get('stage') == 'configuration':
+            return view.get('known', '')
         draft = view['draft']
+        if view.get('wiring') is not None:
+            draft = view['wiring']
         steps = view['steps']
         return '\n\n'.join(item for item in (view.get('known', ''), draft if draft != '{}' else '',
                                                 steps if steps != '[]' else '', view.get('events', '')) if item)

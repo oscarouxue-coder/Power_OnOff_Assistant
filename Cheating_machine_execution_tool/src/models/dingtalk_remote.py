@@ -24,8 +24,11 @@ class RemoteMessage:
 
     @classmethod
     def parse(cls, data):
-        if (not isinstance(data, dict) or str(data.get("conversationType")) != "2"
-                or data.get("isInAtList") is not True or data.get("msgtype") != "text"):
+        private_input = (isinstance(data, dict) and str(data.get("conversationType")) == "1"
+                         and isinstance(data.get("text"), dict)
+                         and str(data["text"].get("content", "")).strip().startswith("/补参 "))
+        if (not isinstance(data, dict) or not private_input and (str(data.get("conversationType")) != "2"
+                or data.get("isInAtList") is not True) or data.get("msgtype") != "text"):
             raise ValueError("仅接收群内@机器人的文字消息")
         keys = ("msgId", "conversationId", "senderCorpId", "senderId", "robotCode")
         if any(not isinstance(data.get(k), str) or not 1 <= len(data[k]) <= 512 for k in keys):

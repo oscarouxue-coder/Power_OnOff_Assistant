@@ -9,6 +9,7 @@ from line_check_assistant.config_store import ChannelConfigStore
 from src.core.ai_network_probe import probe_connectivity
 from src.core.serial_inventory import normalize_com_port
 from src.models.ai_diagnostics import DebugTriggerPolicy
+from src.models.project_review import ReviewRequired
 from src.models.ai_permissions import ASK, AUTO, FULL, PERMISSION_LABELS
 from src.models.capabilities import CapabilityAuthority, CapabilityError, CapabilitySpec, object_schema
 from src.services.ai_batch_service import BatchSharedFailure
@@ -62,6 +63,38 @@ class QtDiagnosticToolExecutor(DiagnosticToolExecutor):
 
 
 class QtDiagnosticMonitor(AiMonitorService):
+    def __init__(self, diagnostic, selected_profile):
+        super().__init__(diagnostic)
+        self.selected_profile = selected_profile
+
+    def refresh_selection(self):
+        with self.lock:
+            profile = self.selected_profile()
+            model = profile.model if profile else ''
+            if not self.diagnostic.trigger.enabled:
+                self.pause_reason, self.selected_model = '', model
+                return None
+            reason = ''
+            if not profile or not profile.model:
+                reason = '请在 AI 模型连接保存并选择模型'
+            elif profile.capability != '可自动诊断' or profile.tested_fingerprint != profile_fingerprint(profile):
+                reason = profile.model + ' 尚未通过工具能力验证'
+            if (reason, model) != (self.pause_reason, self.selected_model):
+                self.pause_reason, self.selected_model = reason, model
+                self.emit(('新异常暂停自动诊断：' + reason) if reason else '新异常将使用全局模型 ' + model)
+            return profile if not reason else None
+
+    def active_on_channel(self, channel):
+        with self.lock:
+            return any(self.get(key)['target']['channel'] == channel and self.collection_status(key)['enabled']
+                       for key in self.running)
+
+    def admission_profile(self):
+        profile = self.refresh_selection()
+        if profile is None:
+            raise ValueError(self.pause_reason or '监控已关闭')
+        return profile
+
     def pending(self):
         with self.lock:
             running = tuple(self.running.items())
@@ -160,7 +193,7 @@ class QtDeviceDiagnostics:
         self.permission_revision = ''
         self.targets = ()
         self.profile = None
-        self.engine = store.setting('qt_monitor_engine', 'native')
+        self.engine = 'native'
         self.chat_engine = 'native'
         self.permission_mode = AUTO
         self.run_id = None
@@ -190,10 +223,10 @@ class QtDeviceDiagnostics:
             return self.bound_profile(self.profile)
         return self._binding(self.chat_engine)[0]
 
-    def active(self, target):
+    def active(self, target, *, current_target=None):
         return (target in self.targets and self.profile == self.current_profile()
                 and self.run_id == self.chat.conversation.context.run_id
-                and self.chat.conversation.target_current(target))
+                and self.chat.conversation.target_current(current_target or target))
 
     def host_busy(self):
         e = self.execution
@@ -251,7 +284,8 @@ class QtDeviceDiagnostics:
         monitored = (monitor.trigger.enabled and monitor.run_active and monitor.targets.get(target.channel) == target
                      and target.channel in monitor.trigger.policy.channels
                      and monitor.profile is not None
-                     and monitor.profile == current_profile(self.store, monitor.profile)
+                     and (same_model_connection(monitor.profile, current_profile(self.store, monitor.profile))
+                          or monitor.monitor.active_on_channel(target.channel))
                      and self.chat.conversation.target_current(target))
         return '' if global_target or monitored or self.active(target) else '目标或诊断授权已变化，主动查询未执行'
 
@@ -308,7 +342,7 @@ class QtDeviceDiagnostics:
 
     def view(self, *, chat_scope=False, requested_engine=None, session_profile=None):
         engine = requested_engine or (self.chat_engine if chat_scope else self.engine)
-        from src.services.zcode_model_binding import chat_zcode_profile, selected_zcode_profile
+
         if session_profile is not None:
             # An authorization request is pinned to one session and cannot switch engines.
             native = session_profile if engine == 'native' else None
@@ -316,8 +350,8 @@ class QtDeviceDiagnostics:
         else:
             native = self.chat._profile()
             try:
-                cli = chat_zcode_profile(self.store) if chat_scope else selected_zcode_profile(self.store)
-            except (OSError, ValueError):
+                cli = self.chat._engine_profile('zcode') if chat_scope else None
+            except (OSError, ValueError, ReviewRequired):
                 cli = None
         profile = cli if engine == 'zcode' else native
         targets = self.chat.handoff.configured_targets()
@@ -325,6 +359,8 @@ class QtDeviceDiagnostics:
         token = uuid4().hex
         self.pending = (token, monotonic() + 300, native, targets, run, cli, chat_scope, session_profile)
         d = self.chat.diagnostic
+        if not chat_scope:
+            d.monitor.refresh_selection()
         policy = self.store.setting('trigger_policy', {}) or asdict(d.trigger.policy)
         return dict(token=token, engine=engine, chat_scope=chat_scope, zcode_model=cli.model if cli else '',
             native_model=native.model if native else '',
@@ -402,6 +438,8 @@ class QtDeviceDiagnostics:
         engine = args.get('engine', 'native')
         if not pending or token != pending[0] or monotonic() > pending[1]:
             raise ValueError('诊断设置已失效，请重新打开')
+        if not pending[6] and engine != 'native':
+            raise ValueError('自动监控使用全局选择的原生模型')
         if pending[7] is not None:
             profile = self.bound_profile(pending[7])
             targets, run = self.chat.handoff.configured_targets(), self.chat.conversation.context.run_id
@@ -443,8 +481,7 @@ class QtDeviceDiagnostics:
             return
         with d.lock:
             d.monitor.apply(profile, targets, policy, permission, monitor, confirmed=True)
-            self.engine = engine
-            self.store.set_setting('qt_monitor_engine', engine)
+            d.monitor.refresh_selection()
             monitor_targets = tuple(t for t in targets if t.channel in channels)
             d.serial_receiver.pending.clear()
             self.execution.terminal.set_diagnostic_receiver(self._serial_observer(d.serial_receiver, monitor_targets) if monitor else None)

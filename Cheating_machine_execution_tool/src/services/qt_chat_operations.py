@@ -17,6 +17,7 @@ from src.services.chat_business_catalog import product_operations
 from src.services.chat_project_configuration import READ_CONFIG
 from src.services.chat_direct_business import discovery_choices, selection, choice_text
 from src.services.qt_native_business import job_label, QtNativeBusinessAdapter, BUSINESS_OPERATIONS
+from src.services.qt_version_chat_receipts import version_submission
 
 
 COMMANDS = frozenset(('/串口', '/串口目录', '/任务列表', '/任务状态', '/停止任务',
@@ -26,6 +27,10 @@ COMMANDS = frozenset(('/串口', '/串口目录', '/任务列表', '/任务状�
 def is_operator_command(text):
     words = text.split(maxsplit=1)
     return bool(words and words[0] in COMMANDS)
+
+
+def is_workspace_command(text):
+    return is_operator_command(text) or text.split(maxsplit=1)[:1] == ['/业务']
 
 
 class QtChatOperations:
@@ -151,7 +156,7 @@ class QtChatOperations:
         binding = self._prepare_business(sid, row, name, args)
         _, _, targets, authority, scope, _ = binding
         if spec.risk == 'read' and not scope:
-            self._record_result(sid, text, self._execute_business(sid, row, binding, approved=False))
+            self._record_result(sid, text, self._execute_business(sid, row, binding, approved=False), business=binding)
             return None
         label = product_operations()[name]
         visible_scope = {k: v for k, v in (scope or {}).items() if k not in ('id', 'connection_revision')}
@@ -314,7 +319,7 @@ class QtChatOperations:
             if scoped and not unknown and (not scope or service.scopes.allowed(authority.principal, scope)):
                 self.chat.diagnostic.emit('[Ai助手] 已按本地完全访问授权提交业务 · ' + name)
                 result = self._execute_business(sid, row, binding, approved=False)
-                self._record_result(sid, text, result)
+                self._record_result(sid, text, result, business=binding)
                 return None
             if scoped and unknown:
                 summary += '\n先前任务结果待核实，请确认是否重试：' + '、'.join(unknown)
@@ -401,7 +406,7 @@ class QtChatOperations:
         except Exception as error:
             self._record(sid, text, '操作未完成，请核对执行日志：' + str(error))
             raise
-        self._record_result(sid, text, result)
+        self._record_result(sid, text, result, business=binding if command == '/执行业务' else None)
 
     def _registration_result(self, sid, flow, job):
         self.chat.store.update_chat(sid, onu_preparation=None)
@@ -427,7 +432,10 @@ class QtChatOperations:
                               for plan in result['plans'])
             self.pending = (replace(review, summary=review.summary + '\n' + plans), *self.pending[1:])
 
-    def _record_result(self, sid, text, result):
+    def _record_result(self, sid, text, result, *, business=None):
+        if business and business[0] == 'device.version':
+            self._record(sid, text, version_submission(result, business[1]['channel_ids']))
+            return
         rendered = json.dumps(result, ensure_ascii=False)
         self._record(sid, text, rendered if len(rendered) <= 12000 else rendered[:12000] + '\n（回执较长，显示前 12000 字符）')
 

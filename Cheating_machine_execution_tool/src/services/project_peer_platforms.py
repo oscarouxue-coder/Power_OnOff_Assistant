@@ -93,6 +93,10 @@ class PeerPlatforms:
     def receive_dingtalk(self, data):
         message = RemoteMessage.parse(data)
         config = self.configs["dingtalk"]
+        from src.services.chat_business_inputs import remote_reply
+        if remote_reply('dingtalk', message, str(data.get('conversationType')) == '1' and config.get('enabled')
+                        and (message.robot, message.corp) == (config['robot_code'], config['corp']), self.projects):
+            return
         if not config.get("enabled") or (message.robot, message.corp, message.group) != (config["robot_code"], config["corp"], config["group"]):
             return
         principal = RemotePrincipal("dingtalk", message.robot, message.corp, "group", message.group, message.sender)
@@ -101,6 +105,10 @@ class PeerPlatforms:
     def receive_feishu(self, data, bot_id):
         config = self.configs["feishu"]
         message = FeishuMessage.parse(data, config["app_id"], bot_id)
+        from src.services.chat_business_inputs import remote_reply
+        if remote_reply('feishu', message, message.chat_type == 'p2p' and config.get('p2p_enabled')
+                        and config.get('enabled') and message.corp == config['corp'], self.projects):
+            return
         allowed = (config.get("group_enabled") and message.chat_type == "group" and message.group == config["group"]
                    or config.get("p2p_enabled") and message.chat_type == "p2p")
         if not config.get("enabled") or not allowed or message.corp != config["corp"]:

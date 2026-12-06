@@ -39,6 +39,9 @@ _IP = r'[0-9]{1,3}(?:\.[0-9]{1,3}){3}'
 _INVENTORY = r'(?:查看|列出|查询|显示)(?:本机|电脑)?(?:的)?网卡(?:和|与|及)串口'
 _TELNET = r'(?:用\s*)?telnet\s*(?:连接|连到|连)?\s*(?:临时样机\s*)?'
 PUBLIC_OPERATIONS = {
+    'web.open': ('web_open', '读取公开网页、动态正文或公开 API', ('target',), ('target',), 'read'),
+    'web.time': ('web_time', '查询当前网络时间', (), (), 'read'),
+    'web.search': ('web_search', '检索公开互联网资料', ('query',), ('query',), 'read'),
     'host.inventory': ('inventory', '枚举本机网卡与串口', (), (), 'read'),
     'host.environment': ('environment', '读取本机 Windows 地址、路由与无线状态', (), (), 'read'),
     'file.read_result': ('read_file', '读取操作员指定的本地测试日志或报告', ('target',), ('target',), 'read'),
@@ -265,10 +268,11 @@ class WorkspacePublicTools:
         self.stop = Event()
         self.registry = CapabilityRegistry()
         for key, (action, label, names, required, risk) in PUBLIC_OPERATIONS.items():
-            fields = {name: dict(type='string', minLength=1, maxLength=1024 if action == 'read_file' else 110)
+            fields = {name: dict(type='string', minLength=1, maxLength={'web_search': 180, 'web_open': 2048, 'read_file': 1024}.get(action, 110))
                       for name in names}
             self.registry.register(CapabilitySpec(key, label, label, object_schema(fields, required),
-                                                  partial(self._dispatch, action), risk=risk, sources=('local',)))
+                                                  partial(chat.web_search.start, operation=key) if key.startswith('web.') else partial(self._dispatch, action),
+                                                  risk=risk, sources=('local',)))
 
     def busy(self, identifier):
         return identifier in self.active or any(root == identifier for root, token in self.waiting)
@@ -290,6 +294,11 @@ class WorkspacePublicTools:
         self.chat.host._emit('[AI助手] ' + self.chat.redactor.text(summary))
 
     def handle(self, identifier, text):
+        from src.services.workspace_web_search import web_request
+        web = web_request(text)
+        if web:
+            operation, arguments = web
+            return self.registry.get(operation).handler(identifier, arguments, text)
         request = public_request(text)
         if request is None:
             return False
@@ -310,6 +319,8 @@ class WorkspacePublicTools:
         operation = fields.get('operation')
         arguments = {key: value for key, value in fields.items() if key != 'operation'}
         spec = self.registry.validate(operation, arguments)
+        if operation.startswith('web.'):
+            return spec.handler(identifier, arguments, text, request_id=request_id)
         if operation == 'serial.after_stop' and public_request(text) != PublicRequest('stop_open', **arguments):
             raise ValueError('需要明确指定“停止占用 COM 口的挂测再打开串口”。')
         for name, value in arguments.items():
@@ -332,7 +343,7 @@ class WorkspacePublicTools:
         if self.closing or identifier in self.active:
             raise ValueError('公共连接请求正在收尾，请稍后重试。')
         if action == 'stop_open' and any(key[0] == identifier and owner.port == request.target
-                                         for key, (owner, _, _) in self.waiting.items()):
+                                         for key, (owner, _, _, _) in self.waiting.items()):
             raise ValueError('已向原挂测请求安全停止，正在等待该串口释放。')
         permission = self.chat.permission(identifier)
         if not permission[1]:
@@ -340,6 +351,7 @@ class WorkspacePublicTools:
         token = request_id[:12] or uuid4().hex[:12]
         version = self.target_versions.get(identifier, 0)
         approved_binding = None
+        metadata = {}
         report = ''
         if request.action == 'save_file':
             history = self.chat._history(self.chat._row(identifier))
@@ -355,10 +367,10 @@ class WorkspacePublicTools:
                 self._receipt(identifier, '该连接请求已失效，请重新指定目标。', token)
                 return True
             self.invalidate(identifier)
+            token, approval, version, metadata = saved
             if request.action == 'reject':
-                self._receipt(identifier, '已拒绝本次操作。', saved[0])
+                self._receipt(identifier, '已拒绝本次操作。', token, operation_state='rejected', **metadata)
                 return True
-            token, approval, version = saved
             request, approved_binding, report = approval.request, approval.binding, approval.report
         elif request.action in ('serial_open', 'telnet_open', 'peer_serial', 'peer_telnet', 'close', 'save_file', 'stop_open'):
             self.invalidate(identifier)
@@ -366,7 +378,6 @@ class WorkspacePublicTools:
                 version += 1
                 self.target_versions[identifier] = version
         self.chat.host._emit(f'[AI助手] 受理公共操作 {request.action} {request.target} {request.source}'.rstrip())
-        metadata = {}
         if request_id and self.chat.applying and self.chat.applying[0] == identifier:
             turn = self.chat.applying[1]
             metadata = dict(workspace_request_id=request_id, context_usage=turn.usage,
@@ -508,18 +519,21 @@ class WorkspacePublicTools:
         for identifier, (future, token, metadata, version, permission) in tuple(self.active.items()):
             if future.done():
                 self.active.pop(identifier)
+                state = 'completed'
                 try:
                     notice = future.result()
                     if isinstance(notice, ConnectionApproval):
                         if self.closing or self.chat.permission(identifier) != notice.permission:
                             raise ValueError('待确认请求的会话权限已变化。')
-                        self.pending[identifier] = (token, notice, version)
+                        self.pending[identifier] = (token, notice, version, metadata)
+                        state = 'waiting_approval'
                         if notice.request.action == 'save_file':
                             notice = f'{notice.reason}。新报告 {notice.request.target}。发送“批准保存 {token}”或“拒绝保存 {token}”。'
                         else:
                             target = '、'.join(dict.fromkeys((notice.request.target, *notice.binding[:2])))
                             notice = f'{notice.reason}。连接目标 {target}。发送“批准连接 {token}”或“拒绝连接 {token}”。'
                     elif isinstance(notice, SerialConflict):
+                        state = 'rejected'
                         if self.target_versions.get(identifier, 0) == version:
                             self.blocked_ports[identifier] = notice.owner
                         notice = (f'{notice.message}。挂测 {notice.owner.job} 正在使用 {notice.owner.port}。'
@@ -528,11 +542,14 @@ class WorkspacePublicTools:
                         if self.closing or permission != self.chat.permission(identifier):
                             raise ValueError('会话授权已变化，原挂测继续执行。')
                         handoff.request_stop(self.chat.host, notice)
-                        self.waiting[identifier, token] = (notice, permission, version)
+                        self.waiting[identifier, token] = (notice, permission, version, metadata)
+                        state = 'running'
                         notice = f'已请求挂测 {notice.job} 安全停止，等待释放 {notice.port}。'
                     elif isinstance(notice, EndpointResult):
                         current = self.target_versions.get(identifier, 0) == version and not self.closing
                         current = current and self.chat.permission(identifier) == permission
+                        if not current:
+                            state = 'cancelled'
                         if notice.connection:
                             if current:
                                 try:
@@ -552,11 +569,12 @@ class WorkspacePublicTools:
                         raise ValueError('会话授权已变化，请重新发起操作。')
                 except Exception as exc:
                     notice = '公共操作失败：' + self.chat.redactor.text(str(exc) or type(exc).__name__)
-                self._receipt(identifier, notice, token, **metadata)
+                    state = 'failed'
+                self._receipt(identifier, notice, token, operation_state=state, **metadata)
         if not self.waiting or self.closing or monotonic() < self.next_wait_check:
             return
         self.next_wait_check = monotonic() + .5
-        for key, (owner, permission, version) in tuple(self.waiting.items()):
+        for key, (owner, permission, version, metadata) in tuple(self.waiting.items()):
             identifier, token = key
             try:
                 if self.chat.permission(identifier) != permission:
@@ -569,9 +587,9 @@ class WorkspacePublicTools:
                 # via the ordinary serial manager to catch ownership changes.
                 request = PublicRequest('serial_open', owner.port)
                 future = self.executor.submit(self._execute, identifier, request, permission, token, (owner.port,), '')
-                self.active[identifier] = (future, token, {}, version, permission)
+                self.active[identifier] = (future, token, metadata, version, permission)
             except Exception as exc:
-                self._receipt(identifier, '串口续办失败：' + str(exc), token)
+                self._receipt(identifier, '串口续办失败：' + str(exc), token, operation_state='failed', **metadata)
             self.waiting.pop(key)
 
     def close_session(self, identifier):
@@ -592,8 +610,9 @@ class WorkspacePublicTools:
         if self.active:
             return False
         self.pending.clear()
-        for (identifier, token), (owner, _, _) in self.waiting.items():
-            self._receipt(identifier, f'工作台退出，已取消 {owner.port} 的后续打开请求。', token)
+        for (identifier, token), (owner, _, _, metadata) in self.waiting.items():
+            self._receipt(identifier, f'工作台退出，已取消 {owner.port} 的后续打开请求。', token,
+                          operation_state='cancelled', **metadata)
         self.waiting.clear()
         for identifier in tuple(self.connections):
             self._release(identifier)

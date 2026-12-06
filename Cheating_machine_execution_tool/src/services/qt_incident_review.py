@@ -208,21 +208,21 @@ def read_episodes(db, query, job, dut, run, now, snapshot=None):
                                 complete=None)
         return data
 
-    points = db.execute('SELECT at,min(outcome),max(outcome) FROM (' + presence +
+    points = db.execute('SELECT at,min(outcome),max(outcome),min(id) FROM (' + presence +
                         ') GROUP BY at ORDER BY at', args)
-    first_at = previous = None
+    first_at = first_ref = previous = last_ref = None
     complete = True
-    for at, low, high in points:
+    for at, low, high, ref in points:
         if low != high or low not in ('healthy', 'abnormal'):
             complete = False
             continue
         if first_at is None:
-            first_at = at
+            first_at, first_ref = at, ref
         if at - (previous if previous is not None else start) > (run['freshness'] or 0):
             complete = False
-        previous = at
+        previous, last_ref = at, ref
     if first_at is not None:
-        data['coverage'] = dict(first=first_at, last=previous, complete=complete and
+        data['coverage'] = dict(first=first_at, last=previous, refs=list(dict.fromkeys((first_ref, last_ref))), complete=complete and
                                 requested_end - previous <= (run['freshness'] or 0) and start >= run['started'])
     return data
 
@@ -282,6 +282,8 @@ def channel_report(channel, data):
         coverage = data['coverage']
         if coverage:
             lines.append(f"有效观测（UTC） {_stamp(coverage['first'])} 至 {_stamp(coverage['last'])}")
+            if coverage.get('refs'):
+                lines.append('时段边界观测 ' + '、'.join(f'#{ref}' for ref in coverage['refs']))
         if coverage and coverage['complete'] is None:
             lines.append('按有效记录列出最近离线区间，观测起止之间的连续性未核实。')
         elif not coverage or not coverage['complete']:
@@ -411,6 +413,7 @@ def read_reference(context, record, targets, stop, checkpoint, reference, clock,
         guard()
     for target, data in zip(targets, checkpoint['observations']):
         ids = {ref for row in data.get('comparison', ()) for ref in row['refs']}
+        ids.update((data.get('coverage') or {}).get('refs', ()))
         for event in data.get('events', ()):
             ids.update((event['first'], event['last'], event['prior'], event['recovery']))
             ids.update(r['ref'] for r in event['evidence'])

@@ -46,9 +46,6 @@ class ModelSettingsDialog(QDialog):
         self.cli_menu = QMenu('ZCode CLI', self.account_menu)
         self.account_menu.addMenu(self.cli_menu)
         self.cli_menu.addAction('保存当前路径', self._save_cli_path)
-        self.zcode_follow = self.cli_menu.addAction('跟随当前模型')
-        self.zcode_follow.setCheckable(True)
-        self.zcode_follow.triggered.connect(lambda follow: self._request('ai_model_zcode_follow', follow))
         self.zcode_model = self.cli_menu.addAction('')
         self.zcode_model.setEnabled(False)
         menu_button = self.account_button = button('配置')
@@ -165,7 +162,7 @@ class ModelSettingsDialog(QDialog):
     def _select(self, *_):
         identifier = self.accounts.currentData()
         if identifier:
-            self._request('ai_model_select', identifier)
+            self._request('ai_model_browse', identifier)
 
     def _provider_changed(self, provider):
         if self.busy or not provider:
@@ -209,13 +206,10 @@ class ModelSettingsDialog(QDialog):
             self.zcode.setText(view.zcode_path)
         results = view.engine_results
         self.results.setText('\n'.join(results) if not view.draft else '')
-        self.zcode_follow.setChecked(view.zcode_follow_project)
-        model = ((view.zcode_project_model or '请先保存并选择项目模型') if view.zcode_follow_project
-                 else '本机 ZCode 默认模型')
+        model = view.zcode_project_model or '请先保存并选择全局模型'
         self.zcode_model.setText('测试模型 · ' + model.replace('&', '&&'))
         if self.view is not None:
             self.view = replace(self.view, zcode_path=view.zcode_path,
-                                zcode_follow_project=view.zcode_follow_project,
                                 zcode_project_model=view.zcode_project_model)
 
     def show_view(self, view):
@@ -242,7 +236,7 @@ class ModelSettingsDialog(QDialog):
         self.set_source(view.profile.source_ip)
         self._update_capacity()
         self.set_busy(False)
-        self.feedback.show_review(('双引擎测试已完成' if view.notice.startswith('原生 Agent · ') else view.notice),
+        self.feedback.show_review(view.notice,
                                   (lambda: focus_widget(self.fields[view.review_field])) if view.review_field else None)
 
     def focus_review(self, target):

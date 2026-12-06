@@ -75,7 +75,10 @@ def conversation_matrix(catalog):
                 cells = []
                 for source, live in zip(('local', 'dingtalk', 'feishu'), sources):
                     entries = conversation_entries(row, live, source)
-                    cells.append(' / '.join(entries) or '原入口办理')
+                    if source == 'local' and row['feature_id'] in ('ai.native_skills', 'ai.native_skill_teaching'):
+                        cells.append('本机原生会话')
+                    else:
+                        cells.append(' / '.join(entries) or '原入口办理')
                 remote = [key for key in conversation_entries(row, sources[1] | sources[2], 'feishu')
                           if key in sources[1] | sources[2] or key in ('cancel_job', 'get_job_status')]
                 cells.append(' / '.join(remote) or '原入口办理')
@@ -117,16 +120,17 @@ def render_matrix(catalog, actions):
               "Qt任务历史保留原结果、事件和原有核实依据，可对本进程运行中的原任务请求安全停止。Tk 兼容入口保留 projects.resolve_unknown 和 jobs.resolve_unknown。",
               "Qt工作台、本机 AI 和项目群内明确发起的业务复用同一资源准入。程序确认旧进程已退出及相关锁已释放后自动清理旧占用。新请求继续走原权限、审批和业务确认，同一请求仍关联原任务。",
               "Qt任务历史可以分页查看旧工作台运行记录。只读取已打开项目的原 GUI 运行记录，历史页没有设备控制操作，业务任务和事件继续使用原项目 Job 库。",
-              "Qt AI 模型连接复用 ai.profiles、ai.source_ip、ai.models_test 对应的原共享模型存储、项目选择、出口枚举与模型客户端。本机配置编辑及加密密钥写入只出现在人工控制面。模型连接页分别测试原生和 ZCode 的无项目资料样例。本地聊天按所选引擎直接请求，执行设备工具时核对原有授权。",
-              "Qt AI 助手从工作台和项目共用全局会话。会话能引用已有项目回执，目标项目内的对话与证据复用 AiConversationService，工作区公共操作见下表。本机环境读取调用 PcConversationExecutor，项目监控和多通道排查分别使用 AiMonitorService 和 AiBatchService。",
+              "Qt AI 模型连接复用 ai.profiles、ai.source_ip、ai.models_test 对应的原共享模型存储、全局选择、出口枚举与模型客户端。本机配置编辑及加密密钥写入只出现在人工控制面。模型连接页分别测试原生和 ZCode 的无项目资料样例。本地聊天按所选引擎直接请求，执行设备工具时核对原有授权。",
+              "通过工作台顶栏打开 Qt AI 助手，可通过对话切换或清除默认项目。会话能引用已有项目回执，目标项目内的对话与证据复用 AiConversationService，工作区公共操作见下表。本机环境读取调用 PcConversationExecutor，项目监控和多通道排查分别使用 AiMonitorService 和 AiBatchService。",
               "Qt 实时 AI 日志复用既有主界面摘要规则，在显示交接缓冲前压缩已知正常过程并保留可辨识异常。工作区归档仍保存原服务已过滤模型密钥的原文。显示处理不授予采集、执行或远程权限。",
               "Qt AI 会话与 Tk 共用原 Markdown 展示解析，链接和未支持标记保持为文字。会话状态与正文独立刷新。Enter / Ctrl+Enter 复用现有发送入口，Alt+Enter 插入换行；模型与设备权限沿用原入口。",
               "Qt 排查进展沿用当前项目及所选会话的留存记录，使用与 Tk 共用的只读展示逻辑。查看进展属于本地人工查阅，不启动诊断和采集。",
               "Qt 会话权限查询由本机操作员发起，通过原会话权限服务核对偏好、有效模式和取证资格，归入人工控制面。",
+              "本地原生会话的公开互联网授权属于人工控制面。web.search、web.open、web.time 共用会话与模型连接授权，公开检索、原文和授时回执分别显示实际来源。",
               "原生全局会话由操作者选择三档权限，跨项目沿用同一会话授权。项目监控独立使用 diagnostics.qt.configure。项目操作在执行前复核实际目标、授权版本和资源状态。",
               "全局会话对明确的 DUT 请求使用当前会话权限，在原项目服务核对目标与配置。确认只恢复对应请求。历史独立项目聊天沿用原有诊断授权入口，项目监控保持自己的策略。",
               "Qt 具体操作审批由本机操作员核对所选项目会话、操作编号与指纹，然后调用原审批服务。",
-              "Qt 统一会话管理列出全局会话和独立项目历史。仅选全局会话时直接处理选中项及其关联聊天；项目历史和跨来源多选先核对名单，再按原归属逐条办理。“清空当前来源”只作用于一个选定来源。此管理入口属于本机人工控制面。",
+              "Qt 统一会话管理列出全局会话和独立项目历史。删除全局会话时，关联项目均可访问且空闲则同步删除关联聊天。任一项目目录不可用时只删除工作台记录，保留各项目聊天。项目历史和跨来源多选先核对名单，再按原归属逐条办理。“清空当前来源”只作用于一个选定来源。此管理入口属于本机人工控制面。",
               "Qt 诊断报告复用 ai.reports 对应的项目报告库、标题服务、删除保护和原报告接手服务。批量删除复核确认名单。旧报告由本机确认同通道目标并复核当前快照，接手只创建留存会话，主动诊断通过本机确认的当前通道会话进入。",
               "Qt 已确认案例沿用 ai.cases 的共享库、版本检查和启停/删除服务。从报告仅关联来源，新增和修订需操作者填写五项事实并本机确认，属于 ai.case_confirmation 人工控制面。",
               "Qt 检查与下载共用 updates.check / updates.download。便携版允许缓存和另存已核验 ZIP；重启切换版本、首次配置迁移与缺失项目重新定位由本机操作员确认。AI 和远程入口仅可检查或下载，不可重启工作台。",

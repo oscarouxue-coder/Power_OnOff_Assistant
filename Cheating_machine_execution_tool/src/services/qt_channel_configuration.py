@@ -353,17 +353,18 @@ class QtChannelConfiguration:
             '\n'.join(f'DUT{number:02d} · ' + (c['vlan_name'] or '未配置VLAN') + ' / ' +
                 (c['serial_port'] or '按原VLAN映射') + ' / ' + (c['network_card_ip'] or '源IP待配置')
                 for number, c in selected))
+        notes = ''
         if assignments:
-            summary += '\n旧 DUT 处理：\n' + '\n'.join(
+            notes += '\n旧 DUT 处理：\n' + '\n'.join(
                 dut['label'] + ' → ' + (f"DUT{assignments[dut['dut_id']]:02d}" if assignments[dut['dut_id']]
                                          else '移出本批（保留历史）')
                 for dut in profile['duts'] if dut['dut_id'] in assignments)
         if details:
-            summary += '\nDUT 信息修改：\n' + '\n'.join(
+            notes += '\nDUT 信息修改：\n' + '\n'.join(
                 f"DUT{row['number']:02d} · " + ' / '.join(
                     title + ' ' + (row[key] or '（清空）') for key, title in DUT_CHANNEL_DETAILS if key in row)
                 for row in details)
-        summary += '\n保存本项目当前草稿并提交版本；只写已选通道，不改网络或上下电。是否继续？'
+        notes += '\n保存本项目当前草稿并提交版本；只写已选通道，不改网络或上下电。是否继续？'
         self.capabilities.emit(f'[Qt通道] 已生成 {len(selected)} 台 DUT 的保存预览，等待本机确认')
         # Only expose fields already used by the confirmation. The pending
         # service-side snapshot and its token remain the source of the write.
@@ -391,7 +392,7 @@ class QtChannelConfiguration:
                         old_port, old_physical = before['power_serial_port'], number
                     prior_binding = f'{old_port} / CH{old_physical}' if old['enabled'] and old_port and old_physical else ''
                     difference(subject, '电源映射', prior_binding, by_channel.get(number, ''))
-        return dict(confirmation=confirmation, summary=summary, device_ip=after['device_ip'], differences=tuple(differences),
+        return dict(confirmation=confirmation, summary=summary + notes, notes=notes, device_ip=after['device_ip'], differences=tuple(differences),
                     mappings=tuple(mappings), power_ports=tuple(dict.fromkeys(b.port for b in bindings)),
                     uses_power=not aging, has_dut_edits=bool(assignments or details))
 

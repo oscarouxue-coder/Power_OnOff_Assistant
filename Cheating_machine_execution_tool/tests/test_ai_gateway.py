@@ -74,6 +74,62 @@ class GatewayAddressTests(unittest.TestCase):
 
 
 class GatewayClientTests(unittest.TestCase):
+    def test_workspace_stop_wakes_private_connection_before_headers_and_during_body(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from src.core.ai_request_stop import ModelRequestStop
+
+        for headers in (False, True):
+            with self.subTest(headers=headers):
+                entered, release = threading.Event(), threading.Event()
+
+                class Handler(BaseHTTPRequestHandler):
+                    def do_POST(self):
+                        self.rfile.read(int(self.headers['Content-Length']))
+                        if headers:
+                            self.send_response(200)
+                            self.send_header('Content-Length', '1000')
+                            self.end_headers()
+                            self.wfile.write(b'{')
+                            self.wfile.flush()
+                        entered.set()
+                        release.wait(6)
+
+                    def log_message(self, *args):
+                        pass
+
+                with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+                    server.timeout = 3
+                    listener = threading.Thread(target=server.handle_request)
+                    listener.start()
+                    stop = ModelRequestStop()
+                    client = DiagnosticModelClient(ProviderProfile(model='fixture', timeout=30), 'fixture',
+                                                   DiagnosticRedactor())
+                    client.session.trust_env = False
+                    errors = []
+
+                    def request():
+                        try:
+                            client.complete([dict(role='user', content='hello')], stop=stop)
+                        except Exception as error:
+                            errors.append(error)
+                        finally:
+                            client.close()
+
+                    url = f'http://127.0.0.1:{server.server_port}/fixture'
+                    with patch('src.core.ai_client.request_url', return_value=url):
+                        worker = threading.Thread(target=request)
+                        worker.start()
+                        try:
+                            self.assertTrue(entered.wait(3))
+                            stop.set()
+                            worker.join(2)
+                            self.assertFalse(worker.is_alive())
+                            self.assertEqual([type(e) for e in errors], [InterruptedError])
+                        finally:
+                            release.set()
+                            worker.join(4)
+                            listener.join(4)
+
     def client(self, responses=(), model="3rd-MiniMax-M3"):
         session = Mock()
         session.request.side_effect = list(responses)
@@ -99,6 +155,39 @@ class GatewayClientTests(unittest.TestCase):
     def test_failed_tool_does_not_grant_diagnostic_capability(self):
         client, _, _ = self.client([FakeResponse(chat()), FakeResponse({"error": "test-only-key"}, 400)])
         self.assertEqual(client.test_connection()[0], "可问答")
+
+    def test_probe_reports_timeout_or_rate_limit_at_the_failing_stage(self):
+        from urllib3.exceptions import ReadTimeoutError
+        from src.core.zcode_client import ZCodeClient
+        from src.core.ai_client import ModelRequestTimeout
+
+        for stage in ('工具调用', '工具结果续接'):
+            for failure, expected in ((requests.ReadTimeout(), '超时'),
+                    (requests.ConnectionError(ReadTimeoutError(None, None, 'read')), '超时'),
+                    (FakeResponse({}, 429), '受限（HTTP 429）')):
+                responses = [FakeResponse(chat())]
+                if stage == '工具结果续接':
+                    responses.append(FakeResponse(chat(None, [call()])))
+                client, session, _ = self.client(responses + [failure])
+                with self.subTest(stage=stage, error=expected), patch(
+                        'src.core.ai_client.collect_gateway_network', return_value='模拟诊断'):
+                    self.assertEqual(client.test_connection(), ('可问答', stage + expected + '；主动采集禁用'))
+                    self.assertEqual(session.request.call_count, len(responses) + 1)
+
+        client, _, _ = self.client()
+        cli = ZCodeClient(client.profile, client.redactor)
+        with patch.object(cli, '_complete', side_effect=TimeoutError('模拟 CLI 超时')):
+            with self.assertRaises(ModelRequestTimeout):
+                cli.complete([])
+
+    def test_probe_distinguishes_invalid_tool_replies_from_transport_failures(self):
+        for proposal, reason in ((call('other_tool'), '未完成有效工具调用'),
+                                 (call(args='{"unexpected":true}'), '工具调用参数无效'),
+                                 (call(args='{'), '工具调用返回格式无效')):
+            client, session, _ = self.client([FakeResponse(chat()), FakeResponse(chat(None, [proposal]))])
+            with self.subTest(reason=reason):
+                self.assertEqual(client.test_connection(), ('可问答', reason + '；主动采集禁用'))
+                self.assertEqual(session.request.call_count, 2)
 
     def test_manual_model_ids_are_sent_verbatim_without_switching(self):
         for model in ("3rd-MiniMax-M3", "3rd-MiniMax-M3.1-Flash-Preview"):

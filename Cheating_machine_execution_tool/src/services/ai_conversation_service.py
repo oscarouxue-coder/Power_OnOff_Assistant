@@ -10,6 +10,7 @@ import uuid
 from src.core.ai_network_probe import read_network_state, probe_connectivity
 from src.core.ai_client import ContextLengthError
 from src.models.ai_conversation import ASK_USER_TOOL, ConversationMessage, DiagnosticEvidence, timestamp
+from src.services.chat_business_inputs import BusinessInputs, WaitingForBusinessInput
 from src.models.ai_diagnostics import DiagnosticTarget, ProviderProfile
 from src.models.dependency_repair import maintenance_operation
 from src.services.ai_debug_service import tool_schemas
@@ -131,13 +132,14 @@ class AiConversationService:
         self.batch = AiBatchService(self)
         self.router = AiSessionRouter(self)
         self.version_queries = AiVersionQueryService(self)
+        self.business_inputs = BusinessInputs(self)
         for session in self.store.chats():
             self.permissions.initialize(session["id"])
         for session in self.store.chats():
             self.store.interrupt_supplement_receipts(session['id'])
             if session_scope(session) == "batch" and session.get("batch_request"):
                 self.store.update_chat(session["id"], batch_request=None)
-            if session["status"] in ("处理中", "排队中", "等待操作员批准"):
+            if session["status"] in ("处理中", "排队中", "等待操作员批准", "等你补充"):
                 self.store.update_chat(session["id"], status="上次中断，可继续")
                 if session.get("diagnostic_task"):
                     self.store.update_chat(session["id"], diagnostic_task=dict(session["diagnostic_task"], state="上次中断，可继续"))
@@ -333,9 +335,14 @@ class AiConversationService:
             return {"enabled": valid, "capable": True, "reason": "批量目标有效，逐台独立执行" if valid else "批量目标配置已变化，停止执行"}
         target = DiagnosticTarget(**session["target"])
         # target_current可能经主线程桥读取配置，不能持有service锁等待UI。
-        if self.diagnostic.targets.get(target.channel) != target or not self.target_current(target):
+        if not self.session_target_current(identifier, target):
             return {"enabled": False, "capable": True, "reason": "目标或登录配置已变化，仅分析留存材料，请新建会话"}
         return {"enabled": True, "capable": True, "reason": "默认允许主动采集"}
+
+    def session_target_current(self, identifier, target):
+        edited = self.business_inputs.edited_target(identifier, target)
+        registered = self.diagnostic.targets.get(target.channel)
+        return registered is not None and registered in (target, edited) and self.target_current(edited or target)
 
     def authorized(self, identifier):
         """兼容现有只读调用；不再依赖手工授权集合。"""
@@ -400,7 +407,7 @@ class AiConversationService:
 
     @maintenance_operation
     def send(self, identifier, text, *, _batch_dispatch=False, diagnosis_only=None, _batch_request=None, _submit_guard=None, _user_text=None,
-             _supplement_only=False):
+             _supplement_only=False, _business_continuation=False):
         if (session_scope(self.store.chat(identifier)) == "batch" and not _batch_dispatch
                 and not self.store.chat(identifier).get('capability_business_batch')):
             return self.batch.submit(identifier, text, guard=_submit_guard)
@@ -454,7 +461,7 @@ class AiConversationService:
             self.redactor.add_secrets((key,))
             # 读取密钥后再次过滤，首次发送也不允许正文包含模型密钥。
             text = self.redactor.text(text)
-            stop = threading.Event()
+            stop = self.new_turn_stop(session, profile)
             if self.jobs.full():
                 raise ValueError("对话队列已满，请稍后重试")
             previous_batch = session.get("batch_request")
@@ -471,9 +478,10 @@ class AiConversationService:
                     changes["batch_request"] = _batch_request
                 self.store.update_chat(identifier, **changes)
                 if capability is not None:
-                    self.store.update_chat(identifier, capability_turn=uuid.uuid4().hex)
+                    if not _business_continuation:
+                        self.store.update_chat(identifier, capability_turn=uuid.uuid4().hex)
                     capability.service.metrics.begin(identifier)
-                self.jobs.put_nowait((identifier, text, stop, profile, key))
+                self.jobs.put_nowait((identifier, text, stop, profile, key, _business_continuation))
                 self.message(identifier, "user", text if _user_text is None else self.redactor.text(_user_text))
             except Exception:
                 self.running.pop(identifier, None)
@@ -495,15 +503,25 @@ class AiConversationService:
             raise ValueError("当前没有等待回答的问题")
         self.send(identifier, text)
 
-    def stop(self, identifier):
+    def new_turn_stop(self, session, profile):
+        return threading.Event()
+
+    def stop(self, identifier, *, reply_id=None):
+        execution = identifier
         session = self.store.chat(identifier)
         if session.get("batch_parent"):
             identifier = session["batch_parent"]
         related = self.batch.related(identifier) if hasattr(self, "batch") else [identifier]
         with self.lock:
+            if reply_id is not None:
+                draft = self.drafts.get(execution)
+                event = self.running.get(execution)
+                if not draft or draft['reply_id'] != reply_id or not event or event.is_set():
+                    return
             for child in related:
                 if child in self.running:
                     self.running[child].set()
+        self.business_inputs.discard(session.get('thread_root') or execution)
         for child in related:
             self.actions.invalidate(child, "停止本轮，待执行授权失效")
         self.emit(f"会话{identifier[:8]}停止本轮；原挂测继续，等待必要清理")
@@ -542,10 +560,12 @@ class AiConversationService:
             raise
         self.emit(f"成功删除{count}个会话及其聊天记录、模型上下文和留存证据")
         for identifier in identifiers:
+            self.business_inputs.discard(identifier)
             self.notify(identifier)
         return count
 
     def cancel_all(self):
+        self.business_inputs.close()
         self.router.cancel()
         with self.lock:
             for stop in self.running.values():
@@ -567,8 +587,9 @@ class AiConversationService:
     def _loop(self):
         while not self.shutdown.is_set() or not self.jobs.empty():
             try:
-                identifier, text, stop, profile, key = self.jobs.get(timeout=0.1)
+                identifier, text, stop, profile, key, continuation = self.jobs.get(timeout=0.1)
             except queue.Empty:
+                self.business_inputs.expire()
                 self.version_queries.recover()
                 continue
             # The producer publishes its message/metadata before releasing this
@@ -588,12 +609,18 @@ class AiConversationService:
                         raise InterruptedError("本轮已取消")
                     self.store.update_chat(identifier, status="处理中")
                     self.notify(identifier)
-                    if session_scope(self.store.chat(identifier)) == "batch" and self.store.chat(identifier).get("batch_request"):
+                    if continuation:
+                        self.business_inputs.resume(identifier, stop, profile, key, continuation)
+                    elif session_scope(self.store.chat(identifier)) == "batch" and self.store.chat(identifier).get("batch_request"):
                         self.batch.run(identifier, stop, profile, key)
                     else:
                         self._run(identifier, text, stop, profile, key)
                 finally:
                     self.diagnostic.operation_lock.release()
+            except WaitingForBusinessInput as question:
+                self.store.update_chat(identifier, status="等你补充")
+                self.message(identifier, "assistant", str(question), "question")
+                self.emit(f"会话{identifier[:8]}等待业务资料，未提交任务")
             except Exception as exc:
                 status = "已停止" if isinstance(exc, InterruptedError) else "失败，可继续"
                 self._abort_draft(identifier, "cancelled" if isinstance(exc, InterruptedError) else "failed")
@@ -618,6 +645,7 @@ class AiConversationService:
                         self._finish_supplement_receipts(identifier, task, stop)
                         task.memory["state"] = self.store.chat(identifier)["status"]
                         self.store.update_chat(identifier, diagnostic_task=self.redactor.object(task.snapshot()))
+                self.business_inputs.finish_turn(identifier)
                 self.notify(identifier)
                 self.jobs.task_done()
 
@@ -1020,7 +1048,7 @@ class AiConversationService:
                     self.store.update_chat(identifier, status="可继续")
                     break
                 allowed = {tool["name"] for tool in tools}
-                for call in reply.calls:
+                for index, call in enumerate(reply.calls):
                     result = None
                     params = None
                     executed_tool = False
@@ -1081,6 +1109,11 @@ class AiConversationService:
                             else:
                                 result = self._collect(identifier, name, params, target, session["settings"], stop, executor)
                         self.emit(f"会话{identifier[:8]}工具完成：{name}")
+                    except WaitingForBusinessInput:
+                        for deferred in reply.calls[index:]:
+                            current.append(dict(role='tool', tool_call_id=deferred['id'],
+                                                content='等待操作员补充业务资料，本操作未执行。'))
+                        raise
                     except Exception as exc:
                         from src.models.capabilities import CapabilityError
                         result = exc.result() if isinstance(exc, CapabilityError) else {"error": self.redactor.text(str(exc)), "status": "跳过/失败，不能据此判定DUT根因"}

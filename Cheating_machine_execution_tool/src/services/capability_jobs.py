@@ -100,6 +100,13 @@ class CapabilityJobs:
             row = self.db.execute("SELECT id FROM jobs WHERE request_key=?", (request_key,)).fetchone()
         return self.status(row[0], authority) if row else None
 
+    def version_readback_history(self, principal, session_id):
+        """Original upgrade and read receipts owned by one bound local conversation."""
+        with self.lock:
+            ids = self.db.execute("SELECT id FROM jobs WHERE principal=? AND session_id=? "
+                "AND capability IN ('firmware.upgrade','device.version')", (principal, session_id)).fetchall()
+            return [self._row(job) for job, in ids]
+
     def event(self, identifier, stage, message="", *, dut_id='', channel=None, step='', level=''):
         with self.lock, self.db:
             self.db.execute("UPDATE jobs SET stage=?,updated=? WHERE id=?", (stage, time.time(), identifier))
@@ -189,6 +196,19 @@ class CapabilityJobs:
                     raise CapabilityError("closing", "程序正在退出，任务未下发")
                 now = time.time()
                 payload = dict(arguments=arguments, resources=list(resources))
+                if (authority.source == 'local' and capability in ('firmware.upgrade', 'device.version')
+                        and authority.target_endpoints and self.project_context):
+                    identity = self.project_context.identity
+                    overrides = getattr(authority, 'version_inputs', None) if capability == 'device.version' else None
+                    addresses = {(number, key): value for number, key, value in getattr(overrides, 'values', ())
+                                 if key in ('bind_ip', 'device_host')}
+                    bindings = {}
+                    for number, source, host, port in authority.target_endpoints:
+                        if number in arguments.get('channel_ids', ()):
+                            endpoint = (number, addresses.get((number, 'bind_ip'), source),
+                                        addresses.get((number, 'device_host'), host), port)
+                            bindings[str(number)] = fingerprint((identity.project_id, identity.revision, endpoint))
+                    payload['readback_targets'] = bindings
                 with self.db:
                     self.db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                         (identifier, request_key, digest, authority.principal, authority.session_id, capability,

@@ -171,16 +171,13 @@ class ChannelEvidenceEntryTests(unittest.TestCase):
         toolbar = self.window.findChild(QToolBar, 'GlobalHeader')
         overflow = toolbar.findChild(type(self.tool), 'qt_toolbar_ext_button').menu()
         self.assertFalse(any('掉线证据' in action.text() for action in overflow.actions()))
-        with patch.object(self.controller, '_show_chat') as normal:
+        with patch.object(self.controller, '_request_scope') as normal:
             self.tool.click()
-            normal.assert_called_once_with(self.views[0])
+            normal.assert_called_once_with(self.a.target.project_id, self.controller.presentation_generation, reveal=True)
         self.assertFalse(self.requests)
 
     def open_chat(self, project, *, ordinary=True):
-        if self.controller.host is None:
-            self.tool.click()
-        else:
-            self.controller.select_workspace_project(project.target.project_id)
+        self.controller.select_workspace_project(project.target.project_id)
         dialog = self.controller.windows[project.target.project_id]
         session = 'general' if ordinary else 'pc-diagnosis'
         row = ChatSessionView(session, '测试会话', '普通问答' if ordinary else '本机电脑', 'Fake', '可继续')

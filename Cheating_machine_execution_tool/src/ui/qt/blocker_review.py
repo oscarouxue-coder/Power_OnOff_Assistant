@@ -199,7 +199,7 @@ class BlockerReview:
             'pipeline': workspace.pipeline_windows,
             'model': workspace.model_settings.windows,
         }
-        dialog = dialogs.get(page, {}).get(identifier)
+        dialog = dialogs.get(page, {}).get('' if page == 'model' else identifier)
         if page == 'wizard':
             dialog = workspace.project_wizard.dialog
             if dialog is not None and dialog.project_id != identifier:
@@ -309,6 +309,8 @@ class BlockerReview:
         if self.pending is None:
             return
         expected, target = self.pending
+        if page == 'model' and not identifier:
+            identifier = expected
         if expected != identifier or target.page != page or self.waiting_for_editor:
             return
         self.pending = None

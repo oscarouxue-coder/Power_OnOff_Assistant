@@ -56,6 +56,10 @@ class WorkspaceGatewayBridge:
                 if getattr(self, 'member_permission', None) else None)
             bridge.permits_project_member = lambda principal: (self.permits_project_member(principal, identifier)
                 if getattr(self, 'permits_project_member', None) else True)
+            from src.services.platform_chat_permissions import principal_from_source
+            bridge.input_source_allowed = lambda project, source, number: (
+                project in self.bridges and number in self.bridges[project].channel_ids and
+                self.bridges[project].permits_project_member(principal_from_source(source)))
             bridge.history_references = lambda source: (self.history_references(source)
                 if getattr(self, 'history_references', None) else [])
             bridge.conversation_for_request = lambda req, source: (self.conversation_for_request(req, source)

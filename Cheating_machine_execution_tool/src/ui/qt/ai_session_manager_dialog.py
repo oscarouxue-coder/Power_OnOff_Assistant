@@ -198,7 +198,8 @@ class AiSessionManagerDialog(QDialog):
         prompt = QMessageBox(QMessageBox.Icon.Warning, '永久删除 AI 会话',
             f'从「{label}」永久删除以下 {len(identifiers)} 个会话？\n\n{preview}\n\n'
             '会话的消息、模型上下文、留存证据和所属批量子会话将删除。原始文件、诊断报告和已确认案例保留。'
-            + ('\n每条记录分别核对，运行中、待确认或无法核实的条目将保留。' if mixed else
+            + ('\n若全局会话的关联项目目录不可用，只删除工作台记录，保留各项目聊天。'
+               '\n每条记录分别核对，运行中、待确认或待核实的操作会保留对应会话。' if mixed else
                '\n任一会话仍在排查、排队或清理时，整批保留。'),
             yes | no, self)
         prompt.setTextFormat(Qt.TextFormat.PlainText)

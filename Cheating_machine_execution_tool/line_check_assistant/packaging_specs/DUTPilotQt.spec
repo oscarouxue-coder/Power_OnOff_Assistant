@@ -49,6 +49,7 @@ a = Analysis(
     binaries=[],
     datas=[(str(build_info), '.'), (str(case_snapshot), '.'),
            (str(project_root / 'line_check_assistant_README.md'), '.'),
+           (str(project_root / 'assets/ai_skills'), 'assets/ai_skills'),
            (str(icon), 'assets/icons'),
            (str(project_root / 'assets/translations/scrollbar_zh_CN.qm'), 'assets/translations'),
            (str(icon.with_name('menu-chevron.svg')), 'assets/icons'),

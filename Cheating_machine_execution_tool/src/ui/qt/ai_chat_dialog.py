@@ -135,10 +135,7 @@ class AiChatDialog(QDialog):
     reports_requested = Signal()
     cases_requested = Signal()
     workspace_selection_requested = Signal(str, str)
-    workspace_project_requested = Signal(str)
     workspace_new_requested = Signal(str)
-    monitor_model_requested = Signal()
-    setup_editor_requested = Signal(str, str)
 
     def __init__(self, project, parent):
         super().__init__(parent)
@@ -165,7 +162,9 @@ class AiChatDialog(QDialog):
         self.view = None
         self.input_drafts = {}
         self.pending_inputs = {}
+        self._sending_from_composer = False
         self.send_preview = None
+        self.stop_preview = None
         self.review_input = ''
         self.command_session = None
         self.command_entries = ()
@@ -220,12 +219,6 @@ class AiChatDialog(QDialog):
         layout.setSpacing(0)
         self.header = ModuleHeader(self, 'chat')
         header = self.header.actions
-        self.workspace_project_button = button('目标项目')
-        self.workspace_project_menu = QMenu(self.workspace_project_button)
-        self.workspace_project_menu.aboutToShow.connect(self._project_menu)
-        self.workspace_project_button.setMenu(self.workspace_project_menu)
-        self.workspace_project_button.hide()
-        header.addWidget(self.workspace_project_button)
         self.reports_button = button('诊断报告…', self.reports_requested.emit)
         header.addWidget(self.reports_button)
         self.cases_button = button('已确认案例…', self.cases_requested.emit)
@@ -279,6 +272,10 @@ class AiChatDialog(QDialog):
             lambda: self._submit('ai_chat_progress', self.view.selected))
         self.permission_action = self.session_menu.addAction('查看会话权限…',
             lambda: self._submit('ai_chat_permissions', self.view.selected))
+        self.web_search_action = self.session_menu.addAction('允许访问公开互联网', self._toggle_web_search)
+        self.web_search_action.setCheckable(True)
+        self.web_search_action.setVisible(False)
+        self.web_search_permission = None
         self.review_action = self.session_menu.addAction('查看待确认操作…',
             lambda: self._submit('ai_chat_review', self.view.selected))
         self.session_menu.addAction('查看留存证据…', lambda: self._submit('ai_chat_evidence', self.view.selected))
@@ -310,18 +307,11 @@ class AiChatDialog(QDialog):
         self.receipts.setUniformRowHeights(True)
         self.receipts.setMaximumHeight(self.fontMetrics().lineSpacing() * 6)
         self.receipts.hide()
-        pages = QHBoxLayout()
-        self.older = button('更早消息', lambda: self._submit('ai_chat_page', self.view.selected, self.view.next_cursor))
-        self.latest = button('最新消息', lambda: self._submit('ai_chat_page', self.view.selected, None))
-        pages.addWidget(self.older)
-        pages.addWidget(self.latest)
-        pages.addStretch()
-        body.addLayout(pages)
         self.transcript = AiChatTranscript()
         self.transcript.setObjectName('AiTranscript')
         body.addWidget(self.transcript, 1)
         body.addWidget(self.receipts)
-        self.session_card = AiApprovalCard()
+        self.session_card = AiApprovalCard(project_name=project.name if project.project_id else '')
         self.monitor_card = AiApprovalCard(monitor=True)
         for approval_card in (self.session_card, self.monitor_card):
             approval_card.decided.connect(lambda operation, args: self._submit(operation, *args))
@@ -350,20 +340,6 @@ class AiChatDialog(QDialog):
         self.target_button.setMenu(self.target_menu)
         actions.addWidget(self.target_button)
         actions.addStretch()
-        self.resume_setup_button = button('继续原会话', lambda: self.workspace_selection_requested.emit(
-            '', self.view.resume_setup_session))
-        self.resume_setup_button.hide()
-        actions.addWidget(self.resume_setup_button)
-        self.setup_review_button = button('预览本步', lambda: self._submit('workspace_chat_setup_action',
-            self.view.selected, 'setup_review'))
-        self.setup_confirm_button = button('确认本步', self._confirm_setup, 'primary')
-        self.setup_actions_button = button('准备操作')
-        self.setup_menu = QMenu(self.setup_actions_button)
-        self.setup_menu.aboutToShow.connect(self._setup_menu)
-        self.setup_actions_button.setMenu(self.setup_menu)
-        for control in (self.setup_review_button, self.setup_confirm_button, self.setup_actions_button):
-            control.hide()
-            actions.addWidget(control)
         self.permission_choice = QComboBox()
         self.permission_choice.setAccessibleName('当前会话操作权限')
         self.permission_choice.setToolTip('选择权限并确认聊天诊断通道，无需启用监控')
@@ -474,8 +450,6 @@ class AiChatDialog(QDialog):
 
     def _submit(self, operation, *args):
         if not self.busy:
-            if operation == 'ai_chat_page' and args[1] is None and self.view.page_cursor is None:
-                self.transcript.follow_latest()
             self.action_requested.emit(operation, args)
 
     def _new(self, operation):
@@ -505,6 +479,26 @@ class AiChatDialog(QDialog):
         else:
             selected.discard(channel)
         self._submit('ai_chat_targets', view.selected, tuple(sorted(selected)))
+
+    def _toggle_web_search(self):
+        state = self.web_search_permission
+        if not state:
+            return
+        identifier, revision, enabled = state
+        self.web_search_action.setChecked(enabled)
+        if not enabled and QMessageBox.question(self, '允许本会话访问公开互联网',
+                '助手可搜索、匿名打开公开网页及 API，并查询网络时间。当前模型可收到公开检索词、相关问题和网页摘录，可能消耗额度。授权仅用于此会话和当前模型连接，可随时关闭。是否允许？',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        if self.web_search_permission == state:
+            self._submit('workspace_chat_set_web_search', identifier, revision, not enabled)
+
+    def show_web_search_permission(self, view):
+        visible = bool(view and view.web_search_revision)
+        self.web_search_permission = (view.selected, view.web_search_revision, view.web_search_enabled) if visible else None
+        self.web_search_action.setVisible(visible)
+        self.web_search_action.setChecked(bool(visible and view.web_search_enabled))
 
     def _change_permission(self, index):
         view = self.view
@@ -551,47 +545,43 @@ class AiChatDialog(QDialog):
         cross_target = False
         if self.workspace_panel and self.workspace_selection and not self.workspace_selection[0] and text:
             from src.services.workspace_public_tools import public_request
-            cross_target = (text.startswith('切换项目') or bool(public_request(text))
+            cross_target = (text.startswith(('切换项目', '切换到项目')) or text == '清除默认项目' or bool(public_request(text))
                             or any(key != self.project_id and (key in text or name in text)
                                    for key, name in self.workspace_projects if name))
         empty_session = usable and not view.selected
-        self.composer.setEnabled(writable or empty_session)
         self.send_button.setEnabled((empty_session and (is_model_identity_question(text) or
                                      self.workspace_panel and not self.project_id and bool(text))) or
                                     (writable and bool(text) and (cross_target or selection_command(text) is not None or
                                      (not view.routing and (view.pc_diagnosis or not view.running)))))
         self.stop_button.setEnabled(self.local_evidence_pending or (writable and view.running))
-        self.older.setEnabled(bool(usable and view.next_cursor))
-        self.latest.setEnabled(bool(usable and view.selected))
         setup = view.setup_view if view else None
-        self.resume_setup_button.setVisible(bool(view and view.resume_setup_session))
-        self.resume_setup_button.setEnabled(usable and not view.running if view else False)
         if setup:
             ready = usable and not view.running and not setup['busy'] and not setup.get('locked')
             review = setup.get('review')
             can_send = (ready and not review and setup['stage'] in ('project', 'environment', 'configuration', 'steps')
                         and not (setup['stage'] == 'steps' and setup['committed'] and not setup['editable_step']))
-            self.composer.setEnabled(usable)
             self.send_button.setEnabled(bool(text) and (can_send or cross_target or
                                         usable and not view.running and not text.startswith('{')))
             self.stop_button.setEnabled(usable and view.running)
-            self.setup_review_button.setVisible(not review and setup['stage'] != 'running')
-            self.setup_review_button.setEnabled(ready)
-            self.setup_confirm_button.setVisible(bool(review))
-            self.setup_confirm_button.setEnabled(ready)
-            self.setup_actions_button.setVisible(True)
-            self.setup_actions_button.setEnabled(ready)
-        else:
-            for control in (self.setup_review_button, self.setup_confirm_button, self.setup_actions_button):
-                control.hide()
+        # A disabled editor loses keyboard focus. Lock the submitted draft in
+        # place until dispatch finishes so subsequent refreshes need no setFocus.
+        submitting = self.busy and self._sending_from_composer
+        self.composer.setReadOnly(submitting)
+        self.composer.setEnabled(submitting or writable or empty_session or bool(setup and usable))
+        if self._stopping_reply():
+            self.stop_button.setEnabled(False)
+            self.send_button.setEnabled(False)
+        elif view and view.activity and view.activity.state == 'cancelling':
+            self.stop_button.setEnabled(False)
 
     def set_busy(self, busy, *, selecting=False):
         self._busy_appearance.update(busy, self.new_button, self.monitor_button, self.manage_button,
-                                     self.target_button, self.detail_menu, self.older, self.latest,
-                                     self.send_button, self.stop_button, self.setup_review_button,
-                                     self.setup_confirm_button, self.setup_actions_button,
+                                     self.target_button, self.detail_menu,
+                                     self.send_button, self.stop_button,
                                      transient=selecting and self.view is not None)
         self.busy = busy
+        if not busy:
+            self._sending_from_composer = False
         self.session_card.setEnabled(not busy)
         self.monitor_card.setEnabled(not busy)
         if self.manager is not None:
@@ -605,8 +595,23 @@ class AiChatDialog(QDialog):
     def _stop(self):
         if self.local_evidence_pending:
             self.action_requested.emit('ai_chat_cancel_local_evidence', (self.view.selected,))
+        elif self.view.workspace_turn and self.view.running:
+            if not self._stopping_reply():
+                self._submit('workspace_chat_stop', *self.view.workspace_turn, len(self.view.draft))
+        elif self.view.activity and self.view.activity.source == 'model_reply' and self.view.activity.request_id:
+            self._submit('ai_chat_stop', self.view.selected, self.view.execution_id or self.view.selected,
+                         self.view.activity.request_id)
         else:
             self._submit('ai_chat_stop', self.view.selected, self.view.execution_id or self.view.selected)
+
+    def _stopping_reply(self):
+        return self.stop_preview and self.view and self.stop_preview[0] == self.view.workspace_turn and self.view.running
+
+    def set_stop_preview(self, turn):
+        self.stop_preview = (turn, self.view.draft) if turn else None
+        self._sync()
+        self._show_activity()
+        self._show_transcript()
 
     def _manage(self):
         if self.manager is None:
@@ -732,6 +737,8 @@ class AiChatDialog(QDialog):
         self.composer.setFocus()
 
     def acknowledge_input(self, session, submitted):
+        if submitted.startswith('/补参 '):
+            submitted = submitted.split(' ', 2)[-1]
         if self.view and self.view.selected == session:
             if self.composer.toPlainText() == submitted:
                 self.composer.clear()
@@ -739,9 +746,12 @@ class AiChatDialog(QDialog):
             self.input_drafts.pop(session, None)
 
     def track_reply(self, submitted, view):
+        session, text = submitted
+        if text.startswith('/补参 '):
+            return
         if view.selected and (view.running or view.routing or any(
                 row.identifier == view.selected and row.status == '失败，可继续' for row in view.sessions)):
-            self.pending_inputs[view.selected] = submitted
+            self.pending_inputs[view.selected] = (session, text)
 
     def _restore_failed_inputs(self, view):
         if not self.pending_inputs:
@@ -761,11 +771,23 @@ class AiChatDialog(QDialog):
     def _send(self):
         if self.send_button.isEnabled():
             self.transcript.follow_latest()
-            self._submit('ai_chat_send', self.view.selected, self.composer.toPlainText())
+            text = self.composer.toPlainText()
+            from src.services.chat_business_inputs import reply_control
+            if self.view.business_input_token and not reply_control(text):
+                text = f'/补参 {self.view.business_input_token} ' + text
+            self.composer.setFocus()
+            self._sending_from_composer = True
+            try:
+                self._submit('ai_chat_send', self.view.selected, text)
+            finally:
+                if not self.busy:
+                    self._sending_from_composer = False
 
     def begin_send_preview(self, request, session, text):
         if self.view is not None and self.view.selected == session:
-            self.send_preview = (request, session, ChatMessageView('user', text.strip(), timestamp(), 'text'))
+            self.feedback.clear()
+            preview = '正在提交业务补充资料' if text.startswith('/补参 ') else text.strip()
+            self.send_preview = (request, session, ChatMessageView('user', preview, timestamp(), 'text'))
             self._show_transcript()
 
     def finish_send_preview(self, request):
@@ -808,6 +830,8 @@ class AiChatDialog(QDialog):
 
     def _show_activity(self):
         activity = self.local_activity if self.local_evidence else self.view.activity
+        if self._stopping_reply() and activity:
+            activity = replace(activity, state='cancelling', detail='正在停止本轮回复')
         if activity is not None and activity.session_id == self.view.selected:
             status = activity.status_message()
             detail = '\n'.join(part for part in (f'类型 · {activity.source_label}', f'状态 · {activity.state_label}',
@@ -841,9 +865,20 @@ class AiChatDialog(QDialog):
         if view.setup_view:
             from src.ui.qt.power_setup_dialog import PowerSetupDialog
             setup = view.setup_view
-            material = setup['review']['summary'] if setup.get('review') else PowerSetupDialog._format_material(setup)
-            text = '\n\n'.join(part for part in (setup['prompt'], material, setup.get('note', '')) if part)
-            messages += (ChatMessageView('assistant', text, '', 'text'),)
+            review = setup.get('review')
+            prompt = setup['prompt']
+            last_reply = messages[-1].text if messages and messages[-1].role == 'assistant' else ''
+            if setup['stage'] == 'configuration':
+                text = (review['summary'] + '\n\n' + prompt) if review else prompt
+                if any(message.role == 'assistant' and message.text.endswith(text) for message in reversed(messages)):
+                    text = ''
+            else:
+                material = (review.get('wiring_summary') or review['summary']) if review else PowerSetupDialog._format_material(setup)
+                prompt = '' if last_reply.endswith(prompt) else prompt
+                text = '\n\n'.join(part for part in (prompt, material, setup.get('note', '')) if part)
+            kind = 'wiring_draft' if (review or {}).get('wiring_summary') or (not review and setup.get('wiring')) else 'text'
+            if text and view.page_cursor is None:
+                messages += (ChatMessageView('assistant', text, '', kind),)
         # A linked project's history or setup prompt can follow the workspace
         # question. Keep this turn together using its receipt, even for repeats.
         activity = view.activity
@@ -860,7 +895,10 @@ class AiChatDialog(QDialog):
             wait_text = '正在思考'
         elif view.page_cursor is None:
             wait_text = self._reply_wait_text(view)
-        self.transcript.show_messages(view.selected, messages, view.draft, view.page_cursor,
+        draft = view.draft
+        if self._stopping_reply():
+            draft, wait_text = self.stop_preview[1], ''
+        self.transcript.show_messages(view.selected, messages, draft, view.page_cursor,
                                       outgoing=outgoing, wait_text=wait_text)
         usage = view.context_usage or ChatContextUsageView(detail=view.context)
         if self.local_evidence:
@@ -913,7 +951,10 @@ class AiChatDialog(QDialog):
                                 ('收尾中', status.cleaning), ('待批准', status.waiting_approval)):
                 if count:
                     parts.append(f'{name} {count}')
-            if status.waiting_approval or status.cleaning:
+            if status.pause_reason and status.enabled:
+                state = '已暂停'
+                parts.append(status.pause_reason)
+            if status.waiting_approval or status.cleaning or status.pause_reason:
                 color = palette.warning.text
             elif status.running or status.queued:
                 color = palette.information.text
@@ -944,6 +985,8 @@ class AiChatDialog(QDialog):
         self.permission_choice.setToolTip('本地聊天操作权限；点击当前档位可重新确认授权范围'
                                           if view.permission_revision else
                                           '聊天诊断尚未确认；选择权限并确认项目通道，无需启用监控')
+        if prior is not None and prior.selected != view.selected:
+            self.feedback.clear()
         if view.decision_notice:
             self.feedback.setText(view.decision_notice)
         if prior is not None and prior.selected != view.selected:
@@ -1047,13 +1090,13 @@ class AiChatDialog(QDialog):
 
     def configure_workspace_panel(self):
         self.workspace_panel = True
-        self.workspace_project_button.show()
         if not self.project_id:
             for control in (self.reports_button, self.cases_button, self.monitor_button,
                             self.monitor_status):
                 control.hide()
 
     def show_global_permission(self, view):
+        self.show_web_search_permission(view)
         self.global_permission = (view.selected, view.permission_revision, view.project_permission)
         with QSignalBlocker(self.permission_choice):
             self.permission_choice.setCurrentIndex(self.permission_choice.findData(view.project_permission))
@@ -1103,64 +1146,6 @@ class AiChatDialog(QDialog):
             if self.workspace_selection == (project, row.identifier):
                 chosen = key
         self.manager.show_view(replace(self.view, sessions=tuple(sessions), selected=chosen, deleted=None), sources)
-
-    def _project_menu(self):
-        self.workspace_project_menu.clear()
-        scope = self.project_id or (self.view.workspace_project_id if self.view else '')
-        names = [name for _, name in self.workspace_projects]
-        for identifier, name in (('', '不指定项目'), *self.workspace_projects):
-            label = f'{name} · {identifier}' if identifier and names.count(name) > 1 else name
-            action = self.workspace_project_menu.addAction(label.replace('&', '&&'),
-                lambda checked=False, key=identifier: self.workspace_project_requested.emit(key))
-            action.setCheckable(True)
-            action.setChecked(identifier == scope)
-        if self.project_id:
-            self.workspace_project_menu.addSeparator()
-            self.workspace_project_menu.addAction('本项目监控模型…', self.monitor_model_requested.emit)
-
-    def _confirm_setup(self):
-        view = self.view
-        if not view or not view.setup_view or not view.setup_view.get('review'):
-            return
-        token = view.setup_view['review']['token']
-        result = QMessageBox.question(self, '确认本步', '是否执行已核对的本步操作？',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-        self._submit('workspace_chat_setup_action', view.selected,
-                     'setup_confirm' if result == QMessageBox.StandardButton.Yes else 'setup_cancel_review',
-                     *((token,) if result == QMessageBox.StandardButton.Yes else ()))
-
-    def _setup_menu(self):
-        self.setup_menu.clear()
-        view = self.view
-        if not view or not view.setup_view:
-            return
-        for title, op in (('查看已保存配置及候选', 'setup_read'), ('修改参测范围或测试配置', 'setup_revise')):
-            self.setup_menu.addAction(title, lambda checked=False, operation=op:
-                self._submit('workspace_chat_setup_action', view.selected, operation))
-        self.setup_menu.addAction('退出准备（保留记录）',
-            lambda: self._submit('workspace_chat_setup_action', view.selected, 'setup_leave'))
-        if view.setup_view.get('project'):
-            key = view.setup_view['project']
-            self.setup_menu.addAction('环境配置…', lambda: self.setup_editor_requested.emit(key, 'channels'))
-            self.setup_menu.addAction('测试配置…', lambda: self.setup_editor_requested.emit(key, 'configuration'))
-        import json
-        options = [(i, step) for i, step in enumerate(json.loads(view.setup_view['steps']))
-                   if step.get('status') in ('failed', 'stopped', 'skipped')]
-        if options:
-            def retry():
-                choices = [f"{i + 1}. {step['kind']} · {step['channels']}" for i, step in options]
-                choice, accepted = QInputDialog.getItem(self, '重新准备步骤', '请选择已核对的步骤', choices, 0, False)
-                if accepted:
-                    self._submit('workspace_chat_setup_action', view.selected, 'setup_retry',
-                                 options[choices.index(choice)][0])
-            self.setup_menu.addAction('重新准备失败步骤…', retry)
-        if view.setup_view.get('job') and view.setup_view.get('active'):
-            def stop():
-                if QMessageBox.question(self, '安全停止', '是否请求停止本批挂测并等待原任务收尾？',
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
-                    self._submit('workspace_chat_setup_action', view.selected, 'setup_stop')
-            self.setup_menu.addAction('安全停止挂测…', stop)
 
     def show_progress(self, identifier, text):
         self.show_session_details(identifier, '连续诊断进展', text)

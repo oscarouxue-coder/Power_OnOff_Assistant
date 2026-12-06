@@ -179,6 +179,13 @@ class DingTalkRemoteService:
     def receive(self, data):
         """Stream线程：仅校验身份/入箱，不等待模型或UI。"""
         message = RemoteMessage.parse(data)
+        from src.services.chat_business_inputs import remote_reply
+        with self.lock:
+            private = (str(data.get('conversationType')) == '1' and not self.stop_event.is_set()
+                       and self.config['enabled'] and message.robot == self.config['robot_code']
+                       and message.corp == self.config['corp'])
+        if remote_reply('dingtalk', message, private):
+            return
         with self.lock:
             if self.stop_event.is_set() or message.robot != self.config["robot_code"]:
                 return

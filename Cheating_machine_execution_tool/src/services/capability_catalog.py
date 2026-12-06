@@ -161,7 +161,7 @@ def business_catalog():
                    "仅查询模型元数据；模型/密钥配置写入与选择仍须本地控制面，尚未开放自动化适配" if identifier == "ai.profiles" else
                    "共用本机IPv4枚举及已保存配置；设置/保存仍为本地模型配置控制面，AI写入尚未开放" if identifier == "ai.source_ip" else
                    "可查询/按版本启停/删除；新增和内容修订中的根因/复测确认保留真实人工控制面" if identifier == "ai.cases" else
-                   "主动只读查询，明确版本请求共用受控多通道Job；保留登录授权和资源校验、逐台返回真实结果、不重放；现场验收待确认" if identifier == "device.version" else
+                   "原生对话先询问缺少的连接资料，补齐后复核原授权并逐台查询。确认同机后可沿用另一授权项目的登录资料，默认仅本次使用。现场验收待确认" if identifier == "device.version" else
                    "已有受控接口，真实Windows/模型/DUT验收另列" if capability else pending_reasons[identifier]))
         group = identifier.split('.')[0]
         tests = ('test_capability_settings.py',) if identifier in ('firmware.settings', 'onu.settings') else (
@@ -178,7 +178,8 @@ def business_catalog():
                               tests=['test_feishu_dependency_repair.py', 'test_qt_workspace_adapter.py',
                                      'qt_workbench_probe.py'])
         if identifier == "device.version":
-            result[-1]['tests'].extend(('test_ai_version_query.py', 'test_ai_multichannel_dispatch.py', 'test_qt_native_business.py'))
+            result[-1]['tests'].extend(('test_ai_version_query.py', 'test_ai_multichannel_dispatch.py',
+                                        'test_qt_native_business.py', 'test_qt_global_project_access.py'))
     project_actions = (
         ('projects.list', '查询已打开项目', '_update_menu', 'workspace.projects.list'),
         ('projects.create', '新建项目', 'new_project', ''),
@@ -210,11 +211,19 @@ def business_catalog():
             tests=['test_project_management.py', 'test_project_workspace.py', 'test_workspace_platforms.py',
                    'test_project_completion.py', 'test_multi_project_business_validation.py']))
     local_workflows = (
-        ('ai.power_setup', '本机开关机挂测准备', 'ai_chat_dialog.py', '_confirm_setup',
+        ('ai.native_skills', '原生助手只读技能查询', 'ai_chat_controller.py', 'submit',
+         'WorkspaceSkills / run_review / QtExecutionAdapter / CapabilityJobs', 'native.skills.use',
+         '本机原生会话在原项目、授权通道与批次范围内复盘、核对配置和读回，不提交设备写操作。',
+         ['test_native_skills.py', 'qt_workbench_probe.py']),
+        ('ai.native_skill_teaching', '教助手、修订和恢复操作习惯', 'ai_chat_controller.py', 'submit',
+         'WorkspaceSkills / native_skill_catalog', 'local_confirmation',
+         '技能用法咨询只返回当前保存范围和教学说明。操作员确认草稿后，教法按本项目或本机通用分别保存。',
+         ['test_native_skills.py', 'test_qt_workspace_chat.py', 'qt_workbench_probe.py']),
+        ('ai.power_setup', '本机开关机挂测准备', 'ai_chat_controller.py', 'open_setup',
          'WorkspaceChat / QtPowerSetup / QtConfigurationService / QtExecutionAdapter', 'local_confirmation',
-         '统一会话只收集草稿；本机操作员仍须确认建项、接线、配置及原业务，沿用原生 Agent 和任务收尾',
+         '本机操作员在原对话核对自动预览并明确回复确认，修改、取消、失败重试及安全停止沿用原项目和任务',
          ['test_qt_power_setup.py', 'test_qt_workspace_chat.py', 'qt_workbench_probe.py']),
-        ('ai.workspace_chat', '全局 AI 会话、权限与目标选择', 'ai_chat_controller.py', 'choose_workspace_target',
+        ('ai.workspace_chat', '全局 AI 会话、权限与目标选择', 'ai_chat_controller.py', 'select_workspace_session',
          'WorkspaceChat / QtAiChat / WorkspacePublicTools', 'local_confirmation',
          '本机操作者设置会话权限或改变后续请求的目标。已受理任务保留原执行目标，各项目执行服务返回真实回执。公共操作接口见下方清单。',
          ['test_qt_workspace_chat.py', 'test_workspace_public_tools.py', 'qt_workbench_probe.py']),
@@ -310,7 +319,7 @@ def business_catalog():
             capability, reason = 'service_aging.monitor', '核对保存的计划、完整批次通道和资源后，共用原老化任务。'
         elif identifier == 'service_aging.history':
             capability, reason = 'service_aging.history.read / project.manage.export', '本机按项目分页查询批次或观测，导出文件由本机确认。'
-        native = identifier in ('service_aging.incident_review', 'ai.native_business', 'ai.chat_targets')
+        native = identifier in ('service_aging.incident_review', 'ai.native_business', 'ai.chat_targets', 'ai.native_skills')
         native = native or identifier in ('service_aging.start', 'service_aging.history')
         result.append(dict(feature_id=identifier, name=name, gui_file='src/ui/qt/' + filename, gui_entry=entry,
                            service=service, resources=(['project', 'configuration'] if identifier.startswith('remote.')

@@ -33,15 +33,19 @@ class AiMonitorDialog(QDialog):
             reason.setWordWrap(True)
             layout.addWidget(reason)
             self.engine.setEnabled(False)
+        self.engine.setVisible(chat_scope)
         layout.addWidget(self.engine)
-        message = QLabel(f"模型 {view['model'] or '未配置'} · {view['provider']}\n"
-                         "启用后可登录所选设备读取状态。发送给此模型的诊断材料可能含设备账号和密码。")
-        message.setWordWrap(True)
-        layout.addWidget(message)
+        self.model_label = QLabel()
+        self.model_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.model_label.setWordWrap(True)
+        layout.addWidget(self.model_label)
+
         def show_model():
             model = view.get('zcode_model') if self.engine.currentData() == 'zcode' else view.get('native_model', view['model'])
-            message.setText(f"模型 {model or '未配置'} · 启用后可登录所选设备读取状态，并向所选模型发送诊断材料。")
-        self.engine.currentIndexChanged.connect(show_model)
+            self._show_model(model)
+
+        if chat_scope:
+            self.engine.currentIndexChanged.connect(show_model)
         show_model()
         self.channels = QListWidget()
         self.channels.setAccessibleName('确认诊断目标')
@@ -117,8 +121,15 @@ class AiMonitorDialog(QDialog):
         row.addWidget(button('取消', self.reject), 1, 1)
         layout.addLayout(row)
 
+    def _show_model(self, model):
+        self.model_label.setText(f"模型 {model or '未配置'} · 启用后可登录所选设备读取状态，并向所选模型发送诊断材料。")
+
     def update_status(self, status):
+        if not self.chat_scope and status.get('selected_model') is not None:
+            self._show_model(status['selected_model'])
         state = '监控已启用' if status['enabled'] else '监控已关闭'
+        if status.get('pause_reason') and status['enabled']:
+            state = '新异常暂停自动诊断 · ' + status['pause_reason']
         self.status.setText(f"{state} · 排队 {status['queued']} · 运行 {status['running']} · 收尾 {status['cleaning']} · 待批准 {status['waiting_approval']}")
 
     def submit(self, operation, *args):

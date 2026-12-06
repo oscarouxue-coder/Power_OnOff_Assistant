@@ -240,6 +240,40 @@ class VersionQueryTests(unittest.TestCase):
                 job = self.capabilities.jobs.status(self.record(identifier)["job_id"], self.service.capabilities.authority(identifier))
                 self.assertEqual(job["request"]["arguments"]["channel_ids"], [1, 3])
 
+    def test_private_supplement_checks_original_platform_member_and_deduplicates(self):
+        from src.services.chat_business_inputs import remote_reply
+        for platform in ('dingtalk', 'feishu'):
+            source = dict(kind=platform, robot='bot', corp='corp', group='group', sender='member', chat_type='group')
+            login = TelnetSettings(user='', password='')
+            with self.subTest(platform=platform), patch(MODULE + 'TestItemConfigStore.load',
+                    return_value=SimpleNamespace(telnet=login)), patch(MODULE + 'query_device_project_info',
+                    side_effect=self.device) as device, patch.object(self.service, '_review_action',
+                    return_value=ActionAssessment('ordinary', 'fixed version query')):
+                sid = self.query('查询 DUT01 软件版本', source=source)
+                req = self.service.business_inputs.pending(self.store.chat(sid).get('thread_root') or sid)
+                self.assertEqual(self.record(sid)['state'], 'waiting_input')
+                self.assertIn('私聊', req.prompt())
+                def reply(mid, body, private=True, **identity):
+                    msg = dict(robot='bot', corp='corp', group='dm' if private else 'group', sender='member')
+                    msg.update(identity)
+                    return remote_reply(platform, SimpleNamespace(**msg, id=mid, text=body), private)
+                password = f'/补参 {req.token} 密码=private-fixture'
+                for wrong in ({'sender': 'other'}, {'corp': 'other'}, {'robot': 'other'}):
+                    self.assertTrue(reply('wrong', password, **wrong))
+                self.assertTrue(reply('group', password, False))
+                self.assertTrue(reply('group2', '密码=private-fixture', False))
+                self.assertFalse(req.overrides)
+                self.assertTrue(reply('first', f'/补参 {req.token} 用户名=member'))
+                self.assertTrue(reply('first', password))
+                self.assertEqual(req.missing, {(0, 'password'): 'Telnet 密码'})
+                self.assertTrue(reply('second', password))
+                self.service.jobs.join()
+                self.assertTrue(reply('second', password))
+                self.assertEqual(self.record(sid)['state'], 'completed', self.logs[-8:])
+                device.assert_called_once()
+                self.assertNotIn('private-fixture', str((self.store.chat_items(sid), self.logs, self.requests,
+                                                       self.store.actions(sid))))
+
     def test_remote_thread_dispatches_default_and_temporary_version_queries(self):
         for platform in ('feishu', 'dingtalk'):
             source = dict(kind=platform, robot='bot', corp='corp', group='group', sender='member', chat_type='group')

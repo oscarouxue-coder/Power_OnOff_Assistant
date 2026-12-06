@@ -44,8 +44,7 @@ class AiBatchService:
     def current(self, session):
         targets = session.get("batch_targets", [])
         return bool(targets) and all(
-            self.owner.diagnostic.targets.get(t["channel"]) == DiagnosticTarget(**t)
-            and self.owner.target_current(DiagnosticTarget(**t)) for t in targets)
+            self.owner.session_target_current(session['id'], DiagnosticTarget(**t)) for t in targets)
 
     def fast_route(self, text, current, targets, fresh):
         """只识别完整的目标澄清/续查表达，其它自然语言交由无工具路由。"""

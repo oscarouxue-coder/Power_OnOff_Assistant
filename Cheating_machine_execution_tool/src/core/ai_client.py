@@ -8,16 +8,23 @@ import json
 import re
 import threading
 import requests
+from urllib3.exceptions import TimeoutError as UrllibTimeoutError
 
 from src.models.ai_diagnostics import ModelReply
 from src.core.ai_stream import ModelStream
+from src.core.ai_request_stop import ModelRequestStop
 from src.core.ai_source_ip import SourceIpAdapter, require_source_ip
 from src.core.ai_gateway_network import collect_gateway_network, proxy_snapshot, transport_error
 from src.services.ai_store import canonical_url, profile_fingerprint
 
 
 class ModelServiceError(RuntimeError):
-    pass
+    status_code = None
+    unsupported_search = False
+
+
+class ModelRequestTimeout(ModelServiceError):
+    """The model transport exhausted its configured request timeout."""
 
 
 class ContextLengthError(ModelServiceError):
@@ -48,7 +55,9 @@ class DiagnosticModelClient:
         self.key = key
         self.redactor = redactor
         self.redactor.add_secrets((key,))
-        self.session = session or requests.Session()
+        self._owns_session = session is None
+        self.session = requests.Session() if self._owns_session else session
+        self._turn_stop = None
         if profile.source_ip:
             for scheme in ("http://", "https://"):
                 self.session.mount(scheme, SourceIpAdapter(profile.source_ip))
@@ -69,7 +78,7 @@ class DiagnosticModelClient:
         if self.emit is not None:
             self.emit(self.redactor.text(message))
 
-    def _request(self, method, path, payload=None, stop=None, on_text=None):
+    def _request(self, method, path, payload=None, stop=None, on_text=None, *, may_dispatch=None):
         observation = getattr(self, '_supplement_dispatch', None)
         if observation is not None and observation.payload is not None and observation.payload is payload and method == 'POST':
             observation.reached = True
@@ -77,6 +86,15 @@ class DiagnosticModelClient:
             observation = None
         if stop is not None and stop.is_set():
             raise InterruptedError("诊断已取消")
+        turn_stop = stop if isinstance(stop, ModelRequestStop) else None
+        if self._owns_session and self._turn_stop is not turn_stop:
+            for scheme in ("http://", "https://"):
+                previous = self.session.get_adapter(scheme)
+                adapter = (SourceIpAdapter(self.profile.source_ip, turn_stop)
+                           if self.profile.source_ip or turn_stop is not None else requests.adapters.HTTPAdapter())
+                self.session.mount(scheme, adapter)
+                previous.close()
+            self._turn_stop = turn_stop
         url = request_url(self.profile.base_url, path)
         try:
             require_source_ip(self.profile.source_ip)
@@ -97,6 +115,8 @@ class DiagnosticModelClient:
                             if inputs[index] == self.redactor.object(observation.history[index]))
                 except Exception:
                     observation.matched = ()
+            if (stop is not None and stop.is_set()) or (may_dispatch is not None and not may_dispatch()):
+                raise InterruptedError("请求已取消")
             response = self.session.request(
                 method, url, headers={"Authorization": "Bearer " + self.key,
                                       "Content-Type": "application/json"},
@@ -111,7 +131,8 @@ class DiagnosticModelClient:
                         # Presentation metadata is never a condition for processing the original response.
                         pass
                 if not 200 <= response.status_code < 300:
-                    if response.status_code in (400, 413, 422) and self._context_error(response, stop):
+                    rejection = self._rejection(response, stop) if response.status_code in (400, 413, 422) else ''
+                    if rejection == 'context':
                         raise ContextLengthError("服务返回上下文超限；请调整容量或缩短材料")
                     # 不输出服务响应正文/请求头，避免代理回显密钥及原始输入。
                     category = {401: "密钥无效", 403: "权限不足", 404: "地址或模型不存在",
@@ -120,7 +141,10 @@ class DiagnosticModelClient:
                     if response.status_code == 404:
                         detail += "；请核对路径及模型ID，不会自动切换/v1或重发"
                     self._emit("[AI请求] 失败：" + detail)
-                    raise ModelServiceError(self.redactor.text(detail))
+                    error = ModelServiceError(self.redactor.text(detail))
+                    error.status_code = response.status_code
+                    error.unsupported_search = rejection == 'web_search'
+                    raise error
                 chunks, size = bytearray(), 0
                 decoder = ModelStream(self.profile.protocol, lambda text: on_text(self.redactor.stream_text(text))) if on_text else None
                 streaming = None
@@ -159,39 +183,51 @@ class DiagnosticModelClient:
             detail = transport_error(exc)
             self._emit("[AI请求] 失败：" + detail + "；开始当前网络诊断（不重发模型请求）")
             network = collect_gateway_network(url, proxy, stop, self._emit, source_ip=self.profile.source_ip)
-            raise ModelServiceError(self.redactor.text(detail + "；" + network)) from None
+            # requests wraps an iter_content read timeout in ConnectionError.
+            timed_out = isinstance(exc, requests.Timeout) or any(isinstance(cause, (TimeoutError, UrllibTimeoutError))
+                                                                  for cause in exc.args)
+            error_type = ModelRequestTimeout if timed_out else ModelServiceError
+            raise error_type(self.redactor.text(detail + "；" + network)) from None
         except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
+            if stop is not None and stop.is_set():
+                raise InterruptedError("诊断已取消") from None
             self._emit("[AI请求] 失败：网络或响应解析异常 " + type(exc).__name__)
             raise ModelServiceError("模型网络或响应解析失败：" + type(exc).__name__) from None
 
     @staticmethod
-    def _context_error(response, stop):
+    def _rejection(response, stop):
         # 有界读取仅用于识别错误类别；不回显正文，防止代理回显认证密钥。
         data = bytearray()
         for chunk in response.iter_content(8192):
             if stop is not None and stop.is_set():
                 raise InterruptedError("诊断已取消")
             if len(data) + len(chunk) > 65536:
-                return False
+                return ''
             data.extend(chunk)
         try:
             body = json.loads(data)
         except (ValueError, TypeError):
-            return False
+            return ''
         if not isinstance(body, dict):
-            return False
+            return ''
         error = body.get("error", body)
         if isinstance(error, str):
             error = {"message": error}
         if not isinstance(error, dict):
-            return False
+            return ''
         codes = {"context_length_exceeded", "max_context_length_exceeded", "input_too_long", "too_many_tokens"}
         if any(error.get(field) in codes for field in ("code", "type") if isinstance(error.get(field), str)):
-            return True
+            return 'context'
         message = error.get("message", "")
-        return isinstance(message, str) and bool(re.search(
-            r"maximum context length|context length (?:is )?exceeded|exceeds? (?:the )?context window|prompt is too long",
-            message, re.I))
+        if isinstance(message, str) and re.search(
+                r"maximum context length|context length (?:is )?exceeded|exceeds? (?:the )?context window|prompt is too long",
+                message, re.I):
+            return 'context'
+        detail = ' '.join(str(error.get(k, '')) for k in ('param', 'code', 'message')).lower()
+        if re.search(r'web[ _-]search', detail) and re.search(
+                r'not support|unsupported|unknown|not permitted|unrecognized|extra|not allowed|不支持', detail):
+            return 'web_search'
+        return ''
 
     def model_details(self, stop=None):
         response = self._request("GET", "models", stop=stop)
@@ -228,7 +264,21 @@ class DiagnosticModelClient:
         # 当前厂商思考字段仅供协议续接。
         return self.redactor.object(payload)
 
-    def complete(self, history, tools=(), stop=None, on_text=None):
+    def search_web(self, payload, stop, *, may_dispatch=None):
+        from src.core.ai_web_search import SearchUnavailable
+        path = 'responses' if self.profile.protocol == 'responses' else 'chat/completions'
+        try:
+            return self._request('POST', path, payload, stop, may_dispatch=may_dispatch)
+        except ModelServiceError as error:
+            if error.unsupported_search:
+                raise SearchUnavailable('当前网关或模型不支持联网检索。') from error
+            if error.status_code in (400, 404, 422):
+                raise SearchUnavailable('当前网关或模型未接受联网检索请求，请核对协议及模型支持情况。') from error
+            if error.status_code in (401, 403, 429):
+                raise SearchUnavailable('此次检索受限，请核对网关授权或额度。') from error
+            raise SearchUnavailable('此次检索未完成，请检查网关连接、超时或服务状态后重试。') from error
+
+    def complete(self, history, tools=(), stop=None, on_text=None, *, may_dispatch=None):
         profile = self.profile
         payload = self.request_payload(history, tools)
         if on_text is not None:
@@ -237,7 +287,7 @@ class DiagnosticModelClient:
         if observation is not None and observation.history is history:
             observation.payload = payload
         response = self._request("POST", "responses" if profile.protocol == "responses" else "chat/completions",
-                                 payload, stop, on_text)
+                                 payload, stop, on_text, **({'may_dispatch': may_dispatch} if may_dispatch else {}))
         calls = []
         if profile.protocol == "responses":
             output = response.get("output", [])
@@ -283,19 +333,32 @@ class DiagnosticModelClient:
             raise ModelServiceError("普通问答未返回文本")
         tool = {"name": "connection_test", "description": "无副作用的连接能力测试；请调用一次。",
                 "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}
+        stage = '工具调用'
         try:
             reply = self.complete([{"role": "user", "content": "请调用 connection_test，然后根据工具返回回复 OK。"}], [tool], stop)
-            if len(reply.calls) != 1 or reply.calls[0]["name"] != "connection_test" or json.loads(reply.calls[0]["arguments"]) != {}:
+            if len(reply.calls) != 1:
                 return "可问答", "未完成有效工具调用；主动采集禁用"
-            history = reply.history + [self.tool_result(reply.calls[0], {"ok": True})]
+            call = reply.calls[0]
+            if not isinstance(call, dict) or call.get("name") != "connection_test" or not call.get("id"):
+                return "可问答", "未完成有效工具调用；主动采集禁用"
+            if json.loads(call.get("arguments")) != {}:
+                return "可问答", "工具调用参数无效；主动采集禁用"
+            history = reply.history + [self.tool_result(call, {"ok": True})]
+            stage = '工具结果续接'
             final = self.complete(history, stop=stop)
             if final.calls or not final.text.strip():
                 return "可问答", "工具结果续接失败；主动采集禁用"
             return "可自动诊断", "普通问答、工具调用及结果续接通过"
         except InterruptedError:
             raise
-        except (ModelServiceError, ValueError, TypeError):
-            return "可问答", "工具调用不兼容；主动采集禁用"
+        except ModelRequestTimeout:
+            return "可问答", stage + "超时；主动采集禁用"
+        except ModelServiceError as error:
+            if error.status_code == 429:
+                return "可问答", stage + "受限（HTTP 429）；主动采集禁用"
+            return "可问答", stage + "请求失败：" + str(error) + "；主动采集禁用"
+        except (ValueError, TypeError):
+            return "可问答", stage + "返回格式无效；主动采集禁用"
 
     def close(self):
         self.session.close()

@@ -121,17 +121,6 @@ class WorkspaceResources:
             result.add(key)
         return tuple(sorted(result))
 
-    def check_power_selection(self, project_id, port, numbers):
-        keys = set(power_channel_keys(port, numbers))
-        if not keys:
-            return
-        for entry in self.lease_entries():
-            if entry.resource_key in keys and entry.project_id != project_id:
-                number = int(entry.resource_key.rsplit(':', 1)[1])
-                name = entry.project_name or '其他项目或待核实任务'
-                raise ReviewRequired('resource_busy', f'{port.upper()} CH{number:02d} 已由“{name}”占用',
-                                     'channels', 'enabled', channels=(number,), reference=entry.resource_key)
-
     def check_power_bindings(self, project_id, bindings):
         targets = {power_binding_keys((binding,))[0]: binding for binding in bindings}
         if not targets:

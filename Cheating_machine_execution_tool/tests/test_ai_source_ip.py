@@ -29,6 +29,7 @@ from cryptography.x509.oid import NameOID
 
 from src.core.ai_client import DiagnosticModelClient, ModelServiceError
 from src.core.ai_gateway_network import collect_gateway_network, _probe
+from src.core.ai_request_stop import ModelRequestStop
 from src.core.ai_source_ip import SourceIpAdapter, list_source_ips, normalize_source_ip, require_source_ip
 from src.models.ai_diagnostics import ProviderProfile
 from src.services.ai_store import DiagnosticStore, profile_fingerprint
@@ -430,15 +431,19 @@ class LocalConnectionTests(unittest.TestCase):
             for protocol in ("chat_completions", "responses"):
                 with self.subTest(tls=tls, protocol=protocol), patch("src.core.ai_client.request_url",
                         side_effect=lambda _base, path: base + "/" + path):
-                    session = requests.Session()
-                    session.trust_env = False
-                    session.verify = self.cert
                     client = DiagnosticModelClient(ProviderProfile(source_ip="127.0.0.1", protocol=protocol, model="local-model"),
-                                                   "test-only-key", DiagnosticRedactor(), session)
+                                                   "test-only-key", DiagnosticRedactor())
+                    client.session.trust_env = False
+                    client.session.verify = self.cert
                     try:
                         self.assertEqual(client.models(), ("local-model",))
                         self.assertEqual(client.complete_stream([], on_text=lambda _t: None).text, "OK")
                         self.assertEqual([record[0] for record in self.records[-2:]], ["127.0.0.1"] * 2)
+                        stop = ModelRequestStop()
+                        self.assertEqual(client.complete_stream([], stop=stop, on_text=lambda _t: None).text, "OK")
+                        stop.set()
+                        self.assertEqual(client.models(), ("local-model",))
+                        self.assertEqual(self.records[-1][0], "127.0.0.1")
                     finally:
                         client.close()
 

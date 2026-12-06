@@ -126,7 +126,9 @@ class AiDiagnosticService:
             for stage, stop in self.monitor_jobs.values():
                 counts["cleaning" if stop.is_set() else stage] += 1
             return MonitorStatus(bool(self.trigger.enabled), self.run_active,
-                                 waiting_approval=self.monitor.waiting_count(), **counts)
+                                 waiting_approval=self.monitor.waiting_count(),
+                                 pause_reason=self.monitor.pause_reason if self.trigger.enabled else "",
+                                 selected_model=self.monitor.selected_model, **counts)
 
     def observe_serial(self, vlan, event):
         self.serial_receiver.targets = self.targets
@@ -192,6 +194,9 @@ class AiDiagnosticService:
                     if channel in self.targets:
                         self.trigger.append(channel, self.redactor.text(raw))
                 for event in self.adapter.consume(self.run_id, message):
+                    # Paused anomalies must not consume the next diagnostic's cooldown.
+                    if self.monitor.pause_reason and event.status in ("retry", "error", "failed"):
+                        continue
                     decision = self.trigger.observe(event)
                     if event.status in ("success", "cancelled"):
                         self.cancel_channel(event.channel)
@@ -212,7 +217,7 @@ class AiDiagnosticService:
             target = self.targets.get(channel)
             if target is None:
                 raise ValueError("请选择已配置的目标通道")
-            profile = self.profile
+            profile = self.monitor.admission_profile() if automatic else self.profile
             if profile is None:
                 raise ValueError("请先选择并保存模型接入配置")
             job = DiagnosticJob(uuid.uuid4().hex, profile, target, self.redactor.text(question),

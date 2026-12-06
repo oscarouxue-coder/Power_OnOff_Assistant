@@ -105,6 +105,15 @@ def _compile_time(proc_version_output: str) -> str:
 
 def _login(session: TelnetSession, telnet: TelnetSettings, emit: Output) -> None:
     """按测试项配置的现有 Telnet 提示符完成登录。"""
+    if telnet.telnet_no_user_password_flag:
+        if not telnet.login_success_flag.strip():
+            raise RuntimeError("免密登录缺少登录成功提示符")
+        session.write(b"\r", sensitive=False)
+        if session.wait_for_any([telnet.login_success_flag], 20.0, 0) is None:
+            raise RuntimeError("免密登录超时：未收到登录成功提示符")
+        emit("[项目信息] Telnet 免用户名密码登录成功。")
+        run_telnet_post_login(session, telnet, lambda line: emit(f"[项目信息] {line}"), time.sleep)
+        return
     if not (telnet.input_user_flag or "").strip():
         raise RuntimeError("Telnet 用户名提示符为空，无法查询样机版本")
     if not (telnet.input_password_flag or "").strip():
@@ -129,7 +138,7 @@ def _login(session: TelnetSession, telnet: TelnetSettings, emit: Output) -> None
     if session.wait_for_any([telnet.input_password_flag], 10.0, cursor) is None:
         raise RuntimeError(f"登录超时：未收到密码提示符 '{telnet.input_password_flag}'")
     cursor = session.cursor()
-    session.send_line(telnet.password, sensitive=False)
+    session.send_line(telnet.password, sensitive=True)
     if cms_login:
         emit("[项目信息] 已发送密码（隐藏），等待登录成功提示符 >。")
     time.sleep(LOGIN_INTER_STEP_SLEEP_SECONDS)

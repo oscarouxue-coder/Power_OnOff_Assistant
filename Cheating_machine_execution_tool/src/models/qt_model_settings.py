@@ -6,6 +6,7 @@ from src.models.ai_diagnostics import ProviderProfile
 
 
 QT_DEFAULT_MAX_OUTPUT = 8192
+TEST_ENGINES = ('原生 Agent', 'ZCode CLI')
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,5 @@ class ModelSettingsView:
     model_ids: Tuple[str, ...] = ()
     review_field: str = ''
     zcode_path: str = ''
-    zcode_follow_project: bool = True
     zcode_project_model: str = ''
     engine_results: Tuple[str, ...] = ()

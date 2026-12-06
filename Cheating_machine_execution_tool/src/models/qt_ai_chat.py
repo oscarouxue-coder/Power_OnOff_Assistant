@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 from typing import Optional, Tuple
 
-from src.models.ai_diagnostics import MonitorStatus
+from src.models.ai_diagnostics import MonitorStatus, ProviderProfile
 
 CHAT_MANAGEMENT = frozenset(('ai_chat_manage', 'ai_chat_manage_rename', 'ai_chat_delete_many'))
 CHAT_OPERATIONS = frozenset(('ai_chat_open', 'ai_chat_poll', 'ai_chat_select', 'ai_chat_new', 'ai_chat_send',
@@ -65,6 +65,7 @@ class ChatMessageView:
     stream_state: str = ''
     project_id: str = ''
     stored_in_project: str = ''
+    sources: Tuple[Tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -83,7 +84,9 @@ class ChatActivityView:
     def state_label(self):
         return {'accepted': '已受理', 'running': '运行中', 'completed': '已完成',
                  'cancelling': '正在取消', 'cancelled': '已取消', 'failed': '未完成',
-                 'rejected': '未受理', 'not_started': '未开始'}[self.state]
+                 'waiting_input': '等待补充信息', 'waiting_project': '等待选择项目', 'forwarding': '等待项目受理',
+                 'preview': '等待启动确认', 'waiting_approval': '等待批准', 'submitted': '已提交', 'handed_off': '已转交项目',
+                 'rejected': '未受理', 'not_started': '未提交'}.get(self.state, '状态待核实')
 
     def status_message(self):
         request = ('查询编号 #' if self.source == 'local_evidence' else '请求编号 ') + self.request_id if self.request_id else ''
@@ -181,6 +184,27 @@ class ChatWorkspaceView:
     workspace_project_id: str = ''
     resume_setup_session: str = ''
     workspace_links: Optional[Tuple[Tuple[str, str, str], ...]] = None
+    web_search_enabled: bool = False
+    web_search_revision: str = ''
+    business_input_token: str = ''
+    native_skill_aliases: Tuple[str, ...] = ()
+    has_skill_review: bool = False
+    has_skill_version: bool = False
+    workspace_turn: Tuple[str, ...] = ()
+
+    def project_reply(self, project, view):
+        """Overlay only the linked workstation request that this project panel displays."""
+        if (not self.workspace_turn or self.workspace_project_id != project
+                or (project, view.selected, self.selected) not in (self.workspace_links or ())
+                or view.running or view.session_approval or view.operator_review):
+            return view
+        if not self.running:
+            stopped = next((m for m in reversed(self.messages) if m.kind == 'stopped_reply'
+                            and m.reply_id == self.workspace_turn[1]), None)
+            if stopped is None or any(m.created > stopped.created for m in view.messages):
+                return view
+        return replace(view, running=self.running, draft=self.draft, workspace_turn=self.workspace_turn,
+                       activity=replace(self.activity, session_id=view.selected), context_usage=self.context_usage)
 
 
 @dataclass(frozen=True)
@@ -190,6 +214,7 @@ class WorkspaceChatDeletion:
     removed_links: tuple
     project_views: dict
     notice: str
+    unavailable_links: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -212,3 +237,5 @@ class WorkspaceChatRoute:
     power_channels: Tuple[int, ...] = ()
     temporary_target: bool = False
     current_project_view: Optional[ChatWorkspaceView] = None
+    operation_request_id: str = ''
+    forward_profile: Optional[ProviderProfile] = None

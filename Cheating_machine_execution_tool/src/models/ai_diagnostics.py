@@ -88,6 +88,8 @@ class MonitorStatus:
     running: int = 0
     cleaning: int = 0
     waiting_approval: int = 0
+    pause_reason: str = ''
+    selected_model: str | None = None
 
 
 @dataclass(frozen=True)

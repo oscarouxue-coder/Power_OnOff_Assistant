@@ -447,21 +447,30 @@ class DeviceCapabilities:
         return self._job("aging.resume", arguments, authority, run)
 
     def _version(self, arguments, authority):
+        from src.services.version_connection_inputs import required_inputs
         def check_endpoints(channels, telnet):
+            missing = required_inputs(channels, telnet, authority.version_inputs)
+            if missing:
+                raise CapabilityError("missing_input", "请补充" + "、".join(missing.values()) + "。", dispatched=False)
             expected = {row[0]: row[1:] for row in authority.target_endpoints}
             if expected and any(expected.get(int(c.section.rsplit('_', 1)[1])) !=
                                 (c.network_card_ip, c.device_manage_ip, int(telnet.port or 23)) for c in channels):
                 raise CapabilityError("target_changed", "版本查询端点与原会话快照不一致，未下发")
         def precheck():
-            if authority.target_endpoints:
-                _, channels = self.selected(arguments, authority)
-                check_endpoints(channels, TestItemConfigStore(self.config_path).load(required=True).telnet)
+            _, channels = self.selected(arguments, authority)
+            check_endpoints(channels, TestItemConfigStore(self.config_path).load(required=True).telnet)
+        precheck()
         def run(context, snapshot, channels):
             config = TestItemConfigStore(self.config_path).load(required=True)
             check_endpoints(channels, config.telnet)
             values = []
             halted = ""
             for channel in channels:
+                saved_channel = channel
+                telnet = config.telnet
+                if authority.version_inputs:
+                    number = int(channel.section.rsplit('_', 1)[1])
+                    channel, telnet = authority.version_inputs.effective(number, saved_channel, telnet)
                 row = dict(channel=channel.section, bind_ip=channel.network_card_ip,
                            device_host=channel.device_manage_ip)
                 if not halted and context.stop.is_set():
@@ -479,7 +488,7 @@ class DeviceCapabilities:
                 else:
                     try:
                         value = query_device_project_info(DeviceProjectInfoQueryRequest(channel.network_card_ip,
-                            channel.device_manage_ip, config.telnet), emit=lambda line: context.event("version", line))
+                            channel.device_manage_ip, telnet), emit=lambda line: context.event("version", line))
                         row.update(asdict(value), status="succeeded")
                     except Exception as exc:
                         row.update(status="failed", error=str(exc))

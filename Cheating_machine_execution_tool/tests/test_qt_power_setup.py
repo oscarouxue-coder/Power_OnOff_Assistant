@@ -69,6 +69,11 @@ class QtPowerSetupTests(unittest.TestCase):
         self.send(create=dict(name='样机接线模拟', directory=str(self.root)))
         token = self.approve()
         self.assertEqual(self.view['stage'], 'environment')
+        before = self.view['draft']
+        self.send()
+        self.assertEqual(self.view['draft'], before)
+        self.assertIn('尚未提取', self.view['note'])
+        self.action('send', '{"rows":[{"number":true}]}', error=True)
         self.action('confirm', token, error=True)
         self.send(device_ip='192.168.2.1', replace_selection=True,
                   rows=[dict(number=1, vlan_name='vlan101', serial_port='COM11',
@@ -80,9 +85,28 @@ class QtPowerSetupTests(unittest.TestCase):
 
     def approve_settings(self):
         self.send(reviewed=list(DOMAINS), notice=dict(retry=False))
+        before = self.view['draft']
+        self.action('send', '{"values":[]}', error=True)
+        self.action('poll')
+        self.assertEqual(self.view['draft'], before)
         self.assertIn('最终失败', self.action('review', error=True).error)
         self.send(notice=dict(failure=False))
         self.approve()
+
+    def test_old_draft_keeps_explicit_false_and_asks_for_missing_enabled_wifi_target(self):
+        from src.services.power_setup_questions import next_question
+
+        saved = {'runtime': dict(communication_method='telnet', number_of_tests='5', startup_time='1',
+                                  interval_time='1', wait_command_done='1'),
+                 'connect_wifi': {'enable': 1, 'wireless_ping_enable': 1, 'wireless_ping_target': ''}}
+        draft = {'values': {}, 'reviewed': list(DOMAINS), 'notice': {'retry': False}}
+        self.assertEqual(next_question(saved, draft).id, 'notice.failure')
+        draft['notice']['failure'] = False
+        item = next_question(saved, draft)
+        self.assertEqual(item.id, 'connect_wifi.wireless_ping_target')
+        self.assertTrue(item.needs_value)
+        saved['connect_wifi']['wireless_ping_target'] = '192.0.2.3'
+        self.assertIsNone(next_question(saved, draft))
 
     def test_empty_workspace_to_guarded_original_job(self):
         context = self.create_and_map()
@@ -118,6 +142,48 @@ class QtPowerSetupTests(unittest.TestCase):
         self.view = self.command('setup_open', context.identity.project_id).payload
         self.assertEqual(self.view['job'], job)
 
+    def test_chat_previews_through_start_and_stops_only_the_confirmed_job(self):
+        view = self.command('workspace_chat_setup', '').payload
+        session = view.selected
+
+        def send(text, current=None):
+            token = current.setup_view['review']['token'] if current else ''
+            return self.command('workspace_chat_send', session, text, None, token).payload
+
+        view = send(json.dumps(dict(create=dict(name='对话挂测', directory=str(self.root)))))
+        view = send('确认本步', view)
+        view = send(json.dumps(dict(device_ip='192.168.2.1', rows=[dict(number=1, vlan_name='vlan101',
+                         serial_port='COM11', power_com='COM101', power_channel='CH1')])))
+        self.assertIn('COM101/CH1', view.setup_view['review']['summary'])
+        view = send('确认本步', view)
+        view = send(json.dumps(dict(reviewed=list(DOMAINS), notice=dict(retry=False, failure=False))))
+        view = send('确认本步', view)
+        view = send(json.dumps(dict(steps=[dict(kind=kind, channels=[1], state='skip') for kind in STEPS])))
+        view = send('确认本步', view)
+        self.assertEqual(view.setup_view['stage'], 'start')
+        self.assertIn('线路检查', view.setup_view['review']['summary'])
+        execution = self.adapter._executions[view.setup_view['project']]
+        execution.capabilities.devices.pipeline_factory = self.engine.factory
+        identities = (AdapterIdentity('vlan101', 'fixture-guid', 'Up'),)
+        with patch('src.core.network_adapter.read_adapter_identities', return_value=identities), \
+                patch('serial.Serial', side_effect=AssertionError('no physical serial access')):
+            running = send('确认本步', view)
+            self.assertTrue(self.engine.started.wait(3))
+            job = running.setup_view['job']
+            self.assertTrue(job)
+            self.assertIn('不可退出', send('退出准备').messages[-1].text)
+            first = send('安全停止挂测')
+            self.assertIn(job, first.setup_view['review']['summary'])
+            self.assertIn('对话挂测', first.setup_view['review']['summary'])
+            send('取消', first)
+            stop = send('安全停止挂测')
+            send('确认本步', first)
+            self.assertFalse(self.engine.stop_observed.is_set())
+            send('确认本步', stop)
+            self.assertTrue(self.engine.stop_observed.wait(3))
+            self.engine.release_stop.set()
+        self.assertEqual(len(self.engine.calls), 1)
+
     def test_no_save_on_incomplete_mapping_or_stale_approval(self):
         self.send(create=dict(name='接线不全', directory=str(self.root)))
         self.approve()
@@ -143,6 +209,15 @@ class QtPowerSetupTests(unittest.TestCase):
         self.assertEqual(self.view['stage'], 'environment')
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(len(self.adapter._service.projects.opened), 1)
+        self.action('read')
+        self.send(rows=[dict(number=1, power_channel='CH3')])
+        self.assertIn('核对本批接线', self.view['prompt'])
+        self.assertIn('DUT01\tvlan101\tCOM11\tCOM101\tCH3', self.view['wiring'])
+        self.assertIn('DUT02\tvlan102\tCOM12\tCOM102\tCH1', self.view['wiring'])
+        self.send(replace_selection=True, rows=[dict(number=1)])
+        self.assertIn('COM101\tCH3', self.view['wiring'])
+        self.assertNotIn('DUT02', self.view['wiring'])
+        self.assertEqual(path.read_bytes(), before)
 
     def test_actual_preparation_failure_pauses_batch_and_retains_receipt(self):
         self.create_and_map()
@@ -180,8 +255,12 @@ class QtPowerSetupTests(unittest.TestCase):
         self.assertEqual(dispatched, [([1], 'telnet', False)])
         self.assertIn('整批等待', self.action('review', error=True).error)
         self.assertFalse(self.view['job'])
-        self.action('retry', 0)
-        self.assertEqual(json.loads(self.view['steps'])[0]['status'], 'ready')
+        view = self.command('workspace_chat_setup', self.view['project']).payload
+        with patch.object(execution, '_verify_nics', return_value={}):
+            view = self.command('workspace_chat_send', view.selected, '重试失败步骤').payload
+        self.assertEqual(json.loads(view.setup_view['steps'])[0]['status'], 'ready')
+        self.assertIn('DUT01', view.setup_view['review']['summary'])
+        self.assertEqual(len(dispatched), 1)
 
 
 class BatchPowerNotificationsTests(unittest.TestCase):

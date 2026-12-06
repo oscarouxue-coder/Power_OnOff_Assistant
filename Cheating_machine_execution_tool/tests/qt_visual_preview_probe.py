@@ -511,6 +511,61 @@ class DashboardPriorityTests(unittest.TestCase):
     def _index_for(self, identifier, column=0):
         return self.board.proxy.index(self._visible_ids().index(identifier), column)
 
+    def test_attention_project_name_fits_and_elides_between_name_and_model(self):
+        from PySide6.QtWidgets import QComboBox, QStyle, QStyleOptionComboBox
+
+        short = replace(self.power, name='开关机')
+        aging = replace(self.aging, name='全业务老化_多通道稳定性验证_NP72-AX3000')
+        self.window.set_projects((short, aging))
+        strip = self.board.attention
+        combo = strip.projects
+        self.board.search.setFocus()
+        self.scope.app.processEvents()
+        short_width = combo.width()
+        combo.setCurrentIndex(combo.findData(aging.project_id))
+        self.scope.app.processEvents()
+
+        def text_field():
+            option = QStyleOptionComboBox()
+            combo.initStyleOption(option)
+            return combo.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, combo)
+
+        self.assertGreaterEqual(text_field().width(), combo.fontMetrics().horizontalAdvance(aging.name))
+        self.assertGreater(combo.width(), short_width)
+        self.assertEqual(combo.toolTip(), aging.name)
+
+        long_name = '全业务老化_' + '多通道上下行稳定性验证_' * 9 + 'NP72-AX3000'
+        self.window.set_projects((short, replace(aging, name=long_name)))
+        self.scope.app.processEvents()
+        wide_width = combo.width()
+        self.window.resize(800, 550)
+        QTest.qWait(40)
+        self.assertLess(combo.width(), wide_width)
+        self.assertEqual(combo.currentData(), aging.project_id)
+        self.assertEqual(combo.currentText(), long_name)
+        self.assertEqual(combo.toolTip(), long_name)
+        self.assertGreaterEqual(strip.summary.width(), strip.summary.fontMetrics().horizontalAdvance('最近观测'))
+        self.assertTrue(strip.rect().contains(strip.locate.geometry()))
+        self.assertLess(combo.geometry().right(), strip.summary.geometry().left())
+        self.assertLess(strip.summary.geometry().right(), strip.locate.geometry().left())
+
+        # Compare the painted label with a native combo showing the expected middle ellipsis.
+        field = text_field()
+        caption = combo.fontMetrics().elidedText(long_name, Qt.ElideMiddle, field.width() - 4)
+        self.assertIn('…', caption)
+        self.assertTrue(caption.startswith('全业务老化') and caption.endswith('NP72-AX3000'), caption)
+        reference = QComboBox(strip)
+        reference.addItem(caption)
+        reference.resize(combo.size())
+        self.assertEqual(combo.grab(field).toImage(), reference.grab(field).toImage())
+
+        combo.setCurrentIndex(combo.findData(short.project_id))
+        self.scope.app.processEvents()
+        self.assertEqual(combo.width(), short_width)
+        self.assertEqual(combo.toolTip(), short.name)
+        strip.locate.click()
+        self.assertEqual(self.window.selected_project, short.project_id)
+
     def test_attention_follows_project_id_current_observation_and_original_batch(self):
         from PySide6.QtCore import QPersistentModelIndex
         from src.models.workbench_presentation import AttentionView

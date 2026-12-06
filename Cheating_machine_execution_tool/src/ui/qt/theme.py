@@ -389,9 +389,3 @@ def status_style(state):
     from .showcase_components import project_status_style
     style = project_status_style(state)
     return f'color: {style.ink}; background: {style.background}; border-radius: 10px; padding: 3px 10px; font-weight: 600;'
-
-
-def status_badge(text, state, parent=None):
-    widget = label(text, parent=parent)
-    widget.setStyleSheet(status_style(state))
-    return widget

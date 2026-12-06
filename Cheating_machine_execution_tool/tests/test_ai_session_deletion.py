@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.models.ai_diagnostics import ProviderProfile
 from src.services.ai_conversation_service import AiConversationService
+from src.services.chat_business_inputs import BusinessInputs
 from src.services.ai_action_service import AiActionService
 from src.services.ai_permission_service import AiPermissionService
 from src.services.ai_session_router import AiSessionRouter
@@ -52,6 +53,7 @@ class DeletionFixture:
         self.service.permissions = AiPermissionService(self.service)
         self.service.actions = AiActionService(self.service)
         self.service.router = AiSessionRouter(self.service)
+        self.service.business_inputs = BusinessInputs(self.service)
         self.add_session("s1")
         self.add_session("s2")
         self.service.router.select("s2")

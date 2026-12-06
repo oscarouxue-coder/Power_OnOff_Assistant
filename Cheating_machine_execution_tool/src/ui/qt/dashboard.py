@@ -9,7 +9,7 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, QS
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QComboBox, QGridLayout, QHBoxLayout,
     QFrame, QLineEdit, QListView, QSizePolicy, QStackedWidget, QStyle,
-    QStyledItemDelegate, QTableView, QVBoxLayout, QWidget)
+    QStyledItemDelegate, QStyleOptionComboBox, QStylePainter, QTableView, QVBoxLayout, QWidget)
 
 from src.models.workbench_presentation import matches_project_filter
 from src.models.project_profile import COLLECTOR_LABELS
@@ -149,6 +149,28 @@ def _attention_summary(project):
                                                    or project.progress_text))))
 
 
+class _AttentionProjectCombo(QComboBox):
+    def _label_width(self, option):
+        field = self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, self)
+        return max(0, field.width() - 4)  # Leave two pixels at each edge of the native label.
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        chrome = option.rect.width() - self._label_width(option)
+        hint.setWidth(chrome + option.fontMetrics.horizontalAdvance(self.currentText()))
+        return hint
+
+    def paintEvent(self, event):
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.currentText = option.fontMetrics.elidedText(option.currentText, Qt.ElideMiddle, self._label_width(option))
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.CC_ComboBox, option)
+        painter.drawControl(QStyle.CE_ComboBoxLabel, option)
+
+
 class AttentionStrip(QFrame):
     """Project-scoped read-only navigation using the same snapshots as the cards."""
     requested = Signal(str)
@@ -164,11 +186,9 @@ class AttentionStrip(QFrame):
         self.mark = label('')
         row.addWidget(self.mark)
         row.addWidget(label('需关注', 'section'))
-        self.projects = QComboBox()
+        self.projects = _AttentionProjectCombo(self)
         self.projects.setAccessibleName('选择需关注的项目')
-        self.projects.setMaximumWidth(220)
         self.projects.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.projects.setMinimumContentsLength(9)
         row.addWidget(self.projects)
         self.summary = label('')
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
@@ -200,6 +220,10 @@ class AttentionStrip(QFrame):
     def _update_summary(self):
         project = self._projects.get(self.projects.currentData())
         if project:
+            name = self.projects.currentText()
+            if self.projects.toolTip() != name:
+                self.projects.setToolTip(name)
+                self.projects.updateGeometry()
             alarm = bool(project.attention_count or project.attention_records or matches_project_filter(project, 'failed'))
             if self._alarm != alarm:
                 self._alarm = alarm
@@ -214,6 +238,8 @@ class AttentionStrip(QFrame):
             if self.summary.text() != summary:
                 self.summary.setText(summary)
                 self.summary.setToolTip(summary)
+                metrics = self.summary.fontMetrics()
+                self.summary.setMinimumWidth(min(metrics.horizontalAdvance(summary), 12 * metrics.horizontalAdvance('项')))
 
     def _locate(self):
         identifier = self.projects.currentData()

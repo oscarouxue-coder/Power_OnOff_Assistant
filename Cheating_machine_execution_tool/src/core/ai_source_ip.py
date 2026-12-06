@@ -53,16 +53,33 @@ def require_source_ip(value):
 
 class SourceIpAdapter(HTTPAdapter):
     """直连及代理均锁定同一源地址，保留 Requests 的代理/TLS/重试默认值。"""
-    def __init__(self, source_ip):
-        self.source_address = (normalize_source_ip(source_ip), 0)
-        if not self.source_address[0]:
+    def __init__(self, source_ip, request_stop=None):
+        self.request_stop = request_stop
+        source_ip = normalize_source_ip(source_ip)
+        self.source_address = (source_ip, 0) if source_ip else None
+        if not self.source_address and request_stop is None:
             raise ValueError("空出口应沿用原连接池")
         super().__init__()
 
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
-        pool_kwargs["source_address"] = self.source_address
-        return super().init_poolmanager(connections, maxsize, block, **pool_kwargs)
+        if self.source_address:
+            pool_kwargs["source_address"] = self.source_address
+        super().init_poolmanager(connections, maxsize, block, **pool_kwargs)
+        self._track_connections(self.poolmanager)
 
     def proxy_manager_for(self, proxy, **proxy_kwargs):
-        proxy_kwargs["source_address"] = self.source_address
-        return super().proxy_manager_for(proxy, **proxy_kwargs)
+        if self.source_address:
+            proxy_kwargs["source_address"] = self.source_address
+        existing = proxy in self.proxy_manager
+        manager = super().proxy_manager_for(proxy, **proxy_kwargs)
+        if not existing:
+            self._track_connections(manager)
+        return manager
+
+    def _track_connections(self, manager):
+        if self.request_stop is not None:
+            # Each manager gets its own mapping. urllib3 shares the default dict.
+            manager.pool_classes_by_scheme = {
+                scheme: self.request_stop.connection_pool(pool)
+                for scheme, pool in manager.pool_classes_by_scheme.items()
+            }

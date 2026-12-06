@@ -124,13 +124,11 @@ class WorkspaceController(QObject):
         from src.ui.qt.model_settings_controller import ModelSettingsController
         self.model_settings = ModelSettingsController(self)
         window.model_settings_action.triggered.connect(self.model_settings.open)
-        window.detail.model_settings_requested.connect(self.model_settings.open_for_current)
         from src.ui.qt.ai_chat_controller import AiChatController
         self.ai_chat = AiChatController(self)
         from src.ui.qt.power_setup_dialog import PowerSetupController
         self.power_setup = PowerSetupController(self)
         window.ai_chat_action.triggered.connect(self.ai_chat.open)
-        window.detail.ai_chat_requested.connect(self.ai_chat.open)
         self.app_update = AppUpdateController(self, source_root)
         from src.ui.qt.feishu_repair_dialog import FeishuRepairController
         self.feishu_repair = FeishuRepairController(self)
@@ -326,11 +324,7 @@ class WorkspaceController(QObject):
         self.window.detail.tabs.setTabToolTip(5, '当前项目串口监控；打开窗口不自动打开COM')
         self.window.detail.tabs.setTabEnabled(6, bool(allowed and project))
         self.window.detail.tabs.setTabToolTip(6, 'DUT Telnet、WAN、2.4G/5G WiFi、语音和TR069配置/查询')
-        self.window.detail.tabs.setTabEnabled(7, bool(allowed and project))
-        self.window.detail.tabs.setTabToolTip(7, '当前项目的模型账号、协议和连接测试')
         self.window.model_settings_action.setEnabled(bool(allowed))
-        self.window.detail.tabs.setTabEnabled(8, bool(allowed and project))
-        self.window.detail.tabs.setTabToolTip(8, '本机普通问答与项目会话历史')
         self.window.ai_chat_action.setEnabled(bool(allowed))
         idle = project is not None and not project.active_task_count and not project.editor_open
         for action in (self.save_action, self.rename_action, self.duplicate_action):
@@ -1480,7 +1474,8 @@ class WorkspaceController(QObject):
                     dialog.show_status(result.payload)
                     continue
             if result.operation == 'confirm_execution':
-                self.ai_chat.power_request_feedback(result.identifier, result.error or '原挂测任务已受理，可查询当前批次进度。')
+                self.ai_chat.power_request_feedback(result.identifier, result.error or '原挂测任务已受理，可查询当前批次进度。',
+                                                    state='failed' if result.error else 'submitted')
                 identifier = self._pipeline_pending.pop(result.identifier, '')
                 dialog = self.pipeline_windows.get(identifier)
                 if dialog is not None and not result.error and not self.closing:
@@ -1530,7 +1525,7 @@ class WorkspaceController(QObject):
                 confirmation = result.payload
                 if (self.closing or confirmation.project_id != self.window.selected_project
                         or not self.ai_chat.power_request_current(result.identifier)):
-                    self.ai_chat.power_request_feedback(result.identifier, '原请求上下文已变化，本次未启动。')
+                    self.ai_chat.power_request_feedback(result.identifier, '原请求上下文已变化，本次未启动。', state='not_started')
                     if not self.closing:
                         self.blocker_review.status('项目已切换，本次测试确认未执行，请在目标项目重新操作',
                                                    confirmation.project_id, ReviewTarget('project', 'start'))
@@ -1545,11 +1540,12 @@ class WorkspaceController(QObject):
                         and confirmation.project_id == self.window.selected_project
                         and self.ai_chat.power_request_current(result.identifier)):
                     request = self.submit('confirm_execution', confirmation.project_id, confirmation.token)
-                    self.ai_chat.power_request_feedback(result.identifier, '正在等待原挂测任务受理回执。' if request is not None else '挂测请求未提交。', next_request=request)
+                    self.ai_chat.power_request_feedback(result.identifier, '正在等待原挂测任务受理回执。' if request is not None else '挂测请求未提交。',
+                                                        state='forwarding' if request is not None else 'not_started', next_request=request)
                     if request is not None and confirmation.operation == 'pipeline.start':
                         self._pipeline_pending[request] = confirmation.project_id
                 else:
-                    self.ai_chat.power_request_feedback(result.identifier, '已取消原挂测启动确认，本次未提交。')
+                    self.ai_chat.power_request_feedback(result.identifier, '已取消原挂测启动确认，本次未提交。', state='cancelled')
                     self.submit('cancel_confirmation', confirmation.project_id, confirmation.token)
             elif result.operation in RECENT_CHANGES:
                 self._recent_projects = result.payload

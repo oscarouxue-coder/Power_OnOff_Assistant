@@ -45,6 +45,11 @@ def default_ai_data_dir():
     return Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "LineCheckAssistant" / "ai"
 
 
+def selected_profile(store):
+    identifier = store.setting('selected_profile', '')
+    return next((profile for profile in store.profiles() if profile.id == identifier and profile.protocol != 'zcode'), None)
+
+
 def same_model_connection(first, second):
     return first is not None and second is not None and profile_fingerprint(first) == profile_fingerprint(second)
 
@@ -167,9 +172,15 @@ class DiagnosticStore:
         return json.loads(row[0]) if row else default
 
     def set_setting(self, name, value):
-        with self.lock:
-            self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (name, json.dumps(value, ensure_ascii=False)))
-            self.db.commit()
+        encoded = json.dumps(value, ensure_ascii=False)
+        with self.lock, self.db:
+            if name == 'selected_profile':
+                # Switching away and back must not revive an earlier web-search grant.
+                self.db.execute("INSERT OR REPLACE INTO settings(name,payload) "
+                                "SELECT 'web_search_selection_revision',? WHERE NOT EXISTS "
+                                "(SELECT 1 FROM settings WHERE name=? AND payload=?)",
+                                (json.dumps(uuid.uuid4().hex), name, encoded))
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (name, encoded))
 
     def record_titles(self, kind):
         prefix = "ai_display_title:" + kind + ":"
@@ -332,6 +343,32 @@ class DiagnosticStore:
             self.db.commit()
             return payload
 
+    def discard_workspace_project_draft(self, identifier, setup_id):
+        """Release the preparation and its unsaved creation draft in one commit."""
+        with self.lock, self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            row = self.chat(identifier)
+            state = self.setting('power_setup:', {}) or {}
+            if (self.setting('workspace_chat_setup_owner') != identifier or row.get('setup_id') != setup_id
+                    or row.get('setup_paused') or state.get('id') != setup_id or state.get('stage') != 'project'
+                    or state.get('project') or 'create' not in state.get('draft', {}) or state.get('job')
+                    or state.get('start_pending') or state.get('steps')):
+                raise ValueError('当前新建草稿已变化，请核对后重试。')
+            row.update(setup_id=None, wiring_retry=None)
+            self.db.execute('UPDATE chat_sessions SET payload=? WHERE id=?',
+                            (json.dumps(row, ensure_ascii=False), identifier))
+            self.db.execute("DELETE FROM settings WHERE name IN ('power_setup:', 'workspace_chat_setup_owner')")
+
+    def set_turn_profile(self, identifiers, profile):
+        with self.lock, self.db:
+            for identifier in dict.fromkeys(identifiers):
+                row = self.chat(identifier)
+                if row.get('profile') != profile:
+                    row.setdefault('thread_initial_profile', row.get('profile'))
+                    row['profile'] = profile
+                    self.db.execute("UPDATE chat_sessions SET payload=? WHERE id=?",
+                                    (json.dumps(row, ensure_ascii=False), identifier))
+
     def bind_chat_execution(self, root_id, identifier, changes):
         with self.lock, self.db:
             root = self.chat(root_id)
@@ -340,6 +377,8 @@ class DiagnosticStore:
                 if child.get('thread_root', root_id) != root_id:
                     raise ValueError('任务已关联其他会话')
                 child['thread_root'] = root_id
+                if 'thread_initial_profile' in root:
+                    child.setdefault('thread_initial_profile', root['thread_initial_profile'])
                 self.db.execute("UPDATE chat_sessions SET payload=? WHERE id=?",
                                 (json.dumps(child, ensure_ascii=False), identifier))
             root.update(changes)

@@ -1,5 +1,6 @@
 """Workspace-worker coordinator for guided power-test preparation."""
 from contextlib import contextmanager
+from configparser import Error as ConfigError
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -8,10 +9,12 @@ from threading import Event, Thread
 from time import monotonic
 from uuid import uuid4
 
+from src.services.ai_store import selected_profile
 from src.models.capabilities import CapabilityAuthority, fingerprint, validate_schema
 from src.services.capability_jobs import TERMINAL
-from src.services.power_setup_plan import (DOMAINS, NOTICE_SCHEMA, STEPS, check_steps,
-    environment_request, merge_settings, public_value)
+from src.services.power_setup_plan import (DOMAINS, ENVIRONMENT_FIELDS, NOTICE_SCHEMA, STEPS, check_steps,
+    environment_request, merge_settings, public_value, validate_draft_patch, wiring_material)
+from src.services.power_setup_questions import NOTICE, PUSH_ANSWERS, configuration_summary, next_question, questions
 from src.services.project_profile_store import read_project_profile
 from src.utils.ai_redaction import DiagnosticRedactor
 
@@ -21,14 +24,14 @@ OPERATIONS = frozenset(('setup_open', 'setup_send', 'setup_poll', 'setup_read', 
 PROMPTS = {
     'project': '这次挂测想用哪个项目？请回复已有项目名称，或者回复“新建项目”。',
     'environment': '这批有几台样机？请逐台说明实际 VLAN / PC 网卡、样机串口 COM、程控电源 COM 和物理输出口，并提供样机管理 IP。没有调试串口也请明确说明。',
-    'configuration': '请核对七个测试配置标签。重试时是否推送？最终失败时是否推送？请分别确认。',
+    'configuration': '请核对本批测试配置。',
     'steps': '请确认本批升级、写参、DUT 配置和 ONU 注册各自要执行、已经做过或跳过。不同 DUT 可分别选择。',
     'start': '请预览本批实际检查和指令，然后确认启动。',
     'running': '原挂测任务已受理。',
 }
 MODEL_REQUEST_FAILED = object()
 STAGE_KEYS = {
-    'project': {'create', 'open'}, 'environment': {'rows', 'device_ip', 'replace_selection'},
+    'project': {'create', 'open'}, 'environment': ENVIRONMENT_FIELDS,
     'configuration': {'values', 'reviewed', 'notice'}, 'steps': {'steps', 'replace_steps'},
 }
 MODEL_RULES = """你只负责把操作员本轮明确给出的信息转成 JSON 草稿。仅输出 JSON 对象。
@@ -39,7 +42,8 @@ project: create={name,directory} 或 open=候选项目ID；只在用户明确要
 environment: device_ip；rows=[{number,enabled,vlan_name,serial_port,power_com,power_channel,label,target_firmware,adb_serial,other_devices}]。
 明确没有调试串口时 serial_port 为 ""。只有用户明确替换参测集合才返回 replace_selection=true。
 configuration: values={配置域:{字段:值}} 使用输入中显示的原字段结构，不返回密码、Webhook、加签密钥。
-新增测试命令只使用用户逐字提供的命令；不从型号推测。reviewed=[用户明确确认的域名]，确认全部当前配置才返回全部已确认域名。
+新增测试命令只使用用户逐字提供的命令。按 current_question 理解简短回答，只返回本轮明确的字段，可一次多项。
+沿用一个字段就将该字段的已有值放入 values；只有明确整组沿用或全部配置沿用才使用 reviewed。未回答的推送开关必须省略。
 notice={retry:布尔,failure:布尔,destination:"webhook"或"feishu"}。两项是否通知必须来自操作员。
 steps: steps=[{kind:"upgrade"|"parameters"|"dut"|"onu",state:"run"|"done"|"skip",
 channels:[项目DUT编号],action:原能力ID,args:该能力参数}]。done/skip 不需要 action/args。
@@ -56,6 +60,10 @@ class QtPowerSetup:
         self.state = None
         self.review = None
         self.probe = None
+        self.environment_snapshot = None
+        self.environment_revision = None
+        self.config_snapshot = None
+        self.config_revision = None
 
     def execute(self, operation, args):
         if operation not in OPERATIONS:
@@ -117,8 +125,11 @@ class QtPowerSetup:
             self.host._emit('[挂测准备] ' + line)
 
     def read(self):
-        if self.review or self.probe:
-            raise ValueError('请先处理本轮预览或等待模型回复')
+        if self.probe:
+            raise ValueError('请等待本轮准备信息处理完成')
+        if self.state['stage'] == 'configuration':
+            self.state['known'] = configuration_summary(self._config_values(), self.state['draft'])
+            return
         known = self._inputs()
         if self.state['stage'] == 'environment':
             environment = known['environment']
@@ -136,6 +147,9 @@ class QtPowerSetup:
         try:
             if draft.recovered_values is not None or draft.recovery_warning or draft.legacy_recovery:
                 raise ValueError('请先在原配置窗口核对恢复草稿')
+            if domain == 'environment':
+                self.environment_snapshot = draft.values
+                self.environment_revision = (self.state['project'], execution.context.identity.revision)
             yield call, draft
         finally:
             call('close', dict(token=draft.token))
@@ -175,9 +189,7 @@ class QtPowerSetup:
         return [int(c.section.split('_')[-1]) for c in ChannelConfigStore(path).load() if c.enabled]
 
     def _profile(self):
-        profiles = self.store.profiles()
-        selected = self.store.setting('selected_profile', '')
-        return next((p for p in profiles if p.id == selected), profiles[0] if profiles else None)
+        return selected_profile(self.store)
 
     @staticmethod
     def _environment_identity(context):
@@ -199,18 +211,86 @@ class QtPowerSetup:
             return False
         raise ValueError('接线或目标可能已变化，请先核对原任务和实际接线')
 
+    def _config_values(self):
+        context = self.workspace.projects.opened.get(self.state['project'])
+        if not context:
+            raise ValueError('请重新打开原项目后继续核对配置。')
+        files = (context.config_dir / name for name in ('test_project_config.ini', 'config.ini', 'property_consistency.json'))
+        stamps = tuple(path.stat().st_mtime_ns if path.is_file() else None for path in files)
+        revision = (context.identity.project_id, context.identity.revision, stamps)
+        if revision != self.config_revision:
+            with self._editor('configuration') as (_, editor):
+                self.config_snapshot = public_value(editor.values)
+                if not self.config_snapshot['project_info']['project_name'].strip():
+                    self.config_snapshot['project_info']['project_name'] = editor.project_name
+            self.config_revision = revision
+        values = merge_settings(self.config_snapshot, self.state['draft'].get('values', {}))
+        if not values['project_info']['project_name'].strip():
+            values['project_info']['project_name'] = context.identity.name
+        return values
+
+    def current_question(self):
+        return next_question(self._config_values(), self.state['draft'])
+
+    def answer_current(self, phrase):
+        item = self.current_question()
+        if not item:
+            return '请核对配置预览后回复「确认本步」。'
+        if item.needs_value:
+            return '这一项还需要填写。'
+        if item.domain == 'notice':
+            if item.key == 'destination':
+                return self._merge({'notice': {'destination': 'webhook'}})
+            if phrase not in PUSH_ANSWERS:
+                return '这一项还没有选择，请回复「推送」或「不推送」。'
+            return self._merge({'notice': {item.key: PUSH_ANSWERS[phrase]}})
+        self.state['draft'].setdefault('checked', {})[item.id] = item.display
+        self.state['note'] = ''
+        self._save()
+        self._log('已核对' + item.label)
+        return '已确认' + item.label + '。'
+
     def model_context(self):
-        return public_value(dict(stage=self.state['stage'], draft=self.state['draft'], known=self._inputs()))
+        data = dict(stage=self.state['stage'], draft=self.state['draft'], known=self._inputs())
+        if self.state['stage'] == 'configuration':
+            item = self.current_question()
+            data['current_question'] = item.id if item else ''
+        return public_value(data)
 
     def apply_model_fields(self, text, fields):
         stage = self.state['stage']
         if (stage not in STAGE_KEYS or self.probe or self.review or
                 (stage == 'steps' and self.state.get('steps_committed') and not self._editable_step())):
             raise ValueError('当前步骤等待预览、确认或任务回执。')
+        if stage == 'environment' and isinstance(fields, dict):
+            return self._merge(fields)
         if not isinstance(fields, dict) or set(fields) - STAGE_KEYS[stage] or public_value(fields) != fields:
             raise ValueError('本轮准备字段无效，请核对当前阶段。')
-        if stage != 'project' or not self._project_input(text):
-            self._merge(fields)
+        if stage == 'project' and self._project_input(text):
+            return
+        if stage == 'configuration' and fields.get('notice'):
+            validate_draft_patch(stage, fields)
+            notice = dict(fields['notice'])
+            if {'retry', 'failure'} <= notice.keys():
+                item = self.current_question()
+                retry = bool(re.search(r'重试|重跑|重测|再试', text))
+                failure = bool(re.search(r'最终|最后|彻底|失败', text))
+                both = re.search(r'两[项种个者]|都.{0,3}(推送|通知|发消息)', text)
+                if not both and not (retry and failure):
+                    key = item.key if item and item.domain == 'notice' else ''
+                    if retry or failure:
+                        key = 'retry' if retry else 'failure'
+                    notice = {k: v for k, v in notice.items() if k == key or k == 'destination'}
+            fields = dict(fields, notice=notice)
+        if stage == 'configuration' and fields.get('reviewed'):
+            # A single field answer cannot confirm its entire configuration page.
+            bulk = re.search(r'全部|整[组页项]|所有|整套|都|七[个项]', text)
+            all_pages = re.search(r'全部配置|所有配置|七[个项]|配置全[部都]', text)
+            validate_draft_patch(stage, fields)
+            names = [d for d in fields['reviewed'] if d in DOMAINS and
+                     (all_pages or DOMAINS[d].split('：')[0].lower() in text.lower())]
+            fields = dict(fields, reviewed=names if bulk else [])
+        return self._merge(fields)
 
     def send(self, text):
         stage = self.state['stage']
@@ -227,7 +307,6 @@ class QtPowerSetup:
             return
         if stage == 'project' and self._project_input(text):
             return
-        from src.services.ai_store import profile_fingerprint
         from src.core.ai_client import DiagnosticModelClient
         profile = self._profile()
         if not profile or not profile.model:
@@ -261,7 +340,7 @@ class QtPowerSetup:
                 reply.append(MODEL_REQUEST_FAILED)
 
         thread = Thread(target=lookup, name='qt-power-setup-model', daemon=True)
-        self.probe = (thread, stop, reply, stage, self.state['id'], profile_fingerprint(profile))
+        self.probe = (thread, stop, reply, stage, self.state['id'], profile)
         thread.start()
         self.state['note'] = '正在识别本轮准备信息'
 
@@ -274,18 +353,7 @@ class QtPowerSetup:
         if message in ('新建项目', '新建', '新建开关机挂测项目'):
             self._merge({'create': {}})
             return True
-        choice = re.sub(r'^(?:使用|选择|打开)(?:已有项目|项目)?\s*', '', message)
-        rows = [row for row in self.workspace.recent if message in (
-            row['name'], row['project_id'], row['name'] + '（' + str(row['path']) + '）')]
-        if not rows and choice != message:
-            rows = [row for row in self.workspace.recent if choice in (
-                row['name'], row['project_id'], row['name'] + '（' + str(row['path']) + '）')]
-        if len(rows) == 1:
-            self._merge({'open': rows[0]['project_id']})
-            return True
-        if rows:
-            self.state['note'] = '有多个同名项目，请回复项目名称和括号中的保存位置。'
-            self._save()
+        if self.select_recent_project(message):
             return True
         if 'create' in self.state['draft']:
             for key, title in (('name', '项目名称'), ('directory', '保存位置')):
@@ -298,11 +366,54 @@ class QtPowerSetup:
                 return True
         return False
 
+    def recent_project_list(self, name=None):
+        rows = self.workspace.recent
+        if name is not None:
+            rows = [row for row in rows if row['name'] == name]
+        if not rows:
+            return self.workspace.recent_error or '暂无最近使用的项目。'
+        names = [row['name'] for row in rows]
+        return '最近使用的项目：\n' + '\n'.join('• ' + row['name'] + (
+            '（' + str(row['path']) + '）' if names.count(row['name']) > 1 else '') for row in rows)
+
+    def show_recent_projects(self):
+        self.state['show_recent'] = True
+        self._save()
+        return self.recent_project_list()
+
+    def select_recent_project(self, message):
+        choice = re.sub(r'^(?:请)?(?:使用|选择|打开|切换到|切换)(?:已有项目|项目)?\s*', '', message)
+        for value in dict.fromkeys((message, choice)):
+            rows = [row for row in self.workspace.recent if value in (
+                row['name'], row['project_id'], row['name'] + '（' + str(row['path']) + '）')]
+            if rows:
+                break
+        if not rows:
+            return False
+        self.cancel_review()
+        if len(rows) == 1:
+            self._merge({'open': rows[0]['project_id']})
+        else:
+            self.state['ambiguous_project'] = rows[0]['name']
+            self.state['note'] = '有多个同名项目，请回复项目名称和括号中的保存位置。'
+            self._save()
+        return True
+
     def _merge(self, change):
         stage = self.state['stage']
-        if (not isinstance(change, dict) or set(change) - STAGE_KEYS[stage]
-                or public_value(change) != change):
+        if (not isinstance(change, dict) or stage != 'environment' and
+                (set(change) - STAGE_KEYS[stage] or public_value(change) != change)):
             raise ValueError('草稿有不支持的字段或包含凭据，请重新提供本轮配置')
+        change = deepcopy(change)
+        validate_draft_patch(stage, change)
+        if stage == 'configuration' and 'values' in change:
+            change['values'] = {domain: values for domain, values in change['values'].items() if values}
+        if stage != 'project':
+            change = {key: value for key, value in change.items() if value not in ({}, [])}
+        if not change:
+            self.state['note'] = '本轮尚未提取到新的准备信息。'
+            self._save()
+            return '本轮没有更新挂测草稿。'
         saved = deepcopy(self.state['draft'])
         if stage == 'project':
             if 'create' in change and 'open' in change:
@@ -332,24 +443,44 @@ class QtPowerSetup:
                 raise ValueError('同一条消息内的 DUT 编号重复')
             indexed = {row['number']: row for row in saved.get('rows', [])}
             if change.get('replace_selection'):
-                indexed.clear()
+                indexed = {number: row for number, row in indexed.items() if number in incoming}
             for number, row in incoming.items():
                 indexed[number] = dict(indexed.get(number, {}), **row)
             saved['rows'] = list(indexed.values())
         if stage == 'configuration':
             edits = change.pop('values', {})
+            if edits:
+                from src.services.qt_configuration_service import editor_values_schema
+                schemas = editor_values_schema()['properties']
+                with self._editor(stage) as (_, draft):
+                    merged = merge_settings(self._settings(draft), edits)
+                    for domain in edits:
+                        validate_schema(merged[domain], schemas[domain], domain)
+                    if 'property_consistency' in edits:
+                        from src.models.property_consistency import validate
+                        # A new enabled page may still be waiting for its first item.
+                        candidate = merged['property_consistency']
+                        normalized = validate(dict(candidate, enabled=False))
+                        if type(candidate.get('enabled')) is not bool:
+                            raise ValueError('属性检测总开关无效')
+                        if 'items' in edits['property_consistency']:
+                            edits['property_consistency']['items'] = normalized['items']
             edits_by_domain = saved.setdefault('values', {})
             reviewed = set(saved.get('reviewed', ()))
+            if reviewed.intersection(edits):
+                checked = saved.setdefault('checked', {})
+                for item in questions(self._config_values(), saved):
+                    if item.domain in reviewed.intersection(edits):
+                        checked[item.id] = item.display
             for domain, values in edits.items():
-                if domain not in DOMAINS or not isinstance(values, dict):
-                    raise ValueError('请核对测试配置标签')
                 edits_by_domain.setdefault(domain, {}).update(values)
                 reviewed.discard(domain)
             reviewed.update(change.pop('reviewed', []))
             if reviewed - DOMAINS.keys():
                 raise ValueError('测试配置标签未识别')
             saved['reviewed'] = sorted(reviewed)
-            if 'notice' in change:
+            notice_changes = change.get('notice', {})
+            if notice_changes:
                 saved['notice'] = dict(saved.get('notice', {}), **change.pop('notice'))
         if stage == 'steps' and 'steps' in change:
             rows = change.pop('steps')
@@ -382,9 +513,18 @@ class QtPowerSetup:
                     prior.append(row)
             saved['steps'] = prior
         saved.update(change)
+        if stage == 'project':
+            self.state.pop('show_recent', None)
+            self.state.pop('ambiguous_project', None)
         self.state['draft'] = saved
-        self.state['note'] = '' if stage == 'project' else '已收集本轮信息，请核对草稿'
+        self.state['note'] = '' if stage in ('project', 'configuration') else '已收集本轮信息，请核对草稿'
         self._save()
+        if stage == 'configuration':
+            updates = [NOTICE[key] + ('推送' if notice_changes[key] else '不推送')
+                       for key in ('retry', 'failure') if key in notice_changes]
+            receipt = '已记下，' + '，'.join(updates) + '。' if updates else '已更新本批配置草稿。'
+            self._log(receipt)
+            return receipt
 
     @staticmethod
     def _merge_step(current, edit):
@@ -407,10 +547,10 @@ class QtPowerSetup:
         if self.probe and not self.probe[0].is_alive():
             _, stop, replies, stage, session, binding = self.probe
             self.probe = None
-            from src.services.ai_store import profile_fingerprint
-            profile = self._profile()
+            from src.services.ai_store import current_profile, same_model_connection
+            profile = current_profile(self.store, binding)
             if (not stop.is_set() and session == self.state['id'] and stage == self.state['stage']
-                    and profile is not None and profile_fingerprint(profile) == binding):
+                    and same_model_connection(profile, binding)):
                 if replies and replies[0] is MODEL_REQUEST_FAILED:
                     self.state['note'] = '模型请求失败，请重试或检查模型连接。'
                 else:
@@ -483,10 +623,46 @@ class QtPowerSetup:
         self.review = dict(token=uuid4().hex, kind=kind, summary=summary,
                            expires=monotonic() + 120, **values)
 
+    def preview_collected(self):
+        stage, draft = self.state['stage'], self.state['draft']
+        if stage == 'project' and self.state.get('ambiguous_project'):
+            return
+        if self.review or self.probe or stage == 'running' or self.state.get('start_pending'):
+            return
+        if stage == 'environment' and not self.view().get('wiring'):
+            return
+        if stage == 'configuration' and not draft:
+            return
+        if stage == 'project' and 'open' not in draft:
+            creation = draft.get('create', {})
+            if not creation.get('name') or not creation.get('directory'):
+                return
+        if stage == 'steps' and any(row['status'] in ('running', 'unknown') for row in self.state['steps']):
+            return
+        try:
+            if stage == 'configuration' and self.current_question():
+                return
+            self.review_step()
+        except ValueError as error:
+            # A partial draft stays editable. Keep the specific missing fields or validation failure.
+            self.state['note'] = str(error)
+        else:
+            if self.review:
+                self.state['note'] = ''
+
+    def review_stop(self, project_name):
+        job = self.state['job']
+        if not job or not self.state.get('active', True):
+            raise ValueError('当前没有运行中的挂测任务。')
+        self._review('stop', f'安全停止「{project_name}」的挂测任务 {job}，等待原任务收尾。',
+                     job=job, project=self.state['project'])
+
     def review_step(self):
         stage = self.state['stage']
         draft = self.state['draft']
         if stage == 'project':
+            if self.state.get('ambiguous_project'):
+                raise ValueError('有多个同名项目，请先选择保存位置。')
             if 'create' in draft and 'open' in draft:
                 raise ValueError('请明确本次新建还是打开已有项目')
             if 'create' in draft:
@@ -497,9 +673,8 @@ class QtPowerSetup:
                 self._review(stage, f'新建开关机挂测项目 {name}\n保存父目录 {parent.resolve()}',
                              project_binding=(name, str(parent.resolve())))
             elif 'open' in draft:
-                from src.services.chat_project_configuration import manifest
                 target = self._recent(draft['open'])
-                identity = manifest(Path(target['path']), target['project_id'])
+                identity = self._recent_identity(target)
                 self._review(stage, '打开开关机挂测项目 ' + identity.name,
                              project_binding=(identity.project_id, identity.revision, target['path']))
             else:
@@ -512,11 +687,17 @@ class QtPowerSetup:
                 args = environment_request(values, draft)
                 outcome = call('preview', args)
             candidates = self._inventory_notice(args)
-            self._review(stage, outcome['summary'] + candidates, binding=binding)
+            table = [execution.context.identity.name, '共享管理 IP：' + outcome['device_ip'],
+                     'DUT\tVLAN / 网卡\t调试串口\t电源 COM\t物理输出\tPC 源 IP']
+            for dut, vlan, serial, source, power in outcome['mappings']:
+                port, _, channel = power.partition(' / ')
+                table.append('\t'.join((dut, vlan, serial or '按原VLAN映射', port or '无', channel or '无', source)))
+            self._review(stage, outcome['summary'] + candidates, binding=binding,
+                         wiring_summary='\n'.join(table) + outcome['notes'] + candidates)
         elif stage == 'configuration':
-            missing = DOMAINS.keys() - set(draft.get('reviewed', ()))
-            if missing:
-                raise ValueError('请确认这些测试配置标签：' + ' / '.join(DOMAINS[key] for key in DOMAINS if key in missing))
+            item = self.current_question()
+            if item:
+                raise ValueError(item.prompt)
             notice = dict(destination='webhook')
             notice.update(draft.get('notice', {}))
             if not {'retry', 'failure'} <= notice.keys():
@@ -524,9 +705,17 @@ class QtPowerSetup:
             validate_schema(notice, NOTICE_SCHEMA)
             with self._editor(stage) as (_, values):
                 settings = self._settings(values)
+                public = public_value(settings)
+                item = next_question(public, draft)
+                if item:
+                    self.config_revision = None
+                    raise ValueError(item.prompt)
+                if 'property_consistency' in settings:
+                    from src.models.property_consistency import validate
+                    validate(settings['property_consistency'], require_credentials=True)
                 execution.configuration._capture(settings, execution.context.config_dir)
                 self._validate_notice(notice, settings['push'])
-                summary = self._public_text(dict(settings=public_value(settings), notice=notice))
+                summary = configuration_summary(public, draft)
             self._review(stage, summary, binding=binding, notice=notice)
         elif stage == 'steps':
             self._prepare_steps(execution, binding)
@@ -588,6 +777,16 @@ class QtPowerSetup:
             raise ValueError('请选择唯一的项目名称，同名时请核对保存位置')
         return rows[0]
 
+    @staticmethod
+    def _recent_identity(row):
+        from src.services.chat_project_configuration import manifest
+        try:
+            return manifest(Path(row['path']), row['project_id'])
+        except FileNotFoundError:
+            raise ValueError(f"找不到「{row['name']}」的项目文件，请核对保存位置或重新选择项目。") from None
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"无法读取「{row['name']}」的项目资料：{error}。请重新选择项目。") from error
+
     def _prepare_steps(self, execution, binding):
         if self._require_configuration(execution, binding) is False:
             return
@@ -615,6 +814,7 @@ class QtPowerSetup:
         self.review_step()
 
     def _change_stage(self, stage):
+        self.config_revision = None
         self.state.update(stage=stage, draft={}, note='', known='')
         self._save()
         self._log(PROMPTS[stage])
@@ -624,6 +824,12 @@ class QtPowerSetup:
         if not review or token != review['token'] or monotonic() > review['expires']:
             raise ValueError('本步确认已失效，请重新预览')
         kind = review['kind']
+        if kind == 'stop':
+            if (review['project'] != self.state['project'] or review['job'] != self.state['job']
+                    or not self.state.get('active', True)):
+                raise ValueError('挂测任务已变化，请核对当前任务。')
+            self.stop()
+            return
         if kind != 'project':
             execution = self._execution()
             if execution._binding() != review['binding']:
@@ -637,10 +843,9 @@ class QtPowerSetup:
                 key = self.host._execute('wizard_create', (Path(values['directory']), values['name'].strip(),
                                                           dict(test_type='power_cycle')))
             else:
-                from src.services.chat_project_configuration import manifest
                 row = self._recent(draft['open'])
                 key = row['project_id']
-                identity = manifest(Path(row['path']), key)
+                identity = self._recent_identity(row)
                 if (key, identity.revision, row['path']) != review['project_binding']:
                     raise ValueError('候选项目已变化，请重新预览')
                 if key not in self.workspace.projects.opened:
@@ -761,7 +966,13 @@ class QtPowerSetup:
         prompt, project_material = PROMPTS[stage], None
         if stage == 'project':
             draft = self.state['draft']
-            if 'create' in draft:
+            if self.state.get('ambiguous_project'):
+                prompt = '请选择同名项目的保存位置。'
+                project_material = self.recent_project_list(self.state['ambiguous_project'])
+            elif self.state.get('show_recent') and not self.review:
+                prompt = PROMPTS['project'] if self.workspace.recent else '请告诉我新项目的名称和保存位置。'
+                project_material = ''
+            elif 'create' in draft:
                 values = draft['create']
                 name, directory = values.get('name', ''), values.get('directory', '')
                 if not name.strip():
@@ -769,33 +980,51 @@ class QtPowerSetup:
                 elif not directory.strip():
                     prompt = '新项目保存在哪个文件夹？请提供已存在的本机父目录。'
                 else:
-                    prompt = '项目资料已收集，请点击“预览本步”核对。'
+                    prompt = '项目资料已收集。'
                 project_material = '\n'.join(part for part in (
                     '项目名称：' + name if name else '', '保存位置：' + directory if directory else '') if part)
             elif 'open' in draft:
                 try:
                     row = self._recent(draft['open'])
                     project_material = '已选项目：' + row['name'] + '\n保存位置：' + str(row['path'])
-                    prompt = '请点击“预览本步”核对所选项目。'
+                    prompt = '请重新选择项目。' if self.state['note'] else '请核对所选项目。'
                 except ValueError:
                     prompt = '原候选项目已变化，请重新选择项目。'
             if project_material is None:
-                rows = self.workspace.recent
-                names = [row['name'] for row in rows]
-                project_material = '\n'.join('• ' + row['name'] + (
-                    '（' + str(row['path']) + '）' if names.count(row['name']) > 1 else '') for row in rows)
-                if not rows:
+                project_material = self.recent_project_list()
+                if not self.workspace.recent:
                     prompt = '请告诉我新项目的名称和保存位置。'
-                else:
-                    project_material = '最近使用的项目：\n' + project_material
             project_material = DiagnosticRedactor().text(project_material)
-        return dict(id=self.state['id'], project=self.state['project'], stage=stage, prompt=prompt,
-                    project_material=project_material,
+        question_id = ''
+        if stage == 'configuration':
+            try:
+                item = self.current_question()
+                question_id = fingerprint((self.state['id'], item.id, item.display)) if item else ''
+                prompt = item.prompt if item else self.state['note'] or '配置已核对，请回复「预览本步」。'
+            except (ValueError, OSError, ConfigError) as error:
+                prompt = str(error)
+        wiring = None
+        if stage == 'environment':
+            context = self.workspace.projects.opened.get(self.state['project'])
+            revision = (self.state['project'], context.identity.revision) if context else None
+            if revision != self.environment_revision:
+                from src.services.qt_channel_configuration import channel_environment
+                try:
+                    self.environment_snapshot = channel_environment(context.config_dir) if context else None
+                except (ValueError, OSError, ConfigError):
+                    self.environment_snapshot = None
+                self.environment_revision = revision
+            saved = self.environment_snapshot or {}
+            if self.state['draft'] or any(row['enabled'] for row in saved.get('channels', ())):
+                wiring, prompt = wiring_material(self.state['draft'], self.environment_snapshot)
+        return dict(id=self.state['id'], project=self.state['project'], stage=stage, prompt=prompt, wiring=wiring,
+                    project_material=project_material, question_id=question_id,
                     draft=self._public_text(self.state['draft']), steps=self._public_text(self.state['steps']),
                     note=self.state['note'], busy=bool(self.probe), job=self.state['job'],
                     committed=self.state.get('steps_committed', False),
                     editable_step=bool(self._editable_step()),
                     active=self.state.get('active', True),
                     events=DiagnosticRedactor().text(self.state.get('events', '')),
-                    known=self.state.get('known') or ('\n'.join(DOMAINS.values()) if stage == 'configuration' else ''),
-                    review={k: review[k] for k in ('token', 'summary')} if review else None)
+                    known='' if stage == 'configuration' and self.state.get('known', '').lstrip().startswith('{')
+                    else self.state.get('known', ''),
+                    review={k: review[k] for k in ('token', 'summary', 'wiring_summary') if k in review} if review else None)

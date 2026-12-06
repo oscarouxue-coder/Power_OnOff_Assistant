@@ -565,6 +565,21 @@ class QtExecutionAdapter:
         except (ValueError, OSError) as error:
             return str(error)
 
+    def missing_power_setup(self):
+        """Only saved, editable prerequisites may enter conversational setup."""
+        if self.editor_open or self.workspace.projects.dirty(self.context):
+            return ''
+        data = self._snapshot()
+        channels = [row for row in data['channels'] if row['enabled']]
+        if not channels:
+            return '本批要测试哪几台 DUT？请提供各台的 VLAN、串口和电源接线。'
+        try:
+            self._prepare_pipeline('aging.start', data, channels, (), None, inspect_only=True)
+        except CapabilityError as exc:
+            if exc.code == 'configuration_incomplete':
+                return str(exc) + '。请补充上述项目，助手会继续准备本次挂测。'
+        return ''
+
     def _prepare_pipeline(self, operation, data, channels, tasks, preview_binding, *, inspect_only=False):
         from src.services.pipeline_orchestrator import compute_all_subtask_statuses, execution_order_for
         code, title = self.OPERATIONS[operation]

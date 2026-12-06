@@ -1,6 +1,7 @@
 """Routes model settings from one Qt project editor to the workspace worker."""
 from PySide6.QtWidgets import QInputDialog
 
+from src.models.qt_model_settings import TEST_ENGINES
 from src.ui.qt.blocker_review import focus_widget
 from src.ui.qt.model_settings_dialog import ModelSettingsDialog
 
@@ -15,11 +16,7 @@ class ModelSettingsController:
         self.open_workspace()
 
     def open_for_current(self):
-        project = self.workspace._current()
-        if project is None:
-            self.open_workspace()
-        else:
-            self.open_for(project)
+        self.open_workspace()
 
     def open_workspace(self, *, owner=None):
         from types import SimpleNamespace
@@ -53,10 +50,18 @@ class ModelSettingsController:
         request = self.workspace.submit(operation, dialog.project_id, *args)
         if request is not None:
             self.requests[request] = dialog
-            dialog.set_busy(True, transient=operation in ('ai_model_select', 'ai_model_provider', 'ai_model_sources'))
+            dialog.set_busy(True, transient=operation in ('ai_model_browse', 'ai_model_provider', 'ai_model_sources'))
+            if operation == 'ai_model_test':
+                dialog.results.clear()
+                dialog.feedback.setText('\n'.join(name + ' · 测试中' for name in TEST_ENGINES))
         return request is not None
 
     def handle_result(self, result):
+        if result.operation == 'ai_model_test_progress':
+            dialog = self.requests.get(result.identifier)
+            if dialog is not None and not self.workspace.closing and self.windows.get(result.project_id) is dialog:
+                dialog.feedback.setText('\n'.join(result.payload))
+            return True
         dialog = self.requests.pop(result.identifier, None)
         if dialog is None:
             return False
@@ -64,14 +69,14 @@ class ModelSettingsController:
             return True
         dialog.set_busy(False)
         if result.error:
-            if result.operation == 'ai_model_zcode_follow' and dialog.view is not None:
+            if result.operation == 'ai_model_test' and dialog.view is not None:
                 dialog.show_cli(dialog.view)
             self.workspace.blocker_review.inline(dialog, result, dialog.project_id)
             if result.operation == 'ai_model_open':
                 self.workspace.blocker_review.finish(dialog.project_id, 'model', None)
         elif result.operation == 'ai_model_sources':
             self._choose_source(dialog, result.payload)
-        elif result.operation in ('ai_model_zcode_path', 'ai_model_zcode_test', 'ai_model_zcode_follow'):
+        elif result.operation in ('ai_model_zcode_path', 'ai_model_zcode_test'):
             view = result.payload
             dialog.show_cli(view, saved_path=result.operation == 'ai_model_zcode_path')
             dialog.feedback.setText(view.notice)

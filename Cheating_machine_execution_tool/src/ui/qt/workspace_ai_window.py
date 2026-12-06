@@ -63,7 +63,11 @@ class WorkspaceAiWindow(PinnableDialog):
         self.stack.addWidget(panel)
 
     def activate(self, panel, *, reveal=True):
+        previous = self.stack.currentWidget()
+        keep_typing = not reveal and previous is not None and previous is not panel and previous.composer.hasFocus()
         self.stack.setCurrentWidget(panel)
+        if keep_typing and panel.composer.isEnabled():
+            panel.composer.setFocus()
         if reveal:
             self.showNormal()
             self.raise_()

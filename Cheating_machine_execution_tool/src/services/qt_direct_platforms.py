@@ -27,6 +27,7 @@ class QtDirectPlatforms:
         key = context.identity.project_id
         chat = self.project_chat(context)
         chat.enable_direct_platform(lambda source: self.authorized(key, source))
+        chat.conversation.input_source_allowed = lambda project, source, number: self.authorized(project, source)
         constructor = DingTalkRemoteService if kind == 'dingtalk' else FeishuRemoteService
         runtime = constructor(chat.conversation, self.workspace.platform_config(kind, context),
             context.config_dir / 'test_project_config.ini', transport_factory=self.workspace.platforms[kind].factory(key),

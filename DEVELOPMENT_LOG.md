@@ -1,5 +1,265 @@
 # 开发记录
 
+## 2026-12-07 - 补齐会话、便携包和对等版本查询的测试夹具
+
+- 类型：测试。
+- 背景：提交门禁在会话删除夹具中报告缺少 `business_inputs`，在模拟 Qt 便携包中报告找不到内置技能文件。对等版本查询的临时项目缺少登录资料，无法进入用例要验证的审批阶段。
+- 完成内容：为手工装配的会话服务初始化业务输入管理器，并将源码中的技能资源复制到临时便携包，继续执行原有删除、归档与完整性断言。
+- 修改文件：`Cheating_machine_execution_tool/tests/test_ai_session_deletion.py`、`Cheating_machine_execution_tool/tests/test_application_icon_package.py`。在 `Cheating_machine_execution_tool/tests/test_qt_workspace_adapter.py` 的临时项目中写入模拟 Telnet 凭据，继续验证本机审批和模拟查询回执。另清理 `Cheating_machine_execution_tool/tests/test_public_web.py` 末尾的多余空行。
+- 验证：在主源码目录运行 `python scripts/run_tests.py test_ai_session_deletion test_application_icon_package`，26 项通过，18 个测试窗口通过离屏隔离检查。
+- 对等查询验证：通过同一入口运行 `test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_peer_mode_delivers_version_through_project_chat_and_local_approval`，1 项通过。
+
+## 2026-12-04 - 原生助手先判断本地业务、公开查询或澄清
+
+- 工作台与关联项目共用原模型请求。普通问题直接回答，陌生平台的当前内容可转交公开检索，目标有歧义时返回一句澄清并记录等待输入。历史公开回执仅以有限的来源标题参与指代理解。隐式新闻查询先检查本地资料语境，公网执行端继续核对本轮公开词、会话授权、停止和模型绑定。
+- 多调用被拒时只解析提议的去向。可辨认的本地项目与公网冲突显示针对性的追问；其他组合询问先办理哪一项。无动作提交，保留请求号、校验日志、原历史失败回执。
+- 修改主源码目录的 `src/services/workspace_model_turn.py`、`src/services/qt_workspace_chat.py`、`src/services/workspace_web_search.py`、`tests/test_qt_workspace_chat.py`、`tests/qt_workbench_probe.py`、`line_check_assistant_README.md`。同步根目录计划 `.claude/plans/native-intent-routing.md`、项目状态和验收基线 §2.16。
+- Qt 环境运行 `scripts/run_tests.py test_qt_workspace_chat test_ai_web_search test_public_web test_workspace_public_tools test_native_skills`，114 项通过。来源历史、目标切换和旧回执专项复跑 3 项通过。收窄本地项目动态的快捷检索后复跑 13 项通过。局部编译、能力覆盖和差异格式检查通过。Qt 非输入桌面发送框在 100%、125%、150% 均通过，每档 2 个受管窗口，零隔离违规。本批次无过程 PNG，完整基线留至 Git 提交。
+- 实查使用当前选定的 deepseek-flash，仅发送人工构造的 Codeberg 用法、近期工具、离线说明、同名歧义和本地挂测五组问题。五次模型回复均命中预期去向；未向网站或设备提交操作。真实模型判断与模拟执行回归分别记录。
+
+## 2026-12-04 - 修复 B 站与 GitHub 公开查询落入业务模型路由
+
+- 工作台日志确认两句原话均在动作校验阶段收到两次 `workspace_request`。B 站热门视频、榜单及 GitHub 项目推荐现在复用已授权的公开检索。补入平台定向拒绝检索和私有仓库等资料的检查。
+- 修改 `src/core/ai_social_search.py`、`src/services/workspace_web_search.py`、`tests/test_ai_web_search.py`、`tests/test_qt_workspace_chat.py` 和 `tests/qt_workbench_probe.py`。同步操作员说明、验收基线 §2.16 和 `.claude/plans/native-public-platform-discovery.md`。
+- Qt 开发环境通过 `scripts/run_tests.py test_ai_web_search test_qt_workspace_chat test_workspace_public_tools test_public_web` 共 102 项。收窄私有资料匹配后定向复跑平台查询用例通过。5 个 Python 文件编译通过。
+- 非输入桌面的 Qt 发送框用例在 100%、125%、150% 均通过，每档 2 个受管窗口，零隔离违规。模拟网关逐条收到截图中的查询，普通模型路由调用为零，回归同时检查来源链接、撤权和多调用错误回执。本轮无过程 PNG，未实查两个网站的当前内容。完整基线留至 Git 提交阶段。
+
+## 2026-12-04 - 让原生助手读取公开互联网
+
+- 类型为功能。截图中的「允许联网检索」原先只允许模型网关检索。Qt 本地原生会话现在使用「允许访问公开互联网」，旧授权需重新确认。搜索、读取和网络授时共用会话与模型绑定、撤权和停止机制。
+- 工作台可按网址读取 HTML、文本和 JSON，通过 Edge 或 Chrome 渲染动态网页。临时浏览器通过受控 GET 读取资源，未接管的请求使用不可转发的出口。连接固定到已核验的公网地址并校验 HTTPS 证书。仅在域名解析结果全部属于代理常用的基准测试地址时，通过 HTTPS 查询公开 DNS 记录。系统 VPN、DNS、浏览器配置及系统时钟均未调整。
+- 网关未提供可用搜索能力时，后台浏览器从 Bing 搜索结果标题提取实际链接。搜索后可核对原文、按会话来源编号打开链接、翻页或继续阅读截断长文。正文摘要只使用本轮相关问题及页面摘录。授时优先使用 Cloudflare NTP，UDP 不通时转用 TimeAPI HTTPS。
+- 业务与传输文件（以下路径以主源码目录为基准）涉及 `src/core/public_web.py`、`src/core/public_web_browser.py`、`src/core/ai_client.py`、`src/services/workspace_web_read.py`、`src/services/workspace_web_search.py`、`src/services/workspace_public_tools.py`、`src/services/workspace_model_turn.py`、`src/services/qt_workspace_chat.py`。
+- Qt 与验证文件涉及 `src/ui/qt/ai_chat_dialog.py`、`src/ui/qt/ai_chat_controller.py`、`tests/test_public_web.py`、`tests/test_qt_workspace_chat.py`、`tests/qt_workbench_probe.py`、`scripts/verify_baseline.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json`。操作员说明、根目录能力覆盖、项目状态和验收基线已同步。
+- Qt 开发解释器运行 `python scripts/run_tests.py test_public_web test_ai_web_search test_qt_workspace_chat test_workspace_public_tools test_ai_gateway`，125 项通过。补入断网授时回执后，与 9 项公网传输测试一同定向复跑，10 项通过。差异格式检查通过。回归涵盖旧权限重新授权、跨会话隔离、来源续读、网页晚到撤权、无工具的摘要请求、公网 DNS/重定向检查和匿名浏览器子请求。
+- Windows 非输入桌面的 Qt 原生用例 `qt_workbench_probe.QtProjectWorkspaceTests.test_qt_web_search_grant_and_verified_citation_click` 在 100%、125%、150% 三档均通过。每档 2 个受管窗口，零隔离违规。局部编译、能力覆盖更新与只读复核通过。本批次无过程 PNG。完整基线留至 Git 提交阶段。
+- 本机通过正常工作台聊天服务在临时会话实查北京时间、GitHub 公开 JSON、Python 官网和按来源编号打开 Python Software Foundation 原文。独立校验了 Bing 返回 5 个可读结果、Edge 执行延迟 JavaScript 后的正文及 HTTPS 备用授时。模型摘要和网关不支持搜索的分支使用模拟模型。异机网络与受限站点仍按实际访问结果记录。
+
+## 2026-12-04 - 修复 AI 助手发送后输入框失焦
+
+- 类型为 BUG 修复。操作员点击发送或按回车后，原输入框在提交期间被禁用，再次打字前需要手动点回输入框。
+- 发起发送时将焦点交给输入框，提交期间短暂只读，提交结束即可接着输入。查看聊天记录、切换窗口或处理确认弹窗时保留当前焦点。同一助手自动切换项目与工作台面板时，仅在原输入框持有焦点且目标可用时接续输入。
+- 修改文件（源码目录内路径）
+  - `src/ui/qt/ai_chat_dialog.py`
+  - `src/ui/qt/ai_chat_transcript.py`
+  - `src/ui/qt/workspace_ai_window.py`
+  - `tests/qt_workbench_probe.py`
+  - `scripts/verify_qt_migration.py`
+  - `scripts/capability_gui_actions.json`
+  - `line_check_assistant_README.md`
+  - 仓库根目录的 `DEVELOPMENT_LOG.md`
+- 使用 `run_gui_child` 在 Windows 非输入桌面调用 `scripts/run_tests.py`，运行连续输入、原有聊天快捷键、项目发送与历史恢复、统一会话跨入口四项 Qt 原生用例。100%、125%、150% 缩放各通过 4 项，每档 14 个受管窗口、零隔离违规。验证了提交期间防止重复发送和换行、回复期间起草下一问、切换控件与弹窗、自动切换面板接续输入。
+- 相关 Python 文件局部编译通过。复核 905 条 GUI 动作表达式一致，更新相关界面文件指纹后 `python scripts/verify_capability_coverage.py --update` 通过。差异格式检查通过。本轮没有生成过程 PNG，完整基线留至 Git 提交阶段。
+
+## 2026-12-04 - 让挂测配置逐项确认并继续追问
+
+- 类型为 BUG 修复。确认当前配置后，原回复只有「本轮准备信息已核对」，聊天末尾还会重复拼入七个标签、草稿 JSON 和缺项列表。
+- 配置阶段按当前有效字段出题。明确回答过的推送选项和配置字段随草稿恢复，单项确认绑定显示时的问项。用户一次给出多项时一起记录，全部核对后生成中文预览。已有接线及挂测执行继续使用原业务预览和确认。
+- 业务源码位于 `src/services/power_setup_questions.py`、`src/services/qt_power_setup.py`、`src/services/qt_workspace_chat.py`。Qt 展示和发送上下文位于 `src/ui/qt/ai_chat_dialog.py`、`src/ui/qt/ai_chat_controller.py`、`src/ui/qt/power_setup_dialog.py`。
+- 更新 `tests/test_qt_workspace_chat.py`、`tests/test_qt_power_setup.py`、`tests/qt_workbench_probe.py`，在 `scripts/verify_baseline.py` 登记新增模块，复核并更新 `scripts/capability_gui_actions.json`。文档同步至操作员手册 `line_check_assistant_README.md`、根目录 `PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 和本记录。
+- Qt 开发解释器执行 `python scripts/run_tests.py test_qt_workspace_chat test_qt_power_setup`，68 项通过。模拟模型和临时项目覆盖单项答复、多项同时填写、改口、忽略模型擅自附带的另一项推送选择、旧草稿恢复和逐项确认直到正式预览。
+- 使用 `run_gui_child` 在 Windows 非输入桌面运行 `test_qt_wiring_retry_chat_recovers_original_message` 和 `test_qt_empty_workspace_enters_native_power_setup`，100%、125%、150% 三档各两项通过。核对连续刷新只显示一次下一问，并复验取消新建时撤下当前预览。每档五个受管窗口、零隔离违规，未生成过程 PNG。
+- 相关 Python 文件局部编译通过。905 条 GUI 动作的表达式和回调与已有清单一致，更新涉及的三个界面文件指纹后，能力覆盖检查通过。完整基线留至 Git 提交阶段，真实模型和设备待现场复验。
+
+## 2026-12-04 - 修复挂测助手反复追问旧项目目录
+
+- 类型为 BUG 修复。工作台没有打开项目时，挂测助手能列出最近项目，回复项目名却可能落到仅查询已打开项目的会话切换路径，继续显示旧新建草稿的目录提示。
+- 挂测准备的项目选择阶段在本机处理列表、项目名称和放弃新建。回复唯一项目名称直接生成打开预览，确认后才打开项目。同名时显示保存位置，项目文件失效时给出原因并允许改选。显式放弃未提交的新建草稿会在一次数据库事务内解除会话绑定并清除草稿；普通取消预览仍保留草稿。
+- 业务修改位于 `Cheating_machine_execution_tool/src/services/` 下的 `qt_workspace_chat.py`、`qt_power_setup.py`、`ai_store.py`。回归修改位于同一源码目录的 `tests/test_qt_workspace_chat.py`、`tests/qt_workbench_probe.py`。同步操作员手册 `Cheating_machine_execution_tool/line_check_assistant_README.md`、根目录 `PROJECT_STATUS.md` 和本记录。
+- Qt 开发解释器运行 `python scripts/run_tests.py test_qt_workspace_chat test_qt_power_setup`，66 项通过。补充同名项目路径与放弃草稿保护已保存同名项目的断言后，两项定向复查通过。覆盖无打开项目时由草稿改选最近项目、目录失效后改选、普通取消、退出后切换会话及重启恢复。
+- 使用 `run_gui_child` 在 Windows 私有桌面运行 `qt_workbench_probe.QtProjectWorkspaceTests.test_qt_empty_workspace_enters_native_power_setup`，100%、125%、150% 三档均通过。核对了放弃后的聊天回执、预览撤下，以及重新准备后确认创建项目。每档 3 个受管窗口，零隔离违规。此用例未生成过程 PNG。
+- 五个相关 Python 文件局部编译通过，能力覆盖只读检查与本轮文件差异格式检查通过。本轮使用模拟模型和临时项目，未执行真实模型或样机验收，完整基线留至 Git 提交阶段。
+
+## 2026-12-04 - 将挂测准备操作移入对话
+
+- 类型为功能优化。移除 Qt AI 聊天工具栏中的「预览本步」「准备操作」以及后续的确认和返回原会话按钮。
+- 当前步骤资料收齐后自动展示业务预览。回复「确认本步」只提交发送时看到的版本。聊天支持直接修改、取消、重新预览、读配置和候选、重试接线或失败步骤、退出准备和返回原会话。请求安全停止先展示项目和任务，确认后交给原执行服务收尾。
+- 界面及业务改动位于 `src/ui/qt/ai_chat_dialog.py`、`src/ui/qt/ai_chat_controller.py`、`src/services/qt_workspace_chat.py`、`src/services/qt_power_setup.py` 和 `src/services/power_setup_plan.py`。
+- 调整 `tests/test_qt_workspace_chat.py`、`tests/test_qt_power_setup.py`、`tests/qt_workbench_probe.py` 和 `scripts/verify_qt_migration.py` 的相关用例与登记。能力登记和生成清单位于 `src/services/capability_catalog.py`、`scripts/capability_gui_actions.json`、根目录 `CAPABILITY_COVERAGE.md`。
+- 使用说明和现场核对点同步至 `line_check_assistant_README.md`、根目录 `PROJECT_STATUS.md` 和 `ACCEPTANCE_BASELINE.md`。
+- Qt 开发解释器执行 `python scripts/run_tests.py test_qt_workspace_chat test_qt_power_setup`，63 项通过。模拟验证包括将 DUT02 的物理输出从 CH2 改为 CH3 后核对正式保存结果，以及旧预览、过期、重复、跨会话确认、失败步骤重试和原任务安全停止。
+- 通过 `run_gui_child` 在 Windows 非输入私有桌面运行 `test_qt_chat_menu_buttons_use_themed_controls`、`test_qt_empty_workspace_enters_native_power_setup`、`test_qt_wiring_retry_chat_recovers_original_message`。100%、125%、150% 各 3 项通过，窗口隔离无违规。本次专项未输出过程 PNG。
+- 相关 10 个 Python 文件编译通过。`python scripts/verify_capability_coverage.py --update` 及后续只读检查通过，修改范围差异格式检查通过。完整基线保留至 Git 提交阶段，实际模型及样机仍待现场核对。
+
+## 2026-12-04 - 原生助手按 DUT 校验挂测接线并恢复失败消息
+
+- 回放现场三台 DUT 的输入。模型返回的接线结构此前在进入业务草稿时才被拒绝，同一段信息连续两次未录入。现有日志未留存当时返回的具体字段。
+- 在 `src/services/workspace_model_turn.py`、`power_setup_plan.py`、`qt_workspace_chat.py` 接入环境阶段校验和原请求内最多一次格式纠正，检查每台样机的字段归属及原文明示的接线。失败时保留已有草稿，可在原会话回复「重新解析上一条接线」。服务核对原请求、项目修订和准备状态后读取原消息。手工重试仅允许收集当前接线。
+- 在 `src/services/qt_power_setup.py`、`qt_channel_configuration.py`、`src/ui/qt/power_setup_dialog.py`、`ai_chat_dialog.py` 和 `ai_chat_transcript.py` 展示逐台草稿、缺项和通道服务实际生成的预览。预览列出共享管理 IP、每行调试串口、电源 COM、物理输出和 PC 源 IP。当前工作区已将准备操作迁到聊天，回复「确认本步」才保存。既有项目编辑和通道保存采用相同的有效接线。
+- 同步本机能力登记 `src/services/capability_catalog.py`、`scripts/capability_gui_actions.json`、根覆盖矩阵、操作员说明、项目交接、验收基线 §3、实施计划。补充 `tests/test_qt_workspace_chat.py`、`test_qt_power_setup.py`、`qt_workbench_probe.py`，原生用例登记在 `scripts/verify_qt_migration.py`。
+- 锁定 Qt 环境经 `scripts/run_tests.py` 执行工作台会话、挂测准备、通道配置三个模块，82 项通过。截图原话在临时项目中得到 DUT01 对应 COM102/CH1、DUT02 对应 COM102/CH2、DUT03 对应 COM104/CH10；核对草稿、预览和实际保存值。另覆盖串换电源、缺项、重复重试、连接失败、目标切换、迟到回复及确认前不写盘。
+- Windows 非输入桌面按 100%、125%、150% 缩放复验聊天重试、空工作台准备和恢复会话，共 9 次通过，隔离零违规。已在实际聊天控件核对重试后的缺项和完整正式预览的六列数据。局部编译、能力覆盖及差异格式检查通过。使用模拟模型和临时项目，真实模型与现场设备待复验。按项目规则未运行完整基线，未打包，本批生成过程 PNG 为 0。
+
+## 2026-12-04 - 允许删除原项目不可访问的工作台会话
+
+- 类型为 BUG 修复。原项目目录不可用时，直接删除会将全局会话留在列表，反馈与项目正在关闭相同。
+- 修改 `src/services/workspace_service.py`、`src/services/workspace_chat_deletion.py`、`src/services/qt_workspace_chat.py`。先核对可访问项目的活动、身份与占用。若有关联项目目录不可用，则在工作台事务内清除本地记录，所有项目聊天保留。正在关闭和部分执行的关联删除各自报告原因，后者保留原重试范围。
+- 修改 `src/models/qt_ai_chat.py`、`src/ui/qt/ai_chat_controller.py`、`src/ui/qt/ai_session_manager_dialog.py`。回执区分实际删除的项目聊天和暂不可访问的项目索引，更新列表、批量确认、逐项反馈和主执行日志。
+- 修改 `tests/test_qt_workspace_chat.py`、`tests/qt_workbench_probe.py`。服务测试移走临时项目目录，验证混合批量、中断重试、重启及两个项目各自的原消息。Qt 测试最初在窗口轮询期间移动目录，复跑遇到 Windows 文件占用；改用工作台的「从最近列表移除」再关闭测试项目，验证相同的不可访问状态。
+- 同步 `line_check_assistant_README.md`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json` 及仓库根的 `CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md`、`.claude/plans/workspace-unavailable-project-chat-delete.md` 和本记录。
+- 锁定 Qt 环境执行 `python scripts/run_tests.py test_qt_workspace_chat -v`，54 项通过。用 `run_gui_child` 在 Windows 非输入桌面运行右键删除与管理窗口、精确批量确认两个原生用例，100%、125%、150% 三档缩放共 6 次通过，隔离违规为 0。9 个 Python 文件局部编译通过，能力覆盖清单更新和复核通过，文档内容与差异格式检查通过。
+- 能力清单通过后再次核对时，工作区另有 `src/ui/qt/ai_chat_dialog.py` 与 `src/ui/qt/ai_chat_transcript.py` 的文件指纹发生变化。两者动作表达式和已登记的回调指纹一致，本轮修改的会话控制器与管理窗口清单也逐项一致；这次全工作区能力检查报告上述两份文件待同步。
+- 本轮未运行完整基线，未构建 EXE，未生成过程 PNG。目标机历史项目副本的人工复验见验收基线 §3。
+
+## 2026-12-03 - 修复 AI 助手恢复挂测准备会话时刷错
+
+- 类型为 BUG 修复。空工作台打开「AI 助手」时，上次挂测准备保存的 `waiting_input` 缺少显示标签，首次打开和随后每次轮询均触发 `KeyError`，助手窗口无法显示。
+- 在 `src/models/qt_ai_chat.py` 补上「等待补充信息」，未知状态显示「状态待核实」并保留消息原文。更新 `line_check_assistant_README.md` 的会话恢复说明。
+- 在 `tests/qt_workbench_probe.py` 用已关闭项目的留存回执回放主窗口入口、连续刷新、旧提示和未知状态，并登记到 `scripts/verify_qt_migration.py`。在 `tests/test_qt_workspace_chat.py` 验证已打开项目能在原准备任务里补填串口并保存草稿。
+- 修复前，专项分别复现状态标签异常和窗口不可见。修复后，锁定 Qt 环境执行 `python scripts/run_tests.py test_qt_workspace_chat -v`，50 项通过。通过 `run_gui_child` 在 Windows 非输入桌面以 100%、125%、150% 缩放分别运行恢复会话、空工作台挂测准备与回执异常隔离三个原生用例，共 9 次通过，窗口隔离零违规。另以只读方式核对本机留存的状态可正常生成显示文本。
+- 本轮局部编译及差异格式检查通过。按项目规则未运行完整基线，未生成过程 PNG，未打包。验证使用模拟项目，未调用真实模型或设备。
+
+## 2026-12-03 - Qt 原生助手按请求停止本轮回复
+
+- 现场记录中，本轮已经取消，关联项目聊天仍显示「正在思考」，再次点击会在总览连续打印 `workspace_chat_stop失败：ValueError`。现在工作台和关联项目面板使用同一会话编号、请求编号和停止记录。第一次点击立即冻结已显示的正文，收到本地停止回执后即可续问。重复点击只读取当前状态。
+- 修改 `src/ui/qt/ai_chat_dialog.py`、`src/ui/qt/ai_chat_controller.py` 和 `src/models/qt_ai_chat.py`，统一按钮、正文、请求状态及重新打开会话时的显示。修改 `src/services/qt_workspace_chat.py`、`workspace_web_search.py`、`qt_ai_chat.py` 和 `ai_conversation_service.py`，校验停止请求的身份，保存一条停止记录并释放当前对话。已经返回但尚未转交项目的操作随本轮撤销，已准入业务通过自己的停止入口管理。
+- 新增 `src/core/ai_request_stop.py`，修改 `src/core/ai_client.py` 和 `src/core/ai_source_ip.py`。Windows 上等待 HTTP 响应头或正文时，读取线程按短间隔检查本轮取消信号，关闭本轮连接。若仍在解析域名或建立连接，网络线程待该阶段返回后收尾，工作台可以先恢复输入。
+- 调整 `tests/test_qt_workspace_chat.py`、`tests/test_native_skills.py`、`tests/test_ai_gateway.py`、`tests/test_ai_source_ip.py` 和 `tests/qt_workbench_probe.py`。在项目内的工作台会话重放「查一下 DUT01 的软件版本」和「你好」，并保留独立项目模型回复原有的取消回归。覆盖响应头与正文阻塞、流式正文保留、重复停止、迟到模型回复和项目转交、重新打开、立刻续问及已启动业务隔离。新增模块和 Qt 用例分别登记到 `scripts/verify_baseline.py` 的编译清单及 `scripts/verify_qt_migration.py`。
+- 验证通过。工作台会话、原生技能、模型网关、源 IP 和联网检索五个模块共 124 项。项目路由、排队取消、采集资源释放等另 6 项。两项 Windows 原生 Qt 用例在 100%、125%、150% 缩放下均通过，共 6 次，窗口隔离零违规。HTTP 回环服务故意挂住响应头和正文，两种情况下读取线程均在点击停止后 2 秒内退出，服务器此时仍在等待。
+- 同步操作员说明、项目状态、验收基线 §2.16 / §3 和 GUI 动作覆盖清单。源码及测试文件局部编译、能力覆盖和差异格式检查通过。本轮未运行完整基线，未打包或调用真实模型和 DUT，未生成过程 PNG。
+
+## 2026-12-03 - 修复跨项目查询一直显示正在思考
+
+- 类型：BUG 修复。现场请求 `d349f83b` 在 20:45:22 已收到模型回复，20:48:20 新建会话时才取消。Windows 私有桌面回放时，项目发送回执与工作台轮询回执同批到达，草稿跟踪对二元组调用 `startswith` 抛出异常，后续轮询回执丢失。
+- `src/ui/qt/ai_chat_dialog.py` 从提交记录中取出正文判断补参，普通消息仍按原会话恢复草稿，补参口令跳过恢复。`src/ui/qt/ai_chat_controller.py` 按请求编号确认轮询结束并逐条处理已认领的回执。`src/services/qt_workspace_adapter.py` 将显示失败的回执编号、操作名和异常类型写入执行日志。
+- `tests/qt_channel_evidence_probe.py` 按当前工作台及项目入口验证草稿和工具栏。`tests/qt_workbench_probe.py` 覆盖同批显示异常、迟到轮询、两个项目的 DUT01 连续查询与批准后的实际读取次数；`scripts/verify_qt_migration.py` 登记新增回执回归。
+- 验证：锁定 Qt 环境通过 `scripts/run_tests.py test_qt_workspace_chat test_ai_version_query` 共 75 项。通过 `run_gui_child` 在 Windows 非输入桌面运行 25 项聊天与证据回归及 5 项关联窗口回归，另在 100%、125%、150% 缩放各运行 6 项关键用例，全部通过。两个模拟项目各在批准后读取一次，第二次读取使用第二个项目的源 IP。局部编译、能力覆盖和差异格式检查通过。
+- 本轮为源码及模拟验证，真实样机留待现场复验。过程 PNG 为 0 张。未提交 Git，按项目规则未运行完整基线，未构建 EXE。
+
+## 2026-12-03 - 修正原生助手对技能保存能力的回答
+
+- 类型：BUG 修复、优化。操作员在查看串口后询问“你会记录已经学会的技能吗？”，原回答否认了已经实现的教法保存能力。
+- 工作台和已关联的本机项目会话共用技能服务的说明。常见咨询直接获得当前范围；模型可为其他问法请求只读的 `skill_help`。咨询保留待确认草稿和已保存修订。明确教学缺触发问法时可以分两轮补齐，也可以取消。已有夜间复盘可按“这次先报掉线次数”重排同一批证据。
+- 实施文件（相对主源码目录）：`src/services/workspace_skills.py`、`native_skill_catalog.py`、`native_skill_evidence.py`、`workspace_model_turn.py`、`qt_workspace_chat.py`、`capability_catalog.py`（均在同一服务目录）。测试为 `tests/test_native_skills.py`、`tests/test_qt_workspace_chat.py`、`tests/qt_workbench_probe.py`。
+- 同步操作员文档 `line_check_assistant_README.md`、动作清单 `scripts/capability_gui_actions.json`，以及仓库根的 `CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md`、`docs/NATIVE_ASSISTANT_SKILLS.md` 和本记录。动作清单更新前核对了工作区现有聊天控制器和对话框分别 17、33 个动作，动作表达式集合一致，更新记录了当前回调指纹。
+- 验证：`python scripts/run_tests.py test_native_skills test_qt_workspace_chat test_capability_coverage` 通过 64 项。9 份 Python 文件通过局部编译，能力清单生成后的独立复核通过。Windows 私有桌面在 100%、125%、150% 下分别通过项目聊天教学、停止回复及指定项目版本查询三项，共 9 次，每档管理 6 个窗口，隔离违规 0。该批次未指定截图输出，过程 PNG 清理 0 张。
+- 实际模型：在独立临时工作台以模拟串口回执回放原问，本机直接给出技能说明；另有 2 句口语问法实际请求 `deepseek-flash`，均得到对应范围和确认保存说明，均未创建草稿或派发业务。[复核记录](docs/NATIVE_ASSISTANT_SKILLS.md#技能咨询的实际模型复核)
+- 本轮为源码专项，未操作真实 DUT、未构建、未提交 Git，未运行提交阶段完整基线。原有真实跨夜与升级证据的现场验收仍列于验收基线。
+
+## 2026-12-03 - 原生助手在业务缺资料时追问并继续原任务
+
+- 现场记录关联到两个不同项目的 DUT01。开关机项目取得了版本；老化项目此前保存了空的源 IP 和样机管理 IP，后续补回地址后仍缺 Telnet 用户名和密码。此次处理的是查询前的业务预检和补答。
+- 版本查询在设备任务和资源租约之前检查指定通道的两个 IPv4 地址、项目的登录方式及对应提示符。助手一次列出缺项，可分次补、改正、取消或在项目配置里保存后回复“填好了”。补答齐全后按原会话、项目、通道、权限和审批继续同一项查询。升级固件、写参表等受控业务缺少必填参数时沿用原业务的预检和确认。开关机项目缺接线时进入现有的挂测准备流程。
+- 同一台 DUT 跨项目使用时，助手依据操作员明确的同机说明和可访问的已保存来源项目，询问是否沿用登录资料。项目内临时使用为默认方式。明确选择记住后，按现有编辑保护和保存修订流程更新对应通道的 IP 和项目级 Telnet 设置。使用前复核来源通道及登录配置。
+- Qt 工作台和项目会话在本机接收补答。飞书、钉钉用原发起成员私聊补充，原群可用编号确认资料已在本机保存。钉钉私聊仅处理补充指令。对等转发先核验原请求所在实例。超时、原请求替换、权限撤回、目标变化和重复投递均有检查。助手聊天记录、模型消息、审批参数和任务回执中不保存补答口令。
+- 代码范围（均相对主源码目录）：
+  - `src/services/chat_business_inputs.py`、`chat_version_settings.py`、`version_connection_inputs.py` 负责业务追问、来源核对及可选保存。
+  - `src/models/capabilities.py`、`src/services/ai_batch_service.py`、`ai_capability_adapter.py`、`ai_conversation_service.py`、`ai_version_query_service.py`、`capability_device_services.py`、`device_project_info_service.py` 接入原业务生命周期和 Telnet 登录。
+  - `src/models/qt_ai_chat.py`、`src/services/qt_ai_chat.py`、`qt_device_diagnostics.py`、`qt_execution_adapter.py`、`qt_global_project_access.py`、`qt_native_business.py`、`qt_workspace_chat.py`、`src/ui/qt/ai_chat_controller.py`、`ai_chat_dialog.py` 处理本机输入、目标和回执。
+  - `src/models/dingtalk_remote.py`、`src/services/dingtalk_remote_service.py`、`feishu_remote_service.py`、`qt_direct_platforms.py`、`workspace_platforms.py`、`workspace_gateway.py`、`project_peer_platforms.py`、`project_peer_router.py` 处理原平台身份和私聊续答。
+  - `src/services/capability_catalog.py`、`scripts/verify_baseline.py`、`tests/test_ai_version_query.py`、`test_device_project_info_service.py`、`test_project_peer_routing.py`、`test_qt_global_project_access.py`、`test_qt_workspace_chat.py`、`qt_workbench_probe.py` 同步能力说明、编译登记与专项测试。操作员手册、项目状态、能力矩阵及验收基线同步记录。
+- 验证方法与结果。锁定 Qt Python 通过 `scripts/run_tests.py` 运行 15 个相关测试模块，共 410 项通过。覆盖两个真实临时项目目录和模拟 DUT、四项缺失与仅缺登录、逐项更正、同机确认、显式保存与修订、在配置窗补齐、免密登录、切换目标、授权撤回、过期、抢先补答、重复投递、参数表路径、升级预检和接线准备。远程使用模拟平台事件和经身份验证的回环对等传输。
+- `qt_workbench_probe.QtWorkbenchTests.test_qt_chat_formats_markdown_preserves_selection_and_uses_original_shortcuts` 经 `run_gui_child` 在 Windows 私有桌面以 100%、125%、150% 三档缩放通过，各管理两个窗口。验证发送快捷键、补答预览、输入清空和失败后不恢复口令。过程 PNG 为 0 张。修改的 Python 文件局部编译、能力覆盖清单更新及独立复查、Git 差异格式检查通过。
+- 本轮为源码修改，未提交 Git，按项目规则未运行提交完整基线。未连接真实 DUT、真实钉钉或飞书，也未构建 EXE。现场验收项见 `ACCEPTANCE_BASELINE.md` §2.16、§3。
+
+## 2026-12-03 - 并行测试模型并提前显示分项结论
+
+- 类型：优化。截图所用模型上一轮从 19:42:29 测到 19:44:15，共 106 秒。两路串行，原生约 28 秒已完成；窗口等 ZCode 收尾才显示。该轮 ZCode 工具请求超时，旧提示为“工具调用不兼容”。
+- 工作台使用同一配置并行发起原生 Agent、ZCode CLI 的样例测试。每个引擎继续依次检查问答、工具请求与结果续接。窗口底部先显示已完成项及用时，另一项继续显示“测试中”；主执行日志记录开始和各自结果。中途反馈独立于最终回执和命令队列名额，整轮完成后才校验配置并写入能力记录。超时、HTTP 429 及无效工具回复分别呈现。
+- 修改文件（主源码目录）：`src/services/qt_model_settings.py`、`src/services/qt_workspace_adapter.py`、`src/models/qt_model_settings.py`、`src/ui/qt/model_settings_controller.py`、`src/ui/qt/model_settings_dialog.py`、`src/core/ai_client.py`、`src/core/zcode_client.py`。验证涉及 `tests/test_qt_workspace_adapter.py`、`tests/test_ai_gateway.py`、`tests/qt_workbench_probe.py` 和 `scripts/verify_qt_migration.py`。同步操作员说明、项目状态、验收基线 §2.16 与 §3，以及 `.claude/plans/qt-parallel-model-tests.md`。
+- 验证：使用锁定 Qt 解释器运行 `scripts/run_tests.py`，覆盖 `test_ai_gateway`、`test_ai_core`、`test_zcode_bridge` 及工作台适配器的 6 个模型专项，合计 58 项通过。验证工具阶段超时与限流、无效回执、配置及 CLI 路径变化、重复提交、单方失败，以及工作台退出时两个引擎收尾。
+- 窗口验收：经 `run_gui_child` 在 Windows 私有桌面运行已登记的并行结果用例和原模型配置用例，100%、125%、150% 各 2 项通过，每档 7 个受管窗口，零隔离违规。两个模拟引擎分别先完成，验证按钮仍锁定且结论可见、迟到进度及最终回执不会覆盖重开的窗口。原入口的刷新与保存回归通过。本轮生成过程 PNG 0 张。局部编译、能力覆盖、差异格式检查通过；能力清单与矩阵经 `--update` 核对内容一致。未运行提交完整基线。
+- 现场测速：以截图中的 SDMC 配置、模型、网关、CLI 路径及指定出口，在隔离的临时工作区调用新测试服务。两路均被发送前的出口检查拦住；Windows 报告 `10.10.113.138` 所在的 `aWLAN` 已断开。本次没有真实模型请求或可比较的耗时。待原网卡恢复连接后按相同配置复测首项与整轮耗时。
+
+## 2026-12-03 - 原生助手可复用的挂测与查询技能
+
+- 在 Qt 本机原生工作台和项目聊天接入夜间掉线复盘、挂测前核对、升级后版本核对。新增三份内置技能及其受控查询能力。工程师可在会话中预览、确认、修改、回放或恢复教法，选择项目或本机通用范围。
+- 夜间查询使用原运行批次及逐通道观测，能回查事件和时段边界样本，取消仅停止读取。版本核对绑定原任务与逐台目标，逐项标明一致、不一致和待核实。挂测前核对沿用原配置及准备步骤。
+- 更新操作员说明、项目状态、验收状态、能力覆盖、Qt 技能源文件交付及专项验证入口。实施文件、模拟回放方法及现场待验问题见[原生助手技能实施与验证记录](docs/NATIVE_ASSISTANT_SKILLS.md)。
+- 8 个模块首次组合运行 148 项通过。共享工作区并行加入启动补参流程后，组合复跑 145/148。随后正常单独复跑这 3 项，1 项通过，2 项仍因空台架先询问接线而未进入预览。独立对照中仅模拟该项预检返回“配置齐全”时，3 项全部通过。9 项技能回放独立复跑全部通过。具体验证边界见专项记录。
+- Windows 私有桌面真实 Qt 项目会话在 100%、125%、150% 缩放通过，每档 2 个受管窗口，零隔离违规。19 份源码等文件的编译语法检查、文档链接与能力覆盖专项通过。未运行提交完整基线。未打包、未提交，真实模型、真实 DUT 和实际跨夜批次待现场验收。本批生成和清理的过程 PNG 均为 0。
+
+## 2026-12-03 - 退役旧上电工具和四个闲置函数
+
+- 类型：修改。删除 `line_check_assistant/old_tool_automation.py` 和 `line_check_assistant/old_tool_config.py`，共 745 行，并移除 `scripts/verify_baseline.py` 中对应的两条编译登记。当前 Qt 上下电入口继续调用程控电源服务。
+- 删除 `src/services/workspace_resources.py` 的 `check_power_selection`、`line_check_assistant/app.py` 的 `_on_current_enabled_changed` 和 `_unique_options`、`src/ui/qt/theme.py` 的 `status_badge`。复查源码、测试和构建脚本，以上函数及旧上电入口的引用均为零。
+- 第一批删除后，经 `scripts/run_tests.py` 运行 `test_power_supply`、`test_power_channel_mapping` 共 24 项，另以 `-k single_power` 运行 `test_qt_execution_adapter` 中 7 项，全部通过。第二批运行通道映射和 Qt 电源配置专项 3 项，另跑物理通道冲突、Tk 勾选行、仅保存启用通道和资源刷新 4 项，全部通过（含重跑）。
+- `qt_workbench_probe.QtWorkbenchTests.test_project_status_is_consistent_across_navigation_cards_table_and_detail` 在 Windows 私有桌面以 100%、125%、150% 缩放各通过 1 次，每次 1 个受管窗口，零隔离违规。未生成过程 PNG。
+- 用 `scripts/verify_capability_coverage.py --update` 在独立输出目录生成清单，逐项核对后将本批 124 条文件指纹同步到 `scripts/capability_gui_actions.json`（旧主窗口 122 条、Qt 主题 2 条）。本批动作、表达式和回调一致。开始时已有聊天窗口快照差异；仅含本批改动的源码副本以及最终共享工作区均以普通模式得到 `CAPABILITY_COVERAGE_OK`。局部 `py_compile` 和 `git diff --check` 通过。验证使用模拟串口，未运行提交完整基线、打包或连接真实设备。
+
+## 2026-12-03 - 原生助手自动识别版本查询的项目和 DUT
+
+- 回放 19:05 的现场记录，工作台选中了全业务老化_NP7287XGS，项目模型调用版本工具时传入通道 1，工具返回 `target_out_of_scope`。项目侧原先无法从含《项目名》的问句识别 DUT，冻结的本轮设备范围为空。
+- `src/services/qt_global_project_access.py`、`qt_workspace_chat.py` 和 `qt_ai_chat.py` 根据操作员原话与项目配置核对目标，用同一组通道办理查询和审批。普通点名和“这次只查”分别沿用已有的当前选择与单次覆盖规则。完整聊天原文可回看。
+- `src/ui/qt/ai_approval_card.py`、`ai_chat_dialog.py` 和 `ai_chat_controller.py` 在版本审批卡片显示项目和 DUT。临时跨项目查询在发起对话显示卡片，确认时按执行项目的会话、操作编号及指纹核对。更新操作员说明、项目状态、验收基线 §2.16 和本轮计划。
+- 通过 `scripts/run_tests.py` 运行工作台会话、本地业务、全局项目授权及版本查询四个测试模块，共 108 项通过。新增断言位于 `tests/test_qt_workspace_chat.py` 和 `tests/test_qt_global_project_access.py`，覆盖既有选择、项目重名或含 DUT 编号、未配置通道、多台 DUT、历史引用、拒绝及等待期间映射变化。
+- `tests/qt_workbench_probe.py` 从发送框输入截图原句，点击批准后在聊天收到模拟 DUT01 的实际回执。再从另一项目单次查询 DUT02，验证旧指纹失效、有效批准只读取一次及原项目保留。已登记至 `scripts/verify_qt_migration.py`。该用例和两个相邻用例在 Windows 私有桌面 100%、125%、150% 缩放下各 3 项通过，均为 8 个受管窗口、0 项隔离违规。生成过程 PNG 0 张。
+- 局部编译和差异格式检查通过。复核 913 个 GUI 动作的表达式与动作标识，按原入口更新 `scripts/capability_gui_actions.json` 的 50 条文件指纹，能力覆盖检查通过。本轮使用模拟模型与设备，未连接真实 DUT、构建 EXE 或运行提交完整基线。
+
+## 2026-12-03 - 修复总览关注栏项目名截断
+
+- 调整 `src/ui/qt/dashboard.py` 的项目选择框，按当前名称的字体宽度和原生箭头区域分配空间。名称过长时显示首尾并提供全名悬浮提示，右侧保留摘要和定位按钮。
+- 在 `tests/qt_visual_preview_probe.py` 增加原生显示回归。以中英文混合项目名复现旧文字区宽度 94、名称宽度 246 个逻辑像素。修复后在 Windows 私有桌面按 100%、125%、150% 缩放各运行 3 项，均通过。覆盖宽窄窗口、切换与改名、实际省略像素和定位目标。未生成过程 PNG。
+- 相邻的 900 × 550 窗口首行卡片完整可见性断言在 100% 缩放下失败，单独载入改动前的工作台源码也复现同一断言。已记录此独立问题。
+- 同步操作员说明和 `scripts/capability_gui_actions.json` 中工作台的 8 条代码指纹。913 个 GUI 动作的入口和绑定一致。局部编译、能力覆盖和差异格式检查通过。未运行提交完整基线。
+
+## 2026-12-03 - 软件版本查询在聊天中直接回复进度和结果
+
+- 修复 Qt 原生助手将版本查询的提交回执原样发到聊天的问题。询问同一台正在查询的 DUT 会看到沿用原任务的提示。最终回复逐台显示实际软件版本、内部版本和编译时间，失败时区分地址缺失、Telnet 拒绝连接及其他原始错误。
+- 工作台和项目聊天按原项目、执行会话和任务读取旧版回执，保留每条消息当时的进度。只读回放负责人截图对应的三条历史消息，确认 18:08 排队和复用，18:12 结束时记录的 DUT01 样机管理 IP 和电脑网卡 IP 均为空。原任务和对话数据库保留原文。
+- 实现涉及 `src/services/qt_version_chat_receipts.py`、`qt_global_project_access.py`、`qt_chat_operations.py`、`qt_native_business.py`、`qt_ai_chat.py` 和 `qt_workspace_chat.py`。专项用例位于 `tests/test_qt_global_project_access.py`、`test_qt_workspace_chat.py` 和 `test_qt_native_business.py`。同步编译清单 `scripts/verify_baseline.py`、操作员说明、项目状态与验收基线 §2.16。
+- 模拟业务、聊天和权限专项 117 项通过。最终状态与相邻入口另跑 16 项通过（含重跑）。Windows Qt 私有桌面的会话发送与重开专项 1 项通过，4 个受管窗口、0 项隔离违规。局部编译、能力覆盖及差异格式检查通过。未运行完整基线，本轮未连接真实样机或构建 EXE。
+
+## 2026-12-03 - 点名平台的公开检索与聊天失败提示
+
+- 修复“x上有什么关于openai公司人员发表的推文吗？”和对应百度问法落入普通模型路由的问题。授权后直接走既有网关检索，百度问法显示实际渠道。按网关引用区分具体 X 原帖、第三方转述和相关资料，作者任职不明时显示待核实。相同帖子的不同引用或重复转述合并显示。
+- 工作台按请求编号展示本轮以及历史多工具调用失败，右侧保留原技术原因。对操作员 17:59 的两条已存失败记录进行了只读重放，各显示一条对应的聊天提示。
+- 实际使用隔离 Qt 会话、当前选中的 DeepSeek 官方 deepseek-flash 连接分别发送两句原话，各检索一次，普通模型路由调用均为 0。每次均取得 3 个第三方来源，均未取得可核实原帖。结束后关闭临时授权，使用保存的公开回执复核媒体摘录和链接对应关系。
+- 变更文件包括 src/core/ai_social_search.py、src/core/ai_web_search.py、src/services/workspace_web_search.py、src/services/workspace_model_turn.py、src/services/qt_workspace_chat.py，新增模块已纳入 scripts/verify_baseline.py 的编译清单。专项覆盖在 tests/test_ai_web_search.py、tests/test_qt_workspace_chat.py 和 tests/qt_workbench_probe.py。同步操作员说明、项目状态与验收基线。
+- 七个相关测试模块共 138 项通过。最后复跑平台识别、原帖和历史回执等 13 项通过。Windows 私有桌面在 100%、125%、150% 缩放下分别从 Qt 发送框验证了两句原话、打开来源、撤权和多工具调用失败提示。修改文件编译、455 个源码文件的编译清单覆盖、能力覆盖及差异格式检查均通过。本轮窗口专项生成 0 张过程 PNG；未运行提交完整基线，未打包。
+
+## 2026-12-03 - 移除助手的目标项目菜单，统一模型选择
+
+- Qt 助手顶栏移除「目标项目」和「本项目监控模型」。总览和项目入口恢复同一会话，在项目页新建会话时带入该项目。可以发送“切换项目 项目名”或“清除默认项目”。重名候选显示路径，单次跨项目查询保留默认项目。
+- 工作台「AI 模型连接 → 保存并选择」统一设置原生聊天、ZCode 聊天和项目自动监控。浏览配置只更新表单。已有聊天在下一次发送时采用新模型，已发请求及其转交和用量归原模型。新的监控异常入队前核对全局模型的原生工具验证。验证失效时暂停新诊断，原挂测继续，恢复验证后可处理下一次异常。
+- 模型与存储改动涉及 `src/models/{ai_diagnostics,qt_ai_chat,qt_model_settings}.py` 和 `src/services/{ai_store,ai_chat_targets,ai_diagnostic_service,ai_monitor_service,qt_ai_chat,qt_device_diagnostics,qt_model_settings,qt_power_setup,qt_workspace_adapter,qt_workspace_chat,zcode_model_binding}.py`。
+- Qt 窗口改动涉及 `src/ui/qt/{ai_chat_controller,ai_chat_dialog,ai_monitor_dialog,blocker_review,model_settings_controller,model_settings_dialog}.py`。同步 `src/services/capability_catalog.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json` 和根目录 `CAPABILITY_COVERAGE.md`。
+- 测试改动涉及 `tests/{qt_workbench_probe,test_qt_workspace_chat,test_qt_workspace_adapter,test_qt_native_business}.py`。同步操作员说明 `line_check_assistant_README.md`、根目录 `PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` §2.16 / §3 和 [实施计划](.claude/plans/unified-assistant-model-selection.md)。
+- 使用 Qt 开发解释器在主源码目录对本轮 26 个 Python 文件执行 `-m py_compile`。执行 `scripts/verify_capability_coverage.py --update` 后再次运行校验，结果为 `CAPABILITY_COVERAGE_OK`。
+- 相关回归使用 `python scripts/run_tests.py test_qt_workspace_chat test_qt_workspace_adapter test_qt_power_setup test_qt_global_project_access test_qt_native_business test_ai_monitor_status test_ai_monitor_permissions test_qt_migration_contract test_capability_coverage test_ai_web_search test_zcode_bridge test_qt_ai_turn_display -q`。12 个模块共 256 项通过。最终源码复跑其中 92 项，覆盖跨项目转交、同名项目回显、挂测准备、ZCode 模型切换及监控权限。全部通过，并通过事件队列核实暂停期异常不消耗冷却时间。
+- Windows 私有桌面的 6 个窗口用例在 100%、125%、150% 缩放下均通过，覆盖菜单、会话恢复、临时目标、模型设置及监控通道。额外执行 14 个已有窗口用例，10 个通过，4 个失败。在未带工作区修改的 `2b332d58` 上独立重跑这 4 项，均在相同断言失败，涉及本机连续诊断、诊断补充、串口只读工具和普通回复取消回执。本轮过程 PNG 生成及清理均为 0 张。
+- 本轮使用模拟模型及项目资源。真实模型、设备长时间挂测仍待现场复验。本轮未提交 Git，未运行完整基线，未构建或运行发布程序。
+
+## 2026-12-03 - 本地 Qt 原生会话授权联网检索
+
+- 新增「会话操作 → 允许联网检索」。授权绑定本地会话、模型连接及凭据版本，新增和升级前的会话默认关闭。公开查询单独发送，用户引用项目日志时提示重新给出公开关键词。关闭授权或停止请求会阻止待下发查询，并丢弃迟到答案。
+- 网关通过原客户端、代理和指定出口发送一次公开检索。Responses 核对已完成的搜索回执，Chat Completions 核对结构化引用；答复只展示有引用的条目，在原生聊天记录中按来源标题打开原文。默认近期范围为含当天在内的七天。
+- 源码变更涉及 ai_web_search.py、ai_client.py、ai_store.py、workspace_web_search.py、workspace_public_tools.py、workspace_model_turn.py、qt_workspace_chat.py、qt_ai_chat.py 以及 Qt 的 ai_chat_dialog.py、ai_chat_controller.py、ai_chat_transcript.py。模型选择变化和授权身份在同一数据库事务里更新，切回旧账号也须重新授权。测试与门禁变更涉及 test_ai_web_search.py、test_qt_workspace_chat.py、qt_workbench_probe.py、verify_qt_migration.py、verify_baseline.py 的编译清单、verify_capability_coverage.py 及能力快照。同步操作员说明、项目状态和验收基线 §2.16、§3。
+- 在临时工作区使用当前 DeepSeek 官方 deepseek-flash（Chat Completions）实查。通用参数首次返回 0 个结构化来源，客户端正确提示未取得可核实来源。按厂商协议改为 deepseek_web_search 后返回已完成的真实检索回执。最终实查收到 14 处结构化引用，按日期显示 11 个条目，去重后的 7 个引用页面均返回 HTTP 200 并核对标题。临时会话已撤权。
+- 复核原文时发现综合报道会在同一篇文章中回顾多日事件。对提供检索摘要的网关，正文中的发生日期须在所引摘要中出现，否则优先展示网关提供的刊登日期并标为“报道于”，缺少日期标为“日期待核实”。用上述真实回执移除摘要后重放，11 个条目均回退至刊登日期，保持倒序与原有 7 个来源。没有为重放再次请求网关。
+- 七个相关测试模块共 133 项通过。收紧日期判定后再跑协议、授权、撤权、来源和相邻服务等 93 项通过。修改文件编译、454 个源码文件的编译清单覆盖、业务能力覆盖和差异格式检查通过。按仓库规则未运行 Git 提交完整基线，未打包。
+- 新增原生工作台测试从会话菜单授权、模拟网关返回、发送、点击原文链接到撤权，100%、125%、150% 三档私有桌面均通过。全套 Qt 迁移检查每档执行 205 项，分别报 5 失败/20 错误、8 失败/20 错误、15 失败/26 错误。100% 的 25 项失败或错误已在原提交 2b332d58 独立复现。另两档还涉及项目菜单、旧聊天窗口、布局和操作超时。失败批次分别保留 149、147、134 张过程 PNG，本次清理 0 张。记录在本机临时目录 DUTPilot-web-search-native-90194dee67e34572822330ba7d5130be 的 results.json。
+
+## 2026-12-03 - 移除 AI 聊天分页按钮
+
+- 类型：修改。按负责人选择，Qt 聊天窗口只浏览最近一页。删除「更早消息」「最新消息」、所占布局行及相应点击和忙碌状态处理。较早消息继续保存在会话中。
+- 操作员说明更新了本页滚动、阅读位置和恢复跟随的方式，验收清单同步调整用量卡的人工复验步骤。GUI 动作清单已刷新。
+- 修改文件：
+  - `Cheating_machine_execution_tool/src/ui/qt/ai_chat_dialog.py`
+  - `Cheating_machine_execution_tool/tests/qt_workbench_probe.py`
+  - `Cheating_machine_execution_tool/scripts/capability_gui_actions.json`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法与结果：通过 Windows 私有桌面的 `run_gui_child` 调用 `scripts/run_tests.py`，执行 `test_qt_chat_follows_latest_without_interrupting_history_reading`、`test_qt_reopened_chat_displays_only_its_saved_context_usage_as_history`、`test_qt_session_switch_keeps_new_button_visually_stable`。100%、125%、150% 三档各通过 3/3，隔离违规 0。覆盖两个控件及占位移除、121 条记录重开后显示最近一页、滚到页首不跨页、回复期间保持阅读位置，以及滚回底部、发送或切换会话后恢复跟随。
+- `scripts/run_tests.py test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_local_chat_reuses_project_history_and_cancels_before_store_close` 通过 1/1，验证底层仍可读取上一页和重新打开最近页。`scripts/verify_capability_coverage.py --update`、`scripts/run_tests.py test_capability_coverage`（3/3）、两份 Python 文件编译及 `git diff --check` 通过。过程 PNG 生成及清理均为 0。本轮未运行提交阶段完整基线，未打包。
+
+## 2026-12-03 - 原生助手查询版本、项目选择和请求回执
+
+- 本机工作台当天有三条不支持字段、两条未识别工具或多调用的错误。截图请求收到模型回复后因工具格式被拒，两次版本提问均未到设备。历史记录没有保存原始无效字段。
+- 工作台十二个动作共用字段约定，可省略无意义的空字段。单一可识别动作在办理前最多纠正一次格式；工具不明、多调用、DUT 冲突或纠正改变动作时结束本轮。请求日志记录工具名、调用数量、字段、阶段和请求编号，回复用量按模型调用留存。
+- 选择项目时核对操作员原话、冻结的候选和模型序号。多项目查询保留原问题，同名条目显示保存位置。明确的版本问句和 `/业务 查询版本 DUT01` 复用项目版本服务。挂测准备验证接线、配置和步骤的嵌套字段，空补答提示当轮没有更新。取消、项目转交、挂测预览、实际提交和公共操作回执分别记录状态。
+- 源码涉及 `src/services/workspace_model_turn.py`、`qt_workspace_chat.py`、`qt_chat_operations.py`、`qt_native_business.py`、`qt_power_setup.py`、`power_setup_plan.py`、`workspace_public_tools.py`，以及 `src/models/qt_ai_chat.py`、`src/ui/qt/ai_chat_controller.py`、`workspace_controller.py`。回归涉及 `tests/test_qt_workspace_chat.py`、`test_qt_global_project_access.py`、`test_qt_power_setup.py`、`test_workspace_public_tools.py`、`qt_workbench_probe.py`。已同步实施计划、操作员说明、项目状态及验收基线，更新并检查 GUI 能力清单与矩阵。
+- 通过 `scripts/run_tests.py` 分批验证服务、回执显示、模型用量及能力覆盖，合计 123 个不同用例。六个模块 96/96，显示和用量两个模块 26/26；增加项目恰好名为 DUT01 的用例后，工作台模块复跑 39/39。模拟版本读取在原句下仅调用一次。Windows 私有桌面上的 5 个原生 Qt 场景在 100%、125%、150% 缩放均通过，隔离违规 0。覆盖格式纠正后的项目转交、统一会话、挂测确认、空工作台准备和 DUT 切换。修改文件编译、能力覆盖和差异格式检查通过。
+- 本轮使用模拟模型和设备。现场模型、真实 DUT 待负责人复验；未提交、未打包，按项目规则未运行完整基线。专项未设置截图输出目录，过程 PNG 清理 0 张。
+
+## 2026-12-03 - 移除项目详情中的两个 AI 入口
+
+- 开关机和业务老化项目的模块栏均以「DUT配置」结尾。工作台顶栏继续提供「AI 模型连接」和「Ai助手」。在助手的「目标项目」菜单中可打开「本项目监控模型…」。
+- `src/ui/qt/project_detail.py`、`src/ui/qt/workspace_controller.py` 删除这两个页签的信号、绑定及状态更新。`src/services/chat_business_catalog.py` 和 `src/services/qt_workspace_adapter.py` 更新本机操作指引。同步 `scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json`、根目录 `CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 及操作员手册 `line_check_assistant_README.md`。
+- 更新 `tests/qt_workbench_probe.py` 和 `tests/qt_function_icons_probe.py`。在 Windows 非输入私有桌面通过 `scripts/run_tests.py` 运行 5 项原生 Qt 专项，100%、125%、150% 三档各通过 5/5，隔离违规均为 0。覆盖两类项目的页签顺序、模块切换、悬停边框、顶栏重开原会话、工作台模型连接及助手内的项目监控模型配置。
+- 相关 Python 文件编译通过；GUI 能力清单更新后校验通过，`test_capability_coverage` 通过 3/3，`git diff --check` 通过。本轮生成和清理的过程 PNG 均为 0。未运行提交阶段完整基线，未打包。
+
 ## 2026-12-03 - 本地提交门禁核对
 
 - 按负责人选定的范围提交累计源码和文档，原始测试输出和未跟踪的过程截图保留在本机。首次提交门禁实际执行 3697 项测试，9 项跳过；2 项失败、1 项异常，未生成提交。

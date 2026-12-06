@@ -49,6 +49,7 @@ REQUIRED_FILES = (
 REQUIRED_QT_MODULES = (
     'src.ui.qt.application', 'src.ui.qt.workspace_controller', 'src.ui.qt.project_detail',
     'src.services.qt_workspace_adapter', 'src.services.qt_execution_adapter',
+    'src.services.native_skill_catalog', 'src.services.native_skill_evidence', 'src.services.workspace_skills',
     'src.services.workspace_service', 'src.services.legacy_power_test_service',
     'src.services.power_test_resume_service', 'src.services.serial_upgrade_service',
     'src.services.web_gateway_upgrade_service', 'src.core.sample_parameter_table',
@@ -197,6 +198,11 @@ def inspect_qt_directory(exe: Path, portable_zip: Path, excluded: list[str]) -> 
     directory_root = exe.parent
     release = file_version(directory_root / 'VERSION_INFO.txt')
     directory = directory_root / 'versions' / release
+    from src.services.native_skill_catalog import SKILL_IDS
+    for name in SKILL_IDS:
+        relative = Path('assets', 'ai_skills', name, 'SKILL.md')
+        if (directory / relative).read_bytes() != (Path(__file__).resolve().parents[1] / relative).read_bytes():
+            raise ValueError('Packaged native skill differs from source: ' + name)
     if payload_files(directory) != read_record(directory / PAYLOAD_MANIFEST):
         raise ValueError('Qt payload file manifest differs from the shipped files')
     if (directory / 'CONFIRMED_CASES.json').read_bytes() != (directory_root / 'CONFIRMED_CASES.json').read_bytes():

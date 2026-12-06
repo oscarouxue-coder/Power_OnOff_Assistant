@@ -66,6 +66,12 @@ class AiMonitorService:
         self.store.save_monitor_context(context)
         self.notify(identifier)
 
+    pause_reason = ''
+    selected_model = None
+
+    def admission_profile(self):
+        return self.diagnostic.profile
+
     def _binding(self):
         d = self.diagnostic
         return self.redactor.dumps({"profile": asdict(d.profile) if d.profile else None,

@@ -102,7 +102,8 @@ class AiCapabilityAdapter:
             " ".join(word for _, words in FAST_CAPABILITIES.values() for word in words))}
         if name not in schemas:
             raise CapabilityError("unsupported_capability", "能力工具未开放")
-        validate_schema(params, schemas[name])
+        # Let the host ask for omitted business arguments before strict execution validation.
+        validate_schema(params, dict(schemas[name], required=[]) if name in FAST_CAPABILITIES else schemas[name])
         session = self.owner.store.chat(identifier)
         if (session.get("source") or {}).get("gateway_instance_id"):
             gateway = getattr(self.owner, "gateway", None)
@@ -141,6 +142,8 @@ class AiCapabilityAdapter:
             request = getattr(self.owner, 'direct_requests', {}).get(identifier)
             if not request or request[0] != 'onu.register' or not arguments.get('preview_digest'):
                 raise CapabilityError('preview_required', '请从项目对话发送“ONU注册”，核对本次预览后办理。')
+        if name != "cancel_job" and getattr(self.owner, 'business_inputs', None):
+            authority = self.owner.business_inputs.check(self, identifier, name, capability, arguments, authority)
         spec = None if name == "cancel_job" else self.service.registry.validate(capability, arguments)
         risk = "dangerous" if spec is None else spec.risk
         scope = spec.resource_scope(arguments) if spec is not None and spec.resource_scope is not None else None
@@ -223,6 +226,9 @@ class AiCapabilityAdapter:
             # Use the host turn identity + immutable request for retries, not a model-created id.
             operation = self._operation(identifier, capability, arguments)
             current = replace(current, operation_id=operation, reviewed_unknown_jobs=unknown)
+            if capability == 'device.version' and getattr(self.owner, 'business_inputs', None):
+                current = replace(current, version_inputs=authority.version_inputs)
+                current = self.owner.business_inputs.save_if_requested(identifier, current)
             result = self.service.jobs.cancel(params["job_id"], current) if name == "cancel_job" else self.service.execute(capability, arguments, current)
             return self.owner.actions._finish(action, "succeeded", dict(result, dispatched=True))
         except CapabilityError as exc:

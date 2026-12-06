@@ -1,13 +1,15 @@
 """Native chat formatting using the shared literal Markdown projection."""
 from datetime import datetime
 from html import escape
+import re
 
-from PySide6.QtCore import Qt, QRectF, Signal, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat, QTextOption
+from PySide6.QtCore import Qt, QRectF, Signal, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat, QTextOption
 from PySide6.QtWidgets import QLabel, QPlainTextEdit, QSizePolicy, QTextEdit
 
 from src.ui.qt.theme import BACKGROUND, BRAND, DANGER, MUTED, TEXT, V13_PALETTE
 from src.utils.ai_chat_markdown import parse_markdown
+from src.core.ai_web_search import public_url
 
 
 _MESSAGE_ROLE = QTextFormat.Property.UserProperty.value
@@ -141,7 +143,7 @@ class AiChatComposer(QPlainTextEdit):
     send_requested = Signal()
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if not self.isReadOnly() and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
             if modifiers in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ControlModifier):
                 self.send_requested.emit()
@@ -199,6 +201,7 @@ class AiChatTranscript(QTextEdit):
         super().__init__()
         self.setAccessibleName('会话消息')
         self.setReadOnly(True)
+        self._pressed_source = None
         self.setAcceptRichText(False)
         self.setUndoRedoEnabled(False)
         self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
@@ -221,6 +224,20 @@ class AiChatTranscript(QTextEdit):
         scroll.actionTriggered.connect(self._scroll_action)
         scroll.valueChanged.connect(self._position_wait_label)
         self.document().documentLayout().documentSizeChanged.connect(self._position_wait_label)
+
+    def mousePressEvent(self, event):
+        point = event.position().toPoint()
+        self._pressed_source = (self.anchorAt(point), point) if event.button() == Qt.MouseButton.LeftButton else None
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        source, self._pressed_source = self._pressed_source, None
+        point = event.position().toPoint()
+        super().mouseReleaseEvent(event)
+        if (source and event.button() == Qt.MouseButton.LeftButton and source[0] == self.anchorAt(point)
+                and (point - source[1]).manhattanLength() < 4 and not self.textCursor().hasSelection()
+                and public_url(source[0])):
+            QDesktopServices.openUrl(QUrl(source[0]))
 
     def _position_wait_label(self, *_):
         label = self.wait_label
@@ -380,7 +397,7 @@ class AiChatTranscript(QTextEdit):
             cursor = QTextCursor(self.document())
             retained = 0
         for message in messages[retained:]:
-            self._insert_message(cursor, message.role, message.created, message.text, message.kind)
+            self._insert_message(cursor, message.role, message.created, message.text, message.kind, message.sources)
         self._tail = cursor.position()
         if outgoing:
             self._insert_message(cursor, outgoing.role, outgoing.created, outgoing.text, outgoing.kind)
@@ -388,7 +405,7 @@ class AiChatTranscript(QTextEdit):
             self._insert_message(cursor, 'assistant', '正在生成', draft, 'text')
         self._session, self._messages, self._draft, self._outgoing = session, messages, draft, outgoing
 
-    def _insert_message(self, cursor, role, stamp, text, kind):
+    def _insert_message(self, cursor, role, stamp, text, kind, sources=()):
         heading = QTextCharFormat()
         heading.setFontWeight(QFont.Weight.Bold)
         heading.setForeground(QColor(DANGER if kind == 'error' else BRAND))
@@ -410,6 +427,44 @@ class AiChatTranscript(QTextEdit):
         cursor.insertText(heading_text, heading)
         body = QTextCharFormat()
         body.setForeground(QColor(DANGER if kind == 'error' else TEXT))
+        if kind == 'wiring_draft':
+            lines = text.splitlines()
+            rows = [line.split('\t') for line in lines if line.startswith('DUT') and '\t' in line]
+            stops, width = [], 0
+            for column in zip(*rows):
+                width += max(metrics.horizontalAdvance(value[:300]) for value in column) + 12
+                tab = QTextOption.Tab()
+                tab.position = width
+                stops.append(tab)
+            for line in lines:
+                block = _message_block(role, self._layout_width, natural_width=max(natural_width, width + 16))
+                if '\t' in line:
+                    block.setTabPositions(stops)
+                cursor.insertBlock(block, body)
+                cursor.insertText(line, body)
+            return
+        if role == 'assistant' and kind == 'web_search':
+            for line in text.splitlines():
+                cursor.insertBlock(_message_block(role, self._layout_width, natural_width=natural_width), body)
+                position = 0
+                for marker in re.finditer(r'〔来源(\d{1,4})〕', line):
+                    number = int(marker[1])
+                    if not 1 <= number <= len(sources):
+                        continue
+                    title, url = sources[number - 1]
+                    if not public_url(url):
+                        continue
+                    cursor.insertText(line[position:marker.start()], body)
+                    anchor = QTextCharFormat(body)
+                    anchor.setAnchor(True)
+                    anchor.setAnchorHref(url)
+                    anchor.setToolTip(escape(url))
+                    anchor.setForeground(QColor(BRAND))
+                    anchor.setFontUnderline(True)
+                    cursor.insertText('〔' + title + '〕', anchor)
+                    position = marker.end()
+                cursor.insertText(line[position:], body)
+            return
         if role != 'assistant' or kind == 'local_evidence':
             cursor.insertBlock(_message_block(role, self._layout_width, natural_width=natural_width), body)
             cursor.insertText(text, body)
