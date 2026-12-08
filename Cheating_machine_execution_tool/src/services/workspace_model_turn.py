@@ -2,7 +2,9 @@
 from dataclasses import dataclass
 import json
 import re
+from time import monotonic
 
+from src.services.model_reply_feedback import model_failure
 from src.services.ai_context_usage import reply_usage
 from src.models.ai_session_scope import DUT_REFERENCE
 from src.services.qt_power_setup import MODEL_RULES
@@ -18,22 +20,26 @@ CREDENTIAL_INPUT = re.compile(
 ACTION_FIELDS = {
     'power_preview': (), 'readiness': (), 'progress': (), 'configuration': (), 'list_projects': (),
     'setup': ('fields', 'new_project'), 'setup_fields': ('fields',), 'select_candidate': ('choice',),
-    'switch_project': (), 'cancel_choice': (), 'project_request': (), 'public_operation': ('fields',),
-    'use_skill': ('skill',), 'skill_help': (), 'clarify': ('question',),
+    'switch_project': (), 'cancel_choice': (), 'project_request': ('fields',), 'public_operation': ('fields',),
+    'use_skill': ('skill', 'fields'), 'skill_help': (), 'clarify': ('question',),
+    'power_rounds': ('fields',), 'round_method': ('fields',),
 }
 ACTIONS = tuple(ACTION_FIELDS)
 FIELD_GUIDE = '\n'.join(f'{action}：' + ('、'.join(names) if names else '仅 action')
                         for action, names in ACTION_FIELDS.items())
 PARAMETERS = {
     'question': dict(type='string', minLength=1, maxLength=300),
-    'skill': dict(type='string', enum=list(SKILL_IDS)),
+    'skill': dict(type='string', enum=[*SKILL_IDS, 'power-round-review']),
     'choice': dict(type='integer', minimum=1), 'new_project': dict(type='boolean'), 'fields': dict(type='object'),
 }
-TOOL = dict(name='workspace_request', description='每次请求一个动作。各动作可用的附加参数如下。\n' + FIELD_GUIDE,
+PROJECT_HANDOFF_GUIDE = ('升级和版本查询由项目助手接收操作员原话。例如“帮我升级某项目的DUT01”只返回 '
+                         '{"action":"project_request"}。仅查询开关机轮次时可附 fields.rounds。')
+TOOL = dict(name='workspace_request', description='每次请求一个动作。各动作可用的附加参数如下。\n' + FIELD_GUIDE
+            + '\n' + PROJECT_HANDOFF_GUIDE,
             parameters=dict(type='object', additionalProperties=False, required=['action'],
                             properties=dict(action=dict(type='string', enum=list(ACTIONS)),
                                 **{key: dict(schema, description='仅用于 ' + '、'.join(
-                                    action for action, fields in ACTION_FIELDS.items() if key in fields))
+                    action for action, fields in ACTION_FIELDS.items() if key in fields))
                                    for key, schema in PARAMETERS.items()})))
 RULES = """你是 DUTPilot 全局原生助手。会话可以更换项目和样机，最近对话中的【项目名】表示当时的目标，可用于对比之前的结果。
 具体动作只对本轮指定目标生效。使用当前会话权限，缺少接线、地址或有多个匹配时询问操作员。
@@ -68,7 +74,18 @@ cancel_choice 取消待选择请求。其他需要项目专属能力、设备信
 
 
 def system_prompt(context):
-    instructions = RULES
+    instructions = RULES + """
+循环开关机的具体离线、某轮检测、重试、历史对比、追问依据，选择 power_rounds 转交项目只读取证。
+也可用 project_request，fields.rounds 给同样的查询参数；空对象表示当前轮。
+即使上一条回复只讲了原理，也应结合 round_mention 和局部对话重新判断。fields 可省略。
+查询字段白名单：batch、cycle、before_cycle、count、previous_rounds、check、target。不要生成其它键。
+目标由服务校验，省略 target；如填写，仅可用本轮已明确的 DUT 标签，如 DUT03。
+batch=current 查现在，latest 查最近一次，previous 查上一批；追问原批次时省略 batch。cycle 指定整数轮号；
+previous_rounds=true 加 count 查询刚讨论轮之前的已结束轮。check 可选 all/login/ping/wifi/pon。
+需要确认保存或修改刚才的排查方法时用 round_method，fields.operation=draft/revise/disable/restore/which；
+shared=true 仅用于用户明确要求跨项目，first 可选 轮次结果/过程异常/证据来源。恢复指定修订时传正整数 version。保存等待用户确认。
+仅当当前 skills 列表包含 power-round-review 且问题匹配时，用 use_skill，skill=power-round-review。否则用 power_rounds 查询。
+"""
     if context.get('skills'):
         instructions += ('\n需要复盘夜间掉线、核对挂测就绪或核对升级后读值时，用 use_skill，'
                          '从 skills 选一个 skill。新说法结合描述理解。只问是否具备条件始终为只读核对。'
@@ -169,6 +186,12 @@ def _single_decision(call):
     if action == 'public_operation' and not (isinstance(args.get('fields', {}).get('operation'), str)
                                              and args['fields']['operation'].strip()):
         raise ActionFormatError('公共操作缺少 fields.operation。', action=action, fields=('fields.operation',))
+    if action == 'project_request' and args.get('fields'):
+        fields = args['fields']
+        if set(fields) != {'rounds'} or not isinstance(fields['rounds'], dict):
+            raise ActionFormatError('项目转交只接受可选的 rounds 查询参数。', action=action)
+    if action == 'use_skill' and args.get('skill') != 'power-round-review' and args.get('fields'):
+        raise ActionFormatError('该技能不接受查询参数。', action=action)
     return Decision(action=action, choice=args.get('choice', 0), fields=args.get('fields', {}),
                     new_project=args.get('new_project', False), skill=args.get('skill', ''))
 
@@ -212,6 +235,12 @@ def _check_correction(original, decision, wiring=False):
         after = wiring_comparison(decision.fields)
         if before is None or json.dumps(before, sort_keys=True) != json.dumps(after, sort_keys=True):
             raise ActionFormatError('纠正后的 DUT 或接线参数与首次识别不一致，请核对。')
+    elif action == 'project_request':
+        # The presence of rounds, even an empty object, selects a different handler.
+        fields = original.get('fields')
+        kept = {'rounds': fields['rounds']} if isinstance(fields, dict) and 'rounds' in fields else {}
+        if json.dumps(kept, sort_keys=True) != json.dumps(decision.fields, sort_keys=True):
+            raise ActionFormatError('纠正回复改变了轮次查询参数。', fields=('rounds',))
     elif 'fields' in ACTION_FIELDS[action] and isinstance(original.get('fields'), dict):
         for key, value in original['fields'].items():
             if key not in decision.fields or decision.fields[key] != value:
@@ -220,6 +249,11 @@ def _check_correction(original, decision, wiring=False):
         for key in ('operation', 'target', 'computer', 'source'):
             if key in original and original[key] != decision.fields.get(key):
                 raise ActionFormatError('纠正回复改变了公共操作或目标。', fields=(key,))
+
+
+def model_failure_notice(error, redactor):
+    end = model_failure(error, redactor)
+    return end['title'] + '。' + end['advice']
 
 
 def request_decision(client, history, usage, protocol, stop, stream, redactor, inactive, log, *,
@@ -231,14 +265,26 @@ def request_decision(client, history, usage, protocol, stop, stream, redactor, i
     for attempt in (1, 2):
         if attempt == 2 and (stop.is_set() or inactive.is_set()):
             return None, counted, '本轮已取消，操作尚未提交。'
+        if attempt == 2 and stream is not None:
+            stream('')  # A correction starts a new response body.
+        started = monotonic()
         try:
             reply = client.complete(messages, tools=(TOOL,), stop=stop, on_text=stream)
         except Exception as error:
+            end = model_failure(error, redactor, getattr(client.profile, 'timeout', None))
+            notice = end['title'] + '。' + end['advice']
+            log(notice + ' ' + end['technical'])
             if wiring_only or stage == 'environment' and original.get('action') in ('setup', 'setup_fields'):
-                detail = '接线解析时模型连接失败，请检查模型连接。'
+                detail = '接线解析未完成。' + notice
                 log(detail)
                 return None, dict(counted, failure_code='wiring_format', wiring_notice=detail), detail
-            return None, counted, '模型请求失败，请检查模型连接后重试。' + redactor.text(str(error))[:240]
+            return None, dict(counted, failure_stage='model_request', reply_end=end), notice
+        finally:
+            evidence = getattr(client, 'last_response', None)
+            if evidence is not None:
+                log(redactor.text(f'模型 {usage["model"]} · 协议 {protocol} · 耗时 {monotonic() - started:.1f} 秒'
+                                  f' · 输出上限 {client.profile.max_output} Token · HTTP {evidence.status or "未收到"}'
+                                  f' · 正文字符 {evidence.text_chars} · 结束原因 {evidence.finish_reason or "未收到"}'))
         output = reply.history[len(messages):] or [dict(role='assistant', content=reply.text, calls=reply.calls)]
         estimate = usage
         if attempt == 2:
@@ -284,7 +330,10 @@ def request_decision(client, history, usage, protocol, stop, stream, redactor, i
                 if len(reply.calls) > 1:
                     return None, dict(counted, failure_stage='tool_validation',
                                       failure_code='multiple_tool_calls'), _conflict_question(reply.calls)
-                return None, dict(counted, failure_stage='tool_validation'), '模型动作无效，本次操作尚未提交。' + detail
+                usage = dict(counted, failure_stage='tool_validation')
+                if original.get('action', action) == 'project_request':
+                    usage['failure_code'] = 'project_handoff_format'
+                return None, usage, '模型动作无效，本次操作尚未提交。' + detail
             original = _arguments(reply.calls[0])
             stated = {int(n) for n in re.findall(DUT_REFERENCE, history[-1]['content'], re.I)}
             reported = {int(n) for n in re.findall(DUT_REFERENCE, json.dumps(original, ensure_ascii=False), re.I)}
@@ -294,9 +343,14 @@ def request_decision(client, history, usage, protocol, stop, stream, redactor, i
                     detail = '首次识别的 DUT 与原文不一致，请核对样机编号。'
                     return None, dict(counted, failure_stage='tool_validation', failure_code='wiring_format',
                                       wiring_notice=detail), detail
-                return None, dict(counted, failure_stage='tool_validation'), '模型识别的 DUT 与本轮原文冲突，操作尚未提交。'
+                usage = dict(counted, failure_stage='tool_validation')
+                if action == 'project_request':
+                    usage['failure_code'] = 'project_handoff_format'
+                return None, usage, '模型识别的 DUT 与本轮原文冲突，操作尚未提交。'
             # Resend the same operator request with a format constraint. Never add a tool receipt
             # or replay the rejected arguments as instructions.
             guidance = ('上次工具参数格式不符。只纠正 ' + action + ' 的格式，使用当前操作员原文。'
                         '允许的附加字段：' + ('、'.join(ACTION_FIELDS[action]) or '无') + '。' + detail)
+            if action == 'project_request':
+                guidance += '删除不支持的字段。保留原有轮次查询参数，仅在首次已有 fields.rounds 时填写。'
             messages = [dict(role='system', content=history[0]['content'] + '\n' + guidance), *history[1:]]

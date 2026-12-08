@@ -13,6 +13,8 @@ class AiEvidenceContext:
     def __init__(self):
         self.lock = threading.RLock()
         self.run_id = "manual"
+        self.job_owner = ''
+        self.active_start = None
         self.records = defaultdict(deque)
         self.sizes = defaultdict(int)
         self.attempts = {}
@@ -24,8 +26,10 @@ class AiEvidenceContext:
             kind = message.get("type")
             if kind == "diagnostic_start":
                 run_id = str(message["run_id"])
+                self.active_start = dict(message)
                 if self.run_id != run_id:
                     self.run_id = run_id
+                    self.job_owner = str(message.get('job_owner') or '')
                     self.records.clear()
                     self.sizes.clear()
                     self.files.clear()
@@ -34,6 +38,8 @@ class AiEvidenceContext:
                 return
             if message.get("run_id", self.run_id) != self.run_id:
                 return
+            if kind in ('diagnostic_end', 'diagnostic_stop'):
+                self.active_start = None
             channel = int(message.get("channel") or 0)
             text = str(message.get("message") or message.get("detail") or "")
             if not channel:
@@ -85,6 +91,29 @@ class AiEvidenceContext:
             except OSError as exc:
                 records.append(asdict(DiagnosticEvidence(source, "日志不可读取：" + type(exc).__name__, run_id, channel)))
         return records
+
+    def diagnostic_batch(self):
+        with self.lock:
+            return self.run_id, self.job_owner
+
+    def round_snapshot(self, run_id, channel):
+        """Project only typed IPC facts; a shared log body can mention other targets."""
+        with self.lock:
+            records = tuple(self.records.get(channel, ())) if run_id == self.run_id else ()
+        result = []
+        for item in records:
+            try:
+                data = json.loads(item["text"])
+            except ValueError:
+                continue
+            if not isinstance(data, dict) or data.get("channel") != channel or data.get("type") not in (
+                    "channel_started", "channel_progress", "stage"):
+                continue
+            fields = {k: data[k] for k in ("channel", "cycle", "attempt", "completed", "total")
+                      if type(data.get(k)) is int}
+            if len(fields) > 1:
+                result.append(dict(item, text=json.dumps(fields, sort_keys=True)))
+        return result
 
     def target_settings(self, run_id, channel):
         with self.lock:

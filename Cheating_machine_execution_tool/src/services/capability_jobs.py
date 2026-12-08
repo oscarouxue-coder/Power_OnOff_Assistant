@@ -282,6 +282,15 @@ class CapabilityJobs:
             return [(job, capability, state, json.loads(channels) if channels else [])
                     for job, capability, state, channels in rows]
 
+    def chat_job_state(self, session_id, job_id):
+        """Read only the state for a job already identified by this project's chat receipt."""
+        try:
+            with self.lock:
+                row = self.db.execute('SELECT state FROM jobs WHERE id=? AND session_id=?', (job_id, session_id)).fetchone()
+        except sqlite3.Error:
+            return None
+        return row[0] if row else None
+
     def runtime_states(self):
         """Host-local summary, without request arguments, credentials or principals."""
         with self.lock:

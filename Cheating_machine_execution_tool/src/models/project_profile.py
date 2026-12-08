@@ -79,7 +79,7 @@ def _selection(values, allowed, title):
 
 def normalize_project_profile(value, *, assign_ids=True):
     """Return an owned JSON dictionary. Generate IDs only when accepting new input."""
-    _fields(value, ('schema_version', 'test_type', 'model', 'software_version', 'requirements',
+    _fields(value, ('schema_version', 'test_type', 'model', 'software_platform', 'software_version', 'requirements',
                     'optional_steps', 'type_config', 'duts', 'environment_channels'), '项目档案')
     managed = value.get('environment_channels', False)
     if type(managed) is not bool:
@@ -141,6 +141,11 @@ def normalize_project_profile(value, *, assign_ids=True):
                 requirements=_text(value.get('requirements', ''), '项目要求'),
                 optional_steps=_selection(value.get('optional_steps', []), OPTIONAL_STEPS, '选做准备步骤'),
                 type_config=settings, duts=duts)
+    platform = _text(value.get('software_platform', ''), '软件平台')
+    if len(platform) > 100 or any(not ch.isprintable() for ch in platform):
+        raise ValueError('软件平台须为最多100个字符的单行文本')
+    if platform:
+        result['software_platform'] = 'openWRT' if platform.casefold() == 'openwrt' else platform
     if managed:
         result['environment_channels'] = True
     return result

@@ -2,6 +2,7 @@
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from contextlib import contextmanager
+from pathlib import PureWindowsPath
 import json
 import re
 import sqlite3
@@ -18,7 +19,7 @@ from src.models.ai_permissions import ASK, FULL, PERMISSION_LABELS, normalize_pe
 from src.models.ai_diagnostics import ProviderProfile
 from src.models.capabilities import fingerprint
 from src.models.qt_ai_chat import (ChatActivityView, ChatContextUsageView, ChatMessageView, ChatSessionView, LegacyChatManagement,
-                                   ChatWorkspaceView, WorkspaceChatDeletion, WorkspaceChatRoute)
+                                   ChatWorkspaceView, ProjectQuestion, WorkspaceChatDeletion, WorkspaceChatRoute)
 from src.services.ai_context_budget import context_capacity
 from src.services.ai_context_usage import failed_usage, request_usage
 from src.services.ai_chat_targets import selection_command
@@ -29,6 +30,8 @@ from src.services.qt_global_project_access import project_dut_question
 from src.services.qt_native_business import local_business_request
 from src.services.qt_version_chat_receipts import present_version_history
 from src.services.workspace_model_turn import CREDENTIAL_INPUT, TOOL, Decision, request_decision, system_prompt
+from src.services.model_reply_feedback import model_failure
+from src.services import workspace_power_rounds as power_rounds
 from src.services.workspace_chat_deletion import delete_workspace_record
 from src.services.workspace_web_search import WorkspaceWebSearch
 from src.services.workspace_skills import WorkspaceSkills
@@ -85,6 +88,7 @@ class PendingTurn:
     skill_project: str = ''
     skill_guard: object = None
     stop_recorded: bool = False
+    round_receipt: object = None
 
 
 def _stopped_reply(message):
@@ -169,6 +173,18 @@ def project_match(text, projects):
         longest = max(matches, key=lambda p: len(p.name))
         matches = [p for p in matches if p.name == longest.name or p.name not in longest.name]
     return False, tuple(matches)
+
+
+def answering_project_question(question, text, projects):
+    if not question or text.lstrip().startswith('/') or text.strip() == '清除默认项目' or selection_command(text):
+        return False
+    from src.services.workspace_public_tools import public_request
+    # A supplied Windows path can contain the exact name of another open project.
+    value = text.strip().strip('"“”')
+    if len(value.splitlines()) == 1 and PureWindowsPath(value).is_absolute():
+        return True
+    switch, named = project_match(text, projects)
+    return not switch and not any(p.project_id != question.project for p in named) and public_request(text) is None
 
 
 def _project_number(text):
@@ -261,6 +277,8 @@ class WorkspaceChat:
         row = next((r for r in self._rows() if (r.get('links') or {}).get(project) == child), None)
         if row and row.get('project') == project:
             self.public_tools.leave_target(row['id'])
+            self.store.update_chat(row['id'], round_evidence=None, round_mention=None,
+                                   round_method_draft=None, round_choice=None)
 
     def record_cli_model(self, project, child, profile):
         if not self.selected or not profile or profile.get('protocol') != 'zcode':
@@ -280,7 +298,8 @@ class WorkspaceChat:
         if (self.selected != identifier or row.get('engine') == 'zcode' or mode not in PERMISSION_LABELS
                 or not revision or self.permission(identifier)[1] != revision):
             raise ValueError('会话或权限已变化，请重新选择。')
-        self.store.update_chat(identifier, permission_mode=mode, pending_business=None, pending_project_choices=[])
+        self.store.update_chat(identifier, permission_mode=mode, pending_business=None, pending_project_choices=[],
+                               round_evidence=None, round_mention=None, round_choice=None, round_method_draft=None)
         with self._permission_lock:
             self._permissions[identifier] = mode, uuid4().hex
         self.public_tools.invalidate(identifier)
@@ -367,10 +386,10 @@ class WorkspaceChat:
         if (child and not row.get('public_target') and (not row.get('setup_id') or row.get('setup_paused')) and project in self.host._service.projects.opened
                 and project not in self.host._project_closes):
             chat = self.host._project_chat(self.host._context(project))
+            self._bind_permission(chat, child, row)
             view = chat.snapshot()
             if view.selected != child:
                 view = chat.execute('ai_chat_select', (child,))
-            self._bind_permission(chat, child, row)
         else:
             child = None
         returning_to_setup = self.selected != row['id'] and row['id'] == self.setup_owner and not row.get('setup_paused')
@@ -461,6 +480,8 @@ class WorkspaceChat:
         self.store.set_setting('workspace_chat_selected', identifier)
         changes = dict(links=links, profile=asdict(profile) if profile else None, pending_project_choices=[])
         if remember:
+            if row.get('project') != project:
+                changes.update(round_evidence=None, round_mention=None, round_method_draft=None, round_choice=None)
             self._pause_target_work(row, project)
             self.public_tools.leave_target(identifier)
             changes.update(active_link=project, project=project)
@@ -518,6 +539,10 @@ class WorkspaceChat:
                         continue
                     visible_failures.add(request_id)
                     message = dict(message, role='assistant', text='这次请求没有执行。模型返回了多个工具调用。')
+                if (request_id and message['role'] == 'system' and message['kind'] == 'error'
+                        and message.get('operation_state') == 'not_started' and
+                        message['text'].startswith('模型动作无效，本次操作尚未提交。项目转交')):
+                    message = dict(message, role='assistant', text='这条消息未送达项目会话。' + message['text'])
                 presented.append(message)
             local = presented
         mirrors = {m['workspace_request_id']: m['mirrored_project'] for m in local
@@ -713,7 +738,7 @@ class WorkspaceChat:
                                                             generation=getattr(previous[1], 'generation', None) if previous else None)
             try:
                 return self._business(self._row(identifier), pending['text'], pending['kind'], target=target,
-                                      request_id=request_id)
+                                      request_id=request_id, fields=pending.get('fields'))
             except (ValueError, TypeError, KeyError, OSError) as error:
                 if original:
                     self._message(identifier, 'system', str(error), 'error', operation_state='failed')
@@ -809,7 +834,7 @@ class WorkspaceChat:
                               '批次：' + (target.run_id or '无')))
         return None
 
-    def _business(self, row, text, kind, target=None, request_id=''):
+    def _business(self, row, text, kind, target=None, request_id='', fields=None):
         identifier = row['id']
         if self.applying and self.applying[0] == identifier and not request_id:
             request_id = self.applying[1].request_id
@@ -817,7 +842,7 @@ class WorkspaceChat:
                          and p.project_id not in self.host._project_closes)
         _, named = project_match(text, projects)
         temporary = kind == 'project' and temporary_project_query(text)
-        if kind.startswith('skill.'):
+        if kind.startswith('skill.') or kind == 'power_rounds':
             named = self.skills.named_projects(text, projects)
             qualifier = re.sub(r'当前项目|本项目|这个项目|该项目', '', text)
             if not named and not target and ('《' in text or re.search(
@@ -859,7 +884,7 @@ class WorkspaceChat:
             self._message(identifier, 'user', text, 'workspace_local')
             choices = [p.project_id for p in candidates]
             self.store.update_chat(identifier, pending_business=dict(text=self.redactor.text(text), kind=kind,
-                                   choices=choices, request_id=request_id, profile=row.get('profile')) if choices else None,
+                                   choices=choices, request_id=request_id, profile=row.get('profile'), fields=fields) if choices else None,
                                    pending_project_choices=choices)
             notice = (self._candidate_notice(choices)
                       if choices else '没有符合本次请求的已打开项目，请打开对应项目或明确目标项目。')
@@ -873,6 +898,9 @@ class WorkspaceChat:
                 self._message(identifier, 'assistant', '所选 DUT 未在目标项目配置，当前临时目标已保留。', 'workspace_local')
                 return self.snapshot()
         self.store.update_chat(identifier, pending_business=None, pending_project_choices=[])
+        if kind in ('power_rounds', 'skill.power-round-review'):
+            return power_rounds.start_query(self, self._row(identifier), target, text, request_id, fields or {},
+                                           use_method=kind.startswith('skill.'))
         if kind.startswith('skill.'):
             return self.skills.execute(self._row(identifier), target, kind[6:], text, request_id)
         if kind in ('configuration', 'progress', 'readiness'):
@@ -974,10 +1002,22 @@ class WorkspaceChat:
                  (setup.review or {}).get('token')) if state else None,
                 self.permission(row['id']), row.get('public_target'))
 
-    def _send(self, identifier, text, generation=None, review_token=''):
+    def _send(self, identifier, text, generation=None, review_token='', project_question=None):
         row = self._row(identifier)
         if identifier != self.selected:
             raise ValueError('会话已切换。')
+        if project_question is not None:
+            if (not isinstance(project_question, ProjectQuestion) or row.get('active_link') != project_question.project
+                    or row.get('links', {}).get(project_question.project) != project_question.session
+                    or row.get('public_target') or row.get('setup_id') and not row.get('setup_paused')
+                    or identifier in self.pending or project_question.project in self.host._project_closes):
+                raise ValueError('当前项目或待答问题已变化，请核对原会话。')
+            chat = self.host._project_chat(self.host._context(project_question.project))
+            if not answering_project_question(project_question, text, self.projects()) or CREDENTIAL_INPUT.search(text):
+                raise ValueError('本条内容不能作为当前问题的答复，请核对输入。')
+            view = chat.answer_project_question(project_question, text)
+            return WorkspaceChatRoute(identifier, project_question.project, view, self.snapshot(),
+                                      self._history(row, omit=project_question.project))
         phrase = text.strip().rstrip('。！!').strip()
         if phrase == '继续原会话' and row.get('resume_setup_session'):
             if not self.setup_owner or row['resume_setup_session'] != self.setup_owner:
@@ -1067,7 +1107,18 @@ class WorkspaceChat:
                 return
         if CREDENTIAL_INPUT.search(text):
             raise ValueError('登录和推送凭据请在本机配置窗口输入。')
-        management = self.skills.management(row, text)
+        choice = row.get('round_choice')
+        if choice and not row.get('pending_project_choices') and re.fullmatch(r'[0-9]{1,2}', text):
+            target = next((p for p in self.projects() if p.project_id == choice['project']), None)
+            if target is None or target.project_id in self.host._project_closes:
+                raise ValueError('原项目已关闭，请重新指定本次查询项目。')
+            request_id = uuid4().hex
+            self._message(identifier, 'user', text, 'workspace_local', workspace_request_id=request_id)
+            return power_rounds.start_query(self, row, target, text, request_id, choice['fields'],
+                                           use_method=choice['use_method'], generation=generation)
+        management = power_rounds.confirm_method(self, row, text)
+        if management is None:
+            management = self.skills.management(row, text)
         if management is not None:
             self._message(identifier, 'user', text, 'workspace_local')
             self._message(identifier, 'assistant', management, 'workspace_local', skill_management=True)
@@ -1096,7 +1147,18 @@ class WorkspaceChat:
                        pending_action=(row.get('pending_business') or {}).get('kind', ''),
                        has_preparation=bool(self.setup_owner), model=profile.model)
         context['public_internet'] = self.web_search.permission(row)[0]
+        power_rounds.note_question(self, row, question)
+        row = self._row(identifier)
+        note = row.get('round_mention') or {}
+        context['round_mention'] = {key: note[key] for key in ('channels', 'question') if key in note}
+        context['round_evidence'] = {k:v for k,v in (row.get('round_evidence') or {}).items()
+                                     if k in ('channel', 'batch', 'anchor', 'oldest', 'range', 'check', 'refs', 'question')}
+        context['round_method_draft'] = bool(row.get('round_method_draft'))
+        context['round_choice'] = bool(row.get('round_choice'))
         context['skills'] = self.skills.context(row, text)
+        if power_rounds.active_method(self.skills, self.skills.scope_for(row, text)):
+            context['skills'].append(dict(skill=power_rounds.METHOD, title=power_rounds.TITLE,
+                                          description='根据已确认的方法核对开关机轮次、过程异常与同批日志。'))
         context['skill_teaching'] = self.skills.teaching_guide(row)
         recognized_skill = self.skills.recognize(row, text) if not candidates else ''
         if row.get('public_target'):
@@ -1142,11 +1204,13 @@ class WorkspaceChat:
                 wiring_action = (decision and context.get('stage') == 'environment'
                                  and decision.action in ('setup', 'setup_fields'))
                 if (decision is not None and recognized_skill and not error and not wiring_only
-                        and not wiring_action and decision.action not in ('skill_help', 'clarify', 'public_operation')):
+                        and not wiring_action and decision.action not in (
+                            'skill_help', 'clarify', 'public_operation', 'power_rounds', 'round_method', 'use_skill')):
                     decision = Decision(action='use_skill', skill=recognized_skill)
                 result.append((decision, counted, error))
             except Exception as error:
-                result.append((None, usage, '模型请求失败，请检查模型连接后重试。' + redactor.text(str(error))[:240]))
+                end = model_failure(error, redactor, profile.timeout)
+                result.append((None, dict(usage, failure_stage='model_request', reply_end=end), end['title'] + '。' + end['advice']))
             finally:
                 client.session.close()
 
@@ -1163,6 +1227,24 @@ class WorkspaceChat:
             self._message(identifier, 'assistant', decision.text, 'workspace_local', operation_state='waiting_input')
             self._updated_transcripts.add(identifier)
             return
+        if action == 'project_request' and 'rounds' in (decision.fields or {}):
+            action = 'power_rounds'
+            decision = Decision(action=action, fields=decision.fields['rounds'])
+        if action == 'round_method':
+            answer = power_rounds.method_action(self, row, decision.fields)
+            self._message(identifier, 'assistant', answer, 'workspace_local', skill_management=True)
+            self._updated_transcripts.add(identifier)
+            return
+        if not turn.candidates and (action == 'power_rounds' or action == 'use_skill' and decision.skill == power_rounds.METHOD):
+            fields = decision.fields or {}
+            current = row.get('round_evidence') or {}
+            note = row.get('round_mention') or {}
+            follow = current.get('project') or note.get('project')
+            if self.skills.named_projects(turn.text, self.projects()) or re.search(r'当前项目|本项目|默认项目|绑定项目', turn.text):
+                follow = ''
+            target = next((p for p in self.projects() if p.project_id == follow), None)
+            return self._business(row, turn.text, 'skill.' + power_rounds.METHOD if action == 'use_skill' else action,
+                                  target=target, fields=fields)
         if action == 'skill_help':
             self._message(identifier, 'assistant', self.skills.teaching_guide(row), 'workspace_local', skill_management=True)
             self._updated_transcripts.add(identifier)
@@ -1322,7 +1404,7 @@ class WorkspaceChat:
             if turn.stop_recorded:
                 continue  # User cancellation was committed before admitting the next turn.
             decision, usage, error = turn.result[0] if turn.result else (None, turn.usage, '原请求未完成。')
-            if turn.stop.is_set():
+            if turn.stop.is_set() or turn.round_receipt is not None:
                 state, detail = 'cancelled', '已停止原目标的回复。'
             elif error:
                 state = 'not_started' if usage.get('failure_stage') == 'tool_validation' else 'failed'
@@ -1331,11 +1413,17 @@ class WorkspaceChat:
                 state, detail = 'completed', decision.text
             else:
                 state, detail = 'cancelled', '目标已切换，原请求的操作尚未提交。'
-            self._message(key[0], 'assistant', detail, workspace_request_id=turn.request_id,
+            end = usage.pop('reply_end', None)
+            metadata = {}
+            if end and state == 'failed':
+                metadata.update(reply_end=dict(end, request_id=turn.request_id, partial=bool(turn.partial)), model_failure=True)
+                if turn.partial:
+                    detail = turn.partial + '\n\n' + detail
+            self._message(key[0], 'assistant', detail, 'error' if metadata else 'text', **metadata, workspace_request_id=turn.request_id,
                           context_usage=usage if usage.get('basis') == 'reply' else failed_usage(usage, state),
                           operation_state=state, model_project=turn.binding[2])
             if turn.search_token:
-                self.host._emit(f'[AI助手] 联网检索 {turn.request_id} · ' + detail)
+                self.host._emit(f'[AI助手] 联网检索 {turn.request_id} · ' + (end['title'] if end else detail))
             self._updated_transcripts.add(key[0])
         for identifier, turn in tuple(self.pending.items()):
             if turn.thread.is_alive():
@@ -1362,6 +1450,8 @@ class WorkspaceChat:
             elif turn.skill_tag and not error:
                 try:
                     turn.skill_guard()
+                    if turn.round_receipt:
+                        self.store.update_chat(identifier, round_evidence=turn.round_receipt)
                     self._message(identifier, 'assistant', decision.text, 'workspace_local', native_skill=turn.skill_tag,
                                   workspace_request_id=turn.request_id, model_project=turn.skill_project,
                                   context_usage=counted, operation_state='completed')
@@ -1397,13 +1487,26 @@ class WorkspaceChat:
                     self.applying = None
             if error:
                 receipt = counted if counted.get('basis') == 'reply' else failed_usage(turn.usage, state)
-                if turn.search_token or turn.skill_tag or counted.get('failure_code') == 'multiple_tool_calls':
+                model_failure = state == 'failed' and counted.get('failure_stage') == 'model_request'
+                handoff_failure = state == 'not_started' and counted.get('failure_code') == 'project_handoff_format'
+                if handoff_failure:
+                    error = '这条消息未送达项目会话。' + error
+                if model_failure or handoff_failure or turn.search_token or turn.skill_tag or counted.get('failure_code') == 'multiple_tool_calls':
                     self._updated_transcripts.add(identifier)
-                visible = turn.search_token or turn.skill_tag or counted.get('failure_code') == 'wiring_format'
+                visible = model_failure or handoff_failure or turn.search_token or turn.skill_tag or counted.get('failure_code') == 'wiring_format'
                 clarification = state == 'not_started' and counted.get('failure_code') == 'multiple_tool_calls'
-                self._message(identifier, 'assistant' if visible or clarification else 'system', error,
-                              'workspace_local' if clarification else 'error', workspace_request_id=turn.request_id,
-                              context_usage=receipt, operation_state=state)
+                end = counted.pop('reply_end', None)
+                metadata = {}
+                display_error = error
+                if end and model_failure:
+                    metadata['reply_end'] = dict(end, request_id=turn.request_id, partial=bool(turn.partial))
+                    if turn.partial:
+                        display_error = turn.partial + '\n\n' + error
+                self._message(identifier, 'assistant' if visible or clarification else 'system', display_error,
+                              'workspace_local' if clarification else 'error', workspace_request_id=turn.request_id, **metadata,
+                              context_usage=receipt, operation_state=state,
+                              **(dict(model_failure=True, model_project=turn.binding[2]) if model_failure else
+                                 dict(handoff_failure=True, model_project=turn.binding[2]) if handoff_failure else {}))
                 operation = turn.skill_tag or ('联网检索' if turn.search_token else '请求')
                 self.host._emit(f'[AI助手] {operation} {turn.request_id} · ' + error, 'WARN')
         setup = self.host._power_setup
@@ -1742,6 +1845,9 @@ class WorkspaceChat:
                         else '本地回复已保存') if latest['role'] == 'assistant' else None)
             return activity, context, None
         if latest.get('workspace_request_id'):
+            end = latest.get('reply_end')
+            if end and end.get('request_id') == latest['workspace_request_id']:
+                return ChatActivityView.from_reply_end(identifier, end), context, None
             if latest.get('kind') == 'web_search' and not latest.get('context_usage'):
                 context = context.for_local_step('本轮由本机读取公网来源')
             state = latest.get('operation_state') or (latest.get('context_usage') or {}).get('state', 'requesting')
@@ -1749,7 +1855,8 @@ class WorkspaceChat:
                       latest['text'][:180] if state == 'completed' and latest.get('kind') == 'workspace_local' else
                       '完整正文已保存' if state == 'completed' else
                       '历史请求结果未核实' if state == 'requesting' else latest['text'])
-            source = 'conversation' if latest.get('operation_state') and not _stopped_reply(latest) else 'model_reply'
+            source = ('conversation' if latest.get('operation_state') and not _stopped_reply(latest)
+                      and not latest.get('model_failure') else 'model_reply')
             activity = ChatActivityView(identifier, source, latest['workspace_request_id'],
                                         'failed' if state == 'requesting' else state, detail)
             return activity, context, None
@@ -1771,6 +1878,7 @@ class WorkspaceChat:
         if setup:
             selected['project'] = setup['project']
         sessions = []
+        project_question = None
         for row in rows:
             title = row.get('manual_title') or clean_title(self.store.first_chat_question(row['id']))
             related = row.get('links') or {}
@@ -1788,6 +1896,11 @@ class WorkspaceChat:
                         title = child['title']
                     if project == row.get('active_link'):
                         live_child = child
+                        if (row['id'] == self.selected and chat.selected and not row.get('public_target')
+                                and not (row.get('setup_id') and not row.get('setup_paused'))):
+                            execution = raw if chat.selected == session else chat.store.chat(chat.selected)
+                            if (execution.get('thread_root') or execution['id']) == session:
+                                project_question = chat.pending_project_question(execution)
             sessions.append(ChatSessionView(row['id'], title or row.get('title', '新会话'),
                 self._public_target_label(row) or projects.get(row.get('active_link') or row.get('project'), '项目已关闭' if row.get('project') else '普通问答'),
                 (row.get('profile') or {}).get('model') or '未配置',
@@ -1799,17 +1912,20 @@ class WorkspaceChat:
         local_messages = self._recent_messages(selected['id']) if selected else ()
         activity, usage, latest = self._request_details(selected['id'], local_messages) if selected else (None, None, None)
         pending_turn = self.pending.get(self.selected)
-        stopped = bool(local_messages and _stopped_reply(local_messages[-1]))
+        terminal_turn = bool(local_messages and (_stopped_reply(local_messages[-1]) or
+                             ((local_messages[-1].get('model_failure') or local_messages[-1].get('handoff_failure')) and
+                              local_messages[-1].get('model_project') == selected.get('project'))))
         mode, revision = self.permission(self.selected)
         web_enabled, web_revision = self.web_search.permission(selected)
         business_input = self._business_input(selected)
         return ChatWorkspaceView(tuple(sessions), self.selected if selected else '', messages,
                                  draft=pending_turn.partial if pending_turn else '',
                                  running=bool(selected and selected['id'] in self.pending),
-                                 workspace_turn=(self.selected, activity.request_id) if pending_turn or stopped else (),
+                                 workspace_turn=(self.selected, activity.request_id) if pending_turn or terminal_turn else (),
                                  writable=bool(selected and (not selected.get('setup_id') or selected.get('setup_paused') or setup)),
                                  ordinary_chat=True, deleted=deleted,
                                  business_input_token=business_input[1].token if business_input else '',
+                                 project_question=project_question,
                                  project_permission=mode if revision else '', permission_revision=revision,
                                  web_search_enabled=web_enabled, web_search_revision=web_revision,
                                  native_skill_aliases=self.skills.aliases(selected),
@@ -1865,7 +1981,8 @@ class WorkspaceChat:
             text = (partial + '\n\n' if partial else '') + '本轮已停止'
             self._message(identifier, 'assistant', text, 'stopped_reply', workspace_request_id=request_id,
                           context_usage=failed_usage(turn.usage, 'cancelled'), operation_state='cancelled',
-                          model_project=turn.binding[2])
+                          model_project=turn.binding[2], reply_end=dict(reason='cancelled', title='已按操作停止模型回复',
+                              advice='', technical='', partial=bool(partial), request_id=request_id))
             turn.stop_recorded = True
             self.detached[identifier, request_id] = self.pending.pop(identifier)
             self.host._emit(f'[AI助手] 请求 {request_id} · 本轮已停止')
@@ -2025,6 +2142,8 @@ class WorkspaceChat:
                 if kind == 'stopped_reply':
                     self._updated_transcripts.add(identifier)
                     self.host._emit(f'[AI助手] 请求 {request_id} · 本轮已停止')
+                elif state == 'handed_off':
+                    self.host._emit(f'[AI助手] 请求 {request_id} · ' + self.redactor.text(notice))
             return
         if operation == 'workspace_chat_index':
             return self.index()

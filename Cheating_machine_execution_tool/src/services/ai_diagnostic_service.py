@@ -71,6 +71,7 @@ class AiDiagnosticService:
         self.stops = set()
         self.active_jobs = 0
         self.executors = {}
+        self.incidents = None
         self.monitor_jobs = {}  # job ID -> (阶段, stop)；生命周期不超过既有任务。
         self.adapter = PowerDiagnosticEvents()
         self.run_id = ""
@@ -112,6 +113,9 @@ class AiDiagnosticService:
         with self.lock:
             if not enabled:
                 # 先发停止事件，再撤销资格，避免待批准线程把主动取消误报为失败。
+                if self.incidents:
+                    self.incidents.reset(self.incidents.scope)
+                    self.serial_receiver.after_crash.clear()
                 self.monitor.on_enable(False)
                 self.cancel()
             self.trigger.enabled = bool(enabled)
@@ -137,6 +141,8 @@ class AiDiagnosticService:
     def observe(self, message):
         # 在既有IPC验收过滤后、界面摘要过滤前接收；禁止阻塞测试线程。
         if self.shutdown.is_set():
+            return
+        if message.get('type') in ('ra0_check', 'power_dispatch') and not self.trigger.enabled:
             return
         try:
             self.events.put_nowait(dict(message))
@@ -167,7 +173,12 @@ class AiDiagnosticService:
                         self.cancel()
                         self.run_id = new_run
                         self.adapter = PowerDiagnosticEvents()
-                        self.trigger.start(new_run)
+                        with self.lock:
+                            self.serial_receiver.pending.clear()
+                            self.serial_receiver.after_crash.clear()
+                            self.trigger.start(new_run)
+                            if self.incidents:
+                                self.incidents.reset(dict(message.get('diagnostic_scope') or {}))
                     continue
                 if message.get("run_id", self.run_id) != self.run_id:
                     continue
@@ -180,10 +191,17 @@ class AiDiagnosticService:
                 if kind == "diagnostic_end":
                     with self.lock:
                         self.run_active = False
+                        if self.incidents:
+                            for identifier in tuple(self.monitor_jobs):
+                                if self.store.report(identifier).get('incident'):
+                                    self.incidents.end_pending_reads(identifier, '批次已结束，继续分析留存材料')
                     continue
                 channel = int(message.get("channel") or 0)
                 if kind == "channel_started":
                     self.trigger.reset_channel(channel)
+                    if self.incidents:
+                        with self.lock:
+                            self.incidents.observe(message)
                 raw = str(message.get("message", ""))
                 # 配置/命令里可能有“失败”二字，只有适配器确认的业务格式可触发。
                 if raw:
@@ -193,24 +211,38 @@ class AiDiagnosticService:
                         channel = int(found[1]) if found else 0
                     if channel in self.targets:
                         self.trigger.append(channel, self.redactor.text(raw))
+                if self.incidents and kind in ('power_dispatch', 'ra0_check', 'serial_signal'):
+                    with self.lock:
+                        if kind == 'ra0_check' and message.get('cycle'):
+                            self.adapter.cycles[channel] = int(message['cycle'])
+                        self.incidents.observe(message)
+                    continue
                 for event in self.adapter.consume(self.run_id, message):
                     # Paused anomalies must not consume the next diagnostic's cooldown.
                     if self.monitor.pause_reason and event.status in ("retry", "error", "failed"):
                         continue
                     decision = self.trigger.observe(event)
                     if event.status in ("success", "cancelled"):
-                        self.cancel_channel(event.channel)
+                        with self.lock:
+                            keep = self.incidents.recovered(event) if self.incidents and event.status == 'success' else ()
+                        self.cancel_channel(event.channel, keep)
                     if decision:
                         self.emit(f"[AI监控] 通道{event.channel} {decision.reason}，{decision.level}采集")
-                        self.submit("诊断本次异常并按权限执行必要修复及恢复验证。", event.channel,
-                                    decision.level, event, automatic=True)
+                        incident = self.incidents.related(event) if self.incidents else None
+                        if incident:
+                            if not self.store.report(incident).get('incident_job'):
+                                self.submit('按当前事件时间线和已确认方法核对异常。', event.channel,
+                                            decision.level, event, automatic=True, incident_id=incident)
+                        else:
+                            self.submit("诊断本次异常并按权限执行必要修复及恢复验证。", event.channel,
+                                        decision.level, event, automatic=True)
             except Exception as exc:
                 self.emit("[AI监控] 分析事件跳过：" + self.redactor.text(str(exc)))
             finally:
                 self.events.task_done()
 
     @maintenance_operation
-    def submit(self, question, channel, level="light", event=None, automatic=False):
+    def submit(self, question, channel, level="light", event=None, automatic=False, incident_id=None):
         if self.shutdown.is_set():
             raise RuntimeError("Ai助手正在退出")
         with self.lock:
@@ -220,7 +252,7 @@ class AiDiagnosticService:
             profile = self.monitor.admission_profile() if automatic else self.profile
             if profile is None:
                 raise ValueError("请先选择并保存模型接入配置")
-            job = DiagnosticJob(uuid.uuid4().hex, profile, target, self.redactor.text(question),
+            job = DiagnosticJob(incident_id or uuid.uuid4().hex, profile, target, self.redactor.text(question),
                                 self.run_id or "manual", level, self.trigger.context(channel), event)
             # 本地快照不依赖API能力或网络，先保存再尝试云端。
             snapshot = {"job": job.id, "run_id": job.run_id, "channel": channel,
@@ -228,6 +260,14 @@ class AiDiagnosticService:
                         "target": asdict(job.target),
                         "event": asdict(event) if event else None, "evidence": job.evidence,
                         "status": "已保存本地触发快照", "report": "", "automatic": bool(automatic)}
+            if incident_id:
+                snapshot['incident_job'] = True
+                previous = self.store.report(incident_id)
+                snapshot['evidence'] = previous['evidence']
+                if previous.get('report'):
+                    def remember(data):
+                        data['prior_analysis'] = (data.get('prior_analysis', []) + [previous['report'][:4000]])[-4:]
+                    self.incidents.update(incident_id, remember)
             snapshot = self.redactor.object(snapshot)
             self.store.save_report(job.id, snapshot)
             if not profile.model.strip():
@@ -253,10 +293,10 @@ class AiDiagnosticService:
                 self.emit("[Ai助手] 任务队列已满，仅保留本地快照")
             return job.id
 
-    def cancel_channel(self, channel):
+    def cancel_channel(self, channel, keep=()):
         with self.lock:
-            for _, number, stop in self.stops:
-                if number == channel:
+            for identifier, number, stop in self.stops:
+                if number == channel and identifier not in keep:
                     stop.set()
 
     def cancel(self):
@@ -302,6 +342,15 @@ class AiDiagnosticService:
                     self.active_jobs -= 1
                     self.stops.discard((job.id, job.target.channel, stop))
                     self.monitor_jobs.pop(job.id, None)
+                    if (snapshot.get('incident_job') and snapshot['status'] == '完成' and not stop.is_set()
+                            and self.run_active and self.trigger.enabled and job.run_id == self.run_id
+                            and job.target == self.targets.get(job.target.channel)):
+                        data = self.store.report(job.id)['incident']
+                        if not data.get('recovered') and data.get('notes_version', 0) > snapshot.get('applied_notes', 0):
+                            try:
+                                self.submit(data['notes'][-1], job.target.channel, 'deep', job.event, automatic=True, incident_id=job.id)
+                            except (ValueError, RuntimeError) as exc:
+                                self.emit('[AI监控] 带教补充已保存，待核对：' + str(exc))
                 self.jobs.task_done()
 
     def _monitor_stage(self, job_id, stage):
@@ -384,6 +433,11 @@ class AiDiagnosticService:
                        "recent_log": excerpt_evidence(job.evidence, job.question, 65536)["text"], "snapshot": evidence,
                        "dut_analysis": prepared["dut_analysis"], "selection": prepared["selection"],
                        "knowledge": self._knowledge(knowledge_query), **content_permission}
+            incident_turn = None
+            if snapshot.get('incident_job'):
+                from src.services.diagnostic_incidents import IncidentAnalysis
+                incident_turn = IncidentAnalysis(self, job.id, monitor_context, executor, stop)
+                content.update(incident_turn.context())
             history = [{"role": "system", "content": (MONITOR_INSTRUCTIONS + DUT_INSTRUCTIONS if automatic else SYSTEM_INSTRUCTIONS) + "\n" + DUT_DISPLAY_INSTRUCTIONS},
                        {"role": "user", "content": self.redactor.dumps(content)}]
             answer = "达到模型交互上限，请根据已有证据继续人工核对。"
@@ -395,10 +449,16 @@ class AiDiagnosticService:
                     state = self.monitor.collection_status(monitor_context)
                     if not state["enabled"]:
                         raise InterruptedError(state["reason"])
+                if incident_turn:
+                    monitor_used += incident_turn.advance(snapshot, history, evidence, 10 - monitor_used)
                 used = monitor_used if automatic else executor.used
-                reply = client.complete(history, tools if turn < 4 and used < 10 else [], stop)
+                retained_only = incident_turn and (incident_turn.data().get('recovered') or not self.run_active)
+                reply = client.complete(history, tools if turn < 4 and used < 10 and not retained_only else [], stop)
                 history = reply.history
                 if not reply.calls:
+                    if (incident_turn and turn < 4 and incident_turn.data().get('notes_version', 0)
+                            > snapshot.get('applied_notes', 0)):
+                        continue
                     answer = reply.text or "模型未返回分析文本，证据已保存。"
                     break
                 if not tools_allowed or turn == 4:
@@ -408,12 +468,17 @@ class AiDiagnosticService:
                     if not isinstance(call.get("id"), str) or not call["id"]:
                         raise ValueError("工具调用缺少关联ID，未执行")
                     if automatic:
-                        if monitor_used >= 10:
+                        if incident_turn and incident_turn.data().get('recovered'):
+                            result = {"status": "skipped", "reason": "业务已恢复，使用留存证据"}
+                        elif monitor_used >= 10:
                             result = {"error": "已达到10次工具上限", "dispatched": False}
                         else:
                             monitor_used += 1
                             try:
-                                result = self.monitor.execute(monitor_context, call.get("name"), call.get("arguments"), stop, executor)
+                                if incident_turn:
+                                    result = incident_turn.read(call.get('name'), call.get('arguments'))
+                                else:
+                                    result = self.monitor.execute(monitor_context, call.get("name"), call.get("arguments"), stop, executor)
                             except InterruptedError:
                                 raise
                             except Exception as exc:
@@ -428,6 +493,8 @@ class AiDiagnosticService:
                     prepared = prepare_evidence(records, job.question, job.run_id, job.target.channel, self.emit)
                     snapshot["dut_analysis"] = prepared["dut_analysis"]
                     history.append(client.tool_result(call, dict(result, dut_analysis=prepared["dut_analysis"])))
+            if snapshot.get('incident_job'):
+                answer = '模型分析 · 原因假设待核实\n' + answer
             snapshot.update(status="完成", evidence=self.redactor.dumps(evidence) + "\n" + job.evidence,
                             report=dut_label(job.target.channel) + " · 诊断报告\n\n" + self.redactor.text(answer) + "\n\n本地恢复状态：" + executor.recovery_state)
             self.store.save_report(job.id, self.redactor.object(snapshot))
@@ -450,7 +517,8 @@ class AiDiagnosticService:
 
     def report_deletion_busy_ids(self):
         with self.lock:
-            return {identifier for identifier, _, _ in self.stops} | set(self.executors)
+            collecting = self.incidents.active_reports() if self.incidents else set()
+            return collecting | {identifier for identifier, _, _ in self.stops} | set(self.executors)
 
     def delete_reports(self, identifiers):
         identifiers = tuple(dict.fromkeys(identifiers))
@@ -479,6 +547,12 @@ class AiDiagnosticService:
         except Exception:
             self.emit("[AI案例] 人工确认/修订失败，请检查输入或刷新案例列表")
             raise
+        if self.incidents and report_id:
+            try:
+                if self.store.report(report_id).get('incident'):
+                    self.incidents.update(report_id, lambda row: row.update(confirmed=values[1]))
+            except ValueError:
+                pass  # Older case references may outlive the originating report.
         self.emit(f"[AI案例] 已人工确认/修订案例#{identifier}")
         return identifier
 

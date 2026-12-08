@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLi
 from src.models.ai_session_scope import dut_label
 from src.models.qt_window_placement import (DUT_STATUS_DEFAULT_ROWS, DUT_STATUS_FEATURES, DUT_STATUS_MAX_ROWS,
                                              DUT_STATUS_MIN_ROWS, dut_status_rows)
-from src.ui.qt.blocker_review import focus_widget
+from src.ui.qt.blocker_review import FeedbackText, focus_widget
 from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
 from src.ui.qt.theme import BACKGROUND, assert_gui_thread, button, card, label
 
@@ -140,7 +140,7 @@ class DutConfigurationDialog(QDialog):
         splitter.installEventFilter(self)
         splitter.splitterMoved.connect(self._status_dragged)
         content.addWidget(splitter, 1)
-        self.feedback = label('')
+        self.feedback = FeedbackText('')
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         actions = QHBoxLayout()

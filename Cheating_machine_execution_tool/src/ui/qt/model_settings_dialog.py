@@ -58,6 +58,7 @@ class ModelSettingsDialog(QDialog):
         self.fields = {key: QLineEdit() for key in ('name', 'base_url', 'timeout', 'context_tokens')}
         self.fields['max_output'] = max_output = QComboBox()
         max_output.setEditable(True)
+        max_output.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         max_output.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         max_output.addItems(('1024', '2048', '4096', '8192', '16384', '32768'))
         max_output.setCurrentText(str(QT_DEFAULT_MAX_OUTPUT))
@@ -237,7 +238,8 @@ class ModelSettingsDialog(QDialog):
         self._update_capacity()
         self.set_busy(False)
         self.feedback.show_review(view.notice,
-                                  (lambda: focus_widget(self.fields[view.review_field])) if view.review_field else None)
+                                  (lambda: focus_widget(self.fields[view.review_field])) if view.review_field else None,
+                                  required=bool(view.review_field))
 
     def focus_review(self, target):
         widget = self.fields.get(target.field)

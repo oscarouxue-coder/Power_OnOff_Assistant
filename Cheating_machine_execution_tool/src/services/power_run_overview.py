@@ -12,6 +12,9 @@ from src.services.qt_log_history import job_database_path
 from src.models.workbench_presentation import AttentionView
 
 
+ROUND_STAGE = re.compile(r'第(\d+)轮(执行中|完成|测试正常)')
+
+
 def _event_time(value):
     try:
         return datetime.fromtimestamp(value).strftime('%Y-%m-%d %H:%M:%S')
@@ -343,7 +346,7 @@ class PowerRunOverview:
         if not isinstance(caption, str):
             return
         row['stage'] = caption
-        match = re.fullmatch(r'第(\d+)轮(执行中|完成|测试正常)', caption)
+        match = ROUND_STAGE.fullmatch(caption)
         if match:
             cycle = int(match[1])
             if match[2] == '执行中':

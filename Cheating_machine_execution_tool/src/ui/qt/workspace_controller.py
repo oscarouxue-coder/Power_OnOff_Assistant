@@ -123,7 +123,6 @@ class WorkspaceController(QObject):
         self.archived_logs = ArchivedLogsController(self)
         from src.ui.qt.model_settings_controller import ModelSettingsController
         self.model_settings = ModelSettingsController(self)
-        window.model_settings_action.triggered.connect(self.model_settings.open)
         from src.ui.qt.ai_chat_controller import AiChatController
         self.ai_chat = AiChatController(self)
         from src.ui.qt.power_setup_dialog import PowerSetupController
@@ -324,7 +323,6 @@ class WorkspaceController(QObject):
         self.window.detail.tabs.setTabToolTip(5, '当前项目串口监控；打开窗口不自动打开COM')
         self.window.detail.tabs.setTabEnabled(6, bool(allowed and project))
         self.window.detail.tabs.setTabToolTip(6, 'DUT Telnet、WAN、2.4G/5G WiFi、语音和TR069配置/查询')
-        self.window.model_settings_action.setEnabled(bool(allowed))
         self.window.ai_chat_action.setEnabled(bool(allowed))
         idle = project is not None and not project.active_task_count and not project.editor_open
         for action in (self.save_action, self.rename_action, self.duplicate_action):
@@ -393,7 +391,7 @@ class WorkspaceController(QObject):
                 if dialog is not None:
                     dialog.detaching = False
                     dialog.set_busy(False)
-                    dialog.feedback.setText(result.error)
+                    dialog.feedback.show_result_error(result)
                 if suffix == 'show':
                     self.blocker_review.finish(identifier, 'upgrade', None)
                 self.blocker_review.warning(result, '升级操作未完成', dialog, identifier)
@@ -542,7 +540,7 @@ class WorkspaceController(QObject):
                 if suffix != 'poll':
                     dialog.set_busy(False)
                 dialog.detaching = False
-                dialog.feedback.setText(result.error)
+                dialog.feedback.show_result_error(result)
             if suffix != 'poll':
                 if suffix == 'show':
                     self.blocker_review.finish(identifier, 'dut', None)
@@ -656,7 +654,7 @@ class WorkspaceController(QObject):
                 dialog.detaching = False
                 if suffix not in ('show', 'poll'):
                     dialog.set_busy(False)
-                dialog.feedback.setText(result.error)
+                dialog.feedback.show_result_error(result)
             if suffix != 'poll':
                 if suffix == 'show':
                     self.blocker_review.finish(identifier, 'serial', None)
@@ -830,7 +828,7 @@ class WorkspaceController(QObject):
         if operation == 'configuration_checkpoint':
             if dialog is not None and dialog.dirty and not dialog.busy:
                 if result.error:
-                    dialog.feedback.setText(result.error)
+                    dialog.feedback.show_result_error(result)
                 elif dialog.feedback.text() == '有未保存的修改':
                     dialog.feedback.setText('恢复草稿已保存，正式配置待提交')
             return
@@ -839,7 +837,7 @@ class WorkspaceController(QObject):
         if result.error:
             if dialog is not None:
                 dialog.set_busy(False)
-                dialog.feedback.setText(result.error)
+                dialog.feedback.show_result_error(result)
             if opening or operation == 'configuration_reload':
                 self.blocker_review.finish(identifier, kind, dialog if not opening else None)
             self.blocker_review.warning(result, '配置操作未完成', dialog, identifier)
@@ -1285,7 +1283,7 @@ class WorkspaceController(QObject):
             dialog = self._imported_connection_dialog
             dialog.set_busy(False)
             if result.error:
-                dialog.feedback.setText(result.error)
+                dialog.feedback.show_result_error(result)
             else:
                 self.window.statusBar().showMessage(result.payload + '接入配置已保存，启用须重启后在本机确认', 10000)
                 dialog.accept()
@@ -1428,7 +1426,7 @@ class WorkspaceController(QObject):
                 continue
             if result.operation == 'export_logs':
                 self._log_export_pending = False
-                message = result.error or f'已导出 {result.payload} 项筛选日志'
+                message = ('⚠ ' if result.input_required else '') + result.error or f'已导出 {result.payload} 项筛选日志'
                 self.window.statusBar().showMessage(message, 7000)
                 continue
             if result.operation == 'refresh_inventory':
@@ -1499,7 +1497,7 @@ class WorkspaceController(QObject):
                         dialog.set_busy(False)
                     for dialog in self.upgrade_windows.values():
                         dialog.set_busy(False)
-                self.window.statusBar().showMessage(result.error)
+                self.window.statusBar().showMessage(('⚠ ' if result.input_required else '') + result.error)
                 if result.operation == 'initialization_failed':
                     self.window.set_mode_message('项目服务加载失败')
                     if self.app_update.trial_token:

@@ -384,8 +384,26 @@ class DeviceCapabilities:
                 snapshot.get("serial_log_dir") or self.service.jobs.directory / "serial",
                 serial_prestart=self.gui_pipeline_serial_prestart if authority.source == "gui" else None,
                 notices=notifier)
+            observing_run = None
             if authority.source == "gui" and self.gui_diagnostic_observer is not None:
-                projection._observe_ai_power_event = self.gui_diagnostic_observer
+                observer = self.gui_diagnostic_observer
+                def observe(message):
+                    nonlocal observing_run
+                    if message.get('type') == 'diagnostic_start':
+                        from src.services.project_profile_store import read_project_profile
+                        try:
+                            profile = read_project_profile(Path(getattr(context, 'configuration_root', self.root)) / 'Auto_power_on_off_tool/config') or {}
+                        except (OSError, ValueError):
+                            profile = {}
+                        scope = {k: profile.get(k, '') for k in ('software_platform', 'model', 'software_version', 'test_type')}
+                        scope['dut_firmware'] = {str(row['channel']): row['target_firmware']
+                            for row in profile.get('duts', ()) if row.get('channel') and row.get('target_firmware')}
+                        observing_run = message.get('run_id')
+                        message = dict(message, job_owner=context.job_id, diagnostic_scope=scope)
+                    elif message.get('type') in ('diagnostic_stop', 'diagnostic_end'):
+                        observing_run = None
+                    observer(message)
+                projection._observe_ai_power_event = observe
             config = PipelineContext(projection, channels, SampleUpgradeSettings(**snapshot["upgrade_settings"]),
                 OnuRegistrationConfig(), legacy_tool_root=getattr(context, 'configuration_root', self.root) / "Auto_power_on_off_tool", stop_event=context.stop.event,
                 allow_independent_power=True)
@@ -421,6 +439,8 @@ class DeviceCapabilities:
                     notifier.observe('failure')
                 return dict(ok=False, state="stopped" if stopped else "failed", error=error)
             finally:
+                if observing_run:
+                    observe(dict(type='diagnostic_stop' if context.stop.is_set() else 'diagnostic_end', run_id=observing_run))
                 projection.close()
                 if notifier:
                     notifier.close()

@@ -152,6 +152,43 @@ class GatewayClientTests(unittest.TestCase):
         self.assertIn("成功", "\n".join(logs))
         self.assertNotIn("test-only-key", "\n".join(logs))
 
+    def test_request_failure_classification_uses_transport_and_protocol_evidence(self):
+        from src.services.model_reply_feedback import model_failure
+        from urllib3.exceptions import ReadTimeoutError
+
+        cases = [(requests.ConnectTimeout(), 'connect_timeout', '10 秒'), (requests.ReadTimeout(), 'read_timeout', '60 秒'),
+                 (requests.ConnectionError(ReadTimeoutError(None, None, 'fixture')), 'read_timeout', '60 秒'),
+                 (requests.ConnectionError(), 'connection', '网关'),
+                 (FakeResponse({'error': {'code': 'context_length_exceeded'}}, 400), 'context_limit', '上下文'),
+                 (FakeResponse([], 200), 'invalid_response', '格式'),
+                 (FakeResponse({'choices': [{'finish_reason': 'length'}]}), 'output_limit', '输出上限')]
+        cases.extend((FakeResponse({}, status), 'http', f'HTTP {status}') for status in (401, 403, 404, 429, 502))
+        for response, code, label in cases:
+            with self.subTest(code=code, label=label), patch('src.core.ai_client.collect_gateway_network', return_value='fixture'):
+                client, transport, _ = self.client([response])
+                with self.assertRaises(ModelServiceError) as caught:
+                    client.complete([])
+                end = model_failure(caught.exception, client.redactor)
+                self.assertEqual(end['reason'], code)
+                self.assertIn(label, end['title'])
+                transport.request.assert_called_once()
+        unknown = model_failure(ValueError('private provider content'), DiagnosticRedactor())
+        self.assertEqual(unknown['reason'], 'unknown')
+        self.assertNotIn('private', str(unknown))
+
+    def test_json_output_limit_retains_only_received_text_in_streaming_chat(self):
+        for protocol, reply in [('chat_completions', {'choices': [{'message': {'content': '已有正文'}, 'finish_reason': 'length'}]}),
+                                ('responses', {'status': 'incomplete', 'incomplete_details': {'reason': 'max_output_tokens'},
+                                               'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': '已有正文'}]}]})]:
+            client, transport, _ = self.client([FakeResponse(reply)])
+            client.profile = dataclasses.replace(client.profile, protocol=protocol)
+            visible = []
+            with self.assertRaises(ModelServiceError) as caught:
+                client.complete([], on_text=visible.append)
+            self.assertEqual(caught.exception.reason, 'output_limit')
+            self.assertEqual(visible, ['已有正文'])
+            transport.request.assert_called_once()
+
     def test_failed_tool_does_not_grant_diagnostic_capability(self):
         client, _, _ = self.client([FakeResponse(chat()), FakeResponse({"error": "test-only-key"}, 400)])
         self.assertEqual(client.test_connection()[0], "可问答")

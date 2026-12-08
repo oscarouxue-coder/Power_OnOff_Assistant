@@ -49,6 +49,7 @@ def conversation_matrix(catalog):
     from src.services.capability_service import CapabilityService
     from src.services.capability_ai_data_service import AiDataCapabilities
     from src.services.qt_service_aging import QtServiceAging
+    from src.services.power_round_evidence import register as register_round_evidence
     from src.services.qt_channel_configuration import QtChannelConfiguration
     lines = ['', '## 本机双引擎及项目直连聊天', '',
              '下表按默认模块的注册信息生成。实际对话还会核对当前模型、项目类型、来源、通道和资源权限。'
@@ -63,6 +64,7 @@ def conversation_matrix(catalog):
                              'notifications', 'observations', 'updates', 'ai_data'))
         try:
             execution = SimpleNamespace(capabilities=runtime, context=SimpleNamespace(history=root), _log=None)
+            register_round_evidence(runtime)  # The synthetic service has no live project context.
             ChatProjectManagement(execution)
             ChatProjectConfiguration(execution)
             register_help(execution)
@@ -132,6 +134,7 @@ def render_matrix(catalog, actions):
               "Qt 具体操作审批由本机操作员核对所选项目会话、操作编号与指纹，然后调用原审批服务。",
               "Qt 统一会话管理列出全局会话和独立项目历史。删除全局会话时，关联项目均可访问且空闲则同步删除关联聊天。任一项目目录不可用时只删除工作台记录，保留各项目聊天。项目历史和跨来源多选先核对名单，再按原归属逐条办理。“清空当前来源”只作用于一个选定来源。此管理入口属于本机人工控制面。",
               "Qt 诊断报告复用 ai.reports 对应的项目报告库、标题服务、删除保护和原报告接手服务。批量删除复核确认名单。旧报告由本机确认同通道目标并复核当前快照，接手只创建留存会话，主动诊断通过本机确认的当前通道会话进入。",
+              "软件平台由本机项目向导保存，随批次档案冻结。实时异常可通过 ai.reports.read 读取带时间的观测；监控和带教查询使用 diagnostics.qt.configure 已确认的当前授权。diagnostics.qt.incident_teaching 绑定报告会话与通道，方法发布、停用和回退属于本机操作员控制面，依据独立回放和版本确认。",
               "Qt 已确认案例沿用 ai.cases 的共享库、版本检查和启停/删除服务。从报告仅关联来源，新增和修订需操作者填写五项事实并本机确认，属于 ai.case_confirmation 人工控制面。",
               "Qt 检查与下载共用 updates.check / updates.download。便携版允许缓存和另存已核验 ZIP；重启切换版本、首次配置迁移与缺失项目重新定位由本机操作员确认。AI 和远程入口仅可检查或下载，不可重启工作台。",
               "Qt 设备管理复用 resources.refresh 的只读主机枚举，并显示已有通道和资源保护记录。逐 DUT 的 ADB 标识由本机向导声明，租约使用冻结的配置。",

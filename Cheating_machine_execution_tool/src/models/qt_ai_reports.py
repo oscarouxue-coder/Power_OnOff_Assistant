@@ -25,6 +25,7 @@ class ReportDetail:
     analysis: str
     evidence: str
     revision: str
+    incident: bool = False
 
 
 @dataclass(frozen=True)

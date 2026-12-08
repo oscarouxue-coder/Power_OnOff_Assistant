@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialo
 from src.ui.qt.ai_session_manager_dialog import AiSessionManagerDialog, display_session_time
 from src.ui.qt.ai_approval_card import AiApprovalCard
 from src.ui.qt.ai_chat_transcript import AiChatComposer, AiChatStatusLabel, AiChatTranscript
-from src.ui.qt.blocker_review import ReviewFeedback
+from src.ui.qt.blocker_review import FeedbackText, ReviewFeedback
 from src.ui.qt.showcase_components import ModuleHeader, semantic_icon
 from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.table_sorting import SortableTreeItem
@@ -291,8 +291,7 @@ class AiChatDialog(QDialog):
         self.thread_title.setTextFormat(Qt.TextFormat.PlainText)
         self.thread_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         body.addWidget(self.thread_title)
-        self.status = label('', 'muted')
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status = FeedbackText(role='muted')
         self.status.setWordWrap(True)
         body.addWidget(self.status)
         self.latest_status = AiChatStatusLabel()
@@ -331,6 +330,10 @@ class AiChatDialog(QDialog):
         self.composer.installEventFilter(self)
         self.composer.textChanged.connect(self._match_commands)
         actions = QHBoxLayout()
+        self.composer_actions = actions
+        self.conversation_header = QHBoxLayout()
+        body.insertLayout(1, self.conversation_header)
+        self._compact_native = None
         self.target_button = QToolButton()
         self.target_button.setObjectName('AiTargetButton')
         self.target_button.setAccessibleName('当前目标')
@@ -430,21 +433,23 @@ class AiChatDialog(QDialog):
             self._reflow()
 
     def _toggle_details(self):
+        visible = self.detail_toggle.isChecked()
         if self._wide:
-            self._wide_details = not self._wide_details
+            self._wide_details = visible
         else:
-            self._compact_details = not self._compact_details
+            self._compact_details = visible
+            if visible:
+                self._wide_details = True
         self._reflow()
 
     def _reflow(self):
         wide = self.width() >= 1050
-        if self._wide != wide:
-            self._compact_details = False
-            self._wide = wide
+        self._wide = wide
         details = self._wide_details if wide else self._compact_details
         self.conversation.setVisible(wide or not details)
         self.side.setVisible(wide or not details)
         self.details.setVisible(details)
+        self.receipts.setVisible(bool(self.view and self.view.receipts and (not self._compact_native or details)))
         self.detail_toggle.setChecked(details)
         self.detail_toggle.setText(('收起详情' if wide else '返回对话') if details else '任务详情')
 
@@ -531,7 +536,27 @@ class AiChatDialog(QDialog):
         self.reports_button.setEnabled(scoped)
         self.cases_button.setEnabled(scoped)
         self.target_button.setVisible(bool(view and view.writable and (view.target_choices or view.selected_targets)))
+        engine = self._selected_row().engine if view and view.selected else (view.default_engine if view else 'native')
+        native = engine != 'zcode'
+        if native != self._compact_native:
+            self._compact_native = native
+            if native:
+                self.conversation_header.addWidget(self.status, 1)
+                self.conversation_header.addWidget(self.target_button)
+                self.conversation_header.addWidget(self.permission_choice)
+            else:
+                self.composer_actions.insertWidget(0, self.target_button)
+                self.composer_actions.insertWidget(2, self.permission_choice)
+                self.conversation.layout().insertWidget(2, self.status)
+            self._wide_details = not native
+            self._compact_details = False
+            self._reflow()
+        answering = bool(self.local_evidence_pending or view and view.running)
+        self.stop_button.setVisible(not native or answering)
+        self.send_button.setVisible(not native or not answering or bool(view and view.pc_diagnosis and self.composer.toPlainText().strip()))
+        self.stop_button.setText('停止回答' if native else '停止本轮回复')
         self.target_button.setEnabled(writable)
+        self.permission_choice.setVisible(not native or bool(view and (view.project_permission or self.global_permission)))
         self.permission_choice.setEnabled(bool(usable and view.project_permission and self.monitor_dialog is None))
         self.manage_button.setEnabled(usable)
         self.sessions.setEnabled(usable)
@@ -832,18 +857,24 @@ class AiChatDialog(QDialog):
         activity = self.local_activity if self.local_evidence else self.view.activity
         if self._stopping_reply() and activity:
             activity = replace(activity, state='cancelling', detail='正在停止本轮回复')
-        if activity is not None and activity.session_id == self.view.selected:
+        current = activity is not None and activity.session_id == self.view.selected
+        if current:
             status = activity.status_message()
             detail = '\n'.join(part for part in (f'类型 · {activity.source_label}', f'状态 · {activity.state_label}',
                 '编号 · ' + activity.request_id if activity.request_id else '', activity.detail) if part)
+            if activity.headline:
+                request = '请求编号 · ' + activity.request_id if activity.request_id else ''
+                detail = '\n'.join(filter(None, (activity.headline, activity.detail, request)))
             recent = self.view.latest_status
-            if activity.source != 'local_evidence' and recent is not None and recent.kind == 'error':
+            if (not activity.headline and activity.state in ('failed', 'cancelled') and activity.source != 'local_evidence'
+                    and recent is not None and recent.kind == 'error' and recent.reply_id == activity.request_id):
                 status = ChatMessageView(status.role, status.text + '\n会话最近错误：' + recent.text, status.created, status.kind)
         else:
             status = self.view.latest_status
             detail = status.text if status else '暂无请求回执'
-        self.latest_status.show_status(status)
+        self.latest_status.show_status(status, activity.headline if current else '')
         self.request_info.setText(detail)
+        self.request_info.setToolTip(activity.technical if current else '')
         if self.local_evidence and self.local_target:
             target = self.local_target
             evidence = f'本地观测 · DUT{target.channel:02d} · {target.dut_id}\n任务 · {target.job_id}\n批次 · {target.run_id}'
@@ -980,7 +1011,11 @@ class AiChatDialog(QDialog):
             return
         self.view = view
         self._show_monitor_status(view.monitor_status)
-        self.target_button.setText('当前目标：' + (dut_labels(view.selected_targets) or '无'))
+        targets = dut_labels(view.selected_targets) or '无'
+        summary = targets if len(view.selected_targets) <= 3 else f'{len(view.selected_targets)} 台 DUT'
+        self.target_button.setText('当前目标：' + summary)
+        self.target_button.setToolTip(targets)
+        self.target_button.setMinimumWidth(self.target_button.fontMetrics().horizontalAdvance(self.target_button.text()) + 32)
         self.permission_choice.setCurrentIndex(self.permission_choice.findData(view.project_permission))
         self.permission_choice.setToolTip('本地聊天操作权限；点击当前档位可重新确认授权范围'
                                           if view.permission_revision else
@@ -1054,7 +1089,7 @@ class AiChatDialog(QDialog):
                 for column in range(3):
                     item.setToolTip(column, '<qt>' + escape(item.text(column)) + '</qt>')
                 self.receipts.addTopLevelItem(item)
-            self.receipts.setVisible(bool(view.receipts))
+            self.receipts.setVisible(bool(view.receipts and (not self._compact_native or self.details.isVisible())))
         self._show_transcript()
         self._show_activity()
         if view.selected:
@@ -1066,9 +1101,16 @@ class AiChatDialog(QDialog):
                 suffix = ' · 连续诊断（只读取证）'
             elif row.target == '本机电脑' and view.writable and not view.history_analysis:
                 suffix = ' · 常规排障'
-            status = '正在识别会话目标' if view.routing and view.running else row.status
+            status = row.status
+            if view.running:
+                status = ('正在识别会话目标' if view.routing else
+                          self._reply_wait_text(view) or ('正在回复' if view.draft else row.status))
             engine = 'ZCode CLI' if row.engine == 'zcode' else '原生 Agent'
             target = '' if row.target == '普通问答' else row.target + ' · '
+            if row.engine == 'native':
+                bound = self.project_name if self.project_id else (row.target if row.target != '普通问答' else '未绑定项目')
+                selected = '、'.join(f'DUT{n:02d}' for n in view.selected_targets)
+                target = ' · '.join(dict.fromkeys(s for s in (bound, selected or target.rstrip(' ·') or '未绑定 DUT') if s)) + ' · '
             self.status.setText(f'{target}{engine} · 会话配置：{row.model} · {status}' + suffix)
             self.thread_title.setText(row.title)
             self.thread_title.setAccessibleName(row.title)
@@ -1078,7 +1120,7 @@ class AiChatDialog(QDialog):
                 scope, row.target if row.target not in ('普通问答', scope) else '', '模型 · ' + row.model if row.model else '',
                 '来源 · ' + row.origin if row.origin else '', suffix.strip(' ·')) if part))
         else:
-            self.status.setText('请选择会话或新建会话')
+            self.status.show_required('请选择会话或新建会话')
             self.thread_title.setText('会话')
             self.thread_title.setAccessibleName('会话')
             self.thread_title.setToolTip('')
@@ -1100,6 +1142,7 @@ class AiChatDialog(QDialog):
         self.global_permission = (view.selected, view.permission_revision, view.project_permission)
         with QSignalBlocker(self.permission_choice):
             self.permission_choice.setCurrentIndex(self.permission_choice.findData(view.project_permission))
+        self.permission_choice.setVisible(True)
         self.permission_choice.setEnabled(not self.busy)
         self.permission_choice.setToolTip('当前会话操作权限，切换项目或设备后继续沿用。')
         self.permission_action.setEnabled(not self.busy)

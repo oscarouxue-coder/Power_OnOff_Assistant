@@ -658,6 +658,7 @@ class SerialTerminalPersistenceTests(unittest.TestCase):
         self.assertEqual(terminal.events.qsize(), 0)
         self.assertEqual(window.after.call_args.args[0], 80)
 
+    @patch('src.ui.serial_terminal.time.monotonic', new=lambda: 0.0)
     def test_poll_renders_only_active_tab_and_buffers_other_tabs(self):
         terminal = SerialTerminalWindow(Mock(), Mock(), Path(r"D:\Serial_Log"))
         window = Mock()

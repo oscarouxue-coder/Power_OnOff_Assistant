@@ -301,6 +301,9 @@ def business_catalog():
          'QtNativeBusinessAdapter / CapabilityService', 'device.version / firmware.upgrade / dut.* / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write',
           '原生和 ZCode 可在同一会话识别已开放业务、补参和查看原任务回执。原生 Agent 可核对原任务与同会话的版本或 WAN 查询回执；沿用原审批及现场核实',
          ['test_qt_native_business.py']),
+        ('history.power_rounds', '按 DUT 查询循环开关机轮次和证据', 'ai_chat_controller.py', 'submit',
+         'WorkspaceChat / power_round_evidence', 'power.rounds.read',
+         '本机原生聊天按冻结目标、原任务和归档通道读取；每次查询重新校验授权。', ['test_power_round_chat.py']),
         ('history.material_summary', '汇总选定批次通道的本地留存结果文件', 'log_history_dialog.py', '_request_summary',
          'summarize_history_materials / summarize_history_materials_batch / qt_power_logs', 'history.material_summary',
          '仅本机 GUI 从同一已核对历史批次选择一至十六个原通道，逐通道复用既有有界只读能力；原文正文不展开，不提供模型或远端能力',
@@ -320,7 +323,7 @@ def business_catalog():
         elif identifier == 'service_aging.history':
             capability, reason = 'service_aging.history.read / project.manage.export', '本机按项目分页查询批次或观测，导出文件由本机确认。'
         native = identifier in ('service_aging.incident_review', 'ai.native_business', 'ai.chat_targets', 'ai.native_skills')
-        native = native or identifier in ('service_aging.start', 'service_aging.history')
+        native = native or identifier in ('service_aging.start', 'service_aging.history', 'history.power_rounds')
         result.append(dict(feature_id=identifier, name=name, gui_file='src/ui/qt/' + filename, gui_entry=entry,
                            service=service, resources=(['project', 'configuration'] if identifier.startswith('remote.')
                                                        else ['project', 'run']), risk=('dangerous' if identifier in ('ai.native_business', 'service_aging.start')

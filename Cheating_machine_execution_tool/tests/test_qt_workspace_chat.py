@@ -877,7 +877,7 @@ class WorkspaceChatTests(unittest.TestCase):
             self.assertEqual(json.loads(failed.setup_view['draft']), initial)
             self.assertIn('本条接线未录入', failed.messages[-1].text)
         token = failed.setup_view['wiring_retry']
-        with patch('src.core.ai_client.DiagnosticModelClient.complete', side_effect=OSError('fixture offline')):
+        with patch('src.core.ai_client.DiagnosticModelClient.complete', side_effect=ConnectionError('fixture offline')):
             self.command('workspace_chat_setup_action', root, 'setup_reparse', token)
             unavailable = self.wait_reply()
         self.assertIn('模型连接失败', unavailable.messages[-1].text)
@@ -1096,6 +1096,42 @@ class WorkspaceChatTests(unittest.TestCase):
         self.assertEqual(view.selected, root)
         self.assertEqual(view.activity.request_id, receipt)
         self.assertEqual(view.context_usage.used, 168)
+
+    def test_model_limit_receipt_matches_chat_details_and_request_log(self):
+        from src.core.ai_client import ModelServiceError
+        from src.core.ai_stream import ResponseDetails
+
+        profile = self.model()
+        project = self.project('动画项目', 'animation')
+        root = self.command('workspace_chat_new', project, 'native').root
+        question = '请生成动画，private-prompt'
+
+        def limited(client, *args, **kwargs):
+            kwargs['on_text']('private-partial')
+            client.last_response = ResponseDetails(status=200, text_chars=15, finish_reason='length')
+            raise ModelServiceError('模型回复达到输出上限，本轮未完成。', reason='output_limit')
+
+        with patch('src.core.ai_client.DiagnosticModelClient.complete', autospec=True, side_effect=limited) as send:
+            self.command('workspace_chat_send', root, question)
+            self.wait_reply()
+            view = self.command('workspace_chat_select', root).workspace_view
+            send.assert_called_once()
+        self.assertEqual(view.activity.state, 'failed')
+        self.assertIn('达到输出上限', view.activity.headline)
+        self.assertIn('已保留部分回复', view.activity.detail)
+        receipt = [m for m in view.messages if m.role == 'assistant' and m.reply_id == view.activity.request_id]
+        self.assertEqual(len(receipt), 1)
+        self.assertEqual(receipt[0].kind, 'error')
+        self.assertTrue(receipt[0].text.startswith('private-partial'))
+        self.assertIn(view.activity.headline, receipt[0].text)
+        logs = (self.root / 'workspace/workspace.log').read_text(encoding='utf-8')
+        lines = [line for line in logs.splitlines() if view.activity.request_id in line]
+        summary, = [line for line in lines if '正文字符' in line]
+        for token in (profile.model, profile.protocol, '耗时', str(profile.max_output), 'HTTP 200', '正文字符 15', '结束原因 length'):
+            self.assertIn(token, summary)
+        self.assertTrue(any(view.activity.headline in line for line in lines))
+        for private in ('private-prompt', 'private-partial', 'fixture-key'):
+            self.assertNotIn(private, '\n'.join(lines))
 
     def test_workspace_reply_activity_failure_cancel_and_history(self):
         self.model()
@@ -1495,7 +1531,9 @@ class WorkspaceChatTests(unittest.TestCase):
     def test_all_workspace_actions_share_the_advertised_field_contract(self):
         from src.services.workspace_model_turn import ACTION_FIELDS, TOOL, interpret
 
-        self.assertEqual(len(ACTION_FIELDS), 15)
+        self.assertEqual(len(ACTION_FIELDS), 17)
+        self.assertEqual(ACTION_FIELDS['power_rounds'], ('fields',))
+        self.assertEqual(ACTION_FIELDS['round_method'], ('fields',))
         self.assertEqual(ACTION_FIELDS['skill_help'], ())
         for action, fields in ACTION_FIELDS.items():
             with self.subTest(action=action):
@@ -1534,6 +1572,114 @@ class WorkspaceChatTests(unittest.TestCase):
         self.assertEqual((restored.activity.state, restored.activity.request_id), ('not_started', route.operation_request_id))
         self.assertEqual([m.text for m in chat._history(chat._row(root))].count(question), 1)
 
+    def test_upgrade_forwards_original_once_with_or_without_format_correction(self):
+        self.model()
+        project = self.project('开关机_NP7287XGS', 'upgrade')
+        question = '帮我升级开关机_NP7287XGS项目的DUT01'
+        valid = self.action('project_request')
+        extra = self.action('project_request', fields={'operation': 'upgrade', 'target': 'DUT01'})
+        for replies in ([valid], [extra, valid]):
+            with self.subTest(attempts=len(replies)):
+                root = self.command('workspace_chat_new', project, 'native').root
+                chat = self.adapter._workspace_chat
+                with patch('src.core.ai_client.DiagnosticModelClient.complete', side_effect=replies) as model, \
+                     patch.object(chat, '_business', wraps=chat._business) as business:
+                    self.command('workspace_chat_send', root, question)
+                    route = self.wait_reply()
+                    self.assertIsInstance(route, WorkspaceChatRoute)
+                    self.assertEqual((route.project, route.forward_text), (project, question))
+                    self.command('workspace_chat_poll')
+                    business.assert_called_once()
+                    self.assertEqual(model.call_count, len(replies))
+                request = route.operation_request_id
+                record = chat._request_record(root, request)
+                self.assertEqual(record['operation_state'], 'forwarding')
+                self.assertEqual(len(record['context_usage']['model_attempts']), len(replies))
+                with patch.object(chat.host, '_emit', wraps=chat.host._emit) as log:
+                    self.command('workspace_chat_feedback', root, request, '已转交项目会话。', 'handed_off')
+                    log.assert_any_call(f'[AI助手] 请求 {request} · 已转交项目会话。')
+                self.assertEqual(chat._request_record(root, request)['operation_state'], 'handed_off')
+
+    def test_project_handoff_failure_is_visible_in_linked_history(self):
+        self.model()
+        project = self.power_project('开关机_NP7287XGS', 'power')
+        linked = self.command('workspace_chat_new', project, 'native')
+        text = '①升级类型＝全包升级；②传输方式＝Tftp指令；③不需要恢复出厂。'
+        bad = self.action('project_request', fields={'operation': 'upgrade'})
+        child = self.adapter._ai_chats[project]
+        with patch('src.core.ai_client.DiagnosticModelClient.complete', side_effect=[bad, bad]) as router, \
+                patch.object(child.conversation, 'send') as send:
+            start = self.command('workspace_chat_send', linked.root, text)
+            request = start.workspace_view.activity.request_id
+            end = self.wait_reply()
+            self.assertEqual(router.call_count, 2)
+            send.assert_not_called()
+        reopened = self.command('workspace_chat_select', linked.root)
+        for route in (end, reopened):
+            replies = [m for m in route.prior_messages if m.role == 'assistant' and m.reply_id == request]
+            self.assertEqual(len(replies), 1)
+            self.assertIn('这条消息未送达项目会话', replies[0].text)
+            self.assertEqual(route.project_view.activity.state, 'not_started')
+            self.assertEqual(route.project_view.activity.request_id, request)
+
+    def test_project_question_rejects_replaced_question_session_or_project(self):
+        from dataclasses import replace
+        self.model()
+        project = self.project('甲', 'first')
+        route = self.command('workspace_chat_new', project, 'native')
+        backend = self.adapter._ai_chats[project]
+        session = route.project_view.selected
+        backend.store.update_chat(session, status='等待你回复', pending={'id': 'q2', 'question': '请补充路径'})
+        pending = self.command('workspace_chat_select', route.root).project_view.project_question
+        self.assertEqual(pending.question_id, 'q2')
+        with patch.object(backend.conversation, 'send') as send, \
+                patch('src.core.ai_client.DiagnosticModelClient.complete') as router:
+            for invalid in (replace(pending, question_id='q1'), replace(pending, project='other'),
+                            replace(pending, session='other'), replace(pending, execution='other')):
+                self.command('workspace_chat_send', route.root, '原答复', None, '', invalid, error=True)
+            send.assert_not_called()
+            router.assert_not_called()
+        self.assertEqual(backend.store.chat(session)['pending']['id'], 'q2')
+        from src.services.qt_workspace_chat import answering_project_question
+        other = self.project('项目乙', 'second')
+        projects = self.adapter._workspace_chat.projects()
+        for command in ('切换项目 项目乙', '/任务状态 test-job', '查询项目乙 DUT01 的版本', '清除默认项目'):
+            self.assertFalse(answering_project_question(pending, command, projects), command)
+        self.assertTrue(answering_project_question(pending, r'D:\固件\项目乙\sample.bin', projects))
+        self.assertNotEqual(other, project)
+
+    def test_old_project_handoff_error_is_visible_without_rewriting_history(self):
+        self.model()
+        root = self.command('workspace_chat_new', '', 'native').selected
+        chat = self.adapter._workspace_chat
+        detail = '模型动作无效，本次操作尚未提交。项目转交只接受可选的 rounds 查询参数。'
+        chat._message(root, 'system', detail, 'error', workspace_request_id='old', operation_state='not_started')
+        restored = self.command('workspace_chat_select', root)
+        reply = restored.messages[-1]
+        self.assertEqual((reply.role, reply.reply_id), ('assistant', 'old'))
+        self.assertIn('这条消息未送达项目会话', reply.text)
+        self.assertEqual(chat._recent_messages(root)[-1]['role'], 'system')
+
+    def test_project_correction_preserves_round_query_including_presence_and_types(self):
+        self.model()
+        project = self.project('循环项目', 'rounds')
+        for before, after in (({}, {'rounds': {}}), ({'rounds': {}}, {}),
+                              ({'rounds': {'cycle': 1}}, {'rounds': {'cycle': 2}}),
+                              ({'rounds': {'cycle': 1}}, {'rounds': {'cycle': True}}),
+                              ({'rounds': None}, {})):
+            with self.subTest(before=before, after=after):
+                root = self.command('workspace_chat_new', project, 'native').root
+                chat = self.adapter._workspace_chat
+                replies = [self.action('project_request', fields=dict(before, operation='query')),
+                           self.action('project_request', fields=after)]
+                with patch('src.core.ai_client.DiagnosticModelClient.complete', side_effect=replies), \
+                     patch.object(chat, '_business', wraps=chat._business) as business:
+                    self.command('workspace_chat_send', root, '查这个项目 DUT01 的轮次')
+                    failed = self.wait_reply().project_view
+                    self.assertEqual(failed.activity.state, 'not_started')
+                    self.assertIn('轮次查询参数', failed.activity.detail)
+                    business.assert_not_called()
+
     def test_rejected_calls_do_not_link_projects_or_repeat_operations(self):
         self.model()
         self.project('未执行', 'no-device')
@@ -1542,10 +1688,12 @@ class WorkspaceChatTests(unittest.TestCase):
         unknown = ModelReply('', [dict(name='other', arguments='{}')], [])
         multiple = ModelReply('', bad.calls * 2, [])
         conflict = self.action('project_request', target='DUT02')
+        nested_conflict = self.action('project_request', fields={'operation': 'upgrade', 'target': 'DUT02'})
         duplicate = ModelReply('', [dict(name='workspace_request',
             arguments='{"action":"project_request","action":"power_preview"}')], [])
         for replies, detail in (([unknown], '未识别的工具'), ([multiple], '先做哪一项'),
                                 ([conflict], '与本轮原文冲突'), ([duplicate], '重复字段'),
+                                ([nested_conflict], '与本轮原文冲突'),
                                 ([bad, self.action('power_preview')], '改变了原动作'),
                                 ([bad, bad], '不支持的字段')):
             with self.subTest(detail=detail), patch('src.core.ai_client.DiagnosticModelClient.complete',
@@ -1834,7 +1982,7 @@ class WorkspaceChatTests(unittest.TestCase):
             self.assertIn('动作无效', view.messages[-1].text)
             self.assertNotIn('模型连接', view.messages[-1].text)
             view = send_and_wait('我再说一遍保存目录')
-            self.assertIn('模型请求失败', view.messages[-1].text)
+            self.assertIn('模型回复意外中断', view.messages[-1].text)
             view = send_and_wait('保存到我的测试目录')
             self.assertEqual(json.loads(view.setup_view['draft']), {'create': {
                 'name': '自然语言项目', 'directory': str(self.root)}})

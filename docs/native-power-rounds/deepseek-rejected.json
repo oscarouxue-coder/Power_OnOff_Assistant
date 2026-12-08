@@ -1,0 +1,13 @@
+{
+  "model": "deepseek-flash",
+  "turns": [
+    {
+      "question": "DUT03 为什么离线？",
+      "decision": [],
+      "tool_receipts": [],
+      "answer": "模型动作无效，本次操作尚未提交。纠正回复改变了原业务参数。",
+      "evidence": {}
+    }
+  ],
+  "status": "incomplete"
+}

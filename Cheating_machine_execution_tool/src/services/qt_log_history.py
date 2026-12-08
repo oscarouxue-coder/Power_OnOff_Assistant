@@ -194,33 +194,47 @@ def read_log_history(context, before, job_id=None, filters=HistoryEventFilter(),
     return HistoryPage(tuple(reversed(entries)), next_cursor)
 
 
-def read_channel_history(context, job_id, number, before):
-    """Page through one admitted channel's original retry and failure events."""
+def channel_event_page(context, job_id, number, before, *, rounds=False, cancelled=lambda: False):
+    """Read a bounded page for one job and channel, retaining the original event keys."""
     boundary = _cursor(before)
     database = job_database_path(context)
     if not database.is_file():
         raise ValueError('当前项目没有可读取的开关机批次任务库')
+    stages = "stage IN ('history','aging')" if rounds else "stage = 'history'"
+    valid_history = """json_type(body, '$.cycle') = 'integer' AND json_type(body, '$.status') = 'text'
+                       AND json_type(body, '$.detail') = 'text'"""
+    conditions = f"(stage = 'aging' OR ({valid_history}))" if rounds else valid_history
+    if cancelled():
+        raise InterruptedError('已停止读取通道历史')
     try:
         with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.25)) as connection:
+            connection.set_progress_handler(cancelled, 1000)
             if connection.execute('SELECT 1 FROM jobs WHERE id = ?', (job_id,)).fetchone() is None:
                 raise ValueError('此批次不属于当前项目的历史库')
-            rows = connection.execute('''
+            # Older channel archives can still be paged without a wall-clock timestamp.
+            available = {column[1] for column in connection.execute('PRAGMA table_info(job_events)')}
+            created = 'created' if 'created' in available else 'NULL AS created'
+            rows = connection.execute(f"""
                 WITH history AS (
-                    SELECT id, CASE WHEN json_valid(message) THEN message END AS body
-                    FROM job_events WHERE job_id = ? AND id < ? AND stage = 'history'
+                    SELECT id, {created}, stage, CASE WHEN json_valid(message) THEN message END AS body
+                    FROM job_events WHERE job_id = ? AND id < ? AND {stages}
                 )
-                SELECT id, json_extract(body, '$.cycle'), json_extract(body, '$.status'),
-                    substr(json_extract(body, '$.detail'), 1, ?)
+                SELECT id, created, stage, json_extract(body, '$.cycle'), json_extract(body, '$.status'),
+                       substr(json_extract(body, '$.detail'), 1, ?), substr(json_extract(body, '$.stage'), 1, 128)
                 FROM history WHERE json_type(body, '$.channel') = 'integer'
-                    AND json_extract(body, '$.channel') = ?
-                    AND json_type(body, '$.cycle') = 'integer'
-                    AND json_type(body, '$.status') = 'text'
-                    AND json_type(body, '$.detail') = 'text'
+                    AND json_extract(body, '$.channel') = ? AND {conditions}
                 ORDER BY id DESC LIMIT ?
-                ''', (job_id, boundary, MAX_MESSAGE_CHARS + 1, number, EVENTS_PER_PAGE + 1)).fetchall()
+                """, (job_id, boundary, MAX_MESSAGE_CHARS + 1, number, EVENTS_PER_PAGE + 1)).fetchall()
     except sqlite3.Error as error:
+        if cancelled():
+            raise InterruptedError('已停止读取通道历史') from error
         raise ValueError('通道历史暂时无法读取，请稍后重试') from error
+    return rows[:EVENTS_PER_PAGE], rows[EVENTS_PER_PAGE - 1][0] if len(rows) > EVENTS_PER_PAGE else None
+
+
+def read_channel_history(context, job_id, number, before):
+    rows, cursor = channel_event_page(context, job_id, number, before)
     entries = tuple(ChannelHistoryEvent(cycle, status,
         detail[:MAX_MESSAGE_CHARS] + ('…（完整内容见任务日志）' if len(detail) > MAX_MESSAGE_CHARS else ''))
-        for _, cycle, status, detail in reversed(rows[:EVENTS_PER_PAGE]))
-    return HistoryPage(entries, rows[EVENTS_PER_PAGE - 1][0] if len(rows) > EVENTS_PER_PAGE else None)
+        for _, _, _, cycle, status, detail, _ in reversed(rows))
+    return HistoryPage(entries, cursor)

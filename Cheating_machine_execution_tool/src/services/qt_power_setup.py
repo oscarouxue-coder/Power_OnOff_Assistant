@@ -9,6 +9,7 @@ from threading import Event, Thread
 from time import monotonic
 from uuid import uuid4
 
+from src.models.project_review import InputRequired
 from src.services.ai_store import selected_profile
 from src.models.capabilities import CapabilityAuthority, fingerprint, validate_schema
 from src.services.capability_jobs import TERMINAL
@@ -110,7 +111,7 @@ class QtPowerSetup:
     def _check_type(context):
         profile = read_project_profile(context.config_dir)
         if not profile or profile['test_type'] != 'power_cycle':
-            raise ValueError('请选择开关机挂测项目，或在工作台助手中新建开关机挂测项目')
+            raise InputRequired('请选择开关机挂测项目，或在工作台助手中新建开关机挂测项目')
 
     def _execution(self):
         key = self.state['project']
@@ -310,7 +311,7 @@ class QtPowerSetup:
         from src.core.ai_client import DiagnosticModelClient
         profile = self._profile()
         if not profile or not profile.model:
-            raise ValueError('请先通过工作台「AI 模型连接」配置模型')
+            raise ValueError('请先打开「Ai助手 → 模型连接…」配置模型')
         if re.search(r'https?://\S*(?:webhook|access_token=)|(?:密码|密钥|口令|password|secret|api[_-]?key)\s*(?:是|为|[:：=])', text, re.I):
             raise ValueError('登录和推送凭据请在原本机配置窗口输入')
         key = self.store.key(profile)
@@ -431,7 +432,7 @@ class QtPowerSetup:
                 saved.pop('open', None)
             elif 'open' in change:
                 if not isinstance(change['open'], str):
-                    raise ValueError('请选择已有项目名称')
+                    raise InputRequired('请选择已有项目名称')
                 change['open'] = self._recent(change['open'])['project_id']
                 saved.pop('create', None)
         if 'replace_selection' in change and change['replace_selection'] is not True:
@@ -774,7 +775,7 @@ class QtPowerSetup:
     def _recent(self, key):
         rows = [r for r in self.workspace.recent if r['project_id'] == key or r['name'] == key]
         if len(rows) != 1:
-            raise ValueError('请选择唯一的项目名称，同名时请核对保存位置')
+            raise InputRequired('请选择唯一的项目名称，同名时请核对保存位置')
         return rows[0]
 
     @staticmethod

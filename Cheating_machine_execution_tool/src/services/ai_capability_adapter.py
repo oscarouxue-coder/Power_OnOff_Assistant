@@ -11,6 +11,7 @@ from src.models.capabilities import CapabilityAuthority, CapabilityError, finger
 FAST_CAPABILITIES = {"start_firmware_upgrade": ("firmware.upgrade", ("升级", "固件", "firmware", "tftp")),
     "start_aging_test": ("aging.start", ("老化", "挂测", "开关机测试")),
     "start_test_pipeline": ("pipeline.start", ("全流程", "检查并执行")),
+    "read_power_rounds": ("power.rounds.read", ("轮", "开关机", "挂测", "离线", "重试")),
     "power_on": ("power.on", ("上电", "开启电源")),
     "power_off": ("power.off", ("下电", "断电", "关闭电源")),
     "query_device_version": ("device.version", ("版本", "刷后")),
@@ -154,6 +155,29 @@ class AiCapabilityAdapter:
         if spec is not None and authority.source not in spec.sources:
             raise CapabilityError("source_forbidden", "当前来源不能执行此控制面操作")
         if risk == "read" and not needs_scope and not unknown:
+            if capability == 'power.rounds.read' or (capability == 'logs.power' and authority.source == 'local'
+                                                    and getattr(self.service, 'project_context', None) is not None):
+                from src.models.ai_diagnostics import ProviderProfile
+                from src.services.ai_store import same_model_connection
+                from src.services.power_round_evidence import RoundReadAuthority
+                local = getattr(self.owner, 'access', None)
+                revision = getattr(local, 'permission_revision', '')
+                def check_read():
+                    if self.authority(identifier) != authority or getattr(local, 'permission_revision', '') != revision:
+                        raise CapabilityError('authorization_changed', '读取期间会话授权或目标已变化')
+                    if revision:
+                        current = self.owner.store.chat(identifier)
+                        if not same_model_connection(local.profile, ProviderProfile(**current['profile'])):
+                            raise CapabilityError('authorization_changed', '当前模型与诊断授权不匹配')
+                        if not set(arguments['channel_ids']) <= {t.channel for t in local.targets if local.active(t)}:
+                            raise CapabilityError('target_out_of_scope', '该 DUT 超出当前诊断授权范围')
+                context = getattr(self.owner, 'context', None)
+                bound = RoundReadAuthority(**vars(authority), read_guard=check_read, read_stop=stop,
+                    diagnostic_batch=context.diagnostic_batch() if hasattr(context, 'diagnostic_batch') else ())
+                check_read()
+                result = self.service.execute(capability, arguments, bound)
+                check_read()
+                return result
             return self.service.execute(capability, arguments, replace(authority,
                 operation_id=self._operation(identifier, capability, arguments)))
         bind_project = authority.remote_project_id or getattr(self, 'global_project', False) is True

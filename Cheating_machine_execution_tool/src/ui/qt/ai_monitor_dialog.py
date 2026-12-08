@@ -1,12 +1,13 @@
 """Local operator selection and confirmation for project diagnostic channels."""
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QSpinBox, QVBoxLayout)
+from src.models.ai_diagnostics import MONITOR_FEATURES
 from src.models.ai_permissions import PERMISSION_LABELS
 from src.models.ai_session_scope import dut_labels
 
 from src.ui.qt.showcase_components import ModuleHeader
-from src.ui.qt.theme import button
+from src.ui.qt.theme import V13_PALETTE, button
 
 
 class AiMonitorDialog(QDialog):
@@ -21,8 +22,11 @@ class AiMonitorDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(ModuleHeader(self, 'heartbeat'))
         policy, status = view['policy'], view['status']
+        self.features = MONITOR_FEATURES
+        if chat_scope:
+            self.features = tuple(code for code in MONITOR_FEATURES if code in policy.get('features', ()))
         self.token = view['token']
-        self.engine = QComboBox()
+        self.engine = QComboBox(self)
         self.engine.setAccessibleName('聊天诊断引擎' if chat_scope else '监控诊断引擎')
         self.engine.addItem('原生 Agent', 'native')
         self.engine.addItem('ZCode CLI', 'zcode')
@@ -57,18 +61,15 @@ class AiMonitorDialog(QDialog):
                                else Qt.CheckState.Unchecked)
         layout.addWidget(self.channels)
         self.automatic = QCheckBox('测试异常时自动诊断', self)
+        self.automatic.setStyleSheet(f'''
+            QCheckBox {{ background: {V13_PALETTE.hover_background}; color: {V13_PALETTE.text};
+                font-weight: bold; padding: 6px 8px; spacing: 8px;
+                border: 1px solid {V13_PALETTE.selected_background}; border-radius: 4px; }}
+            QCheckBox:focus {{ border-color: {V13_PALETTE.brand}; }}
+        ''')
         self.automatic.setChecked(status['enabled'] and not chat_scope)
         self.automatic.setVisible(not chat_scope)
         layout.addWidget(self.automatic)
-        row = QHBoxLayout()
-        self.features = {}
-        for code, title in (('power', '电源'), ('telnet', 'Telnet'), ('wifi', 'WiFi'), ('ping', 'Ping')):
-            control = QCheckBox(title, self)
-            control.setChecked(code in policy.get('features', ()))
-            control.setVisible(not chat_scope)
-            row.addWidget(control)
-            self.features[code] = control
-        layout.addLayout(row)
         form = QFormLayout()
         self.threshold, self.cooldown = QSpinBox(), QSpinBox()
         self.threshold.setRange(1, 20)
@@ -141,8 +142,7 @@ class AiMonitorDialog(QDialog):
         selected = tuple(item.data(Qt.ItemDataRole.UserRole) for item in items if item.checkState() == Qt.CheckState.Checked)
         def entries(field):
             return tuple(value.strip() for value in field.text().split(';') if value.strip())
-        self.submit('ai_chat_monitor_apply', self.token, selected,
-                    tuple(code for code, control in self.features.items() if control.isChecked()),
+        self.submit('ai_chat_monitor_apply', self.token, selected, self.features,
                     self.threshold.value(), self.cooldown.value(), entries(self.keywords),
                     entries(self.codes), self.automatic.isChecked(), self.permission.currentData(),
                     *(('zcode',) if self.engine.currentData() == 'zcode' else ()))

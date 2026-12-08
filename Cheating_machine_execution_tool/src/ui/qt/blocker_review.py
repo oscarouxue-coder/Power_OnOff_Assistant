@@ -2,7 +2,8 @@
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QScrollArea, QStackedWidget, QTabWidget, QWidget
 
-from src.ui.qt.theme import button, label
+from src.ui.qt.theme import V13_PALETTE, button, label
+from src.ui.qt.showcase_components import semantic_icon
 
 
 def show_warning(parent, title, message, review=None):
@@ -26,16 +27,57 @@ def show_warning(parent, title, message, review=None):
     box.open()
 
 
-class ReviewFeedback(QWidget):
-    """An existing feedback row with an action that clears when the feedback changes."""
+class FeedbackText(QWidget):
+    """Plain-text feedback with an optional required-input indicator."""
     def __init__(self, text='', role=''):
         super().__init__()
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.warning_icon = label('')
+        self.warning_icon.setPixmap(semantic_icon('warning', V13_PALETTE.error.text).pixmap(16, 16))
+        layout.addWidget(self.warning_icon)
+        self.warning_icon.hide()
         self.message = label(text, role)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message, 1)
+
+    def _set_required(self, required):
+        if self.message.property('requiredInput') == required:
+            return
+        self.message.setProperty('requiredInput', required)
+        self.message.style().unpolish(self.message)
+        self.message.style().polish(self.message)
+        self.warning_icon.setVisible(required)
+
+    def setText(self, text):
+        self._set_required(False)
+        self.message.setText(text)
+
+    def show_required(self, text):
+        self.setText(text)
+        self._set_required(True)
+
+    def show_result_error(self, result):
+        if getattr(result, 'input_required', False):
+            self.show_required(result.error)
+        else:
+            self.setText(result.error)
+
+    def text(self):
+        return self.message.text()
+
+    def clear(self):
+        self.setText('')
+
+    def setWordWrap(self, value):
+        self.message.setWordWrap(value)
+
+
+class ReviewFeedback(FeedbackText):
+    def __init__(self, text='', role=''):
+        super().__init__(text, role)
+        layout = self.layout()
         self.review_button = button('前往确认', self._go)
         self.review_button.setAutoDefault(False)
         layout.addWidget(self.review_button)
@@ -46,8 +88,9 @@ class ReviewFeedback(QWidget):
         if self._review is not None:
             self._review()
 
-    def show_review(self, message, review):
+    def show_review(self, message, review, *, required=False):
         self.setText(message)
+        self._set_required(required)
         self._review = review
         self.review_button.setVisible(review is not None)
 
@@ -55,16 +98,10 @@ class ReviewFeedback(QWidget):
         if text != self.message.text():
             self._review = None
             self.review_button.hide()
-        self.message.setText(text)
-
-    def text(self):
-        return self.message.text()
+        super().setText(text)
 
     def clear(self):
         self.show_review('', None)
-
-    def setWordWrap(self, value):
-        self.message.setWordWrap(value)
 
 
 def focus_widget(widget):
@@ -109,7 +146,8 @@ class BlockerReview:
         show_warning(parent or self.workspace.window, title, result.error, self.action(result, identifier))
 
     def inline(self, dialog, result, identifier=''):
-        dialog.feedback.show_review(result.error, self.action(result, identifier))
+        dialog.feedback.show_review(result.error, self.action(result, identifier),
+                                    required=getattr(result, 'input_required', False))
 
     def status(self, message, identifier, target):
         bar = self.workspace.window.statusBar()

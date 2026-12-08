@@ -10,6 +10,7 @@ from PySide6.QtCore import QByteArray, QEvent, QPoint, QRectF, QSize, Qt, Slot
 from PySide6.QtGui import QAction, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QBoxLayout, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QStyle, QStyleOptionComboBox, QStyleOptionFrame, QStylePainter
 
 from src.models.project_profile import TEST_TYPES
 from src.ui.qt.theme import CARD_PADDING, GAP, V13_PALETTE, assert_gui_thread, button, label
@@ -22,6 +23,45 @@ TEXT = V13_PALETTE.text
 BORDER = V13_PALETTE.border
 BACKGROUND = V13_PALETTE.background
 SURFACE = V13_PALETTE.surface
+
+
+def editable_combo_width(combo, sample):
+    """Width for a whole value, including the styled arrow and nested editor."""
+    combo.ensurePolished()
+    option = QStyleOptionComboBox()
+    combo.initStyleOption(option)
+    option.rect.setWidth(512)  # Measure style insets independently of the current layout.
+    field = combo.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, combo)
+    editor = combo.lineEdit()
+    frame = QStyleOptionFrame()
+    editor.initStyleOption(frame)
+    frame.rect = field
+    content = editor.style().subElementRect(QStyle.SE_LineEditContents, frame, editor)
+    margins = editor.textMargins()
+    return (editor.fontMetrics().horizontalAdvance(sample) + option.rect.width() - content.width()
+            + margins.left() + margins.right() + 6)  # Native text margins and cursor.
+
+
+class ElidedProjectCombo(QComboBox):
+    def _label_width(self, option):
+        field = self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, self)
+        return max(0, field.width() - 4)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        chrome = option.rect.width() - self._label_width(option)
+        hint.setWidth(chrome + option.fontMetrics.horizontalAdvance(self.currentText()))
+        return hint
+
+    def paintEvent(self, event):
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.currentText = option.fontMetrics.elidedText(option.currentText, Qt.ElideMiddle, self._label_width(option))
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.CC_ComboBox, option)
+        painter.drawControl(QStyle.CE_ComboBoxLabel, option)
 
 
 @dataclass(frozen=True)

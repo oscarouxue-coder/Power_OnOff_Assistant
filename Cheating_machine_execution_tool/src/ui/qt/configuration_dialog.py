@@ -596,7 +596,7 @@ class ConfigurationDialog(QDialog):
         try:
             values = self._capture_fields({'telnet': deepcopy(self.draft.values['telnet'])})
         except ValueError as error:
-            self.feedback.setText(str(error))
+            self.feedback.show_required(str(error))
             return
         self.set_busy(True)
         self.version_requested.emit(dict(token=self.draft.token, revision=self.draft.revision, channel=channel, **values))
@@ -620,7 +620,7 @@ class ConfigurationDialog(QDialog):
         try:
             values = self.capture(pretest=True)
         except ValueError as error:
-            self.feedback.setText(str(error))
+            self.feedback.show_required(str(error))
             return
         self.set_busy(True)
         self.pretest_requested.emit(values)
@@ -648,7 +648,7 @@ class ConfigurationDialog(QDialog):
         try:
             values = self.capture()
         except ValueError as error:
-            self.feedback.setText(str(error))
+            self.feedback.show_required(str(error))
             return
         answer = QMessageBox.question(self, '保存测试配置',
             '将保存测试配置并提交当前项目版本。\n测试项 ini 按原存储方式重写，config.ini 的其它段落和注释保留。\n保存后，新任务使用该版本。是否继续？',

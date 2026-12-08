@@ -24,9 +24,12 @@ class GlobalProjectAccessTests(unittest.TestCase):
     pending = fixture.NativeBusinessTests.pending
 
     def setUp(self):
+        from qt_execution_fakes import install_native_fixture_locks
+        install_native_fixture_locks(self)
         fixture.NativeBusinessTests.setUp(self)
         self.service.__class__ = QtLocalConversation
         self.service.global_access = GlobalProjectAccess(self.service)
+        self.service.access.targets = tuple(self.targets)
         self.service.reply_display, self.service.aborted_reply_display, self.service.direct_requests = {}, {}, {}
         self.service.local_display = Mock()
         self.service.observe_reply_usage = Mock()
@@ -315,6 +318,12 @@ class GlobalProjectAccessTests(unittest.TestCase):
         self.assertEqual(authority.grant_id, 'grant1')
         self.assertIn('已完成', str(self.requests[-1]['messages']))
         self.assertNotIn(self.targets[0].password, str(self.requests))
+        self.service.access.targets = self.targets[:1]
+        self.responses.extend((self.request('logs.power', [2]), chat('已结束核对')))
+        self.native._send(self.native.selected, '再读取 DUT02 的开关机日志')
+        self.service.jobs.join()
+        self.assertEqual(len(self.history), 3)
+        self.assertIn('超出当前诊断授权范围', str(self.requests[-1]['messages']))
 
     def test_telnet_login_is_bound_and_only_uses_requested_protocol(self):
         connection = Mock()

@@ -100,6 +100,12 @@ class ProjectWizard(QDialog):
             self.name.textChanged.connect(self._sync_project_name)
             self.directory.textChanged.connect(self._update_destination_preview)
         self.model = QLineEdit()
+        self.platform = QComboBox()
+        self.platform.setEditable(True)
+        self.platform.setAccessibleName('软件平台（必填）')
+        self.platform.lineEdit().setMaxLength(100)
+        self.platform.addItem('openWRT')
+        self.platform.setCurrentIndex(-1)
         self.version = QLineEdit()
         self.requirements = QPlainTextEdit()
         form.addRow('产品型号', self.model)
@@ -114,6 +120,7 @@ class ProjectWizard(QDialog):
             presets.addWidget(self.apply_preset)
             form.addRow('型号模板', presets)
             self.set_presets(())
+        form.addRow('软件平台 *', self.platform)
         form.addRow('软件版本', self.version)
         form.addRow('测试要求', self.requirements)
         self.hours = self._number()
@@ -307,6 +314,7 @@ class ProjectWizard(QDialog):
         else:
             config = dict(target_cycles=self.power_cycles)
         return dict(schema_version=1, test_type=selected, model=self.model.text().strip(),
+                    software_platform=self.platform.currentText().strip(),
                     software_version=self.version.text().strip(), requirements=self.requirements.toPlainText().strip(),
                     duts=deepcopy(self.duts), optional_steps=list(self.legacy_optional_steps),
                     type_config=config, **({'environment_channels': True} if self.environment_managed else {}))
@@ -404,6 +412,7 @@ class ProjectWizard(QDialog):
             self.directory.setText(draft.get('parent_directory', ''))
         self.test_type.setCurrentIndex(max(0, self.test_type.findData(profile.get('test_type'))))
         self.model.setText(profile.get('model', ''))
+        self.platform.setCurrentText(profile.get('software_platform', ''))
         self.version.setText(profile.get('software_version', ''))
         self.requirements.setPlainText(profile.get('requirements', ''))
         self.duts = deepcopy(profile.get('duts', []))
@@ -488,7 +497,7 @@ class ProjectWizard(QDialog):
             if not self.test_type.currentData() or not self.name.text().strip():
                 self.pages.setCurrentIndex(0)
                 field = self.test_type if not self.test_type.currentData() else self.name
-                self.feedback.show_review('请选择测试类型，并填写项目名称', lambda: focus_widget(field))
+                self.feedback.show_review('请选择测试类型，并填写项目名称', lambda: focus_widget(field), required=True)
                 return
             if not self.project_id:
                 try:
@@ -496,7 +505,11 @@ class ProjectWizard(QDialog):
                 except ValueError as error:
                     self.pages.setCurrentIndex(0)
                     message = str(error) if self.directory.text().strip() else '请选择保存位置'
-                    self.feedback.show_review(message, lambda: focus_widget(self.directory))
+                    self.feedback.show_review(message, lambda: focus_widget(self.directory), required=True)
+                    return
+                if not self.platform.currentText().strip():
+                    self.pages.setCurrentIndex(0)
+                    self.feedback.show_review('请填写软件平台', lambda: focus_widget(self.platform), required=True)
                     return
         if not self.project_id and page in (1, 2):
             try:
@@ -514,7 +527,7 @@ class ProjectWizard(QDialog):
                     profile = dict(profile, type_config={})
                 self.validate_requested.emit(key, profile, values)
             except ValueError as error:
-                self.feedback.setText(str(error))
+                self.feedback.show_required(str(error))
             return
         if page == self.REVIEW:
             self.commit_requested.emit()
@@ -560,7 +573,7 @@ class ProjectWizard(QDialog):
             lines = [self.name.text(), self.test_type.currentText()]
             if not self.project_id:
                 lines.append('最终路径  ' + (self.final_path.toPlainText() or '请核对保存位置和项目名称'))
-            lines.extend((p['model'], p['software_version'], p['requirements']))
+            lines.extend((p['model'], '软件平台  ' + (p.get('software_platform') or '未填写'), p['software_version'], p['requirements']))
             if not self.project_id:
                 env_status = '采用本页设置' if self._step_applied('environment') else '已跳过'
                 test_status = '采用本页设置' if self._step_applied('test_settings') else '已跳过，沿用建项设置'

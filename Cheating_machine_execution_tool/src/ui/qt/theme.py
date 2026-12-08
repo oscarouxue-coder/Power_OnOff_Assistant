@@ -198,6 +198,7 @@ QLabel[role="title"] {{ font-size: 18px; font-weight: 700; }}
 QLabel[role="section"] {{ font-size: 14px; font-weight: 600; }}
 QLabel[role="metric"] {{ font-size: 26px; font-weight: 700; }}
 QLabel[role="muted"] {{ color: {MUTED}; }}
+QLabel[requiredInput="true"] {{ color: {V13_PALETTE.error.text}; }}
 QFrame[card="true"] {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 8px; }}
 QFrame[attention="true"] {{ border-color: #F0B7B7; }}
 QPushButton {{ background: white; border: 1px solid #CDD6DE; border-radius: 4px; padding: 6px 12px; min-height: 20px; }}
@@ -271,6 +272,7 @@ QPushButton[overviewMetric="true"]:focus {{ border-color: {V13_PALETTE.info}; }}
 QLabel[role="title"] {{ font-size: 22px; font-weight: 700; color: {V13_PALETTE.text}; }}
 QLabel[role="section"] {{ font-size: 14px; color: {V13_PALETTE.text}; }}
 QLabel[role="muted"] {{ color: {V13_PALETTE.muted}; }}
+QLabel[requiredInput="true"] {{ color: {V13_PALETTE.error.text}; }}
 QLabel[role="metric"] {{ font-size: 25px; font-weight: 700; color: {V13_PALETTE.text}; }}
 QPushButton, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ border-radius: 6px; }}
 QPushButton:focus, QTabBar:focus {{ border: 1px solid {V13_PALETTE.info}; }}

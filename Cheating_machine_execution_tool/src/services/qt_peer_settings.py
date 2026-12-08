@@ -6,6 +6,7 @@ from pathlib import Path
 import ssl
 import sys
 
+from src.models.project_review import InputRequired
 from src.core.ai_credentials import WindowsCredentialCipher
 from src.core.project_peer_transport import require_protected_endpoint
 from src.models.remote_gateway import digest, identifier
@@ -141,7 +142,7 @@ def save_settings(workspace, kind, revision, draft):
         host = item['host'].strip()
         require_protected_endpoint(host, item['tls'], value['vpn'])
         if not host:
-            raise ValueError('请填写对端地址')
+            raise InputRequired('请填写对端地址')
         secret = item.get('key', '')
         protected = previous.get(peer, {}).get('protected_key')
         if not secret and protected:
@@ -158,7 +159,7 @@ def save_settings(workspace, kind, revision, draft):
                            read_endpoints=read_endpoints,
                            protected_key=base64.b64encode(cipher.encrypt(secret, peer)).decode('ascii'))
     if not peers or not value['host']:
-        raise ValueError('请填写本机监听地址并添加测试电脑')
+        raise InputRequired('请填写本机监听地址并添加测试电脑')
     value['peers'] = list(peers.values())
     config = workspace.platform_config(kind).load()
     if config['enabled'] or not config.get('group') or not config.get('corp'):
@@ -178,7 +179,7 @@ def save_settings(workspace, kind, revision, draft):
     try:
         channels = [int(c) for c in draft['channels']]
     except (TypeError, ValueError):
-        raise ValueError('通道请填写 1 至 16 的整数，多个通道用逗号分隔') from None
+        raise InputRequired('通道请填写 1 至 16 的整数，多个通道用逗号分隔') from None
     if not channels or not all(1 <= c <= 16 for c in channels) or not draft['capabilities']:
         raise ValueError('请明确允许的通道（1 至 16）和业务能力 ID')
     value.update(scopes=scopes, platforms=sorted({s['platform'] for s in scopes}),

@@ -261,6 +261,83 @@ class TurnDisplayTests(unittest.TestCase):
         self.assertIsNone(_saved_empty_cancel_activity(dict(id='a', last_empty_reply_cancel=newer),
                          (newer['user_message_id'], 'assistant')))
 
+    def test_failed_request_reopens_with_its_own_device_receipt_and_partial_body(self):
+        import sqlite3
+        from src.core.ai_client import ModelRequestTimeout
+        from src.services.capability_jobs import CapabilityJobs
+
+        store, directory = self._cancel_store()
+        conversation, _ = self._cancel_conversation(store)
+        conversation.message('a', 'user', '是 DUT01 的适配固件')
+        request_id = conversation._begin_draft('a')
+        conversation._draft('a', '已收到的部分文字')
+        error = ModelRequestTimeout('读取超时', reason='read_timeout', timeout=17)
+        draft = conversation.draft_message('a')
+        action = dict(id='action', name='start_firmware_upgrade', params={'channel_ids': ['channel_1']},
+                      result={'job_id': 'job', 'dispatched': True})
+        profile = SimpleNamespace(timeout=60)
+        with patch.object(store, 'actions', return_value=[action]):
+            end = conversation.reply_end_record('a', error, profile, draft, '是 DUT01 的适配固件', set())
+        conversation._abort_draft('a', 'failed')
+        conversation.message('a', 'system', '读取超时', 'error', reply_end=end)
+        store.close()
+        reopened = self._open_cancel_store(directory)
+        conversation, _ = self._cancel_conversation(reopened)
+        jobs = object.__new__(CapabilityJobs)
+        jobs.lock, jobs.db = threading.RLock(), sqlite3.connect(':memory:')
+        self.addCleanup(jobs.db.close)
+        jobs.db.execute('CREATE TABLE jobs(id,session_id,state)')
+        jobs.db.execute("INSERT INTO jobs VALUES('job','a','running')")
+        conversation.execution = SimpleNamespace(capabilities=SimpleNamespace(jobs=jobs))
+        chat = self._cancel_view(reopened, conversation, 'a')
+        view = chat.snapshot()
+        self.assertEqual(view.activity.request_id, request_id)
+        self.assertEqual(view.activity.headline, '模型回复超时（17 秒）')
+        self.assertIn('已保留部分回复', view.activity.detail)
+        self.assertIn('DUT01 升级已受理（执行中）', view.activity.detail)
+        self.assertNotIn('可重试', view.activity.detail)
+        self.assertTrue(any('已收到的部分文字' in m.text for m in view.messages))
+        jobs.db.execute("UPDATE jobs SET state='succeeded'")
+        self.assertIn('已完成', chat.snapshot().activity.detail)
+        jobs.db.execute("UPDATE jobs SET session_id='b'")
+        self.assertIn('待核实', chat.snapshot().activity.detail)
+        chat.selected = 'b'
+        self.assertIsNone(chat.snapshot().activity)
+        chat.selected = 'a'
+        conversation.message('a', 'user', '新一轮')
+        self.assertIsNone(chat.snapshot().activity)
+
+    def test_legacy_timeout_uses_recorded_cause_without_guessing_seconds_or_job_state(self):
+        store, _ = self._cancel_store()
+        conversation, _ = self._cancel_conversation(store)
+        conversation.message('a', 'user', '旧问题')
+        conversation.message('a', 'system', '原生 Agent · fixture · 回复失败，可继续：读取超时（ReadTimeout）；目标=fixture', 'error')
+        chat = self._cancel_view(store, conversation, 'a')
+        activity = chat.snapshot().activity
+        self.assertEqual(activity.headline, '模型回复超时')
+        self.assertEqual(activity.request_id, '')
+        self.assertNotIn('尚未启动', activity.detail)
+        conversation.message('a', 'user', '下一轮')
+        self.assertIsNone(chat.snapshot().activity)
+
+    def test_unsubmitted_and_unconfirmed_writes_have_distinct_advice(self):
+        from src.services.model_reply_feedback import device_receipts
+        from src.core.ai_client import ModelRequestTimeout
+
+        store, _ = self._cancel_store()
+        conversation, _ = self._cancel_conversation(store)
+        chat = self._cancel_view(store, conversation, 'a')
+        end = conversation.reply_end_record('a', ModelRequestTimeout('fixture', reason='read_timeout'), SimpleNamespace(timeout=60),
+                                            dict(reply_id='current', text=''), '是 DUT01 的适配固件', set())
+        self.assertIn('DUT01 升级尚未启动', chat._reply_end_activity('a', end).detail)
+        self.assertIn('可重试', chat._reply_end_activity('a', end).detail)
+        action = dict(id='attempt', name='start_firmware_upgrade', state='unknown')
+        for prior in (set(), {'attempt'}):
+            end['devices'] = device_receipts([action], prior, True, (1,))
+            detail = chat._reply_end_activity('a', end).detail
+            self.assertIn('状态待核实，请先查看任务记录', detail)
+            self.assertNotIn('可重试', detail)
+
     def test_partial_reply_failure_and_nonordinary_cancel_keep_existing_semantics(self):
         store, _ = self._cancel_store()
         conversation, _ = self._cancel_conversation(store)

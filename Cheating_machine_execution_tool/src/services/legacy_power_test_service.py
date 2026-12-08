@@ -1232,6 +1232,25 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
 
             serial_client.write = write_with_execution_log
 
+        def evidence_event(message):
+            try:
+                message_queue.put(dict(message, observed_at=time.time()))
+            except (OSError, ValueError, EOFError):
+                pass  # A diagnostic observer cannot change the power-test result.
+
+        send_frame = serial_client.write
+        mapped_frames = {channel_power_frame(item.number, enabled): (item.number, enabled)
+                         for item in request.channels for enabled in (False, True)}
+
+        def write_observed_frame(payload):
+            result = send_frame(payload)
+            target = mapped_frames.get(bytes(payload))
+            if target and result is not False:
+                evidence_event(dict(type='power_dispatch', channel=target[0], enabled=target[1]))
+            return result
+
+        serial_client.write = write_observed_frame
+
         common_args = (
             serial_client,
             logger,
@@ -1255,6 +1274,12 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
                 request.selected_profile,
                 initialize_power=False,
             )
+        def observe_ra0(channel, cycle, command, expected, check, matched, output):
+            evidence_event(dict(type='ra0_check', channel=channel, cycle=cycle, command=command,
+                expected=str(expected)[:2048], check=check, matched=matched,
+                output=None if output is None else str(output)[:8192]))
+
+        legacy_worker.ra0_observer = observe_ra0
         legacy_worker.dingtalk.log = logger.info
         from src.services.feishu_notifications import TestNotificationProxy
         legacy_worker.dingtalk = TestNotificationProxy(legacy_worker.dingtalk, message_queue.put,

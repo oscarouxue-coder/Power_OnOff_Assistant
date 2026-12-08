@@ -75,6 +75,19 @@ class ChatActivityView:
     request_id: str
     state: str
     detail: str = ''
+    headline: str = ''
+    technical: str = ''
+
+    @classmethod
+    def from_reply_end(cls, session_id, end, device_lines=()):
+        cancelled = end['reason'] == 'cancelled'
+        body = '已保留部分回复。' if end['partial'] else '本次未收到回复正文。'
+        advice = end['advice']
+        if end['reason'] == 'read_timeout' and all(item['state'] == 'not_started' for item in end.get('devices', ())):
+            advice = '可重试，或在「模型连接」中调整请求超时。'
+        detail = '\n'.join(filter(None, (body, *device_lines, advice)))
+        return cls(session_id, 'model_reply', end['request_id'], 'cancelled' if cancelled else 'failed',
+                   detail, end['title'], end['technical'])
 
     @property
     def source_label(self):
@@ -91,6 +104,8 @@ class ChatActivityView:
     def status_message(self):
         request = ('查询编号 #' if self.source == 'local_evidence' else '请求编号 ') + self.request_id if self.request_id else ''
         detail = ' · '.join(part for part in (self.source_label, self.state_label, request, self.detail) if part)
+        if self.headline:
+            detail = '\n'.join(filter(None, (self.headline, self.detail, request, self.technical)))
         if self.session_id:
             detail += '\n会话 ' + self.session_id
         return ChatMessageView('system', detail, '', 'error' if self.state in ('failed', 'rejected', 'not_started') else 'progress')
@@ -139,6 +154,14 @@ class ChatContextUsageView:
         if self.used is None or not self.capacity:
             return None
         return (self.used * 10000 + self.capacity // 2) // self.capacity
+
+
+@dataclass(frozen=True)
+class ProjectQuestion:
+    project: str
+    session: str
+    execution: str
+    question_id: str
 
 
 @dataclass(frozen=True)
@@ -191,6 +214,7 @@ class ChatWorkspaceView:
     has_skill_review: bool = False
     has_skill_version: bool = False
     workspace_turn: Tuple[str, ...] = ()
+    project_question: Optional[ProjectQuestion] = None
 
     def project_reply(self, project, view):
         """Overlay only the linked workstation request that this project panel displays."""
@@ -198,12 +222,19 @@ class ChatWorkspaceView:
                 or (project, view.selected, self.selected) not in (self.workspace_links or ())
                 or view.running or view.session_approval or view.operator_review):
             return view
+        if any(row.identifier == view.selected and row.task_and_status()[1] in
+               ('等待通道授权', '等待操作员批准', '等待操作确认') for row in view.sessions):
+            return view
         if not self.running:
-            stopped = next((m for m in reversed(self.messages) if m.kind == 'stopped_reply'
-                            and m.reply_id == self.workspace_turn[1]), None)
-            if stopped is None or any(m.created > stopped.created for m in view.messages):
+            terminal = next((m for m in reversed(self.messages) if m.kind in ('stopped_reply', 'error')
+                             and m.reply_id == self.workspace_turn[1]), None)
+            if terminal is None or any(m.created > terminal.created for m in view.messages):
                 return view
-        return replace(view, running=self.running, draft=self.draft, workspace_turn=self.workspace_turn,
+        sessions = view.sessions
+        if self.running:
+            sessions = tuple(replace(row, status='正在停止' if self.activity.state == 'cancelling' else '处理中',
+                                     list_status='', busy=True) if row.identifier == view.selected else row for row in sessions)
+        return replace(view, sessions=sessions, running=self.running, draft=self.draft, workspace_turn=self.workspace_turn,
                        activity=replace(self.activity, session_id=view.selected), context_usage=self.context_usage)
 
 

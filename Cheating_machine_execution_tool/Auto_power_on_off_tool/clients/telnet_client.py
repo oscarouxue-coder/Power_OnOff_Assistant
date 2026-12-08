@@ -310,7 +310,10 @@ class TelnetClient():
             timestamp = time.strftime('%Y-%m-%d-%H:%M:%S', time.localtime(time.time()))
             f.write(f'\n{timestamp} ：第{times}次执行 {command} 指令 ===============================》\n\n'.encode())
             response = self.execute_some_command_iwconfig(f, command, wait_time, power_num, value)
+            observe = getattr(self, 'ra0_observer', None) if command.strip().split() == ['ifconfig', 'ra0'] else None
             if response is False:
+                if observe:
+                    observe(command, value, times, False, None)
                 if times < execute_times and callable(self.on_retry):
                     self.on_retry(command, times, execute_times)
                 times += 1
@@ -319,7 +322,10 @@ class TelnetClient():
                     return True
                 self.login_host(self.host, username='username', password='password', file_no=f)
             else:
-                if Fuzzy_Match(command, value, response, f):
+                matched = Fuzzy_Match(command, value, response, f)
+                if observe:
+                    observe(command, value, times, bool(matched), response)
+                if matched:
                     capture = getattr(self, 'property_capture', None)
                     if capture is not None:
                         capture(command, response)

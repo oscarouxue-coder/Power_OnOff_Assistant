@@ -175,8 +175,19 @@ class WorkspaceSkills:
             self.chat.store.update_chat(sid, skill_draft=None)
             return f"已保存{pending['scope']}技能「{catalog()[pending['name']].title}」修订 {pending['expected'] + 1}。"
         scope = '本机通用' if _SCOPE.search(teach[1] if teach else text) else '本项目'
+        from src.services import workspace_power_rounds as rounds
         if command:
             operand = _SCOPE.sub('', command[2]).strip(' ：:')
+            if operand in (rounds.METHOD, rounds.TITLE):
+                ops = {'修订技能': 'revise', '停用技能': 'disable', '恢复上一版': 'restore',
+                       '恢复上一版技能': 'restore', '恢复技能上一版': 'restore'}
+                if command[1] in ops:
+                    return rounds.method_action(self.chat, row, dict(operation=ops[command[1]], shared=scope == '本机通用'))
+                revisions = history(dict(stores)[scope], rounds.METHOD) if scope in dict(stores) else []
+                if not revisions:
+                    return '该范围没有已确认的开关机方法。'
+                version = revisions[-1]
+                return f'{rounds.TITLE} · {scope} v{len(revisions)} · ' + ('启用' if version['enabled'] else '停用') + '\n' + ' → '.join(version['steps'])
             skill = next((s for s in skills if operand in (s.title, s.name, *s.examples)), None)
             if not skill and (operand or command[1] != '查看技能'):
                 return '请指定技能名称：' + '、'.join(s.title for s in skills)
@@ -224,11 +235,16 @@ class WorkspaceSkills:
                 if other.name != name and any(normal(a) == normal(data['aliases'][0]) for a in other.examples):
                     raise ValueError('该触发问法已用于另一项技能，请换一个问法。')
             return self._preview(row, project, scope, name, history(destination, name), data)
-        return '可用技能\n' + '\n'.join(f'{s.title} · {s.scope} v{s.version}' for s in skills)
+        labels = [f'{s.title} · {s.scope} v{s.version}' for s in skills]
+        method = rounds.active_method(self, project)
+        if method:
+            labels.append(f"{rounds.TITLE} · {method['scope']} v{method['version']}")
+        return '可用技能\n' + '\n'.join(labels)
 
     def _preview(self, row, project, scope, name, revisions, data):
         skill = catalog()[name]
-        self.chat.store.update_chat(row['id'], skill_trigger_request=None, skill_draft=dict(project=project, scope=scope, name=name,
+        self.chat.store.update_chat(row['id'], skill_trigger_request=None, round_method_draft=None,
+                                    skill_draft=dict(project=project, scope=scope, name=name,
                                     expected=len(revisions), data=data))
         samples = {'掉线次数': 'DUT03 已核实 2 次掉线', '观测不足': 'DUT04 时段覆盖不足',
                    '证据明细': '离线观测 #12', '配置缺项': '缺少已保存的供电映射',
@@ -317,23 +333,29 @@ class WorkspaceSkills:
         host._emit('[AI助手技能] ' + tag + ' · ' + answer.replace('\n', ' · ')[:360])
         return chat.snapshot()
 
-    def _read(self, row, text, request_id, tag, project, reader, guard):
+    def _read(self, row, text, request_id, tag, project, reader, guard, *, generation=None):
         from src.services.qt_workspace_chat import PendingTurn
         chat, sid = self.chat, row['id']
-        original = chat.applying[1]
+        original = chat.applying[1] if chat.applying else None
+        profile = original.profile if original else chat._profile()
+        if not profile:
+            raise ValueError('原会话模型连接已变化，请重新核对。')
+        usage = original.usage if original else {}
+        if original:
+            generation = getattr(original, 'generation', None)
         result, stop = [], Event()
 
         def query():
             try:
-                result.append((Decision(text=reader(stop, request_id)), original.usage, ''))
+                result.append((Decision(text=reader(stop, request_id)), usage, ''))
             except InterruptedError:
                 stop.set()
-                result.append((None, original.usage, '复盘读取已取消。'))
+                result.append((None, usage, '复盘读取已取消。'))
             except (ValueError, RuntimeError, OSError, sqlite3.Error) as error:
-                result.append((None, original.usage, str(error)))
+                result.append((None, usage, str(error)))
         thread = Thread(target=query, name='qt-native-night-review', daemon=True)
-        turn = PendingTurn(thread, stop, result, original.profile, request_id, original.usage, text,
-            getattr(original, 'generation', None), chat._binding(row, text), (), skill_tag=tag, skill_project=project,
+        turn = PendingTurn(thread, stop, result, profile, request_id, usage, text,
+            generation, chat._binding(row, text), (), skill_tag=tag, skill_project=project,
             skill_guard=guard)
         chat.pending[sid] = turn
         thread.start()

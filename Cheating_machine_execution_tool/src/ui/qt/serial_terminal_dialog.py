@@ -5,12 +5,12 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QTabWidget,
     QWidget, QPlainTextEdit, QLineEdit, QFileDialog, QMessageBox, QMenu, QScrollBar,
     QLabel, QStyle, QStyleOptionSlider)
 
-from src.ui.qt.blocker_review import focus_widget
+from src.ui.qt.blocker_review import FeedbackText, focus_widget
 from src.ui.qt.showcase_components import ModuleHeader, PinnableDialog, apply_window_pin
 from src.ui.qt.theme import BACKGROUND, assert_gui_thread, button, label
 
 
-class _SerialFeedback(QLabel):
+class _SerialFeedback(FeedbackText):
     def setText(self, text):
         super().setText(text)
         self.setVisible(bool(text))
@@ -264,8 +264,7 @@ class SerialTerminalDialog(PinnableDialog):
         self.tabs.tabBarClicked.connect(self._focus_tab_input, Qt.ConnectionType.QueuedConnection)
         self.tabs.tabCloseRequested.connect(self.close_tab)
         layout.addWidget(self.tabs, 1)
-        self.feedback = _SerialFeedback(self)
-        self.feedback.setProperty('role', 'muted')
+        self.feedback = _SerialFeedback(role='muted')
         self.feedback.hide()
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
@@ -370,7 +369,7 @@ class SerialTerminalDialog(PinnableDialog):
         command.setPlaceholderText('输入命令后按 Enter；空输入发送回车')
         for entry, editor in (('input', command), ('body', output.command)):
             editor.returnPressed.connect(lambda source=entry: self.prepare_send(key, entry=source))
-            editor.inputRejected.connect(lambda: self.feedback.setText('请每次输入一行命令，最多 4096 个字符'))
+            editor.inputRejected.connect(lambda: self.feedback.show_required('请每次输入一行命令，最多 4096 个字符'))
         enter = button('回车', lambda: self.prepare_send(key, True))
         enter.setAutoDefault(False)
         row.addWidget(command, 1)

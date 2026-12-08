@@ -177,10 +177,12 @@ class AiConversationService:
             self.subscribers.discard(subscriber)
 
     def message(self, identifier, role, text, kind="text", *, reply_id="", stream_state="", supplement=False,
-                supplement_receipt=None):
+                supplement_receipt=None, reply_end=None):
         payload = asdict(ConversationMessage(role, text, kind))
         if reply_id:
             payload.update(reply_id=reply_id, stream_state=stream_state)
+        if reply_end:
+            payload["reply_end"] = reply_end
         if supplement:
             payload["diagnostic_supplement"] = True
         if supplement_receipt is None:
@@ -627,9 +629,13 @@ class AiConversationService:
                 self._fail_usage(identifier, "cancelled" if isinstance(exc, InterruptedError) else "failed")
                 self.store.update_chat(identifier, status=status)
                 engine = "ZCode CLI" if profile.protocol == "zcode" else "原生 Agent"
-                detail = self.redactor.text(f"{engine} · {profile.model} · 回复{status}：{exc}")
-                self.message(identifier, "system", detail, "error")
-                self.emit(f"会话{identifier[:8]}{status}：{detail}")
+                end = getattr(exc, 'reply_end', None)
+                diagnostic = end['technical'] if end else str(exc)
+                detail = self.redactor.text(f"{engine} · {profile.model} · 回复{status}：{diagnostic}")
+                self.message(identifier, "system", detail, "progress" if end and end['reason'] == 'cancelled' else "error",
+                             **({'reply_end': end} if end else {}))
+                request = f" · 请求 {end['request_id']} · {end['title']}" if end else ""
+                self.emit(f"会话{identifier[:8]}{status}{request}：{detail}")
             finally:
                 capability_runtime = self.capabilities_for(identifier)
                 if capability_runtime is not None:
@@ -668,6 +674,9 @@ class AiConversationService:
 
     def observe_reply_usage(self, identifier, stop, reply_id, model, snapshot):
         """Optional presentation hook for the request entering or returning from the model client."""
+
+    def reply_end_record(self, identifier, error, profile, draft, text, earlier_actions):
+        """Local presentation may retain the failed request identity outside model history."""
 
     def _begin_draft(self, identifier):
         import uuid
@@ -1150,6 +1159,14 @@ class AiConversationService:
                 self.message(identifier, "system", "已达本次诊断交互上限；证据已保存，可发送消息继续。" if task else
                              "已达本轮5轮模型交互上限；证据已保存，可发送消息继续。")
                 self.store.update_chat(identifier, status="可继续")
+        except Exception as exc:
+            draft = self.draft_message(identifier)
+            if draft:
+                try:
+                    exc.reply_end = self.reply_end_record(identifier, exc, profile, draft, text, earlier_actions)
+                except Exception as feedback_error:
+                    self.emit(f"会话{identifier[:8]}回复状态详情未记录：{type(feedback_error).__name__}")
+            raise
         finally:
             # 分组保存完整续接原文；停止后仍保留本轮已发生的事实与工具结果。
             try:

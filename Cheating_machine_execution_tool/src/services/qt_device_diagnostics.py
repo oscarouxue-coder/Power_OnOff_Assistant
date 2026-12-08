@@ -8,7 +8,7 @@ from src.models.ai_session_scope import dut_labels
 from line_check_assistant.config_store import ChannelConfigStore
 from src.core.ai_network_probe import probe_connectivity
 from src.core.serial_inventory import normalize_com_port
-from src.models.ai_diagnostics import DebugTriggerPolicy
+from src.models.ai_diagnostics import DebugTriggerPolicy, MONITOR_FEATURES
 from src.models.project_review import ReviewRequired
 from src.models.ai_permissions import ASK, AUTO, FULL, PERMISSION_LABELS
 from src.models.capabilities import CapabilityAuthority, CapabilityError, CapabilitySpec, object_schema
@@ -23,7 +23,6 @@ from src.services.project_diagnostic_transport import ProjectDiagnosticTransport
 
 DIAGNOSTIC_TOOLS = frozenset(('ask_user', 'read_test_evidence', 'read_pc_environment',
     'read_network_state', 'read_serial_log', 'read_dut_state', 'probe_connectivity'))
-FEATURES = ('power', 'telnet', 'wifi', 'ping')
 CONFIGURE = 'diagnostics.qt.configure'
 SERIAL_SYSTEM_TOOL = dict(name='read_serial_system', description='通过当前已授权通道的串口读取固定系统版本及运行时间；仅在串口空闲时登录。',
                           parameters=dict(type='object', properties={}, additionalProperties=False))
@@ -88,6 +87,13 @@ class QtDiagnosticMonitor(AiMonitorService):
         with self.lock:
             return any(self.get(key)['target']['channel'] == channel and self.collection_status(key)['enabled']
                        for key in self.running)
+
+    def before_dispatch(self, identifier, name, target, stop):
+        super().before_dispatch(identifier, name, target, stop)
+        report_id = self.get(identifier)['report_id']
+        incident = self.store.report(report_id).get('incident')
+        if incident and (incident.get('recovered') or not self.diagnostic.run_active):
+            raise ValueError('事件随后已恢复或批次已结束，继续分析留存材料')
 
     def admission_profile(self):
         profile = self.refresh_selection()
@@ -417,7 +423,7 @@ class QtDeviceDiagnostics:
             fields = dict(token=dict(type='string', minLength=32, maxLength=32),
                 channel_ids=dict(type='array', items=dict(type='integer', minimum=1, maximum=16),
                                  minItems=1, maxItems=16, uniqueItems=True),
-                features=dict(type='array', items=dict(type='string', enum=list(FEATURES)), uniqueItems=True),
+                features=dict(type='array', items=dict(type='string', enum=list(MONITOR_FEATURES)), uniqueItems=True),
                 threshold=dict(type='integer', minimum=1, maximum=20), cooldown=dict(type='integer', minimum=1, maximum=3600),
                 keywords=words, codes=words, monitor=dict(type='boolean'),
                 permission=dict(type='string', enum=list(PERMISSION_LABELS)), engine=dict(type='string', enum=['native','zcode']))

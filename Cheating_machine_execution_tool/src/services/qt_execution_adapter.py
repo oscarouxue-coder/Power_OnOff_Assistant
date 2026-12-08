@@ -17,7 +17,7 @@ from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
 from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettings, SampleUpgradeSettingsStore
 from line_check_assistant.onu_registration_store import OnuRegistrationConfig, OnuRegistrationStore
 from src.models.capabilities import CapabilityAuthority, CapabilityError
-from src.models.project_review import ReviewRequired
+from src.models.project_review import InputRequired, ReviewRequired
 from src.models.qt_log_history import job_event_view
 from src.models.workbench_presentation import LogView
 from src.services.ai_evidence_context import AiEvidenceContext
@@ -116,7 +116,7 @@ class QtExecutionAdapter:
         from src.services.qt_power_logs import open_channel_log
 
         if type(number) is not int or not 1 <= number <= 16 or kind not in ('power', 'wifi'):
-            raise ValueError('请选择有效的日志类型及通道')
+            raise InputRequired('请选择有效的日志类型及通道')
         owner = self.power_log_job
         with self.workspace.status.lock:
             record = self.workspace.status.records.get(owner)
@@ -250,12 +250,22 @@ class QtExecutionAdapter:
             raise ValueError('项目正在关闭，本次串口读取已跳过')
         return read_existing_serial(self.manager, target.port)
 
+    def attach_ai_observer(self, listener):
+        with self.ai_evidence.lock:
+            if self.ai_evidence.active_start:
+                listener(self.ai_evidence.active_start)
+            self.ai_event_listener = listener
+
     def observe_ai_event(self, message):
-        self.feishu_notifications.observe(message)
-        self.ai_evidence.observe(message)
-        listener = self.ai_event_listener
-        if listener is not None:
-            listener(message)
+        diagnostic_only = message.get('type') in ('ra0_check', 'power_dispatch')
+        if not diagnostic_only:
+            self.feishu_notifications.observe(message)
+        with self.ai_evidence.lock:
+            if not diagnostic_only:
+                self.ai_evidence.observe(message)
+            listener = self.ai_event_listener
+            if listener is not None:
+                listener(message)
 
     def instance_registry(self):
         self._ensure_runtime()

@@ -8,9 +8,10 @@ from PySide6.QtCore import QSignalBlocker, Qt
 from src.models.qt_ai_chat import (CHAT_MANAGEMENT, ChatActivityView, ChatAuthorizationReview, LegacyChatManagement,
                                    WorkspaceChatDeletion, WorkspaceChatRoute)
 from src.models.workbench_presentation import LogView
+from src.services.ai_chat_targets import selection_command
 from src.services.qt_channel_evidence import (ChatEvidenceResult, EvidenceTarget, disconnect_question_channel,
                                                historical_evidence_channels)
-from src.services.qt_workspace_chat import project_match, zcode_workspace_operation
+from src.services.qt_workspace_chat import answering_project_question, project_match, zcode_workspace_operation
 from src.services.qt_chat_operations import ChatOperationReview, is_operator_command, is_workspace_command
 from src.services.qt_incident_review import (IncidentReviewResult, RESUME, clarified_channels, comparison_goal,
                                             incident_goal, incident_range, observation_reference)
@@ -324,7 +325,11 @@ class AiChatController:
         elif operation in ('workspace_chat_poll', 'workspace_chat_send'):
             generation = self.presentation_generation if presentation_generation is None else presentation_generation
             submitted = (*args, generation)
-            if (operation == 'workspace_chat_send' and not preview_source and args[0] and dialog.view
+            source = preview_source[0] if preview_source else dialog
+            if (operation == 'workspace_chat_send' and args[0] and source.view and not source.view.business_input_token
+                    and answering_project_question(source.view.project_question, args[1], self.workspace.window.projects)):
+                submitted += ('', source.view.project_question)
+            elif (operation == 'workspace_chat_send' and not preview_source and args[0] and dialog.view
                     and dialog.view.selected == args[0] and dialog.view.setup_view):
                 review = dialog.view.setup_view.get('review') or {}
                 submitted += (review.get('token') or dialog.view.setup_view.get('question_id', ''),)
@@ -368,7 +373,7 @@ class AiChatController:
         if operation in ('workspace_chat_setup_action', 'workspace_chat_new', 'workspace_chat_setup', 'workspace_chat_delete'):
             return self._submit_workspace(dialog, operation, args, presentation_generation=presentation_generation)
         if operation not in mapping:
-            dialog.feedback.setText('请选择明确的项目会话以使用该功能。')
+            dialog.feedback.show_required('请选择明确的项目会话以使用该功能。')
             return False
         return self._submit_workspace(dialog, mapping[operation], args, presentation_generation=presentation_generation)
 
@@ -592,12 +597,12 @@ class AiChatController:
                 return self._submit_workspace(panel, 'workspace_chat_manage_legacy', (args[0], 'delete', args[1]), manager=manager)
         if operation in ('workspace_chat_set_permission', 'workspace_chat_set_web_search'):
             if not panel or not panel.view or selected != ('', args[0]):
-                dialog.feedback.setText('当前会话或权限已变化，请重新选择。')
+                dialog.feedback.show_required('当前会话或权限已变化，请重新选择。')
                 return False
             revision = (panel.view.web_search_revision if operation == 'workspace_chat_set_web_search'
                         else panel.view.permission_revision)
             if (panel.view.selected, revision) != args[:2]:
-                dialog.feedback.setText('当前会话或权限已变化，请重新选择。')
+                dialog.feedback.show_required('当前会话或权限已变化，请重新选择。')
                 return False
             return self._submit_workspace(panel, operation, args)
         if (panel and panel.view and selected == ('', panel.view.selected)
@@ -619,10 +624,22 @@ class AiChatController:
                               and not dialog.view.operator_review and not dialog.view.session_approval
                               and panel.view.native_skill_aliases and project_skill_message(args[1], panel.view.native_skill_aliases,
                                   panel.view.has_skill_review, panel.view.has_skill_version))
-                if skill_turn or args[1].strip() == '清除默认项目' or explicit or any(p.project_id != dialog.project_id for p in projects) or public_request(args[1]) is not None:
+                native_followup = (not dialog.view.ordinary_chat and dialog.view.writable and not dialog.view.source_report
+                    and not dialog.view.running and not dialog.view.routing and not dialog.view.operator_review
+                    and not dialog.view.session_approval and not dialog.view.business_input_token
+                    and any(p.project_id == dialog.project_id and p.project_type == 'power_cycle'
+                            for p in self.workspace.window.projects)
+                    and not dialog.view.pc_diagnosis and not dialog.view.history_analysis
+                    and not is_workspace_command(args[1]) and not selection_command(args[1])
+                    and any(item.identifier == args[0] and item.engine == 'native' for item in dialog.view.sessions))
+                answering = (not dialog.view.business_input_token and
+                             answering_project_question(dialog.view.project_question, args[1], self.workspace.window.projects))
+                if answering or native_followup or skill_turn or args[1].strip() == '清除默认项目' or explicit or any(p.project_id != dialog.project_id for p in projects) or public_request(args[1]) is not None:
                     if self._submit_workspace(panel, 'workspace_chat_send', (root, args[1]),
                                               preview_source=(dialog, args[0], args[1])):
                         self.workspace_link_input = (dialog, args[0], args[1])
+                        if answering:
+                            dialog.set_busy(True)
                         return True
                     return False
         if not dialog.project_id and dialog is self.windows.get(''):
@@ -674,7 +691,7 @@ class AiChatController:
             target = self.windows.get('')
             if root and args == ((root,),) and target is not None and not target.busy:
                 return self._submit_workspace(target, operation, args)
-            dialog.feedback.setText('当前会话已变化或助手正忙，请重新选择。')
+            dialog.feedback.show_required('当前会话已变化或助手正忙，请重新选择。')
             return False
         if operation == 'ai_chat_cancel_local_evidence':
             request = self.chat_evidence
@@ -683,7 +700,9 @@ class AiChatController:
                 return True
             return False
         if (operation == 'ai_chat_send' and not is_operator_command(args[1]) and dialog.view is not None
-                and dialog.view.ordinary_chat and not dialog.view.running):
+                and dialog.view.ordinary_chat and not dialog.view.running
+                and not any(p.project_id == dialog.project_id and p.project_type == 'power_cycle'
+                            for p in self.workspace.window.projects)):
             session, question = args
             if session == dialog.view.selected:
                 asked_at = time.time()
@@ -804,7 +823,7 @@ class AiChatController:
             if manager is not None and any(p.manager is manager for p in self.windows.values()):
                 manager.set_busy(False)
                 if result.error:
-                    manager.feedback.setText(result.error)
+                    manager.feedback.show_result_error(result)
                 elif isinstance(result.payload, (WorkspaceChatDeletion, LegacyChatManagement)):
                     manager.feedback.setText(result.payload.notice)
             present = generation == self.presentation_generation
@@ -836,9 +855,9 @@ class AiChatController:
                 return True
             if result.error:
                 if operation != 'workspace_chat_poll':
-                    dialog.feedback.setText(result.error)
+                    dialog.feedback.show_result_error(result)
                 if operation == 'workspace_chat_delete' and dialog.manager is not None:
-                    dialog.manager.feedback.setText(result.error)
+                    dialog.manager.feedback.show_result_error(result)
                 if present and operation == 'workspace_chat_open_scope':
                     self.workspace.window.statusBar().showMessage('打开全局会话失败：' + result.error, 5000)
                 if operation in ('workspace_chat_link', 'workspace_chat_local', 'workspace_chat_unbind', 'workspace_chat_send', 'workspace_chat_project_send'):
@@ -846,13 +865,13 @@ class AiChatController:
                     self.workspace_link_input = None
                     if submitted is not None and self._is_open(submitted[0]):
                         submitted[0].set_busy(False)
-                        submitted[0].feedback.setText(result.error)
+                        submitted[0].feedback.show_result_error(result)
                 if operation == 'workspace_chat_setup':
                     submitted = getattr(self, 'workspace_setup_input', None)
                     self.workspace_setup_input = None
                     if submitted is not None and self._is_open(submitted[0]):
                         submitted[0].set_busy(False)
-                        submitted[0].feedback.setText(result.error)
+                        submitted[0].feedback.show_result_error(result)
                 if self.pending_workspace_entry == self.presentation_generation:
                     if dialog.view is None:
                         self.pending_workspace_entry = None
@@ -1057,9 +1076,9 @@ class AiChatController:
             if hasattr(dialog.feedback, 'show_review'):
                 self.workspace.blocker_review.inline(dialog, result, dialog.project_id)
             else:
-                dialog.feedback.setText(result.error)
+                dialog.feedback.show_result_error(result)
             if result.operation in CHAT_MANAGEMENT and dialog.manager is not None:
-                dialog.manager.feedback.setText(result.error)
+                dialog.manager.feedback.show_result_error(result)
         elif result.operation == 'ai_chat_progress':
             dialog.show_progress(*result.payload)
         elif (result.operation == 'ai_chat_monitor_settings' or

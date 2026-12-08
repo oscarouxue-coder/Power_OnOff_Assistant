@@ -1,0 +1,370 @@
+{
+  "model": "离线可控模型",
+  "turns": [
+    {
+      "question": "DUT03 为什么离线？",
+      "decision": [
+        {
+          "action": "text",
+          "fields": null,
+          "skill": ""
+        }
+      ],
+      "tool_receipts": [],
+      "answer": "一般要区分供电、启动和网络检测阶段。",
+      "state": "text",
+      "evidence": {}
+    },
+    {
+      "question": "我是说刚才挂测那一轮。",
+      "decision": [
+        {
+          "action": "power_rounds",
+          "fields": {},
+          "skill": ""
+        }
+      ],
+      "tool_receipts": [
+        {
+          "capability": "power.rounds.read",
+          "arguments": {
+            "channel_ids": [
+              3
+            ]
+          },
+          "result": {
+            "project": "循环样本",
+            "project_id": "97395434-1c8b-4092-9f54-764106d25387",
+            "channel": 3,
+            "batch": "6af636536f314afbbba838be2aaf45e0",
+            "job": "gui-original",
+            "rows": [
+              {
+                "cycle": 4,
+                "result": "执行中",
+                "at": 1796504514.0,
+                "duration_seconds": null,
+                "stage": "",
+                "retry": false,
+                "checks": [],
+                "exceptions": false,
+                "check_observed": false,
+                "events": [
+                  70
+                ],
+                "incomplete": false,
+                "stale": true
+              }
+            ],
+            "check": "all",
+            "log_refs": [
+              {
+                "source": "command_results[e29ac1b3a743]@0:1",
+                "observed": "原文记录 Ping 通；不代表实时连通或设备在线",
+                "time": "时间未知"
+              }
+            ],
+            "truncated": false,
+            "last_cycle": 4,
+            "batch_state": "running",
+            "missing": [],
+            "historical_fallback": false
+          }
+        }
+      ],
+      "answer": "第4轮 执行中 · 缺少轮次结束记录，离线原因待核实 · 最近发布时间已超过 5 分钟，当前状态待核实 · 2026-12-06 05:01:54 · 事件 #70\n循环样本 · DUT03 · 批次 6af636536f314afbbba838be2aaf45e0\n批次日志 command_results[e29ac1b3a743]@0:1 · 原文记录 Ping 通；不代表实时连通或设备在线",
+      "state": "completed",
+      "evidence": {
+        "job": "gui-original",
+        "channel": 3,
+        "batch": "6af636536f314afbbba838be2aaf45e0",
+        "refs": [
+          70
+        ],
+        "method": ""
+      }
+    },
+    {
+      "question": "前面三轮也这样吗？",
+      "decision": [
+        {
+          "action": "power_rounds",
+          "fields": {
+            "previous_rounds": true,
+            "count": 3
+          },
+          "skill": ""
+        }
+      ],
+      "tool_receipts": [
+        {
+          "capability": "power.rounds.read",
+          "arguments": {
+            "channel_ids": [
+              3
+            ],
+            "count": 3,
+            "before_cycle": 4,
+            "batch": "6af636536f314afbbba838be2aaf45e0",
+            "check": "all"
+          },
+          "result": {
+            "project": "循环样本",
+            "project_id": "97395434-1c8b-4092-9f54-764106d25387",
+            "channel": 3,
+            "batch": "6af636536f314afbbba838be2aaf45e0",
+            "job": "gui-original",
+            "rows": [
+              {
+                "cycle": 3,
+                "result": "失败",
+                "at": 1796504513.0,
+                "duration_seconds": null,
+                "stage": "",
+                "retry": false,
+                "checks": [
+                  "ping"
+                ],
+                "exceptions": true,
+                "check_observed": false,
+                "events": [
+                  69
+                ],
+                "incomplete": false,
+                "stale": false
+              },
+              {
+                "cycle": 2,
+                "result": "成功",
+                "at": 1796504512.0,
+                "duration_seconds": null,
+                "stage": "",
+                "retry": true,
+                "checks": [
+                  "login"
+                ],
+                "exceptions": true,
+                "check_observed": false,
+                "events": [
+                  68,
+                  67,
+                  66
+                ],
+                "incomplete": false,
+                "stale": false
+              },
+              {
+                "cycle": 1,
+                "result": "成功",
+                "at": 1796504501.0,
+                "duration_seconds": null,
+                "stage": "",
+                "retry": false,
+                "checks": [],
+                "exceptions": false,
+                "check_observed": false,
+                "events": [
+                  2
+                ],
+                "incomplete": false,
+                "stale": false
+              }
+            ],
+            "check": "all",
+            "log_refs": [
+              {
+                "source": "command_results[e29ac1b3a743]@0:1",
+                "observed": "原文记录 Ping 通；不代表实时连通或设备在线",
+                "time": "时间未知"
+              }
+            ],
+            "truncated": false,
+            "last_cycle": 4,
+            "batch_state": "running",
+            "missing": [],
+            "historical_fallback": false
+          }
+        }
+      ],
+      "answer": "第3轮 失败 · 过程异常（Ping） · 2026-12-06 05:01:53 · 事件 #69\n第2轮 成功 · 有重试 · 过程异常（登录） · 2026-12-06 05:01:52 · 事件 #68、#67、#66\n第1轮 成功 · 2026-12-06 05:01:41 · 事件 #2\n循环样本 · DUT03 · 批次 6af636536f314afbbba838be2aaf45e0\n批次日志 command_results[e29ac1b3a743]@0:1 · 原文记录 Ping 通；不代表实时连通或设备在线",
+      "state": "completed",
+      "evidence": {
+        "job": "gui-original",
+        "channel": 3,
+        "batch": "6af636536f314afbbba838be2aaf45e0",
+        "refs": [
+          69,
+          68,
+          67,
+          66,
+          2
+        ],
+        "method": ""
+      }
+    },
+    {
+      "question": "把这套排查方法记下来。",
+      "decision": [
+        {
+          "action": "round_method",
+          "fields": {
+            "operation": "draft"
+          },
+          "skill": ""
+        }
+      ],
+      "tool_receipts": [],
+      "answer": "循环开关机轮次排查 · 本项目 · 修订草稿 1 · 启用\n适用：排查循环开关机中的离线或重试。前置：重新核对项目、目标映射和读权限。\n步骤：定位批次 → 核对逐轮结果和过程异常 → 核对同批可归属的日志 → 有同批同通道串口记录时核对时标。先呈现轮次结果。无匹配证据时停止归因，指出缺失项。回复“确认入库”或“取消草稿”。",
+      "state": "workspace_local",
+      "evidence": {}
+    },
+    {
+      "question": "确认入库",
+      "decision": [],
+      "tool_receipts": [],
+      "answer": "已保存本项目方法「循环开关机轮次排查」修订 1。",
+      "state": "workspace_local",
+      "evidence": {}
+    },
+    {
+      "question": "换一台，查 DUT07 这轮发生了什么。",
+      "decision": [
+        {
+          "action": "power_rounds",
+          "fields": {},
+          "skill": ""
+        }
+      ],
+      "tool_receipts": [
+        {
+          "capability": "power.rounds.read",
+          "arguments": {
+            "channel_ids": [
+              7
+            ]
+          },
+          "result": {
+            "project": "循环样本",
+            "project_id": "97395434-1c8b-4092-9f54-764106d25387",
+            "channel": 7,
+            "batch": "a856d2fd313548e58a5f75355676f129",
+            "job": "other-device",
+            "rows": [
+              {
+                "cycle": 1,
+                "result": "成功",
+                "at": 1796504601.0,
+                "duration_seconds": null,
+                "stage": "",
+                "retry": false,
+                "checks": [],
+                "exceptions": false,
+                "check_observed": false,
+                "events": [
+                  73
+                ],
+                "incomplete": false,
+                "stale": false
+              }
+            ],
+            "check": "all",
+            "log_refs": [
+              {
+                "source": "command_results[49af28e7d950]@0:1",
+                "observed": "原文记录 Ping 通；不代表实时连通或设备在线",
+                "time": "时间未知"
+              }
+            ],
+            "truncated": false,
+            "last_cycle": 1,
+            "batch_state": "succeeded",
+            "missing": [],
+            "historical_fallback": true
+          }
+        }
+      ],
+      "answer": "该 DUT 没有进行中的批次。以下为最近一次归档。\n第1轮 成功 · 2026-12-06 05:03:21 · 事件 #73\n循环样本 · DUT07 · 批次 a856d2fd313548e58a5f75355676f129\n批次日志 command_results[49af28e7d950]@0:1 · 原文记录 Ping 通；不代表实时连通或设备在线\n循环开关机轮次排查 · 本项目 v1。串口时间未对齐：该 DUT 未配置调试串口。",
+      "state": "completed",
+      "evidence": {
+        "job": "other-device",
+        "channel": 7,
+        "batch": "a856d2fd313548e58a5f75355676f129",
+        "refs": [
+          73
+        ],
+        "method": "循环开关机轮次排查 · 本项目 v1"
+      }
+    },
+    {
+      "question": "换个问法，DUT07 在这次开关机中哪里出了问题？",
+      "decision": [
+        {
+          "action": "use_skill",
+          "fields": {},
+          "skill": "power-round-review"
+        }
+      ],
+      "tool_receipts": [
+        {
+          "capability": "power.rounds.read",
+          "arguments": {
+            "channel_ids": [
+              7
+            ]
+          },
+          "result": {
+            "project": "循环样本",
+            "project_id": "97395434-1c8b-4092-9f54-764106d25387",
+            "channel": 7,
+            "batch": "a856d2fd313548e58a5f75355676f129",
+            "job": "other-device",
+            "rows": [
+              {
+                "cycle": 1,
+                "result": "成功",
+                "at": 1796504601.0,
+                "duration_seconds": null,
+                "stage": "",
+                "retry": false,
+                "checks": [],
+                "exceptions": false,
+                "check_observed": false,
+                "events": [
+                  73
+                ],
+                "incomplete": false,
+                "stale": false
+              }
+            ],
+            "check": "all",
+            "log_refs": [
+              {
+                "source": "command_results[49af28e7d950]@0:1",
+                "observed": "原文记录 Ping 通；不代表实时连通或设备在线",
+                "time": "时间未知"
+              }
+            ],
+            "truncated": false,
+            "last_cycle": 1,
+            "batch_state": "succeeded",
+            "missing": [],
+            "historical_fallback": true
+          }
+        }
+      ],
+      "answer": "该 DUT 没有进行中的批次。以下为最近一次归档。\n第1轮 成功 · 2026-12-06 05:03:21 · 事件 #73\n循环样本 · DUT07 · 批次 a856d2fd313548e58a5f75355676f129\n批次日志 command_results[49af28e7d950]@0:1 · 原文记录 Ping 通；不代表实时连通或设备在线\n循环开关机轮次排查 · 本项目 v1。串口时间未对齐：该 DUT 未配置调试串口。",
+      "state": "completed",
+      "evidence": {
+        "job": "other-device",
+        "channel": 7,
+        "batch": "a856d2fd313548e58a5f75355676f129",
+        "refs": [
+          73
+        ],
+        "method": "循环开关机轮次排查 · 本项目 v1"
+      }
+    }
+  ],
+  "status": "passed",
+  "restart": "新 Python 进程重新打开已保存的样本项目"
+}

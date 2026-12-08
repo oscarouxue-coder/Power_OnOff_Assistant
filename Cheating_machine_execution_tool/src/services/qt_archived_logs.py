@@ -82,18 +82,18 @@ def serial_log_files(context):
     return tuple(entry for _, entry in sorted(found, key=lambda row: (row[0], row[1].label), reverse=True))
 
 
-def read_serial_log(context, path, cursor):
+def read_serial_log(context, path, cursor, *, since=None):
     if (not isinstance(path, Path) or not SERIAL_NAME.fullmatch(path.name)
             or path.parent not in {directory for directory, _ in _serial_roots(context)}):
         raise ValueError('该串口文件不属于当前项目或目录已变化，请刷新文件列表')
-    return _read_page(path, cursor, context.identity.project_id)
+    return _read_page(path, cursor, context.identity.project_id, since=since)
 
 
 def read_workspace_log(directory, cursor):
     return _read_page(Path(directory).resolve() / 'workspace.log', cursor)
 
 
-def _read_page(path, cursor, project_id=''):
+def _read_page(path, cursor, project_id='', *, since=None):
     if path.resolve() != path or path.is_symlink():
         raise ValueError('归档日志路径已重定向，未读取')
     try:
@@ -111,9 +111,14 @@ def _read_page(path, cursor, project_id=''):
                     or (cursor.device, cursor.inode) != (stat.st_dev, stat.st_ino)):
                 raise ValueError('日志已替换或截短，请重新读取最新日志')
             end = cursor.offset
-        if not end:
+        floor = 0
+        if since is not None:
+            device, inode, floor = since
+            if (device, inode) != (stat.st_dev, stat.st_ino) or not 0 <= floor <= end:
+                raise ValueError('串口文件已替换或截短，无法核对该批次')
+        if end == floor:
             return ArchivedLogPage((), None)
-        start = max(0, end - MAX_PAGE_BYTES)
+        start = max(floor, end - MAX_PAGE_BYTES)
         stream.seek(max(0, start - 1))
         leading_partial = start > 0 and stream.read(1) != b'\n'
         data = stream.read(end - start)

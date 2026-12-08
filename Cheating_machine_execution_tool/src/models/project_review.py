@@ -14,6 +14,10 @@ class ReviewTarget:
     project_id: str = ''
 
 
+class InputRequired(ValueError):
+    """The operator must complete or correct an input before continuing."""
+
+
 class ReviewRequired(CapabilityError):
     def __init__(self, code, message, page, field='', *, channels=(), reference='', project_id='', **details):
         super().__init__(code, message, **details)

@@ -1,4 +1,5 @@
 """Browse and manage a single project's existing diagnostic reports."""
+from src.ui.qt.blocker_review import FeedbackText
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.layout_preferences import SplitterLayout
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
@@ -39,6 +40,7 @@ class AiReportDialog(QDialog):
         menu.addAction('全选报告', lambda: self.reports.selectAll())
         menu.addAction('取消选择', lambda: self.reports.clearSelection())
         self.rename_action = menu.addAction('重命名报告…', self._rename)
+        self.method_action = menu.addAction('查看或管理排查方法…', self._method)
         self.case_action = menu.addAction('从当前报告新建案例…', self._case_from_report)
         self.delete_action = menu.addAction('删除选中…', lambda: self._delete(self._selected()))
         self.clear_action = menu.addAction('清空全部…', lambda: self._delete(tuple(self.rows)))
@@ -96,6 +98,7 @@ class AiReportDialog(QDialog):
         self.reports.setEnabled(not self.busy)
         self.manage_button.setEnabled(bool(self.rows) and not self.busy)
         self.rename_action.setEnabled(len(selected) == 1 and not self.busy)
+        self.method_action.setEnabled(bool(self.detail and self.detail.incident and not self.busy))
         self.case_action.setEnabled(self.detail is not None and not self.busy)
         self.delete_action.setEnabled(bool(selected) and not self.busy)
         self.clear_action.setEnabled(bool(self.rows) and not self.busy)
@@ -127,6 +130,10 @@ class AiReportDialog(QDialog):
         if self.detail is not None and not self.busy:
             self.case_requested.emit(self.detail.identifier)
 
+    def _method(self):
+        if self.detail and self.detail.incident:
+            self._submit('ai_report_handoff', self.detail.identifier, self.detail.revision, '查看排查方法')
+
     def _handoff(self):
         detail = self.detail
         if detail is not None and self.handoff_confirmation is None:
@@ -138,10 +145,9 @@ class AiReportDialog(QDialog):
         prompt.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         prompt.setWindowTitle('关联旧报告材料')
         layout = QVBoxLayout(prompt)
-        message = label(f'项目「{self.project_name}」的旧报告 {preview.report_id} 缺少完整目标快照。'
+        message = FeedbackText()
+        message.show_required(f'项目「{self.project_name}」的旧报告 {preview.report_id} 缺少完整目标快照。'
                         f'请选择 DUT{preview.channel:02d} 的当前目标，确认将报告作为历史材料关联。')
-        message.setTextFormat(Qt.TextFormat.PlainText)
-        message.setWordWrap(True)
         layout.addWidget(message)
         target = QComboBox()
         target.setAccessibleName('同通道关联目标')

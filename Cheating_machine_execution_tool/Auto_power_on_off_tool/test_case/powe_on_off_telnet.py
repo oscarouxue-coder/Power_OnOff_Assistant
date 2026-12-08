@@ -632,6 +632,9 @@ class PowerOnOffTelnet(QThread):
                                     f'准备第{attempt + 1}/{total}次验证'
                                 ),
                             )
+                            observer = getattr(self, 'ra0_observer', None)
+                            if observer:
+                                tel.ra0_observer = lambda *args: observer(power_num, times, *args)
                             if observe_property:
                                 tel.property_capture = lambda cmd, output: self.property_capture(property_readback, cmd, output)
                             # self.logger.info(f'通道 {power_num} enable telnet success')

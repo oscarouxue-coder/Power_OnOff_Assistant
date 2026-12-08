@@ -4,9 +4,41 @@ from PySide6.QtWidgets import QComboBox, QDialog, QGridLayout, QHBoxLayout, QSiz
 
 from src.models.ai_session_scope import dut_label
 from src.models.workbench_presentation import LogView
-from src.ui.qt.showcase_components import ModuleHeader
+from src.ui.qt.showcase_components import ModuleHeader, editable_combo_width
 from src.ui.qt.log_panel import LogPanel
 from src.ui.qt.theme import BusyButtonAppearance, button, label
+
+
+class _EventFilters(QWidget):
+    def __init__(self, fields):
+        super().__init__()
+        self.fields = [(label(title), control) for title, control in fields]
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.columns = 0
+        self._arrange(1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # IDs are hexadecimal UUIDs. Reserve space for the widest valid digit.
+        caption_widths = [max(caption.sizeHint().width() for caption, _ in self.fields[i::2]) for i in (0, 1)]
+        required = sum(caption_widths) + 3 * self.grid.horizontalSpacing()
+        for _, box in self.fields[:2]:
+            digit = max('0123456789abcdefABCDEF', key=box.fontMetrics().horizontalAdvance)
+            sample = '-'.join(digit * n for n in (8, 4, 4, 4, 12))
+            required += editable_combo_width(box, sample)
+        self._arrange(2 if event.size().width() >= required else 1)
+
+    def _arrange(self, columns):
+        if columns == self.columns:
+            return
+        self.columns = columns
+        for i, (caption, control) in enumerate(self.fields):
+            row, col = divmod(i, columns)
+            self.grid.addWidget(caption, row, col * 2)
+            self.grid.addWidget(control, row, col * 2 + 1)
+        self.grid.setColumnStretch(1, 1)
+        self.grid.setColumnStretch(3, int(columns == 2))
 
 
 class ArchivedLogsDialog(QDialog):
@@ -43,9 +75,6 @@ class ArchivedLogsDialog(QDialog):
         self.refresh_files = button('刷新文件', lambda: self.files_requested.emit(self.source.currentData()))
         top.addWidget(self.refresh_files)
         layout.addLayout(top)
-        self.event_filters = QWidget()
-        filters = QGridLayout(self.event_filters)
-        filters.setContentsMargins(0, 0, 0, 0)
         self.event_project = self._identity_box('全部项目', '选择项目或输入历史项目 ID')
         for entry in projects:
             self.event_project.addItem(f'{entry.name} · {entry.project_id[:8]}', entry.project_id)
@@ -67,12 +96,11 @@ class ArchivedLogsDialog(QDialog):
         self.event_level.addItem('全部等级', None)
         for level in ('INFO', 'SUCCESS', 'WARN', 'ERROR', 'DEBUG'):
             self.event_level.addItem(level, level)
-        for i, (title, control) in enumerate((('项目', self.event_project), ('样机记录 ID', self.event_dut),
-                                              ('样机', self.event_channel), ('等级', self.event_level))):
-            row, col = divmod(i, 2)
+        fields = (('项目', self.event_project), ('样机记录 ID', self.event_dut),
+                  ('样机', self.event_channel), ('等级', self.event_level))
+        self.event_filters = _EventFilters(fields)
+        for title, control in fields:
             control.setAccessibleName('结构化事件' + title)
-            filters.addWidget(label(title), row, col * 2)
-            filters.addWidget(control, row, col * 2 + 1)
             control.currentTextChanged.connect(self._filters_changed)
         layout.addWidget(self.event_filters)
         self.logs = LogPanel(history=True, raw=True)

@@ -8,10 +8,10 @@ import json
 import re
 import threading
 import requests
-from urllib3.exceptions import TimeoutError as UrllibTimeoutError
+from urllib3.exceptions import ReadTimeoutError, TimeoutError as UrllibTimeoutError
 
 from src.models.ai_diagnostics import ModelReply
-from src.core.ai_stream import ModelStream
+from src.core.ai_stream import INVALID_RESPONSE, ModelResponseError, ModelStream, ResponseDetails
 from src.core.ai_request_stop import ModelRequestStop
 from src.core.ai_source_ip import SourceIpAdapter, require_source_ip
 from src.core.ai_gateway_network import collect_gateway_network, proxy_snapshot, transport_error
@@ -21,6 +21,11 @@ from src.services.ai_store import canonical_url, profile_fingerprint
 class ModelServiceError(RuntimeError):
     status_code = None
     unsupported_search = False
+
+    def __init__(self, detail, *, reason=None, timeout=None):
+        super().__init__(detail)
+        self.reason = reason
+        self.timeout = timeout
 
 
 class ModelRequestTimeout(ModelServiceError):
@@ -62,6 +67,7 @@ class DiagnosticModelClient:
             for scheme in ("http://", "https://"):
                 self.session.mount(scheme, SourceIpAdapter(profile.source_ip))
         self.emit = emit
+        self.last_response = None
         self._supplement_dispatch = None
 
     @contextmanager
@@ -79,6 +85,7 @@ class DiagnosticModelClient:
             self.emit(self.redactor.text(message))
 
     def _request(self, method, path, payload=None, stop=None, on_text=None, *, may_dispatch=None):
+        details = self.last_response = ResponseDetails()
         observation = getattr(self, '_supplement_dispatch', None)
         if observation is not None and observation.payload is not None and observation.payload is payload and method == 'POST':
             observation.reached = True
@@ -124,6 +131,7 @@ class DiagnosticModelClient:
                 allow_redirects=False, stream=True,
             )
             try:
+                details.status = response.status_code
                 if observation is not None and observation.matched and 100 <= response.status_code <= 599:
                     try:
                         observation.confirm(observation.matched)
@@ -146,7 +154,8 @@ class DiagnosticModelClient:
                     error.unsupported_search = rejection == 'web_search'
                     raise error
                 chunks, size = bytearray(), 0
-                decoder = ModelStream(self.profile.protocol, lambda text: on_text(self.redactor.stream_text(text))) if on_text else None
+                decoder = ModelStream(self.profile.protocol, lambda text: on_text(self.redactor.stream_text(text)),
+                                      details) if on_text else None
                 streaming = None
                 # SSE须在事件到达时交付，不能等待累计满1KiB才显示首段正文。
                 for chunk in response.iter_content(1 if decoder else 65536):
@@ -160,7 +169,9 @@ class DiagnosticModelClient:
                         start = chunk.lstrip()
                         if not start:
                             continue
-                        streaming = bool(decoder and not start.startswith(b"{"))
+                        if start.startswith(b"<"):
+                            raise ModelResponseError(INVALID_RESPONSE)
+                        streaming = bool(decoder and not start.startswith((b"{", b"[")))
                         if streaming:
                             decoder.feed(bytes(chunks))
                             chunks.clear()
@@ -170,9 +181,11 @@ class DiagnosticModelClient:
                         chunks.extend(chunk)
                 result = decoder.result() if streaming else json.loads(chunks)
                 if not isinstance(result, dict):
-                    raise ModelServiceError("模型返回格式不正确")
+                    raise ModelServiceError("模型返回格式不正确", reason="invalid_response")
                 if isinstance(result.get("base_resp"), dict) and result["base_resp"].get("status_code", 0):
                     raise ModelServiceError("厂商返回业务错误，请检查接入配置及额度")
+                if method == "POST" and not streaming:
+                    details.inspect_json(result, self.profile.protocol, decoder.on_text if decoder else None)
                 self._emit(f"[AI请求] 成功：{method} {url}（HTTP {response.status_code}）")
                 return result
             finally:
@@ -187,12 +200,32 @@ class DiagnosticModelClient:
             timed_out = isinstance(exc, requests.Timeout) or any(isinstance(cause, (TimeoutError, UrllibTimeoutError))
                                                                   for cause in exc.args)
             error_type = ModelRequestTimeout if timed_out else ModelServiceError
-            raise error_type(self.redactor.text(detail + "；" + network)) from None
-        except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
+            connect_timeout = isinstance(exc, requests.ConnectTimeout)
+            if connect_timeout:
+                reason, seconds = "connect_timeout", min(10, self.profile.timeout)
+            elif isinstance(exc, requests.ReadTimeout) or any(isinstance(cause, ReadTimeoutError) for cause in exc.args):
+                reason, seconds = "read_timeout", self.profile.timeout
+            elif timed_out:
+                reason, seconds = "request_timeout", None
+            else:
+                reason, seconds = ("stream_interrupted" if details.status else "connection"), None
+            raise error_type(self.redactor.text(detail + "；" + network), reason=reason, timeout=seconds) from None
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError) as exc:
             if stop is not None and stop.is_set():
                 raise InterruptedError("诊断已取消") from None
-            self._emit("[AI请求] 失败：网络或响应解析异常 " + type(exc).__name__)
-            raise ModelServiceError("模型网络或响应解析失败：" + type(exc).__name__) from None
+            reason = "invalid_response"
+            if isinstance(exc, ModelResponseError):
+                detail, reason = str(exc), exc.reason
+            elif isinstance(exc, requests.exceptions.ChunkedEncodingError):
+                reason = "stream_interrupted"
+                detail = "模型响应传输中断，请检查网络或网关后重试。"
+            elif isinstance(exc, requests.RequestException):
+                reason = "transport"
+                detail = "模型请求传输异常，请检查网络或网关后重试。"
+            else:
+                detail = INVALID_RESPONSE
+            self._emit("[AI请求] 失败：" + detail)
+            raise ModelServiceError(detail, reason=reason) from None
 
     @staticmethod
     def _rejection(response, stop):
@@ -279,6 +312,7 @@ class DiagnosticModelClient:
             raise SearchUnavailable('此次检索未完成，请检查网关连接、超时或服务状态后重试。') from error
 
     def complete(self, history, tools=(), stop=None, on_text=None, *, may_dispatch=None):
+        self.last_response = None
         profile = self.profile
         payload = self.request_payload(history, tools)
         if on_text is not None:
@@ -292,7 +326,7 @@ class DiagnosticModelClient:
         if profile.protocol == "responses":
             output = response.get("output", [])
             if not isinstance(output, list):
-                raise ModelServiceError("Responses 输出格式不正确")
+                raise ModelServiceError("Responses 输出格式不正确", reason="invalid_response")
             text = "\n".join(str(c.get("text", "")) for item in output if item.get("type") == "message"
                              for c in item.get("content", []) if c.get("type") == "output_text")
             for item in output:
@@ -302,20 +336,20 @@ class DiagnosticModelClient:
         else:
             choices = response.get("choices") or []
             if not choices or not isinstance(choices[0].get("message"), dict):
-                raise ModelServiceError("模型没有返回有效回复")
+                raise ModelServiceError("模型没有返回有效回复", reason="invalid_response")
             message = choices[0]["message"]
             text = message.get("content") or ""
             if not isinstance(text, str):
-                raise ModelServiceError("模型文本格式不正确")
+                raise ModelServiceError("模型文本格式不正确", reason="invalid_response")
             for call in message.get("tool_calls") or []:
                 if call.get("type") != "function":
-                    raise ModelServiceError("不支持的模型工具类型")
+                    raise ModelServiceError("不支持的模型工具类型", reason="invalid_response")
                 function = call.get("function") or {}
                 calls.append({"id": call.get("id"), "name": function.get("name"), "arguments": function.get("arguments")})
             # 保留 DeepSeek/MiniMax reasoning_content/tool_calls；不跨配置共享历史。
             next_history = copy.deepcopy(history) + [message]
         if len(calls) > 10:
-            raise ModelServiceError("模型单次工具请求超过上限")
+            raise ModelServiceError("模型单次工具请求超过上限", reason="invalid_response")
         return ModelReply(self.redactor.text(text), calls, next_history, response.get("usage") or {})
 
     def tool_result(self, call, result):
@@ -330,7 +364,7 @@ class DiagnosticModelClient:
     def test_connection(self, stop=None):
         first = self.complete([{"role": "user", "content": "连接检查：请只回复 OK。"}], stop=stop)
         if not first.text.strip():
-            raise ModelServiceError("普通问答未返回文本")
+            raise ModelServiceError("普通问答未返回文本", reason="invalid_response")
         tool = {"name": "connection_test", "description": "无副作用的连接能力测试；请调用一次。",
                 "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}
         stage = '工具调用'

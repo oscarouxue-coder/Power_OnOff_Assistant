@@ -76,7 +76,7 @@ class ProjectWizardController:
                 settings = dialog.chosen_test_settings()
             except (KeyError, ValueError, TypeError) as error:
                 dialog.pages.setCurrentIndex(2)
-                dialog.feedback.setText('请核对测试配置或跳过此步：' + str(error))
+                dialog.feedback.show_required('请核对测试配置或跳过此步：' + str(error))
                 return
             self._send('wizard_create', dialog.directory.text().strip(), dialog.name.text().strip(),
                        dialog.effective_profile(), self.token, dialog.chosen_environment(), settings,
@@ -133,7 +133,7 @@ class ProjectWizardController:
             self.final_save = False
             if result.operation == 'wizard_draft_validate' and result.review:
                 editor = dialog.environment if dialog.pages.currentIndex() == 1 else dialog.power_editor
-                dialog.feedback.show_review(result.error, (lambda: editor.focus_review(result.review)) if editor else None)
+                dialog.feedback.show_review(result.error, (lambda: editor.focus_review(result.review)) if editor else None, required=True)
             else:
                 self.workspace.blocker_review.inline(dialog, result, dialog.project_id)
             if result.operation == 'wizard_profile_get':
@@ -141,6 +141,10 @@ class ProjectWizardController:
             return True
         operation = result.operation
         payload = result.payload
+        if operation in ('wizard_draft_get', 'wizard_profile_get'):
+            dialog.platform.clear()
+            dialog.platform.addItems(payload.get('platforms', ['openWRT']))
+            dialog.platform.setCurrentIndex(-1)
         if operation in ('wizard_draft_get', 'wizard_profile_get', 'wizard_preset_save'):
             dialog.set_presets(payload.get('presets', ()))
             error = payload.get('preset_error', '')
@@ -162,8 +166,10 @@ class ProjectWizardController:
                         dialog.forward.setEnabled(False)
                         dialog.save_draft.setEnabled(False)
                     else:
-                        dialog.feedback.setText('已恢复旧版草稿，请重新选择「保存到」的父目录'
-                                                if old_destination else '已恢复向导草稿')
+                        if old_destination:
+                            dialog.feedback.show_required('已恢复旧版草稿，请重新选择「保存到」的父目录')
+                        else:
+                            dialog.feedback.setText('已恢复向导草稿')
                 else:
                     dialog.remember()
             else:

@@ -2,7 +2,7 @@
 
 本表由 scripts/verify_capability_coverage.py 生成；登记、自动化验证和现场验收分别判断。
 
-业务清单 130 项；已有接口 80 项；部分接入 16 项；待接入 5 项；人工控制面 29 项。
+业务清单 131 项；已有接口 81 项；部分接入 16 项；待接入 5 项；人工控制面 29 项。
 现有诊断/交互接口不代表该组所有管理动作已开放；部分接入见限制列，不将分组数字称为最终覆盖率。
 
 | 功能ID | GUI业务 | 真实入口 | 业务实现 | AI接口 | 状态/限制 | 资源/风险 | 自动化测试入口 |
@@ -133,6 +133,7 @@
 | ai.chat_targets | 查看和选择当前会话的 DUT | _toggle_target | ChatTargets.control / AiSessionRouter | ai.sessions.targets | connected：操作员文字与 Qt 多选共用目标服务，仅更新当前会话选择。受控接口按可信身份与通道范围核对 | project/run/modify | test_ai_session_router.py, test_qt_native_business.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | ai.chat_operator | 本机会话手动发送串口、配置及任务操作 | confirm_operator_action | QtChatOperations / QtSerialTerminal / QtJobControl | local_confirmation | manual_control：斜杠候选只回填本机会话草稿，实际操作沿用原核对及审批。两种引擎按原任务编号显示回执 | project/run/manual | test_qt_workspace_adapter.py；Windows/真实模型及设备待验收 |
 | ai.native_business | Qt 本地明确通道的业务请求与原任务回执 | submit | QtNativeBusinessAdapter / CapabilityService | device.version / firmware.upgrade / dut.* / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | connected：原生和 ZCode 可在同一会话识别已开放业务、补参和查看原任务回执。原生 Agent 可核对原任务与同会话的版本或 WAN 查询回执；沿用原审批及现场核实 | project/run/dangerous | test_qt_native_business.py；Windows/真实模型及设备待验收 |
+| history.power_rounds | 按 DUT 查询循环开关机轮次和证据 | submit | WorkspaceChat / power_round_evidence | power.rounds.read | connected：本机原生聊天按冻结目标、原任务和归档通道读取；每次查询重新校验授权。 | project/run/read | test_power_round_chat.py；Windows/真实模型及设备待验收 |
 | history.material_summary | 汇总选定批次通道的本地留存结果文件 | _request_summary | summarize_history_materials / summarize_history_materials_batch / qt_power_logs | history.material_summary | manual_control：仅本机 GUI 从同一已核对历史批次选择一至十六个原通道，逐通道复用既有有界只读能力；原文正文不展开，不提供模型或远端能力 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | history.material_report_save | 保存当前已生成的本地历史报告 | _request_save_report | save_material_report / qt_power_logs | history.material_report_save | manual_control：仅本机 GUI 明确保存已核对批次的生成回执，不接受任意正文、路径或重跑，不提供模型或远端能力 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | history.material_reports | 查看选定历史批次已保存报告 | _request_saved_reports | read_material_reports / qt_power_logs | history.material_reports | manual_control：仅本机 GUI 在所选项目任务及原运行范围中查看保存的历史报告，不读取原资料或执行任务 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
@@ -140,7 +141,7 @@
 
 ## GUI动作审查
 
-当前审查快照包含 905 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
+当前审查快照包含 906 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
 界面辅助动作（窗口显隐/最小化/置顶/滚动/复制/显密/清屏等）不计业务覆盖；动态控件须结合运行测试复核。
 Qt 拦截提示的「前往确认」是本机定位动作，使用原请求项目与结构化目标打开配置、对象或任务视图。保存、执行和人工批准继续使用原业务入口及权限检查。
 
@@ -175,6 +176,7 @@ Qt 会话权限查询由本机操作员发起，通过原会话权限服务核�
 Qt 具体操作审批由本机操作员核对所选项目会话、操作编号与指纹，然后调用原审批服务。
 Qt 统一会话管理列出全局会话和独立项目历史。删除全局会话时，关联项目均可访问且空闲则同步删除关联聊天。任一项目目录不可用时只删除工作台记录，保留各项目聊天。项目历史和跨来源多选先核对名单，再按原归属逐条办理。“清空当前来源”只作用于一个选定来源。此管理入口属于本机人工控制面。
 Qt 诊断报告复用 ai.reports 对应的项目报告库、标题服务、删除保护和原报告接手服务。批量删除复核确认名单。旧报告由本机确认同通道目标并复核当前快照，接手只创建留存会话，主动诊断通过本机确认的当前通道会话进入。
+软件平台由本机项目向导保存，随批次档案冻结。实时异常可通过 ai.reports.read 读取带时间的观测；监控和带教查询使用 diagnostics.qt.configure 已确认的当前授权。diagnostics.qt.incident_teaching 绑定报告会话与通道，方法发布、停用和回退属于本机操作员控制面，依据独立回放和版本确认。
 Qt 已确认案例沿用 ai.cases 的共享库、版本检查和启停/删除服务。从报告仅关联来源，新增和修订需操作者填写五项事实并本机确认，属于 ai.case_confirmation 人工控制面。
 Qt 检查与下载共用 updates.check / updates.download。便携版允许缓存和另存已核验 ZIP；重启切换版本、首次配置迁移与缺失项目重新定位由本机操作员确认。AI 和远程入口仅可检查或下载，不可重启工作台。
 Qt 设备管理复用 resources.refresh 的只读主机枚举，并显示已有通道和资源保护记录。逐 DUT 的 ADB 标识由本机向导声明，租约使用冻结的配置。
@@ -308,9 +310,9 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | serial.read | read_serial_log | read_serial_log | read_serial_log | 原入口办理 | 项目详情 → 串口日志 |
 | serial.status | serial.status | serial.status | serial.status | serial.status | 项目详情 → 串口日志 |
 | serial.directory | /串口目录 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 串口日志 |
-| ai.profiles | ai.profiles.list | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → AI 模型连接 |
-| ai.source_ip | ai.source_ip.list / ai.profiles.list | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → AI 模型连接 |
-| ai.models_test | ai.models.query / ai.models.test | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → AI 模型连接 |
+| ai.profiles | ai.profiles.list | 原入口办理 | 原入口办理 | 原入口办理 | Ai助手 → 模型连接… |
+| ai.source_ip | ai.source_ip.list / ai.profiles.list | 原入口办理 | 原入口办理 | 原入口办理 | Ai助手 → 模型连接… |
+| ai.models_test | ai.models.query / ai.models.test | 原入口办理 | 原入口办理 | 原入口办理 | Ai助手 → 模型连接… |
 | ai.conversation | 项目对话 | 项目对话 | 项目对话 | 原入口办理 | 工作台 → Ai助手 |
 | ai.evidence | ai.evidence.import | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
 | ai.sessions | ai.sessions.list / ai.sessions.read / ai.sessions.rename / ai.sessions.delete | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
@@ -360,10 +362,11 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | service_aging.history | service_aging.history.read / project.manage.export | project.manage.export | project.manage.export | project.manage.export | 项目详情 → 全业务老化 |
 | service_aging.channel_evidence | 按 DUT 查询证据 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 全业务老化 |
 | service_aging.incident_review | 按批次核对掉线 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 全业务老化 |
-| ai.zcode_connection | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → AI 模型连接 |
+| ai.zcode_connection | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | Ai助手 → 模型连接… |
 | ai.chat_targets | ai.sessions.targets | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
 | ai.chat_operator | /业务目录 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
 | ai.native_business | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | 工作台 → Ai助手 |
+| history.power_rounds | power.rounds.read | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
 | history.material_summary | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
 | history.material_report_save | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
 | history.material_reports | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |

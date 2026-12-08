@@ -114,10 +114,10 @@ class AiChatStatusLabel(QLabel):
         self._line = ''
         self._last_message = object()
 
-    def show_status(self, message):
-        if message == self._last_message:
+    def show_status(self, message, headline=''):
+        if (message, headline) == self._last_message:
             return
-        self._last_message = message
+        self._last_message = (message, headline)
         time = message.created if message else ''
         if time:
             try:
@@ -125,7 +125,7 @@ class AiChatStatusLabel(QLabel):
             except ValueError:
                 pass
         text = message.text if message else ''
-        self._line = ' · '.join(part for part in (time, ' '.join(text.split())) if part)
+        self._line = headline or ' · '.join(part for part in (time, ' '.join(text.split())) if part)
         self.setToolTip('<qt>' + escape(text).replace('\n', '<br>') + '</qt>' if text else '')
         self.setStyleSheet(f'color: {DANGER if message and message.kind == "error" else MUTED};')
         self.setVisible(bool(text))

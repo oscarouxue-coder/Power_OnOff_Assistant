@@ -3028,7 +3028,7 @@
   },
   {
     "file": "src/ui/qt/ai_case_dialog.py",
-    "file_code_sha256": "684de709fc1ebf06334423d15ebe194d3e4713e5f458f57e2ade407f38435343",
+    "file_code_sha256": "ae48bb5c96fbae93092aae4d24073174da2ee4efd8cbc8022e56394b978dcb79",
     "action": "8ec5c9c4ba8835e8d853c1ab6789f2ddce65dbff7609095328015e6c3eb233bc",
     "expression": "self.cases.currentItemChanged.connect(self._choose)",
     "callbacks": {
@@ -3037,14 +3037,14 @@
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "34531b0db17931d1cf42dba79c91af14999019e381ccc2b89836d271116117fe",
     "expression": "dialog.finished.connect(lambda _: self.case_windows.pop(identifier, None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "4a8550809a0f96da5c650cacf873096ae402529d4351e3fb0a341c442fe4638f",
     "expression": "dialog.workspace_new_requested.connect(self.new_workspace_session)",
     "callbacks": {
@@ -3053,28 +3053,28 @@
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "4d2cd873780af04b077a353eb71e086448f7316c39c1b2d102570f40dfecf3b3",
     "expression": "self.host.window_state_changed.connect(self.workspace.adapter.record_ai_window_state)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "4e73ac25364fee40078b21d6b9757f1bb3ee04e1ac2045dea203a723f6627733",
     "expression": "dialog.model_settings_requested.connect(lambda : self.workspace.model_settings.open_workspace(owner=self.host))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "6dd59d723efd32d8e771d88b767ed5e64d7e51351f1d5e7ceccd25038e2be30f",
     "expression": "dialog.finished.connect(lambda _: self.report_windows.pop(identifier, None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "6fdce8f08d0f0ff86eaa3da4a3be0901d7d273502ea91ab501e1412bdb86068c",
     "expression": "self.host.finished.connect(self._dismiss_workspace_entry)",
     "callbacks": {
@@ -3083,7 +3083,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "7ca700c792c7d6ce4e4a3039de50d8d6a13dee158c6488ae4947c2aff070a15f",
     "expression": "dialog.reports_requested.connect(lambda : self.open_reports(project))",
     "callbacks": {
@@ -3092,34 +3092,34 @@
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "8fa5b180d68b075c7223645b049fe6a617adfc7751d29f7c5c84822caf82be24",
     "expression": "dialog.action_requested.connect(lambda operation, args: self.submit(dialog, operation, args))",
     "callbacks": {
-      "submit": "681632ad5fbe6d66ed1db9d77164edda957c99ec3acab7c349089b2e8f1dd437"
+      "submit": "cf50e69c2955607ac189581493454d39b325ebf17c9f4f1aae05f60643345837"
     }
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "8fa5b180d68b075c7223645b049fe6a617adfc7751d29f7c5c84822caf82be24",
     "expression": "dialog.action_requested.connect(lambda operation, args: self.submit(dialog, operation, args))",
     "callbacks": {
-      "submit": "681632ad5fbe6d66ed1db9d77164edda957c99ec3acab7c349089b2e8f1dd437"
+      "submit": "cf50e69c2955607ac189581493454d39b325ebf17c9f4f1aae05f60643345837"
     }
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "8fa5b180d68b075c7223645b049fe6a617adfc7751d29f7c5c84822caf82be24",
     "expression": "dialog.action_requested.connect(lambda operation, args: self.submit(dialog, operation, args))",
     "callbacks": {
-      "submit": "681632ad5fbe6d66ed1db9d77164edda957c99ec3acab7c349089b2e8f1dd437"
+      "submit": "cf50e69c2955607ac189581493454d39b325ebf17c9f4f1aae05f60643345837"
     }
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "c57e51021ffba367dc5d96e9e7f82a9be4490d0bcf21a24157a24e4d777ac71c",
     "expression": "dialog.engine.currentIndexChanged.connect(lambda _index: self._set_engine(dialog.engine.currentData()))",
     "callbacks": {
@@ -3128,7 +3128,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "d502451848a6c1fa5669c022e1cb42f2886cd905cf13c852e3d65b5699806bea",
     "expression": "dialog.finished.connect(lambda _: self._chat_closed(dialog))",
     "callbacks": {
@@ -3137,7 +3137,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "d6ffd8364a6b51ae47a01a8b2c091bb742921f6033d054d0f3b2a28dfffe414f",
     "expression": "dialog.workspace_selection_requested.connect(self.select_workspace_session)",
     "callbacks": {
@@ -3146,7 +3146,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "dcc5cb463baf297264db08eea744a6b907be927db702c1ca9d623f028918cfe8",
     "expression": "workspace.window.project_context_updated.connect(self._check_chat_evidence)",
     "callbacks": {
@@ -3155,7 +3155,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "e0f904b599ad5a0bd0ea653e1851d75a1b45192a3519e11326ce6ab93eb798c2",
     "expression": "dialog.cases_requested.connect(lambda : self.open_cases(project))",
     "callbacks": {
@@ -3164,7 +3164,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_controller.py",
-    "file_code_sha256": "4337dbc0ca87ce71cf433f0f041e85849291de1e69ceb461aef255e6537e6fa5",
+    "file_code_sha256": "163f740d7d1e2e78cbaa1a22f1c460bb69dcd4851b60af4497cd20a34a32f1f2",
     "action": "f3d6ff6eca9aa52e16d3c453ef8d39cee2400065a02e935cca512c025240ad3a",
     "expression": "dialog.case_requested.connect(lambda report_id: self.open_cases(project, report_id))",
     "callbacks": {
@@ -3173,7 +3173,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "29167016ca07543e0be345c90c3923bc0c8b1058dc20e6481ffa3c99617caea3",
     "expression": "self.session_menu.addAction('删除会话…', self._delete)",
     "callbacks": {
@@ -3182,7 +3182,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "2bc8c1aa1136b50bbd710fb57b6d856f529455d6c3236045cc07c7038012cfb9",
     "expression": "self.sessions.currentItemChanged.connect(self._select)",
     "callbacks": {
@@ -3191,14 +3191,14 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "372f72b0cb1c2ada279368ae6333d8d5f7473835a4c4559789bdce9cf18f2cdc",
     "expression": "self.manager.finished.connect(lambda _: setattr(self, 'manager', None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "47b5a93b7b31f1331dbfa2cc4df28489277ad232b3acf256fcfbc5e8af0674b0",
     "expression": "self.session_menu.addAction('允许访问公开互联网', self._toggle_web_search)",
     "callbacks": {
@@ -3207,7 +3207,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "51bdefe293ae765f67c467ed582b422d01097b19e18396704f330a9deeeee276",
     "expression": "self.session_menu.addAction('导入文本材料…', self._import)",
     "callbacks": {
@@ -3216,7 +3216,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "659962e60f8aed422b4271e1902bc66a1cbbe2b706f58310b3fd2fccb205cc82",
     "expression": "self.commands.itemClicked.connect(self._fill_command)",
     "callbacks": {
@@ -3225,7 +3225,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "685a658c4eacbf0eb7b074d7b9015a1ede72d1ab1efe22e38d25c511591233a5",
     "expression": "self.session_menu.addAction('查看留存证据…', lambda : self._submit('ai_chat_evidence', self.view.selected))",
     "callbacks": {
@@ -3234,7 +3234,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "6b2decfc09b989e361f105d89a4f1bba24af0fa45ec20e27a90d0dd38a8db384",
     "expression": "self.composer.send_requested.connect(self._send)",
     "callbacks": {
@@ -3243,7 +3243,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "980d64debd0012b197a13700fe3c4e689e2ae71e2f9f662568d3bcef0fb039e4",
     "expression": "dialog.finished.connect(self._progress_closed)",
     "callbacks": {
@@ -3252,7 +3252,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "9f69d6779ac311d6c1606da07afcdcd48d8720afe1fcc0b6012421edd2e024c2",
     "expression": "self.session_menu.addAction('查看会话权限…', lambda : self._submit('ai_chat_permissions', self.view.selected))",
     "callbacks": {
@@ -3261,7 +3261,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "a33af4de3a231fb711a228e27dedf705fddb372690a6039048c2b193240ff783",
     "expression": "self.sessions.customContextMenuRequested.connect(self._menu)",
     "callbacks": {
@@ -3270,7 +3270,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "b3a27662db54b868ae7862241d294f3df1ade2e2597c4dcbc987cc68e96d0c8c",
     "expression": "item.triggered.connect(lambda checked, c=channel, v=view: self._toggle_target(v, c, checked))",
     "callbacks": {
@@ -3279,16 +3279,16 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "bbbcde01368fefd97025ce211c749e8aa28a13d05e5123772b490f58961ed8bf",
     "expression": "self.composer.textChanged.connect(self._sync)",
     "callbacks": {
-      "_sync": "f3686ad61a87801ac5a51cf1dc1cd1d18669d8d315c13c5ac91e44ac84be474a"
+      "_sync": "0a6f8a00da70725a2792dad97862799dc7bf10e9c1efff2eaaf60da6f062b369"
     }
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "bc5e69027a388623dabb161c95189396c6a22b3af6c3389e4b90754a3b5cdbf1",
     "expression": "self.session_menu.addAction('重命名会话…', self._rename)",
     "callbacks": {
@@ -3297,7 +3297,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "c232627e6291a12125c440cc6bb44a338f0c92e56b176703659c1bce89db8700",
     "expression": "self.composer.textChanged.connect(self._match_commands)",
     "callbacks": {
@@ -3306,7 +3306,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "d5e67b927194c726d0f0dc2dc90e1d07cb3871120ac347de0e12d949da9878c7",
     "expression": "self.new_button.clicked.connect(lambda : self._new('ai_chat_new'))",
     "callbacks": {
@@ -3315,7 +3315,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "d825239b419d148490b327f6047fbaebec0c1d1b3e580e2476a95ec253d6845f",
     "expression": "self.session_menu.addAction('查看待确认操作…', lambda : self._submit('ai_chat_review', self.view.selected))",
     "callbacks": {
@@ -3324,14 +3324,14 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "db4c091ce85bd407492bfc506c2f89489e6d6c7f6921a2167de3809e013648c3",
     "expression": "panel.finished.connect(closed)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "dcac425c7019029ffa5811d0d0eb07873620ea183911c1290574b65a1563f5c8",
     "expression": "panel.requested.connect(lambda operation, args: self._submit(operation, *args))",
     "callbacks": {
@@ -3340,7 +3340,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "e152bfc152db5f734a80b6ff91540b93dfee27c61bdd54bacc9796738718686f",
     "expression": "self.manager.action_requested.connect(lambda operation, args: self._submit(operation, *args))",
     "callbacks": {
@@ -3349,7 +3349,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "e47081281f3ac90f110423ce1ef9dd8833e8b1a1fd319fd9a3e6a0098e3d183f",
     "expression": "self.monitor_button.clicked.connect(lambda : self._submit('ai_chat_monitor_settings'))",
     "callbacks": {
@@ -3358,7 +3358,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "ea52b9e3c90a49e099f01e29ff8bb7a8ceab90bda2804c9e5cf9627e3b9cc056",
     "expression": "self.commands.itemActivated.connect(self._fill_command)",
     "callbacks": {
@@ -3367,7 +3367,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "eb30723b06ae6e286232ca191609e3cbdbf879e14dd27b3b2e82d73bca168c98",
     "expression": "approval_card.decided.connect(lambda operation, args: self._submit(operation, *args))",
     "callbacks": {
@@ -3376,7 +3376,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "f1ab5754a0dbff78a54cdc56b7cd910bf18409e9582f5b012071f9f6ea895ae2",
     "expression": "self.target_menu.aboutToShow.connect(self._target_choices)",
     "callbacks": {
@@ -3385,7 +3385,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "f7e1c2a3c307ec75609e1f6802277396ef7490ea93a7326cc18e72b85d5f9d61",
     "expression": "self.permission_choice.activated.connect(self._change_permission)",
     "callbacks": {
@@ -3394,7 +3394,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_dialog.py",
-    "file_code_sha256": "5f6e8e8246446ea87ebd065680bed0a448cc30ac3c0e6144e40fc458ab70d755",
+    "file_code_sha256": "841e3475b132842a37c3739991771a94cc69731b7258e7bcd893a6d49ce6e480",
     "action": "fb2ff1001459a4dbd351328c0694ad2df32f4fd2a26d0b744b010c49be507858",
     "expression": "self.session_menu.addAction('查看本会话排查进展', lambda : self._submit('ai_chat_progress', self.view.selected))",
     "callbacks": {
@@ -3403,7 +3403,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_transcript.py",
-    "file_code_sha256": "4e9f4e7a983cfea28ad308e96dc3c7055a0d70b787947dbc8ff85eded43377e0",
+    "file_code_sha256": "421ed1e9a650ad39688f1b7490e69dc60cfdfdc2ce48b966a5a2b22ce846ba79",
     "action": "22ccb58cb6a9c72d731f4d67db7e072fde191ac53ed543323d969e02eb860587",
     "expression": "self.document().documentLayout().documentSizeChanged.connect(self._position_wait_label)",
     "callbacks": {
@@ -3412,7 +3412,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_transcript.py",
-    "file_code_sha256": "4e9f4e7a983cfea28ad308e96dc3c7055a0d70b787947dbc8ff85eded43377e0",
+    "file_code_sha256": "421ed1e9a650ad39688f1b7490e69dc60cfdfdc2ce48b966a5a2b22ce846ba79",
     "action": "86fc41141ee924892af4721363cacceb360be678a95c2f2fa1bc87b57d9b5c7c",
     "expression": "self.timer.timeout.connect(self._advance)",
     "callbacks": {
@@ -3421,7 +3421,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_transcript.py",
-    "file_code_sha256": "4e9f4e7a983cfea28ad308e96dc3c7055a0d70b787947dbc8ff85eded43377e0",
+    "file_code_sha256": "421ed1e9a650ad39688f1b7490e69dc60cfdfdc2ce48b966a5a2b22ce846ba79",
     "action": "9dd050d32db187a16f232c4aaec137bd8e3f7df2bfcbcf15e9910409b4a8c99d",
     "expression": "self._follow_timer.timeout.connect(self._settle_latest)",
     "callbacks": {
@@ -3430,7 +3430,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_transcript.py",
-    "file_code_sha256": "4e9f4e7a983cfea28ad308e96dc3c7055a0d70b787947dbc8ff85eded43377e0",
+    "file_code_sha256": "421ed1e9a650ad39688f1b7490e69dc60cfdfdc2ce48b966a5a2b22ce846ba79",
     "action": "a17dd6c6185cd88781b5b0e75065cac98b2d56a8c8da3fafb2ed12ed5a807fca",
     "expression": "scroll.valueChanged.connect(self._position_wait_label)",
     "callbacks": {
@@ -3439,7 +3439,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_transcript.py",
-    "file_code_sha256": "4e9f4e7a983cfea28ad308e96dc3c7055a0d70b787947dbc8ff85eded43377e0",
+    "file_code_sha256": "421ed1e9a650ad39688f1b7490e69dc60cfdfdc2ce48b966a5a2b22ce846ba79",
     "action": "da214f55ddd92153ed7b5a6a3fbb4bfd3dc2667bc0ff25d7a8d61e3c171a02e8",
     "expression": "scroll.rangeChanged.connect(self._schedule_latest)",
     "callbacks": {
@@ -3448,7 +3448,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_transcript.py",
-    "file_code_sha256": "4e9f4e7a983cfea28ad308e96dc3c7055a0d70b787947dbc8ff85eded43377e0",
+    "file_code_sha256": "421ed1e9a650ad39688f1b7490e69dc60cfdfdc2ce48b966a5a2b22ce846ba79",
     "action": "e22d32f8ab76f449e6b882959376437cc167320eaece44a4a2985a11bfe925aa",
     "expression": "scroll.valueChanged.connect(self._scroll_position_changed)",
     "callbacks": {
@@ -3457,7 +3457,7 @@
   },
   {
     "file": "src/ui/qt/ai_chat_transcript.py",
-    "file_code_sha256": "4e9f4e7a983cfea28ad308e96dc3c7055a0d70b787947dbc8ff85eded43377e0",
+    "file_code_sha256": "421ed1e9a650ad39688f1b7490e69dc60cfdfdc2ce48b966a5a2b22ce846ba79",
     "action": "ec8a557e84c7ac236b99f427414874895be91a240e5a5b4f08a767507e47c647",
     "expression": "scroll.actionTriggered.connect(self._scroll_action)",
     "callbacks": {
@@ -3466,28 +3466,28 @@
   },
   {
     "file": "src/ui/qt/ai_monitor_dialog.py",
-    "file_code_sha256": "345b79318a90a694d51413c40e8e5439d9a902449e807eea59b267301f5952db",
+    "file_code_sha256": "1943a350dee7c535d49c2903e2277b2aee79e142b555d7182c4cd730cfa7a7b0",
     "action": "33c529048ebb8c10fa6afecf3b852677c821e88bb12a6d13ec565d18cbd6a91e",
     "expression": "self.channels.itemChanged.connect(check_required)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_monitor_dialog.py",
-    "file_code_sha256": "345b79318a90a694d51413c40e8e5439d9a902449e807eea59b267301f5952db",
+    "file_code_sha256": "1943a350dee7c535d49c2903e2277b2aee79e142b555d7182c4cd730cfa7a7b0",
     "action": "a8a89810aecb4b65ea875c807e2038f7608ff01ab49b1bceb840880783b22da4",
     "expression": "self.permission.currentIndexChanged.connect(show_permission)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_monitor_dialog.py",
-    "file_code_sha256": "345b79318a90a694d51413c40e8e5439d9a902449e807eea59b267301f5952db",
+    "file_code_sha256": "1943a350dee7c535d49c2903e2277b2aee79e142b555d7182c4cd730cfa7a7b0",
     "action": "ea4ab8d63001217adc0cd321c908fd2255032911c333fb7c755ac58f0f376df8",
     "expression": "self.engine.currentIndexChanged.connect(show_model)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "18332fb9b8493850313235ed0b71a2effa244122b4b31f9769316ca203e5e5ab",
     "expression": "menu.addAction('清空全部…', lambda : self._delete(tuple(self.rows)))",
     "callbacks": {
@@ -3496,28 +3496,28 @@
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "2cf6efafaf6a3940dbf6a288621ebe8ecbbbcc861aaae98eeffb46d744edc212",
     "expression": "menu.addAction('全选报告', lambda : self.reports.selectAll())",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "3ea7e92a75321668b10a412080195aa37d187d46d02b715c7371ef65b6476e07",
     "expression": "buttons.rejected.connect(prompt.reject)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "49eca5ee0dc9fb1630fe0d7ce91658af2ca12d0cfe390c352b0c11198bbf8a9f",
     "expression": "menu.addAction('取消选择', lambda : self.reports.clearSelection())",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "571f7422cbfb9457d8ab59b73948133c2491d0463579f98a843bc53b8b3c85a4",
     "expression": "menu.addAction('重命名报告…', self._rename)",
     "callbacks": {
@@ -3526,7 +3526,16 @@
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
+    "action": "6adcb8deb6092bb6d6102775986568c8a3fd7a8102c0f6114fce3cb033922bcb",
+    "expression": "menu.addAction('查看或管理排查方法…', self._method)",
+    "callbacks": {
+      "_method": "028e75e288643b30150ec84f8c10596c9945123829e816120caa0b225790ecc6"
+    }
+  },
+  {
+    "file": "src/ui/qt/ai_report_dialog.py",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "750cf789f9126e5be996f61f3e923d6cc36e4f64e4354722532746b9ac1c9b1c",
     "expression": "menu.addAction('删除选中…', lambda : self._delete(self._selected()))",
     "callbacks": {
@@ -3536,37 +3545,37 @@
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "8280a7d2334fbe20586a61c24846c74cc5bfeeb8501f21c0a9846f388bbe1206",
     "expression": "buttons.accepted.connect(prompt.accept)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "96fa43f441e57e7987be1ae08fe22452271e72c32a836dba96e1846b7dc61419",
     "expression": "target.currentIndexChanged.connect(lambda index: confirm.setEnabled(index == 1))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "a7b142528ab8bc37dc4c2c5012a88506ae70f10c39639f219c2cf7afb90607de",
     "expression": "self.reports.customContextMenuRequested.connect(lambda point: menu.popup(self.reports.viewport().mapToGlobal(point)))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "c877a165170b22645d062efaad0998e0a6a6ebfe3733939ec5ceeef26fcc4686",
     "expression": "self.reports.itemSelectionChanged.connect(self._sync)",
     "callbacks": {
-      "_sync": "6b5d2a57830fa1082c3767fb9c4f7fc13a698a56542ebbd35c43f07748f73aa4"
+      "_sync": "846c534a933f409b7836cdaf451840a7ee3cf4a0409a5ccec56e48e4e08c7066"
     }
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "d15adc7953f4a7486eabd34fb17d76bfcfabf7cbb43fbb7994e88ba694cb61d7",
     "expression": "self.reports.currentItemChanged.connect(self._select)",
     "callbacks": {
@@ -3575,14 +3584,14 @@
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "ec3d6da682f3f36dd3de6a124f1c357524a0ccd9331730d5b317080351eb3e45",
     "expression": "prompt.finished.connect(finished)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/ai_report_dialog.py",
-    "file_code_sha256": "62450150c77762f25ae619193a325ab149d4486621ae28d639772ec13508d49f",
+    "file_code_sha256": "7c9cc8212a9242973dc7edb3e822951f0d2ef6858d5af1c4cbb0dfd246345e63",
     "action": "ffb56dd4ac875f52205c595964c65311eff50904aaa665cdef6f438d46dc6fff",
     "expression": "menu.addAction('从当前报告新建案例…', self._case_from_report)",
     "callbacks": {
@@ -3591,7 +3600,7 @@
   },
   {
     "file": "src/ui/qt/ai_session_manager_dialog.py",
-    "file_code_sha256": "2437814d8dad1e3a87b87686a3d2ef385e2b86f6c49016a8d437e94a2ed4db19",
+    "file_code_sha256": "db13b7eac1fe01df74db451033ff182391b46636ba141b19c1c3a54b149fecc0",
     "action": "8754e15463c9adf3fcadfc40b398452ddfdd0e2f6af3a23f76b3a2a2123d691f",
     "expression": "self.menu.addAction('重命名会话…', self._rename)",
     "callbacks": {
@@ -3600,7 +3609,7 @@
   },
   {
     "file": "src/ui/qt/ai_session_manager_dialog.py",
-    "file_code_sha256": "2437814d8dad1e3a87b87686a3d2ef385e2b86f6c49016a8d437e94a2ed4db19",
+    "file_code_sha256": "db13b7eac1fe01df74db451033ff182391b46636ba141b19c1c3a54b149fecc0",
     "action": "daa4f7343337e9985d32eabb5ab42d92a921ffdbc3e400044d244e72ea275ffd",
     "expression": "self.table.itemSelectionChanged.connect(self._sync)",
     "callbacks": {
@@ -3609,7 +3618,7 @@
   },
   {
     "file": "src/ui/qt/ai_session_manager_dialog.py",
-    "file_code_sha256": "2437814d8dad1e3a87b87686a3d2ef385e2b86f6c49016a8d437e94a2ed4db19",
+    "file_code_sha256": "db13b7eac1fe01df74db451033ff182391b46636ba141b19c1c3a54b149fecc0",
     "action": "dce3e2b05bbbf541455d088f2380b583488799cb0373584555da5d283ff724bd",
     "expression": "self.table.customContextMenuRequested.connect(self._menu)",
     "callbacks": {
@@ -3648,7 +3657,7 @@
   },
   {
     "file": "src/ui/qt/archived_logs_dialog.py",
-    "file_code_sha256": "3dd666ade5b8c20bf618afefecb0a85157bd497edaffa311ec688c559d767b7f",
+    "file_code_sha256": "92b2617890e87a689f5feef37335e646e5d7d15215c5ba775902138c2f6e84ca",
     "action": "13334129e7770d651487f949c4b6eafaf59f945e3da204da56673137f270eae0",
     "expression": "control.currentTextChanged.connect(self._filters_changed)",
     "callbacks": {
@@ -3657,7 +3666,7 @@
   },
   {
     "file": "src/ui/qt/archived_logs_dialog.py",
-    "file_code_sha256": "3dd666ade5b8c20bf618afefecb0a85157bd497edaffa311ec688c559d767b7f",
+    "file_code_sha256": "92b2617890e87a689f5feef37335e646e5d7d15215c5ba775902138c2f6e84ca",
     "action": "408817cbf612af782b933e1974d36708aaad4aec68449d9d86134b69a9abd8c3",
     "expression": "self.source.currentIndexChanged.connect(self.refresh_source)",
     "callbacks": {
@@ -3666,14 +3675,14 @@
   },
   {
     "file": "src/ui/qt/archived_logs_dialog.py",
-    "file_code_sha256": "3dd666ade5b8c20bf618afefecb0a85157bd497edaffa311ec688c559d767b7f",
+    "file_code_sha256": "92b2617890e87a689f5feef37335e646e5d7d15215c5ba775902138c2f6e84ca",
     "action": "5d205ef073eda9b59903b310f8e3082e0e26897da2adcd61b25545d4d6f5ff37",
     "expression": "dialog.finished.connect(lambda _: setattr(self, 'dialog', None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/archived_logs_dialog.py",
-    "file_code_sha256": "3dd666ade5b8c20bf618afefecb0a85157bd497edaffa311ec688c559d767b7f",
+    "file_code_sha256": "92b2617890e87a689f5feef37335e646e5d7d15215c5ba775902138c2f6e84ca",
     "action": "70f9a037b9510e1613435659518a5c928ac5896eeba16eaa55f681b27ca2143d",
     "expression": "self.files.currentIndexChanged.connect(self._choose_file)",
     "callbacks": {
@@ -3682,14 +3691,14 @@
   },
   {
     "file": "src/ui/qt/archived_logs_dialog.py",
-    "file_code_sha256": "3dd666ade5b8c20bf618afefecb0a85157bd497edaffa311ec688c559d767b7f",
+    "file_code_sha256": "92b2617890e87a689f5feef37335e646e5d7d15215c5ba775902138c2f6e84ca",
     "action": "90e794dfd45aef3b1d577d441bb6454d9037bc3a136fbcc1a0099ea5f111c8bc",
     "expression": "dialog.logs.export_requested.connect(lambda entries, description: self.workspace.export_logs(entries, description, dialog))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/archived_logs_dialog.py",
-    "file_code_sha256": "3dd666ade5b8c20bf618afefecb0a85157bd497edaffa311ec688c559d767b7f",
+    "file_code_sha256": "92b2617890e87a689f5feef37335e646e5d7d15215c5ba775902138c2f6e84ca",
     "action": "beb39d24e4f71297dab5632c33435776eda140784042cf4e1e05545ce70189ad",
     "expression": "dialog.files_requested.connect(lambda source: self._submit('archive_' + source + '_files'))",
     "callbacks": {
@@ -3698,7 +3707,7 @@
   },
   {
     "file": "src/ui/qt/archived_logs_dialog.py",
-    "file_code_sha256": "3dd666ade5b8c20bf618afefecb0a85157bd497edaffa311ec688c559d767b7f",
+    "file_code_sha256": "92b2617890e87a689f5feef37335e646e5d7d15215c5ba775902138c2f6e84ca",
     "action": "f003b2908a2cde3d25797d8925d7935814f6fd30435a7964a0aeb68498be2678",
     "expression": "dialog.page_requested.connect(self._read)",
     "callbacks": {
@@ -3707,14 +3716,14 @@
   },
   {
     "file": "src/ui/qt/blocker_review.py",
-    "file_code_sha256": "58bd4e653c900b4ff736048b5a86d5e6f7a131f223d89ce900c9cf3ba9a3d6f3",
+    "file_code_sha256": "964a95e2c4b8019ce144c651288ca0d0a2a3ca81659defff4f48fcda97f33826",
     "action": "2fd0a8f8880c30f5e495673ff0784c16eb2c6944c30a4db304b1813373beb070",
     "expression": "box.finished.connect(finished)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/blocker_review.py",
-    "file_code_sha256": "58bd4e653c900b4ff736048b5a86d5e6f7a131f223d89ce900c9cf3ba9a3d6f3",
+    "file_code_sha256": "964a95e2c4b8019ce144c651288ca0d0a2a3ca81659defff4f48fcda97f33826",
     "action": "828748472639be4f17828ccc8e581f175c7ed8a5a29f5ff676a2c018fe91a82f",
     "expression": "bar.messageChanged.connect(self._clear_status_action)",
     "callbacks": {
@@ -3723,7 +3732,7 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "028bba4f529ad0436ddc4fd65d78266adea93e7cc32461fe3956118023306635",
     "expression": "row.changed.connect(self._changed)",
     "callbacks": {
@@ -3732,21 +3741,21 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "2e7b3b5df9b69cdef8502d77e899468d24d793c1ab4682da665766320bc34379",
     "expression": "self.port.currentTextChanged.connect(lambda *_: self.changed.emit())",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "38157e650d2ab84a67a21a73a110188d4c4fcc8e055b3234e0e4a5e2894e2c5d",
     "expression": "menu.aboutToHide.connect(menu.deleteLater)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "4838abf0c5331aaf396384075d7410d47b7e415d8b23d6369d26b2e13f362862",
     "expression": "action.triggered.connect(lambda _checked, field=key, caption=title: self._edit_dut(row, field, caption))",
     "callbacks": {
@@ -3755,7 +3764,7 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "5f6be98c41b063b82ad50f1268122d637d2f61da378b0789c6fd06c6cd1accfe",
     "expression": "self.show_all_resources.toggled.connect(self._resource_mode_changed)",
     "callbacks": {
@@ -3764,16 +3773,16 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "626c37ee8be46ea2549c8ce0dedd6aea7357ec9846a567a4ed98cf158a01fcf9",
     "expression": "row.vlan.textActivated.connect(lambda name: self._adapter_selected(row, name))",
     "callbacks": {
-      "_adapter_selected": "0181783add2d075f23ea7e9722e6a22115342f3bc6cb81b199725a09ce2eb481"
+      "_adapter_selected": "77ec6b5ac3fb17e5765247e09e80af1e15447b65124ab0c3310694c54d0cb106"
     }
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "648921d4614427d1b0b7b142f4f2a6d83528b5e5d0e3fe8ce7468484e73c9d81",
     "expression": "self.device_ip.textChanged.connect(self._changed)",
     "callbacks": {
@@ -3782,21 +3791,21 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "8647df5285b1085fae28892797739adc2b556d11217545a23df9428982bb0fa1",
     "expression": "self.enabled.toggled.connect(lambda *_: self.changed.emit())",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "9c17ee9de06c058fc73c75428fe7700ea69873bc6df684c96df24bf4f7c7bf62",
     "expression": "self.power_channel.currentIndexChanged.connect(lambda *_: self.changed.emit())",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "d110615668baec074aec64e5ee2597979117369298f8e7e61a6895f714b65f43",
     "expression": "self.power_port.currentTextChanged.connect(self._power_changed)",
     "callbacks": {
@@ -3805,7 +3814,7 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "dbf7e6856d0ad2b28cd07f05d22b8cb92bf0dcb52da7f74291cde749242eab2e",
     "expression": "row.customContextMenuRequested.connect(lambda point: self._dut_menu(row, point))",
     "callbacks": {
@@ -3814,7 +3823,7 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "ddfcf0f79746ecc3f053a2e5b82c88d416144b0a5ea31a47250188575801beb3",
     "expression": "self.vlan.currentTextChanged.connect(self._vlan_changed)",
     "callbacks": {
@@ -3823,14 +3832,14 @@
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "ef85618d69010a50a8311ab3b36da32bf5a2ce2adc442e4e41ea7ab0c3a97946",
     "expression": "review.finished.connect(finished)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/channel_configuration_dialog.py",
-    "file_code_sha256": "a767b62beee7aea474657d8b838bf2b80b115f8eaa541228b985e57b7d7941fc",
+    "file_code_sha256": "71c0399bcbd98e06683148214eefdb2b3000ba3b61bc3c4e6154bbbf647a9a09",
     "action": "f2438d3ffcaca9a3581c380ce9adfa03690cd33f278b087c83e5f126798ae931",
     "expression": "choice.currentIndexChanged.connect(self._changed)",
     "callbacks": {
@@ -3959,7 +3968,7 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "0e3079cbd992f86b2f018f25cff09197991297e711945463788c1a8d99f627a7",
     "expression": "field.currentIndexChanged.connect(self._changed)",
     "callbacks": {
@@ -3968,7 +3977,7 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "253b0df555f6a11abf906199e6d4d5284e3864a21b64e20151483c48e3cf7c65",
     "expression": "self.property_page.edited.connect(self._changed)",
     "callbacks": {
@@ -3977,14 +3986,14 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "27c0f7051eb11e0b87c2b7b994fb0051486660f740e2674f47ae0c72a19e7a34",
     "expression": "fields['security_source'].currentIndexChanged.connect(update)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "32c4a05e2cb1fa28c44976e2895cad15a41fc653fea1fc2e51dafaf549ee743b",
     "expression": "menu.addAction('添加期望段', lambda : self.add_segment(row))",
     "callbacks": {
@@ -3993,7 +4002,7 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "390e046bbcf9e32220c4d2655f28b9c171d4dbe661a98829efb92a0c62ef5809",
     "expression": "text.textChanged.connect(self._changed)",
     "callbacks": {
@@ -4002,14 +4011,14 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "3c9a14e060588ac227281863badfe39abd86272e9ecbd86a843916e40fde42cc",
     "expression": "self.property_page.export_requested.connect(lambda destination: self.property_export_requested.emit(dict(token=self.draft.token, destination=destination)))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "3e7071029bf4e490002bf11f1f993ea528ba8918b9248912b97f0cccc99a1911",
     "expression": "negate.toggled.connect(self._changed)",
     "callbacks": {
@@ -4018,14 +4027,14 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "48f48b2f3ac7ddae3e28d64532a44007be2694658f557df48f1a5cc42b6321c2",
     "expression": "fields['connection_test_mode'].currentIndexChanged.connect(update)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "5d9f1d99056dd8447751be9113ea9bfebfa5795aaa2e29254946e495a0f950f2",
     "expression": "field.toggled.connect(self._changed)",
     "callbacks": {
@@ -4034,28 +4043,28 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "665113d51447862f3a73c036ad61e4fa43c1472612292a53d98d2a0b4127912b",
     "expression": "self.version_channel.currentIndexChanged.connect(lambda : self.version_button.setEnabled(self.version_channel.currentData() is not None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "66b0dc370f2bdbae07adafc1afd9da26dbc22f5651264891e6468c260a546eb7",
     "expression": "fields['wireless_ping_enable'].toggled.connect(update)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "6a9f2238793b1198cff2b5cddf147d022ed63fbd369291acc1796d437332828c",
     "expression": "dict(command=command, retry_times=retry, expected_segments=segments)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "6cc196a6fe3536f5afc94c59226841a896f1311b1a0cca449ae34bbfc075d263",
     "expression": "field.currentIndexChanged.connect(self._credentials_state)",
     "callbacks": {
@@ -4064,7 +4073,7 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "77f900e718d0c5300722da030c043b73ef77185652cccf6df5e2b9b9a8433d4c",
     "expression": "self.property_page.confirm_capture_requested.connect(self.request_property_confirm)",
     "callbacks": {
@@ -4073,7 +4082,7 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "7f8e4b09f14ffbeea8dbe037b193a2a70fbe76d45946964213d0fe581c624305",
     "expression": "self.interval.textChanged.connect(self._changed)",
     "callbacks": {
@@ -4082,21 +4091,21 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "845a6dea1799688d76f49c20303cafe2d098635224f2dd0073723eadf10ca613",
     "expression": "self.property_page.history_requested.connect(lambda args: self.property_history_requested.emit(dict(args, token=self.draft.token)))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "8a97425852a083f65302a5f2d3ad04a0ece615550dc48c880821559f1d95e95a",
     "expression": "dict(widget=group, number=number, command=command, retry=retry, segments=[], layout=content)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "a5446bdd27e8a02a6518d84b66eb2720862289ae3943535290e18b1b5c592ff6",
     "expression": "retry.textChanged.connect(self._changed)",
     "callbacks": {
@@ -4105,7 +4114,7 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "b37ce07d7a1f3e4e77bf7c4fb75494dd9f5721132f8b64fb758418e59ddeb58a",
     "expression": "command.textChanged.connect(self._changed)",
     "callbacks": {
@@ -4114,7 +4123,7 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "b6e88c55a530591f3cb52c64708b0b7060a4ff5efa1b3f83b6893650bb5f1662",
     "expression": "self._checkpoint_timer.timeout.connect(self._checkpoint)",
     "callbacks": {
@@ -4123,7 +4132,7 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "c11b944f9afa8505fb2accc72e33e8d0dcb6b242f2ef0a241d4c49a9defcd96c",
     "expression": "field.textChanged.connect(self._changed)",
     "callbacks": {
@@ -4132,7 +4141,7 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "d39491a66c0b5928487085eff31b934f1f2e5028828804fa1a036932b86fa4ea",
     "expression": "self.property_page.capture_requested.connect(self.request_property_capture)",
     "callbacks": {
@@ -4141,14 +4150,14 @@
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "e803f754ee3d3da260c4bd5eecaf04bdf1d54cd10aecf54e7e69ac6abd01e346",
     "expression": "dict(command=row['command'].text(), retry_times=row['retry'].text(), expected_segments=[dict(text=segment['text'].text(), negate=segment['negate'].isChecked()) for segment in row['segments']])",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/configuration_dialog.py",
-    "file_code_sha256": "6076e78eb7974021c05271cdd40c02f4b278de7c913b3563d3d177dff9420a69",
+    "file_code_sha256": "55634969fb7332c79878b1b2cea408b2ec7f5cd2b79f3df207f105dfd3648614",
     "action": "ee9bbe24f6868006a6cf65ac4019023ddb2d7c9cfd3dd035f50e541683ab7972",
     "expression": "menu.addAction('删除命令', lambda : self.remove_command(row))",
     "callbacks": {
@@ -4198,14 +4207,14 @@
   },
   {
     "file": "src/ui/qt/dashboard.py",
-    "file_code_sha256": "4f71ea16ac927c89ac92b5b7e318965f9e41e34efb5cce280c259e0068a60b8a",
+    "file_code_sha256": "0a84fbb13e82aefb5e2e055ee08dc1d07d243472e13e19cbc4e39f8ff558f350",
     "action": "062036071b107cb6cd941cb03224e637016e3cc002e3068ad5f530099d41985c",
     "expression": "self.attention.requested.connect(self.attention_requested.emit)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/dashboard.py",
-    "file_code_sha256": "4f71ea16ac927c89ac92b5b7e318965f9e41e34efb5cce280c259e0068a60b8a",
+    "file_code_sha256": "0a84fbb13e82aefb5e2e055ee08dc1d07d243472e13e19cbc4e39f8ff558f350",
     "action": "1c5417e0e42ba3250407e3ede655d379903ad194b72273d02833cc1779220e8f",
     "expression": "self.projects.currentIndexChanged.connect(self._update_summary)",
     "callbacks": {
@@ -4214,7 +4223,7 @@
   },
   {
     "file": "src/ui/qt/dashboard.py",
-    "file_code_sha256": "4f71ea16ac927c89ac92b5b7e318965f9e41e34efb5cce280c259e0068a60b8a",
+    "file_code_sha256": "0a84fbb13e82aefb5e2e055ee08dc1d07d243472e13e19cbc4e39f8ff558f350",
     "action": "443974a59d44e22544da902eaa4ad656cc8ad22e69ef8b0548cd7df59c78f69c",
     "expression": "self.table.clicked.connect(self._selected)",
     "callbacks": {
@@ -4223,7 +4232,7 @@
   },
   {
     "file": "src/ui/qt/dashboard.py",
-    "file_code_sha256": "4f71ea16ac927c89ac92b5b7e318965f9e41e34efb5cce280c259e0068a60b8a",
+    "file_code_sha256": "0a84fbb13e82aefb5e2e055ee08dc1d07d243472e13e19cbc4e39f8ff558f350",
     "action": "6c5545cf89b702a66a64b1c49827f3b4c68eaf71811dc874feaf688c6ed13b1c",
     "expression": "self.cards.activated.connect(self._activate_from_keyboard)",
     "callbacks": {
@@ -4232,7 +4241,7 @@
   },
   {
     "file": "src/ui/qt/dashboard.py",
-    "file_code_sha256": "4f71ea16ac927c89ac92b5b7e318965f9e41e34efb5cce280c259e0068a60b8a",
+    "file_code_sha256": "0a84fbb13e82aefb5e2e055ee08dc1d07d243472e13e19cbc4e39f8ff558f350",
     "action": "9233f2c00e5f5a4ba79f30fa6ca951efc38b003fbfd8c5f384a61b6bcd80e2b0",
     "expression": "self.cards.clicked.connect(self._selected)",
     "callbacks": {
@@ -4241,7 +4250,7 @@
   },
   {
     "file": "src/ui/qt/dashboard.py",
-    "file_code_sha256": "4f71ea16ac927c89ac92b5b7e318965f9e41e34efb5cce280c259e0068a60b8a",
+    "file_code_sha256": "0a84fbb13e82aefb5e2e055ee08dc1d07d243472e13e19cbc4e39f8ff558f350",
     "action": "a4bb236a945fbec434342c08b7a6ddbdbae26bc04aa7abc993877f0f8546b485",
     "expression": "self.table.activated.connect(self._activate_from_keyboard)",
     "callbacks": {
@@ -4250,7 +4259,7 @@
   },
   {
     "file": "src/ui/qt/dashboard.py",
-    "file_code_sha256": "4f71ea16ac927c89ac92b5b7e318965f9e41e34efb5cce280c259e0068a60b8a",
+    "file_code_sha256": "0a84fbb13e82aefb5e2e055ee08dc1d07d243472e13e19cbc4e39f8ff558f350",
     "action": "cc21ae79c2503bc4b96d0a704f8310ef6500e27b4ac2ac47fee64d22a8b0c2f9",
     "expression": "self.state_filter.currentIndexChanged.connect(self._filter)",
     "callbacks": {
@@ -4259,7 +4268,7 @@
   },
   {
     "file": "src/ui/qt/dashboard.py",
-    "file_code_sha256": "4f71ea16ac927c89ac92b5b7e318965f9e41e34efb5cce280c259e0068a60b8a",
+    "file_code_sha256": "0a84fbb13e82aefb5e2e055ee08dc1d07d243472e13e19cbc4e39f8ff558f350",
     "action": "dfcb99e795b9fb1fa3923b28416152b61ebe9827d807becd083a6c1d008af25b",
     "expression": "self.search.textChanged.connect(self._filter)",
     "callbacks": {
@@ -4268,7 +4277,7 @@
   },
   {
     "file": "src/ui/qt/dut_configuration_dialog.py",
-    "file_code_sha256": "1c99f25e0ee2540c6758df8f4e4177b49048ce9cc73f09c7b718ebda3d23964b",
+    "file_code_sha256": "c24b1ae426a78f4dcc73a771be0053b48ed09f087e59625f07efa2139db4fa96",
     "action": "0b58c9274b82494ae377ec692b09a0952b39f03f8ee044c2ef1dde911a723cc2",
     "expression": "panel.query_index_changed.connect(lambda : self._invalidate_feature('voice'))",
     "callbacks": {
@@ -4277,7 +4286,7 @@
   },
   {
     "file": "src/ui/qt/dut_configuration_dialog.py",
-    "file_code_sha256": "1c99f25e0ee2540c6758df8f4e4177b49048ce9cc73f09c7b718ebda3d23964b",
+    "file_code_sha256": "c24b1ae426a78f4dcc73a771be0053b48ed09f087e59625f07efa2139db4fa96",
     "action": "4e5bc41a16a2f9fcfe3f1d323f1c9ace7067e79662d1054916e956c46ead80e8",
     "expression": "panel.dual_changed.connect(lambda checked, name=feature: self._sync_dual(name, checked))",
     "callbacks": {
@@ -4286,7 +4295,7 @@
   },
   {
     "file": "src/ui/qt/dut_configuration_dialog.py",
-    "file_code_sha256": "1c99f25e0ee2540c6758df8f4e4177b49048ce9cc73f09c7b718ebda3d23964b",
+    "file_code_sha256": "c24b1ae426a78f4dcc73a771be0053b48ed09f087e59625f07efa2139db4fa96",
     "action": "61d78b063abc01c7d580ef329762f5031cc3a82e4372e8fee31801ca022caef6",
     "expression": "self._status_layout_timer.timeout.connect(self._fit_status_height)",
     "callbacks": {
@@ -4295,7 +4304,7 @@
   },
   {
     "file": "src/ui/qt/dut_configuration_dialog.py",
-    "file_code_sha256": "1c99f25e0ee2540c6758df8f4e4177b49048ce9cc73f09c7b718ebda3d23964b",
+    "file_code_sha256": "c24b1ae426a78f4dcc73a771be0053b48ed09f087e59625f07efa2139db4fa96",
     "action": "80e2216804925717a580f9f236c63561ee0734fd872973c4a38b7fd588fb1bcd",
     "expression": "tabs.currentChanged.connect(self._switch_feature)",
     "callbacks": {
@@ -4304,7 +4313,7 @@
   },
   {
     "file": "src/ui/qt/dut_configuration_dialog.py",
-    "file_code_sha256": "1c99f25e0ee2540c6758df8f4e4177b49048ce9cc73f09c7b718ebda3d23964b",
+    "file_code_sha256": "c24b1ae426a78f4dcc73a771be0053b48ed09f087e59625f07efa2139db4fa96",
     "action": "b560eca3b3cb749695ec608b4c5b16ecb927e6873f3b010180582a911425bd07",
     "expression": "check.toggled.connect(self._invalidate_status)",
     "callbacks": {
@@ -4313,7 +4322,7 @@
   },
   {
     "file": "src/ui/qt/dut_configuration_dialog.py",
-    "file_code_sha256": "1c99f25e0ee2540c6758df8f4e4177b49048ce9cc73f09c7b718ebda3d23964b",
+    "file_code_sha256": "c24b1ae426a78f4dcc73a771be0053b48ed09f087e59625f07efa2139db4fa96",
     "action": "cf6e8b564790900f66f8c78642ca298ce2a8d98b8ec6db0cdc95bd7aa07557a4",
     "expression": "splitter.splitterMoved.connect(self._status_dragged)",
     "callbacks": {
@@ -4322,7 +4331,7 @@
   },
   {
     "file": "src/ui/qt/dut_configuration_dialog.py",
-    "file_code_sha256": "1c99f25e0ee2540c6758df8f4e4177b49048ce9cc73f09c7b718ebda3d23964b",
+    "file_code_sha256": "c24b1ae426a78f4dcc73a771be0053b48ed09f087e59625f07efa2139db4fa96",
     "action": "e311bdb3c82646a7888af0c75506a90e76e199e945a9e71b6e8724db18afbab7",
     "expression": "panel.query_index_changed.connect(lambda name=feature: self._invalidate_feature(name))",
     "callbacks": {
@@ -4331,7 +4340,7 @@
   },
   {
     "file": "src/ui/qt/dut_configuration_dialog.py",
-    "file_code_sha256": "1c99f25e0ee2540c6758df8f4e4177b49048ce9cc73f09c7b718ebda3d23964b",
+    "file_code_sha256": "c24b1ae426a78f4dcc73a771be0053b48ed09f087e59625f07efa2139db4fa96",
     "action": "f659f9b8987fd04851e2a9dbf4399d4ab6496be4389d98fe232d0625d9084785",
     "expression": "self.password.textChanged.connect(self._invalidate_status)",
     "callbacks": {
@@ -4340,7 +4349,7 @@
   },
   {
     "file": "src/ui/qt/dut_configuration_dialog.py",
-    "file_code_sha256": "1c99f25e0ee2540c6758df8f4e4177b49048ce9cc73f09c7b718ebda3d23964b",
+    "file_code_sha256": "c24b1ae426a78f4dcc73a771be0053b48ed09f087e59625f07efa2139db4fa96",
     "action": "f967ee0b39dfea18cf8e76743ee8ef43e7464be9065203be716b9b3f041c8201",
     "expression": "self.username.textChanged.connect(self._invalidate_status)",
     "callbacks": {
@@ -4401,7 +4410,7 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "757d3a88be9b8eac0c703ee9e9b3ffd83c99de7bd2e530568f964d82daaa7e8f",
+    "file_code_sha256": "955ebc1964e390d51683f4ac483d518dc9d06b369a82d717d2e9f3fcda7ab180",
     "action": "07bd679eaa76e48ff6b124120bf2dbe40179943f32f6616c017e2df86dce0c08",
     "expression": "self.firmware.textChanged.connect(self._update_controls)",
     "callbacks": {
@@ -4410,7 +4419,7 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "757d3a88be9b8eac0c703ee9e9b3ffd83c99de7bd2e530568f964d82daaa7e8f",
+    "file_code_sha256": "955ebc1964e390d51683f4ac483d518dc9d06b369a82d717d2e9f3fcda7ab180",
     "action": "15c15e514909f9ca857adcf2e48473f01d4b543efbcb8163424f7cb48a7c0049",
     "expression": "self.boot.currentTextChanged.connect(self._update_controls)",
     "callbacks": {
@@ -4419,7 +4428,7 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "757d3a88be9b8eac0c703ee9e9b3ffd83c99de7bd2e530568f964d82daaa7e8f",
+    "file_code_sha256": "955ebc1964e390d51683f4ac483d518dc9d06b369a82d717d2e9f3fcda7ab180",
     "action": "5e637c49d216d59c12b9c37f7f40e5f95513603330e6f8d099417aa4cf3e7530",
     "expression": "self.transfer.currentTextChanged.connect(self._update_controls)",
     "callbacks": {
@@ -4428,7 +4437,7 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "757d3a88be9b8eac0c703ee9e9b3ffd83c99de7bd2e530568f964d82daaa7e8f",
+    "file_code_sha256": "955ebc1964e390d51683f4ac483d518dc9d06b369a82d717d2e9f3fcda7ab180",
     "action": "5f2c495085eb1522dae0869234c9e79f3952d9c31c53a8a38263441add9d9b9d",
     "expression": "self.username.textChanged.connect(self._update_controls)",
     "callbacks": {
@@ -4437,7 +4446,7 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "757d3a88be9b8eac0c703ee9e9b3ffd83c99de7bd2e530568f964d82daaa7e8f",
+    "file_code_sha256": "955ebc1964e390d51683f4ac483d518dc9d06b369a82d717d2e9f3fcda7ab180",
     "action": "6a7b74f3a08e2a6272b57067b0857a53062782c3378057d85fe48301fce73101",
     "expression": "self.password.textChanged.connect(self._update_controls)",
     "callbacks": {
@@ -4446,7 +4455,7 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "757d3a88be9b8eac0c703ee9e9b3ffd83c99de7bd2e530568f964d82daaa7e8f",
+    "file_code_sha256": "955ebc1964e390d51683f4ac483d518dc9d06b369a82d717d2e9f3fcda7ab180",
     "action": "a3ebfbf385475f6fefb08554b9a9edb7e26cb8f85bb7c631f2ab2360b5699ad9",
     "expression": "check.toggled.connect(self._update_controls)",
     "callbacks": {
@@ -4455,14 +4464,14 @@
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "757d3a88be9b8eac0c703ee9e9b3ffd83c99de7bd2e530568f964d82daaa7e8f",
+    "file_code_sha256": "955ebc1964e390d51683f4ac483d518dc9d06b369a82d717d2e9f3fcda7ab180",
     "action": "bcd71ba2947a2c18e89c652ed72e5f28fb49ef88da636efd0d4fa29a520a0fcc",
     "expression": "actions.rejected.connect(dialog.reject)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/firmware_upgrade_dialog.py",
-    "file_code_sha256": "757d3a88be9b8eac0c703ee9e9b3ffd83c99de7bd2e530568f964d82daaa7e8f",
+    "file_code_sha256": "955ebc1964e390d51683f4ac483d518dc9d06b369a82d717d2e9f3fcda7ab180",
     "action": "d17099792f496d0b6a9d79a7d33d8efa87f2531c8f31179f45dc43b6d620bfad",
     "expression": "self.mode.currentTextChanged.connect(self._mode_changed)",
     "callbacks": {
@@ -4471,7 +4480,7 @@
   },
   {
     "file": "src/ui/qt/imported_connection_dialog.py",
-    "file_code_sha256": "326718d84243f4385cba7037ec6f8616e2b8a6691016f9af7211b07d7c506d9b",
+    "file_code_sha256": "fdcd1bff04b54d560d01b025697331d2a4a8ce3cd6a223b7e45b7e062db8f52b",
     "action": "0f7060dbf25817437f4e8adc6714f2b633ac5be72622b942a7c3b7d9269a3f5c",
     "expression": "self.candidates.currentIndexChanged.connect(self._sync)",
     "callbacks": {
@@ -4498,23 +4507,23 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "01b3b51306abe530fb3d7ec070010656ff9895b8a32f1bfa6efaf98a96e2a590",
     "expression": "dialog.finished.connect(finished)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "1839e131ab61fc2568b21d75336685a40a3029292463e219ed007c21cfaca9ed",
     "expression": "self.file_menu.addAction('汇总所选通道留存资料…', self._request_summary)",
     "callbacks": {
-      "_request_summary": "6688f4e2cf5be895c2bc8ace27842022f0564bc304095cd5a7f60ce895f77d29"
+      "_request_summary": "109e2d9c2e31388c6b8882ca381a55129719b4e44c82c7f8beb46993489eab43"
     }
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "18c7dd0f5ed3caf49159f24db93d59dd22f930394a18f1b81a739f23a5971f40",
     "expression": "dialog.stop_requested.connect(lambda job: self._submit(dialog, 'job_stop_active', job))",
     "callbacks": {
@@ -4523,7 +4532,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "239f39a80ee444855224c5fce0dc72a897a53a1aadbf5875eadcdce9bbeb1f8f",
     "expression": "self.logs.level.currentIndexChanged.connect(self._update_filter_feedback)",
     "callbacks": {
@@ -4532,7 +4541,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "250ff2e79c02d7c783f2228a9434e7d53b81ca0f061bd9cc9cdf7eeecb3ca2bf",
     "expression": "self.file_menu.addAction('保存本次留存报告', self._request_save_report)",
     "callbacks": {
@@ -4541,7 +4550,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "2837306678f7099fa0c55b4b7cce5348ab275e820fe18ca518dd8c346954e2dd",
     "expression": "dialog.jobs_requested.connect(lambda before: self._submit(dialog, 'history_jobs', before))",
     "callbacks": {
@@ -4550,7 +4559,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "3695041e262e1ce82d0571f8c70160ff9a911e96d21dcb90f436e4213806a53e",
     "expression": "self.files.itemSelectionChanged.connect(self._summary_selection_changed)",
     "callbacks": {
@@ -4559,7 +4568,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "37cfa64c97d2dea46ca3fd291f792906443677f32ab055bd29cef25680cb865e",
     "expression": "dialog.source.currentIndexChanged.connect(lambda *_: self._summary_context_changed())",
     "callbacks": {
@@ -4568,7 +4577,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "3f952bc402318ab42bf6ec415e58c52e7da9eec7e940673ad4843502b1f1e9c0",
     "expression": "self.logs.scope.currentIndexChanged.connect(self._update_filter_feedback)",
     "callbacks": {
@@ -4577,14 +4586,14 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "4144b1a218141ac75eab0e5d028bcfc8135f3fa6ab683e0c338d253bd791bfdc",
     "expression": "view.finished.connect(lambda _: setattr(dialog, 'saved_reports_dialog', None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "45839ab5c894ec2275060523633ea2637c100a98dbc44af3e659cb3f1820fa30",
     "expression": "self.source.currentIndexChanged.connect(self._select_source)",
     "callbacks": {
@@ -4593,7 +4602,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "5738146b9a7c983733c0784d71ddd5ca566bd62736b344de4a0abd6a1e25056d",
     "expression": "files.summary_scope_changed.connect(lambda : self._cancel_summary(files, '选定范围已变化，汇总结果作废。'))",
     "callbacks": {
@@ -4602,14 +4611,14 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "59345cd233484d56033472c6b52981c418b63d37e8a53702e5809dcd367e5d94",
     "expression": "files.finished.connect(finished)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "5b61fd98c25ef0e534f535fcffd25f65d353298000aa14bf007c83cb1ed86ff8",
     "expression": "files.save_report_requested.connect(lambda original, target: self._save_material_report(dialog, files, original, target))",
     "callbacks": {
@@ -4618,7 +4627,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "5c96665156b6a2fafb7ce524ad7de7d1f6e26e8a1c4ca347b073548cb018ce84",
     "expression": "self.job_menu.addAction('请求安全停止…', self._request_stop)",
     "callbacks": {
@@ -4627,7 +4636,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "6bbced2cddc1de3766ff34738609a7292362f2f8ab411bfe3b7926a38b56cb0e",
     "expression": "self.files.customContextMenuRequested.connect(self._file_menu)",
     "callbacks": {
@@ -4636,7 +4645,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "6d4a791bf0245fd464cbd83e2007408d77b8bf8f154a7ee66866401605421f76",
     "expression": "self.logs.search.textChanged.connect(self._update_filter_feedback)",
     "callbacks": {
@@ -4645,7 +4654,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "6f209f7456839f755fa21e34b0ecb5c298f981f0b2d7bc6289ca13815667980a",
     "expression": "files.summary_cancelled.connect(lambda : self._request_summary_cancel(files))",
     "callbacks": {
@@ -4654,7 +4663,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "73356bd50d04f44ae18d29437a9397c23ae5775bff7303ce21b14db734d5ed1b",
     "expression": "dialog.legacy_requested.connect(lambda before: self._submit(dialog, 'history_legacy_runs', before))",
     "callbacks": {
@@ -4663,7 +4672,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "7d15a91f0f30a5515e9277fb232c4b0d62125ee582ee705890db5ee76bbc58d0",
     "expression": "self.job_menu.addAction('查看已保存留存报告…', self._request_saved_reports)",
     "callbacks": {
@@ -4672,7 +4681,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "84516bb1c81d347258affaac3a892b01b92670233e3d02a3aee2395de3bc5c7b",
     "expression": "dialog.events_requested.connect(lambda job, before, filters: self._submit(dialog, 'history_events', before, job, filters))",
     "callbacks": {
@@ -4681,21 +4690,21 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "89134926eaaa68a3d7110e685f37cad4303bae5c258750b87941edf10af7285b",
     "expression": "files.open_requested.connect(open_file)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "90e794dfd45aef3b1d577d441bb6454d9037bc3a136fbcc1a0099ea5f111c8bc",
     "expression": "dialog.logs.export_requested.connect(lambda entries, description: self.workspace.export_logs(entries, description, dialog))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "a380e538afd86d6d3a7401768aeea6b8509d4a784251c00eabc57fa5d9c7f3e3",
     "expression": "workspace.window.project_context_updated.connect(self._summary_context_changed)",
     "callbacks": {
@@ -4704,7 +4713,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "b6525dfe01f8e035cd6c775ce31f424456243b763fb74bfc94b4bbd2a399346a",
     "expression": "dialog.jobs.currentIndexChanged.connect(lambda *_: self._summary_context_changed())",
     "callbacks": {
@@ -4713,7 +4722,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "c342ef43a7487f5dd3985680711d47c28ae5a81750d14a28623dfb2c76e57f9f",
     "expression": "self.reports.currentItemChanged.connect(self._show_report)",
     "callbacks": {
@@ -4722,7 +4731,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "c67b63df752702631c85ac8958f649779508d98ebf81a0c2183c68c0f1679f4c",
     "expression": "self.job_menu.addAction('查看批次结果文件…', self._request_result_files)",
     "callbacks": {
@@ -4731,7 +4740,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "d370e04ac8bdd0ce72886968fcf5b569080ab498a414ee2a8e65701257bfb80c",
     "expression": "dialog.saved_reports_requested.connect(lambda job: self._read_saved_reports(dialog, job))",
     "callbacks": {
@@ -4740,7 +4749,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "d9808b40d1f85fe5e84a23e5d3d7a4552f644ae5cca8164b0b45e2506f469b35",
     "expression": "dialog.result_files_requested.connect(lambda job: self._submit(dialog, 'history_result_files', job))",
     "callbacks": {
@@ -4749,7 +4758,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "e0f53f813ad3defe1c28db95d2de216c1019f6c14524ad5890908da3c22fdb86",
     "expression": "files.summary_requested.connect(lambda target: self._start_summary(dialog, files, target))",
     "callbacks": {
@@ -4758,7 +4767,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "edc4715a9733c63bf2583487fb0caa09034994052366aae2274571e7c7b979a6",
     "expression": "self.jobs.customContextMenuRequested.connect(self._job_menu)",
     "callbacks": {
@@ -4767,7 +4776,7 @@
   },
   {
     "file": "src/ui/qt/log_history_dialog.py",
-    "file_code_sha256": "57581a13785165791df4e719fbcdcc0bd70d044d4538c19d1e35217cdb35dd1b",
+    "file_code_sha256": "b69f78270998b6b4b51aeeace2f6784bc41418caad211525a028bdc10ed3a61d",
     "action": "f398593f30eb8d871902446491fe11d90c71166273abce6626b9ee5beacfa4bb",
     "expression": "self.jobs.currentIndexChanged.connect(self._select_job)",
     "callbacks": {
@@ -4776,7 +4785,14 @@
   },
   {
     "file": "src/ui/qt/log_panel.py",
-    "file_code_sha256": "ba6b875d4d989624efddd1e5a7c5c85390f5547fab016df1379febf82473e4da",
+    "file_code_sha256": "03f768a7fca145cb13509f9bded47fe1fcd64d5eba01f36c941d9838128111b6",
+    "action": "19e607343ddaa0ab360a331e69842e4722cd8b85ecfdee36c60060c230bee2bf",
+    "expression": "self.project_filter.currentIndexChanged.connect(self.project_filter.refresh_caption)",
+    "callbacks": {}
+  },
+  {
+    "file": "src/ui/qt/log_panel.py",
+    "file_code_sha256": "03f768a7fca145cb13509f9bded47fe1fcd64d5eba01f36c941d9838128111b6",
     "action": "4810d6dc1ffb55a7bc08037801f707dbf9b62ccf407dd820720c78f501c3114b",
     "expression": "self.scope.currentIndexChanged.connect(self.render)",
     "callbacks": {
@@ -4785,16 +4801,16 @@
   },
   {
     "file": "src/ui/qt/log_panel.py",
-    "file_code_sha256": "ba6b875d4d989624efddd1e5a7c5c85390f5547fab016df1379febf82473e4da",
+    "file_code_sha256": "03f768a7fca145cb13509f9bded47fe1fcd64d5eba01f36c941d9838128111b6",
     "action": "525567331aa125e1b7bae938cf9cffcdab048ff8cfa3116371ab5d6e63d5a791",
     "expression": "self.project_filter.opening.connect(self._refresh_project_choices)",
     "callbacks": {
-      "_refresh_project_choices": "678f42d02917cf018cceef2df6098462790716fe1e59aa2073d9accfc8a987aa"
+      "_refresh_project_choices": "535a1adc6ed3fce9e8dc89bb42e2932ea6a58a95d0358e666a9c338615456e63"
     }
   },
   {
     "file": "src/ui/qt/log_panel.py",
-    "file_code_sha256": "ba6b875d4d989624efddd1e5a7c5c85390f5547fab016df1379febf82473e4da",
+    "file_code_sha256": "03f768a7fca145cb13509f9bded47fe1fcd64d5eba01f36c941d9838128111b6",
     "action": "5bd61505a494e15d5fc86f6a2bf290dc5c1e0b13c60835e598aa7bcc1faacbe1",
     "expression": "self.level.currentIndexChanged.connect(self.render)",
     "callbacks": {
@@ -4803,7 +4819,7 @@
   },
   {
     "file": "src/ui/qt/log_panel.py",
-    "file_code_sha256": "ba6b875d4d989624efddd1e5a7c5c85390f5547fab016df1379febf82473e4da",
+    "file_code_sha256": "03f768a7fca145cb13509f9bded47fe1fcd64d5eba01f36c941d9838128111b6",
     "action": "6fccaf3502577c3ef0ea77f7088f77eab3191bfc83c1f9897aed0434ad5b44cf",
     "expression": "self.search.textChanged.connect(self.render)",
     "callbacks": {
@@ -4812,7 +4828,7 @@
   },
   {
     "file": "src/ui/qt/log_panel.py",
-    "file_code_sha256": "ba6b875d4d989624efddd1e5a7c5c85390f5547fab016df1379febf82473e4da",
+    "file_code_sha256": "03f768a7fca145cb13509f9bded47fe1fcd64d5eba01f36c941d9838128111b6",
     "action": "a0d66f3167d3c2a48896919578d9fddbf0070ed2b1b30d94c7a47e30b3a4ff85",
     "expression": "self.project_filter.currentIndexChanged.connect(self.render)",
     "callbacks": {
@@ -4821,7 +4837,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "16974af4dbfb20a54f878d6f1e64a0f421dff3bc0937fc1def3e43937bbc81f2",
     "expression": "self.dashboard.attention_requested.connect(self._locate_attention)",
     "callbacks": {
@@ -4830,7 +4846,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "3a4bbc8e89a5f69d82a4d0ac44521f540652d923a24dd23a604ea6e8871446ad",
     "expression": "self.sidebar_search.textChanged.connect(self._filter_navigation)",
     "callbacks": {
@@ -4839,7 +4855,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "4b25d94943a8714fa9c1b371aa701bb25f05dfc78c24073e9e52a594aac300cd",
     "expression": "collapse.clicked.connect(self.toggle_sidebar)",
     "callbacks": {
@@ -4848,14 +4864,14 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "68cce7ba0bf8f759bfa29a3a4734c7c257c1dec19851b83b3fc6272a52e96e60",
     "expression": "view_shortcut.activated.connect(open_view_menu)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "762bac1449c723a302d6d6e3eaf9083be59fab3616bec1e3134b532827072d82",
     "expression": "self.dashboard.project_requested.connect(self.select_project)",
     "callbacks": {
@@ -4864,14 +4880,14 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "7fd8c1d81a1c368ca31acbfc35e805860f6e6947bd440134be4c44f2e4e23d24",
     "expression": "self.dashboard.system_health.layout_changed.connect(lambda : self._layout_timer.start(0))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "8a1fe70f9bf00226866a969ce83ab02047887fcbf64f2f1d40d9ddb222d03d34",
     "expression": "self.templates_page.project_requested.connect(self.select_project)",
     "callbacks": {
@@ -4880,7 +4896,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "99c149f0382d6608748cdc4476eb468b250e3a3b8277b95a99f05ecf7fab6e88",
     "expression": "self.navigation.activated.connect(self._navigation_selected)",
     "callbacks": {
@@ -4889,14 +4905,14 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "99d3949bd730345688dca43fc87ba81c14a549df0868643a215fdb3d6042c4d0",
     "expression": "header.customContextMenuRequested.connect(lambda pos: view_menu.popup(header.mapToGlobal(pos)))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "a11161d95d8037a7a51a62dcffb8cf8de635e0aff570b60a1915cb5aa3fb2c54",
     "expression": "self.detail.back_requested.connect(self.show_dashboard)",
     "callbacks": {
@@ -4905,7 +4921,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "c077a3b23a772ab5c154ee15905360152e49997bc7f775d954b09c3abecec497",
     "expression": "self.navigation.clicked.connect(self._navigation_selected)",
     "callbacks": {
@@ -4914,7 +4930,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "c77f3e304f5ed6f23a3f2e89c342384fc4177af0f2b12e494ac43753c7200e0e",
     "expression": "self.detail.metric_detail_opened.connect(self._record_metric_detail_open)",
     "callbacks": {
@@ -4923,7 +4939,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "d550cb448e20f4f575aa9cccffacaa8beb47eda610e2d33e359eab27e19c330e",
     "expression": "self._layout_timer.timeout.connect(self._fit_log)",
     "callbacks": {
@@ -4932,7 +4948,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "e31d1fbe94d91210b58244090c750fe8069a733de1f6cb553eb7ab573dcfd038",
     "expression": "self.vertical.splitterMoved.connect(self._log_dragged)",
     "callbacks": {
@@ -4941,7 +4957,7 @@
   },
   {
     "file": "src/ui/qt/main_window.py",
-    "file_code_sha256": "e98a390a9cd0627d86f0a680c71078bf6004d6ecc2a4d216d6e4fff62a03d1a2",
+    "file_code_sha256": "f7622ab7cb17b5d9e8bd684a0f840ebf8e694fb38cd6e4b33329fa0b883f802b",
     "action": "eca524c69618e0a163b63ae07fe2cd48f9c0399a676fa70f4003eab60f7c784f",
     "expression": "self.logs.expanded_changed.connect(self._log_expanded)",
     "callbacks": {
@@ -4966,14 +4982,14 @@
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "30cbcafe8d4a7779966c30d339b2c25e8ce1cd10daa3b4240f689d11dca70f45",
     "expression": "self.zcode.addAction(icon, QLineEdit.ActionPosition.TrailingPosition)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "34acad9a5e61dd57fac17395f09883ee526ff86c2ddf3bccc0bff2d3fa0e23cc",
     "expression": "self.model.currentTextChanged.connect(self._update_capacity)",
     "callbacks": {
@@ -4982,7 +4998,7 @@
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "3e955634a925b7849e3edf181f399dc9f75cf3a954bb614c2129c78c501c7e8a",
     "expression": "self.zcode.returnPressed.connect(self._save_cli_path)",
     "callbacks": {
@@ -4991,7 +5007,7 @@
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "47811d70e4c851d785d62ba48311d855ec6dba7a8951a713ab60fe520349d875",
     "expression": "self.fields['base_url'].textChanged.connect(self._update_capacity)",
     "callbacks": {
@@ -5000,7 +5016,7 @@
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "4c964aee19b6fb20ed3a636ba5a8d4203dc52e4dfa9eb28d040bb99c3b764c5d",
     "expression": "self.provider.currentTextChanged.connect(self._provider_changed)",
     "callbacks": {
@@ -5009,7 +5025,7 @@
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "666c353a9a02550b2fe69fa7a70a192454e6e27546f69cd3ad34d44e05816cab",
     "expression": "self.account_menu.addAction('新增配置', lambda : self._draft(ProviderProfile(max_output=QT_DEFAULT_MAX_OUTPUT)))",
     "callbacks": {
@@ -5018,7 +5034,7 @@
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "712ac6f6e9149218a68b992a374622933b4f7933eba24e26173a2fbea5774ad0",
     "expression": "browse.triggered.connect(self._browse_zcode)",
     "callbacks": {
@@ -5027,7 +5043,7 @@
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "73aa1b651b1e51b949318ea9612bcc5d4eb0b83fa0dba03ea946b9ee603256ab",
     "expression": "self.accounts.currentIndexChanged.connect(self._select)",
     "callbacks": {
@@ -5036,7 +5052,7 @@
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "a5238fc5a351aa7721d9779c951da9702958bafdef35c644e05c27b6e42aa6b7",
     "expression": "self.account_menu.addAction('复制当前配置', self._copy)",
     "callbacks": {
@@ -5045,7 +5061,7 @@
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "ba173e85bc46a1a7ab6c3690e8ba45127859838afbe3814018cd69f15ad9a3eb",
     "expression": "self.fields['context_tokens'].textChanged.connect(self._update_capacity)",
     "callbacks": {
@@ -5054,7 +5070,7 @@
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "beac0c1add7e1877e909d751107bd60f3149dddab3a93a28d4e755f50a5c3e70",
     "expression": "self.cli_menu.addAction('保存当前路径', self._save_cli_path)",
     "callbacks": {
@@ -5063,7 +5079,7 @@
   },
   {
     "file": "src/ui/qt/model_settings_dialog.py",
-    "file_code_sha256": "70b79eb6165032b1fcc23eb8f5a112d124261039ea1aef283c9fc9899efab6a6",
+    "file_code_sha256": "478475203fe3b719afb4997454af74727784aac783b429db8ae5309ae1cb9e51",
     "action": "d1d81d60ab811488ca76da0b9bbfea03046d66acf33d516f2e7062387410928b",
     "expression": "self.account_menu.addAction('删除共享配置…', self._delete)",
     "callbacks": {
@@ -5072,7 +5088,7 @@
   },
   {
     "file": "src/ui/qt/module_visual_preview.py",
-    "file_code_sha256": "45be92f69ca9ab0d4d1e9540d2ca054ce1ee47d95edfa1060ed223cf4afd78c1",
+    "file_code_sha256": "acecfef3b409843cf89774b337b363e2bbc2303b423dee51a8d4e2fd2ee55d3b",
     "action": "76579cc614c86bd0f27219266e0736ae9e7297a14dadbc3efa0a992f2c6f5dab",
     "expression": "self.modules.currentIndexChanged.connect(self._select_module)",
     "callbacks": {
@@ -5081,7 +5097,7 @@
   },
   {
     "file": "src/ui/qt/module_visual_preview.py",
-    "file_code_sha256": "45be92f69ca9ab0d4d1e9540d2ca054ce1ee47d95edfa1060ed223cf4afd78c1",
+    "file_code_sha256": "acecfef3b409843cf89774b337b363e2bbc2303b423dee51a8d4e2fd2ee55d3b",
     "action": "8bfdba7fd2dda919af5287847fa25a0d9a0562ceb9ef0258d056c8106341d658",
     "expression": "self.variant_buttons.idClicked.connect(self.versions.setCurrentIndex)",
     "callbacks": {}
@@ -5362,7 +5378,7 @@
   },
   {
     "file": "src/ui/qt/peer_configuration_dialog.py",
-    "file_code_sha256": "5e9a597908d16ef748e931ac998b900919642d0aa6bd0dfd2b9a0e1819d7ae9a",
+    "file_code_sha256": "e417676f2bb3f2ccb6a5fee411dad116ad88b74db26a9197e3e39cf536e129f8",
     "action": "0802cd2de002bbf43d09e037a5a92424ea061e01370a9d829f044ca47ddc2f5a",
     "expression": "buttons.accepted.connect(self.confirm)",
     "callbacks": {
@@ -5371,7 +5387,7 @@
   },
   {
     "file": "src/ui/qt/peer_configuration_dialog.py",
-    "file_code_sha256": "5e9a597908d16ef748e931ac998b900919642d0aa6bd0dfd2b9a0e1819d7ae9a",
+    "file_code_sha256": "e417676f2bb3f2ccb6a5fee411dad116ad88b74db26a9197e3e39cf536e129f8",
     "action": "0c289e0a4fec8205a87f5ef6d64e4211215c608889dd61e10f866777407bb6a7",
     "expression": "self.table.customContextMenuRequested.connect(self.row_menu)",
     "callbacks": {
@@ -5380,35 +5396,35 @@
   },
   {
     "file": "src/ui/qt/peer_configuration_dialog.py",
-    "file_code_sha256": "5e9a597908d16ef748e931ac998b900919642d0aa6bd0dfd2b9a0e1819d7ae9a",
+    "file_code_sha256": "e417676f2bb3f2ccb6a5fee411dad116ad88b74db26a9197e3e39cf536e129f8",
     "action": "0e12be2b09681a8445fd39e173338c5d09307b8687288592042b76083d18a184",
     "expression": "self.private.toggled.connect(widget.setEnabled)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/peer_configuration_dialog.py",
-    "file_code_sha256": "5e9a597908d16ef748e931ac998b900919642d0aa6bd0dfd2b9a0e1819d7ae9a",
+    "file_code_sha256": "e417676f2bb3f2ccb6a5fee411dad116ad88b74db26a9197e3e39cf536e129f8",
     "action": "24af2afee20456331aec16871b1952f70e0442583039c4e90b0eeba9f03faa98",
     "expression": "menu.addAction('移除此电脑', lambda : self.table.removeRow(row))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/peer_configuration_dialog.py",
-    "file_code_sha256": "5e9a597908d16ef748e931ac998b900919642d0aa6bd0dfd2b9a0e1819d7ae9a",
+    "file_code_sha256": "e417676f2bb3f2ccb6a5fee411dad116ad88b74db26a9197e3e39cf536e129f8",
     "action": "5ffb4c15b2db4af6e10430a56b52bdcf631836fbd619de276c2069fed2666954",
     "expression": "buttons.rejected.connect(self.reject)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/peer_configuration_dialog.py",
-    "file_code_sha256": "5e9a597908d16ef748e931ac998b900919642d0aa6bd0dfd2b9a0e1819d7ae9a",
+    "file_code_sha256": "e417676f2bb3f2ccb6a5fee411dad116ad88b74db26a9197e3e39cf536e129f8",
     "action": "a3fdfbf98f92589151b7f43a84bb7a66bc95cd8b117abd074a34a4ef07b9f187",
     "expression": "self.temporary.toggled.connect(edit.setEnabled)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/peer_configuration_dialog.py",
-    "file_code_sha256": "5e9a597908d16ef748e931ac998b900919642d0aa6bd0dfd2b9a0e1819d7ae9a",
+    "file_code_sha256": "e417676f2bb3f2ccb6a5fee411dad116ad88b74db26a9197e3e39cf536e129f8",
     "action": "b15a178ef72b5b7073ba10b8063441031b280457a2b4228bd7685f4d1958e5a5",
     "expression": "menu.addAction('生成并复制新共享密钥', lambda : self.generate_key(row))",
     "callbacks": {
@@ -5417,14 +5433,14 @@
   },
   {
     "file": "src/ui/qt/peer_configuration_dialog.py",
-    "file_code_sha256": "5e9a597908d16ef748e931ac998b900919642d0aa6bd0dfd2b9a0e1819d7ae9a",
+    "file_code_sha256": "e417676f2bb3f2ccb6a5fee411dad116ad88b74db26a9197e3e39cf536e129f8",
     "action": "bb482d7ff5302c711497af6eae9b12fa9c459322912898f5fabb7777d79cbbe8",
     "expression": "self.enabled.toggled.connect(page.setEnabled)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/peer_configuration_dialog.py",
-    "file_code_sha256": "5e9a597908d16ef748e931ac998b900919642d0aa6bd0dfd2b9a0e1819d7ae9a",
+    "file_code_sha256": "e417676f2bb3f2ccb6a5fee411dad116ad88b74db26a9197e3e39cf536e129f8",
     "action": "e7791be26d1d36b22a31e725cb90f555c8e1583f17b997e1244a2d524522dc0e",
     "expression": "self.vpn.toggled.connect(self.update_new_endpoints)",
     "callbacks": {
@@ -5442,7 +5458,7 @@
   },
   {
     "file": "src/ui/qt/platform_configuration_dialog.py",
-    "file_code_sha256": "b13a7e4d0c36d2a133101ed1f48355195f43322f4a8b5d16decc5e634b44b223",
+    "file_code_sha256": "f363b8c6bc0929c77e6ab8ca6bd49445c3cde7db584076814d9f42038489da5a",
     "action": "078c63ca511a945c1e351bca2ca721899f3b0f90d66f97f931f4292896e653ed",
     "expression": "menu.addAction(title, lambda checked=False, mode=channel: self.change_direct(mode))",
     "callbacks": {
@@ -5451,7 +5467,7 @@
   },
   {
     "file": "src/ui/qt/platform_configuration_dialog.py",
-    "file_code_sha256": "b13a7e4d0c36d2a133101ed1f48355195f43322f4a8b5d16decc5e634b44b223",
+    "file_code_sha256": "f363b8c6bc0929c77e6ab8ca6bd49445c3cde7db584076814d9f42038489da5a",
     "action": "13d817c10aeb1b0f233df2669973df1e421a17593ced32cd0be2246f35a07b48",
     "expression": "field.textChanged.connect(self._sync)",
     "callbacks": {
@@ -5460,7 +5476,7 @@
   },
   {
     "file": "src/ui/qt/platform_configuration_dialog.py",
-    "file_code_sha256": "b13a7e4d0c36d2a133101ed1f48355195f43322f4a8b5d16decc5e634b44b223",
+    "file_code_sha256": "f363b8c6bc0929c77e6ab8ca6bd49445c3cde7db584076814d9f42038489da5a",
     "action": "3fcdfa63213089da0c8db6e8b2e565d6dae0b1d681225e1c61b9d835ebb7e8ad",
     "expression": "menu.addAction('检查连接', lambda : self._binding_request('platform_peer_check'))",
     "callbacks": {
@@ -5469,7 +5485,7 @@
   },
   {
     "file": "src/ui/qt/platform_configuration_dialog.py",
-    "file_code_sha256": "b13a7e4d0c36d2a133101ed1f48355195f43322f4a8b5d16decc5e634b44b223",
+    "file_code_sha256": "f363b8c6bc0929c77e6ab8ca6bd49445c3cde7db584076814d9f42038489da5a",
     "action": "516d6516c1391e3ac0f5e924dead4c33b65dc8eb5fa9f15622d4aca9b5ab628d",
     "expression": "menu.addAction('取消当前绑定', self.cancel_binding)",
     "callbacks": {
@@ -5478,7 +5494,7 @@
   },
   {
     "file": "src/ui/qt/platform_configuration_dialog.py",
-    "file_code_sha256": "b13a7e4d0c36d2a133101ed1f48355195f43322f4a8b5d16decc5e634b44b223",
+    "file_code_sha256": "f363b8c6bc0929c77e6ab8ca6bd49445c3cde7db584076814d9f42038489da5a",
     "action": "691c11c71ceaa74b6b1f442f5b3c2fc0d1f2d2389196fe1ab9497d86dd73c5b2",
     "expression": "menu.addAction('启用飞书挂测通知…', self.change_notifications)",
     "callbacks": {
@@ -5487,7 +5503,7 @@
   },
   {
     "file": "src/ui/qt/platform_configuration_dialog.py",
-    "file_code_sha256": "b13a7e4d0c36d2a133101ed1f48355195f43322f4a8b5d16decc5e634b44b223",
+    "file_code_sha256": "f363b8c6bc0929c77e6ab8ca6bd49445c3cde7db584076814d9f42038489da5a",
     "action": "bd196fa74ce34332bc46a015738c1e6d0a4dbdb31f0b4ce0607b6f62df899f1b",
     "expression": "self.peer_editor.finished.connect(self._peer_finished)",
     "callbacks": {
@@ -5496,7 +5512,7 @@
   },
   {
     "file": "src/ui/qt/platform_configuration_dialog.py",
-    "file_code_sha256": "b13a7e4d0c36d2a133101ed1f48355195f43322f4a8b5d16decc5e634b44b223",
+    "file_code_sha256": "f363b8c6bc0929c77e6ab8ca6bd49445c3cde7db584076814d9f42038489da5a",
     "action": "ec24e10f099118265a5630dcaaa0f3c22765b1342a4ee7bf0c7daae6c58fe799",
     "expression": "menu.addAction('发送飞书测试消息…', self.start_trial)",
     "callbacks": {
@@ -5505,7 +5521,7 @@
   },
   {
     "file": "src/ui/qt/platform_configuration_dialog.py",
-    "file_code_sha256": "b13a7e4d0c36d2a133101ed1f48355195f43322f4a8b5d16decc5e634b44b223",
+    "file_code_sha256": "f363b8c6bc0929c77e6ab8ca6bd49445c3cde7db584076814d9f42038489da5a",
     "action": "edfd9c67bb8815d592fd8570ba923c18b3034b3cfbda86085f0202baf4f05e65",
     "expression": "menu.addAction('测试电脑与项目路由…', lambda : self._binding_request('platform_peer_edit'))",
     "callbacks": {
@@ -5514,7 +5530,7 @@
   },
   {
     "file": "src/ui/qt/platform_configuration_dialog.py",
-    "file_code_sha256": "b13a7e4d0c36d2a133101ed1f48355195f43322f4a8b5d16decc5e634b44b223",
+    "file_code_sha256": "f363b8c6bc0929c77e6ab8ca6bd49445c3cde7db584076814d9f42038489da5a",
     "action": "f4d25a06b8e1d150569dde239a4f2db9a3b6e6ae590d0f5ae8a2950366321a4a",
     "expression": "self.timer.timeout.connect(self.poll)",
     "callbacks": {
@@ -5539,7 +5555,7 @@
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "1989f5ba77cda73371de2b623b3d6be3f8df736449f18d528e52015cd0657bbd",
     "expression": "self.dialog.finished.connect(self.closed)",
     "callbacks": {
@@ -5548,14 +5564,14 @@
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "1f541529db3fac2d4324a6fd305f6caf603670be4bc8bc14258021444e48b965",
     "expression": "menu.addAction('环境配置', lambda : controller.open_editor('channels'))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "335b0b5a04bfa52d5c829dc8b945c68fe835aba52911c8c8ff30eecb20dac3e5",
     "expression": "menu.addAction('重新准备失败步骤…', self.retry)",
     "callbacks": {
@@ -5564,21 +5580,21 @@
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "35fda3a4c1e409029fa5902ae43d4e9a3837670237d8f1bb0ad61da5f0661298",
     "expression": "menu.addAction('工作台 AI 模型连接', controller.workspace.model_settings.open_workspace)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "5454b6d9d0212150d646fe1a6780c3a4b0fa26ae49bf700ac20d23f5ab45abc6",
     "expression": "menu.addAction('刷新网卡和串口候选', lambda : controller.workspace.submit('refresh_inventory', ''))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "6e1780c259862e32e5e83d1ff895384e0d227cf68cce07c8a2d5cd08fa342358",
     "expression": "menu.addAction('修改参测范围或测试配置', self.revise)",
     "callbacks": {
@@ -5587,14 +5603,14 @@
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "868f725a1f3131e9314bfcac25be73a0e7f3d269b71ba66f9771449ae64448a5",
     "expression": "menu.addAction('测试配置', lambda : controller.open_editor('configuration'))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "96f47407ef7a1ad9627158a4dedba2b01365bca9314782189d1508902bc45eb8",
     "expression": "menu.addAction('新建准备会话', self.reset)",
     "callbacks": {
@@ -5603,21 +5619,21 @@
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "9d2ccc4fdddb34103ce93d52b56eb8aec55115459f32e84486bb791ebc1a9a99",
     "expression": "control.customContextMenuRequested.connect(lambda point, w=control, m=menu: m.popup(w.mapToGlobal(point)))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "bf34f608939f960d4d683cef4c648f7314d3851ae1bc618f07dbc23ea2e04d57",
     "expression": "menu.addAction('查看已保存配置及候选', lambda : controller.request('setup_read'))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "dd73070e338c9df5273ebd2347b3870a131fc03af91ec44931ffb1c3612041eb",
     "expression": "menu.addAction('开关机挂测准备…', self.open_current)",
     "callbacks": {
@@ -5626,7 +5642,7 @@
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "f12ad2014c7f32fa4591a49862c13179e3354e833cf01c78a335eb145b1a9f0c",
     "expression": "self.input.returnPressed.connect(self.send)",
     "callbacks": {
@@ -5635,7 +5651,7 @@
   },
   {
     "file": "src/ui/qt/power_setup_dialog.py",
-    "file_code_sha256": "e2ecf0cfcb8bfca0b5f947421941960d91d778fffe779afc337bf0f6784351cf",
+    "file_code_sha256": "999df2bb6a977c6972655d70e34566622155657bcae4786b6da3a55e03546b9d",
     "action": "f4d25a06b8e1d150569dde239a4f2db9a3b6e6ae590d0f5ae8a2950366321a4a",
     "expression": "self.timer.timeout.connect(self.poll)",
     "callbacks": {
@@ -5785,14 +5801,14 @@
   },
   {
     "file": "src/ui/qt/project_wizard.py",
-    "file_code_sha256": "641469da9b7ef4e20453f2f58ade32b6e17b098e52237d0b8536a2b80a9b5232",
+    "file_code_sha256": "311d962d0b4ccefd3adae7c9d0467ded88ca8b1da6b859d0b68de41ceb01ab77",
     "action": "0e7ef0bd4c59584afac042fe8270c6cae173a7ff3a9464031dc6a5af30576539",
     "expression": "self.preset_choice.currentIndexChanged.connect(lambda index: self.apply_preset.setEnabled(index > 0))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/project_wizard.py",
-    "file_code_sha256": "641469da9b7ef4e20453f2f58ade32b6e17b098e52237d0b8536a2b80a9b5232",
+    "file_code_sha256": "311d962d0b4ccefd3adae7c9d0467ded88ca8b1da6b859d0b68de41ceb01ab77",
     "action": "194ee7e7a44236929885a2806e0897ad5640464507498178207b914e888d4b22",
     "expression": "self.name.textChanged.connect(self._sync_project_name)",
     "callbacks": {
@@ -5801,16 +5817,16 @@
   },
   {
     "file": "src/ui/qt/project_wizard.py",
-    "file_code_sha256": "641469da9b7ef4e20453f2f58ade32b6e17b098e52237d0b8536a2b80a9b5232",
+    "file_code_sha256": "311d962d0b4ccefd3adae7c9d0467ded88ca8b1da6b859d0b68de41ceb01ab77",
     "action": "5578a4c57fcb0dbe16d74d33a7954cb73d54ed49d98da2405d34b8491b70c06d",
     "expression": "self.pages.currentChanged.connect(self._page_changed)",
     "callbacks": {
-      "_page_changed": "8f586d35afd284ac5b9354665d76d79f98fae243c10ce3562c13d8a3136a5d3a"
+      "_page_changed": "6834d02de14bccaf12b6377483886e6501f82c5651d6dba7b793b102b78a9717"
     }
   },
   {
     "file": "src/ui/qt/project_wizard.py",
-    "file_code_sha256": "641469da9b7ef4e20453f2f58ade32b6e17b098e52237d0b8536a2b80a9b5232",
+    "file_code_sha256": "311d962d0b4ccefd3adae7c9d0467ded88ca8b1da6b859d0b68de41ceb01ab77",
     "action": "6d3e78672b81393dabf84bb9dbed6657b8fff33134e723dde343b1c59a2e7714",
     "expression": "widget.toggled.connect(lambda enabled, box=source: self._set_source_enabled(box, enabled))",
     "callbacks": {
@@ -5819,7 +5835,7 @@
   },
   {
     "file": "src/ui/qt/project_wizard.py",
-    "file_code_sha256": "641469da9b7ef4e20453f2f58ade32b6e17b098e52237d0b8536a2b80a9b5232",
+    "file_code_sha256": "311d962d0b4ccefd3adae7c9d0467ded88ca8b1da6b859d0b68de41ceb01ab77",
     "action": "901b15b5a8211a155c23241863f2719f7ca88b237bf44888ec8e2e1851fc9f49",
     "expression": "self.test_type.currentIndexChanged.connect(self._type_changed)",
     "callbacks": {
@@ -5828,7 +5844,7 @@
   },
   {
     "file": "src/ui/qt/project_wizard.py",
-    "file_code_sha256": "641469da9b7ef4e20453f2f58ade32b6e17b098e52237d0b8536a2b80a9b5232",
+    "file_code_sha256": "311d962d0b4ccefd3adae7c9d0467ded88ca8b1da6b859d0b68de41ceb01ab77",
     "action": "b6e3ef0c191b87c41b39dfb8fc4d748d5c71133577f7a91f85db42256558145b",
     "expression": "self.directory.textChanged.connect(self._update_destination_preview)",
     "callbacks": {
@@ -5837,7 +5853,7 @@
   },
   {
     "file": "src/ui/qt/project_wizard.py",
-    "file_code_sha256": "641469da9b7ef4e20453f2f58ade32b6e17b098e52237d0b8536a2b80a9b5232",
+    "file_code_sha256": "311d962d0b4ccefd3adae7c9d0467ded88ca8b1da6b859d0b68de41ceb01ab77",
     "action": "e8c57b01a5961bc10350c52be131f8c687d9d8385e6e8d09bdb105c6b7e5c996",
     "expression": "self.name.textChanged.connect(self._update_destination_preview)",
     "callbacks": {
@@ -5846,7 +5862,7 @@
   },
   {
     "file": "src/ui/qt/project_wizard_controller.py",
-    "file_code_sha256": "294d08f19a723b7b6616110cb72fdb27fd27cac34b2f1c834eb0dbf0cfecb3f8",
+    "file_code_sha256": "25ceffe362c054f6c9491b6a6b3702a7ce13b1ecc9dacc11ae5f1acacce44c10",
     "action": "16016adf556e31ece43956bd43089337c65d6dd5a3506b89559e32ab9139fc3c",
     "expression": "dialog.finished.connect(lambda _result: self._closed(dialog))",
     "callbacks": {
@@ -5855,7 +5871,7 @@
   },
   {
     "file": "src/ui/qt/project_wizard_controller.py",
-    "file_code_sha256": "294d08f19a723b7b6616110cb72fdb27fd27cac34b2f1c834eb0dbf0cfecb3f8",
+    "file_code_sha256": "25ceffe362c054f6c9491b6a6b3702a7ce13b1ecc9dacc11ae5f1acacce44c10",
     "action": "316bc022cc35deb2d9da13ced1330bdbc1ec53dec8e860db65c675f0e8aa5579",
     "expression": "dialog.project_menu.aboutToShow.connect(self._update_preset_action)",
     "callbacks": {
@@ -5864,23 +5880,23 @@
   },
   {
     "file": "src/ui/qt/project_wizard_controller.py",
-    "file_code_sha256": "294d08f19a723b7b6616110cb72fdb27fd27cac34b2f1c834eb0dbf0cfecb3f8",
+    "file_code_sha256": "25ceffe362c054f6c9491b6a6b3702a7ce13b1ecc9dacc11ae5f1acacce44c10",
     "action": "424c9d5787810424cfc4360ff0f64bd9f70687ea2ae2e9f12eb714df0621bee5",
     "expression": "dialog.draft_requested.connect(lambda : self._save(False))",
     "callbacks": {
-      "_save": "9ad52e64298ecb88d6808694677969df1dbf6bcff8a1383e573950996f2bb03c"
+      "_save": "f36902bb36b342942deedf825193ee06e84efe3e5834709cdab2d09a15ae28ae"
     }
   },
   {
     "file": "src/ui/qt/project_wizard_controller.py",
-    "file_code_sha256": "294d08f19a723b7b6616110cb72fdb27fd27cac34b2f1c834eb0dbf0cfecb3f8",
+    "file_code_sha256": "25ceffe362c054f6c9491b6a6b3702a7ce13b1ecc9dacc11ae5f1acacce44c10",
     "action": "66e7f9ed86e29fd3be5cd6aa4f9e59888f945ffdbcce171d7e629ca9c190549b",
     "expression": "dialog.environment.resources_requested.connect(self.workspace.refresh_resources)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/project_wizard_controller.py",
-    "file_code_sha256": "294d08f19a723b7b6616110cb72fdb27fd27cac34b2f1c834eb0dbf0cfecb3f8",
+    "file_code_sha256": "25ceffe362c054f6c9491b6a6b3702a7ce13b1ecc9dacc11ae5f1acacce44c10",
     "action": "6cf528b3f1d9d882a6c9199e4a2021d5c7763f5f9b3c8417c979de836379e7f2",
     "expression": "dialog.validate_requested.connect(lambda step, profile, values: self._send('wizard_draft_validate', step, profile, values))",
     "callbacks": {
@@ -5889,7 +5905,7 @@
   },
   {
     "file": "src/ui/qt/project_wizard_controller.py",
-    "file_code_sha256": "294d08f19a723b7b6616110cb72fdb27fd27cac34b2f1c834eb0dbf0cfecb3f8",
+    "file_code_sha256": "25ceffe362c054f6c9491b6a6b3702a7ce13b1ecc9dacc11ae5f1acacce44c10",
     "action": "c3ab8d3bd0b0c452568681661da9120837ffed79f8af51e719a934f6a3d4f340",
     "expression": "dialog.save_preset_action.triggered.connect(self._save_preset)",
     "callbacks": {
@@ -5898,23 +5914,23 @@
   },
   {
     "file": "src/ui/qt/project_wizard_controller.py",
-    "file_code_sha256": "294d08f19a723b7b6616110cb72fdb27fd27cac34b2f1c834eb0dbf0cfecb3f8",
+    "file_code_sha256": "25ceffe362c054f6c9491b6a6b3702a7ce13b1ecc9dacc11ae5f1acacce44c10",
     "action": "d48a1bb1f7e995697d6d6302f1cd33ce0e13ca0a1b2feb29e896042ae35421bf",
     "expression": "dialog.commit_requested.connect(lambda : self._save(True))",
     "callbacks": {
-      "_save": "9ad52e64298ecb88d6808694677969df1dbf6bcff8a1383e573950996f2bb03c"
+      "_save": "f36902bb36b342942deedf825193ee06e84efe3e5834709cdab2d09a15ae28ae"
     }
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "2ead6a10018ae050795e6f3d70cf4bf166ac6dc9d165a069470a8d1964e21f33",
     "expression": "editor.finished.connect(lambda _: setattr(self, 'editor', None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "4454b42ea7cd433ab78d88c2d89a7d261b6ac4a4afd07d42630d4e5bb3940966",
     "expression": "self.template.currentIndexChanged.connect(self._change_template)",
     "callbacks": {
@@ -5923,21 +5939,21 @@
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "4d7b18eff16f328a068a23f2a75e4434f1bf8556a261e93985859b339a0bf0fb",
     "expression": "self.source.currentIndexChanged.connect(lambda _: self.history_run.setReadOnly(self.source.currentData() == 'pretest_capture'))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "5ffb4c15b2db4af6e10430a56b52bdcf631836fbd619de276c2069fed2666954",
     "expression": "buttons.rejected.connect(self.reject)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "61819cd78dfb9c5ea40438e3b1b2ca62ce6cb06a8214d9418fb9606683c372bb",
     "expression": "self.items.cellDoubleClicked.connect(lambda row, _: self.edit_item(row))",
     "callbacks": {
@@ -5946,7 +5962,7 @@
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "6ebf3c3e0378f3eb87e48135d6193c940aadeb83d3927023960255438add0a31",
     "expression": "menu.addAction('删除自定义项', self.delete_item)",
     "callbacks": {
@@ -5955,7 +5971,7 @@
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "8d9f265e5bee8a790c1ddfb3159ceea0ea8300bcfc2decd48af85dac5800aa38",
     "expression": "menu.addAction('编辑选中项', lambda : self.edit_item(self.items.currentRow()))",
     "callbacks": {
@@ -5964,14 +5980,14 @@
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "8e5cb0ba73bf4a794da79b247e527bcc69540b52be49745fb053c51348d01f89",
     "expression": "signal.connect(lambda *_: self.edited.emit())",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "9a248ea5aa0834a17edf0bcb3ae90b7f88d3c416a5864a060d9919d39dfd6658",
     "expression": "self.expected_dut.currentIndexChanged.connect(self._show_expected)",
     "callbacks": {
@@ -5980,7 +5996,7 @@
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "a11caf514952b8480e28f0a43f74e4b91380d9ecf40968c69b6147e5385fff3b",
     "expression": "self.expected_text.textEdited.connect(self._change_expected)",
     "callbacks": {
@@ -5989,16 +6005,16 @@
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "b20b7a7f595fcf0908494d8b961318344563fa3085b82458b96fa7f35bb15e25",
     "expression": "buttons.accepted.connect(self._save)",
     "callbacks": {
-      "_save": "7ed3dc260454d482f64fddbe9fd8663011352ef6685c698e80131298a0dc66ed"
+      "_save": "231fbd6b6afc89b7096a0ae824c8f11c787417f9e8942afabbc5c34419e24184"
     }
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "ce792ae551661dd59f1d476a649555447505dbe3045741b20426916b70247f86",
     "expression": "self.kind.currentIndexChanged.connect(self._change_kind)",
     "callbacks": {
@@ -6007,7 +6023,7 @@
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "e15ccff717cd0b31735c8c54c1e11fabae4c4e83253a93221a0566306305b4b0",
     "expression": "self.history_dut.currentIndexChanged.connect(lambda _: self.request_history())",
     "callbacks": {
@@ -6016,7 +6032,7 @@
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "e327b5171721f61aca9c205a9d95ccd0e3caf6131228019216f30d7d0d74717f",
     "expression": "menu.addAction('复制选中项', self.copy_item)",
     "callbacks": {
@@ -6025,14 +6041,14 @@
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "e54fd69bb59adda1e32ef253f75735b0edc260149f19446f151a5d1dd9859664",
     "expression": "editor.accepted.connect(saved)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "f65877c9831ac16473e7c022e0053f613df2cf12b0a79f176aeb38b65ca10745",
     "expression": "menu.addAction('添加检测项', lambda : self.edit_item())",
     "callbacks": {
@@ -6041,7 +6057,7 @@
   },
   {
     "file": "src/ui/qt/property_consistency_page.py",
-    "file_code_sha256": "2baed6501b0b1cf2cf90e9405a7e7dc7fc974245db3af25446160e3c5929bfcc",
+    "file_code_sha256": "991db209c4b38d407e4d7912e88a3d616ed328674630b693cf95bea43c15fe5d",
     "action": "fccf255ac82833d323dfa6e3dac75d739ddb036393245cf6953b32de12b281d2",
     "expression": "menu.addAction('补齐默认模板', self.restore_templates)",
     "callbacks": {
@@ -6066,7 +6082,7 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "04ca78da28f0c434264ddac51d668f2a53e364e5b113454a2538cd785813afe5",
     "expression": "self.tabs.tabBarClicked.connect(self._focus_tab_input, Qt.ConnectionType.QueuedConnection)",
     "callbacks": {
@@ -6075,7 +6091,7 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "1dfefa4852f5c7a4cc28746dbf59a26ac5042b38249535ccbd0f11ba73a5e93b",
     "expression": "self.tabs.tabCloseRequested.connect(self.close_tab)",
     "callbacks": {
@@ -6084,14 +6100,14 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "201749399c4d6d69f7b7a5b3c167076d7442e1104e24e96a98417c988ce97c0e",
     "expression": "menu.addAction(title, lambda step=scroll_action: self.triggerAction(step))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "2b9a20b5484103c78255607210098e230ed84322c4eb655700abadf5b8bfd28b",
     "expression": "menu.addAction('打开日志目录', lambda : self.request('folder'))",
     "callbacks": {
@@ -6100,7 +6116,7 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "2e2289721dae6d357bc42842aaf8e09ee8237e98bcd1016acb7ac4d38618ee20",
     "expression": "menu.addAction('滚动到此处', lambda : self._scroll_to_click(click_y))",
     "callbacks": {
@@ -6109,21 +6125,21 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "38157e650d2ab84a67a21a73a110188d4c4fcc8e055b3234e0e4a5e2894e2c5d",
     "expression": "menu.aboutToHide.connect(menu.deleteLater)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "38157e650d2ab84a67a21a73a110188d4c4fcc8e055b3234e0e4a5e2894e2c5d",
     "expression": "menu.aboutToHide.connect(menu.deleteLater)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "3eee1f8cbc6e55be1da09f0737b5e94b817d92338144580ad3d9f013ea73c38b",
     "expression": "menu.addAction('查看串口诊断快照…', lambda : self.request('diagnostics', dict(target=target, port=port)))",
     "callbacks": {
@@ -6132,7 +6148,7 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "5fc0847180ee063bb4ba491d036c2b34f4667e2197fb18f1ecaa59853712dd11",
     "expression": "output.customContextMenuRequested.connect(lambda point: self.output_menu(key, point))",
     "callbacks": {
@@ -6141,14 +6157,14 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "66e838d7dbdbf73d5b83a8d90914ce26b0c8c7a056eb0c171078efeb6d21e464",
     "expression": "window.finished.connect(lambda : setattr(self, 'diagnostic_window', None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "7c3748ee4abe749a40236799d76bd72e4f80b42f63d64260cadaec73c42c3bb1",
     "expression": "editor.returnPressed.connect(lambda source=entry: self.prepare_send(key, entry=source))",
     "callbacks": {
@@ -6157,7 +6173,7 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "80bed26b95f86be9b15078f5960474f8e1b33965bfad7c821501757fbed61074",
     "expression": "self.command.textChanged.connect(self._render_draft)",
     "callbacks": {
@@ -6166,28 +6182,28 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "8dcde0cab21497a636cd7a261db332af536f5b39581351743fa053a497bbd9bf",
     "expression": "menu.addAction('清屏（仅清显示）', output.clear)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
-    "action": "a57d9415b17520761eec73a9efa0096ca8e2da17fb0f2b3ffa2679de80b6cabe",
-    "expression": "editor.inputRejected.connect(lambda : self.feedback.setText('请每次输入一行命令，最多 4096 个字符'))",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
+    "action": "aa515df9ffa14df9179404f8bda8d4fed52a5441b03dac67afe990dc8da38572",
+    "expression": "editor.inputRejected.connect(lambda : self.feedback.show_required('请每次输入一行命令，最多 4096 个字符'))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "b443d464abcbc56c592ad4a2aedce8f7cf446dab933a80b1009b3cf1f2301977",
     "expression": "self.finished.connect(window.close)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "bbb5710f4f234c225a493f5ef6459619b247182d7a01ee9e424df295574c6282",
     "expression": "self.path.customContextMenuRequested.connect(self.directory_menu)",
     "callbacks": {
@@ -6196,7 +6212,7 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "c8f49b7f16ad5aa40fdd3b9175465291192c465dfd08d61fa3a71919bb8970df",
     "expression": "menu.addAction('打开日志保存路径', lambda : self.request('folder', dict(target=target, port=port)))",
     "callbacks": {
@@ -6205,7 +6221,7 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "d256389092690947c1ecfc6a8cd234a826dac8eb083a6de676be8cfe952cf264",
     "expression": "self.pin_action.triggered.connect(self._set_pinned, Qt.ConnectionType.QueuedConnection)",
     "callbacks": {
@@ -6214,7 +6230,7 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "e23ac75d3cebc3d5a2f847a84153609888fa7cd9e0e2cc7fb2b3a58dc7257acf",
     "expression": "timer.timeout.connect(self._drain_display)",
     "callbacks": {
@@ -6223,14 +6239,14 @@
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "f02a5852c7e2e67e7c18b7697482dd045abaa342d9357f030a6ca6d5c0477202",
     "expression": "self.finished.connect(timer.stop)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/serial_terminal_dialog.py",
-    "file_code_sha256": "121dd13906dc71950b19819d3a2a19fc2914bf4fa196509823c6a95817225bff",
+    "file_code_sha256": "60661844ee2815c05d37d8e378493d99c4ba823cc306434dfb75e21359d37dee",
     "action": "f31f37280d009cac58882a2dc53052b27d80754ad24a073c82dcb1a2fe7fde2a",
     "expression": "self.tabs.tabBar().customContextMenuRequested.connect(self.tab_directory_menu)",
     "callbacks": {
@@ -6300,42 +6316,42 @@
   },
   {
     "file": "src/ui/qt/showcase_components.py",
-    "file_code_sha256": "f11a9b534e302731bf395c42b15ff9f2dad69f582460d4eca1518073546b5c9e",
+    "file_code_sha256": "7aa10256dac2c51c17944e8d760f2d808ead07be3165aa31cceb205d653a2aeb",
     "action": "02247b48f27be9f52247f5051d0af3d79992ff81cebd34d50e3e0707a94e69a2",
     "expression": "widget.clicked.connect(callback)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/showcase_components.py",
-    "file_code_sha256": "f11a9b534e302731bf395c42b15ff9f2dad69f582460d4eca1518073546b5c9e",
+    "file_code_sha256": "7aa10256dac2c51c17944e8d760f2d808ead07be3165aa31cceb205d653a2aeb",
     "action": "08286f58cf50717ce895462874f4fd9aeed7404d4ecf93206e3fe358b141af18",
     "expression": "control.clicked.connect(callback)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/showcase_components.py",
-    "file_code_sha256": "f11a9b534e302731bf395c42b15ff9f2dad69f582460d4eca1518073546b5c9e",
+    "file_code_sha256": "7aa10256dac2c51c17944e8d760f2d808ead07be3165aa31cceb205d653a2aeb",
     "action": "3c8141290ddffe641690244ff723dec3e4d479b5c3fcb45746bada4f92c7c948",
     "expression": "self.windowTitleChanged.connect(title.setText)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/showcase_components.py",
-    "file_code_sha256": "f11a9b534e302731bf395c42b15ff9f2dad69f582460d4eca1518073546b5c9e",
+    "file_code_sha256": "7aa10256dac2c51c17944e8d760f2d808ead07be3165aa31cceb205d653a2aeb",
     "action": "3dd13232eb038922c8e751bcb417ef9b4e8a6fbfc47c2baf84a6317e7dcf2c72",
     "expression": "action.triggered.connect(toggle)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/showcase_components.py",
-    "file_code_sha256": "f11a9b534e302731bf395c42b15ff9f2dad69f582460d4eca1518073546b5c9e",
+    "file_code_sha256": "7aa10256dac2c51c17944e8d760f2d808ead07be3165aa31cceb205d653a2aeb",
     "action": "6115da206e8ee3e4bd6764dd63753e80a9a0e4fe337fcd9a207046f1f6b3427d",
     "expression": "field.addAction(action, QLineEdit.ActionPosition.TrailingPosition)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/showcase_components.py",
-    "file_code_sha256": "f11a9b534e302731bf395c42b15ff9f2dad69f582460d4eca1518073546b5c9e",
+    "file_code_sha256": "7aa10256dac2c51c17944e8d760f2d808ead07be3165aa31cceb205d653a2aeb",
     "action": "829729b680d447583185e4fc9433f5ec03f9755b5d4de7848948d024e5f671be",
     "expression": "action.toggled.connect(self.update_tip)",
     "callbacks": {
@@ -6442,14 +6458,14 @@
   },
   {
     "file": "src/ui/qt/theme.py",
-    "file_code_sha256": "0cd9d372c32646db0eb995e4ec97eb42e41642daaaad772aac6d6acacf01a5f3",
+    "file_code_sha256": "5d507bce0279c5cbe271d03edf46f3b0033a604adc7895e8c9a38608d0ad2e54",
     "action": "02247b48f27be9f52247f5051d0af3d79992ff81cebd34d50e3e0707a94e69a2",
     "expression": "widget.clicked.connect(callback)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/theme.py",
-    "file_code_sha256": "0cd9d372c32646db0eb995e4ec97eb42e41642daaaad772aac6d6acacf01a5f3",
+    "file_code_sha256": "5d507bce0279c5cbe271d03edf46f3b0033a604adc7895e8c9a38608d0ad2e54",
     "action": "313adec9aaa45f1cd9edb5301c617b0257ed370e4bb7327b3a37f497100cde41",
     "expression": "self._timer.timeout.connect(self._clear)",
     "callbacks": {
@@ -6531,35 +6547,35 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "01b3b51306abe530fb3d7ec070010656ff9895b8a32f1bfa6efaf98a96e2a590",
     "expression": "dialog.finished.connect(finished)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "01b3b51306abe530fb3d7ec070010656ff9895b8a32f1bfa6efaf98a96e2a590",
     "expression": "dialog.finished.connect(finished)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "01b3b51306abe530fb3d7ec070010656ff9895b8a32f1bfa6efaf98a96e2a590",
     "expression": "dialog.finished.connect(finished)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "029e1a41063ccf83df92e1ed13a8ba43664c7599cfdf6ecd4ee1a33a17fabd52",
     "expression": "self.remote_scope_dialog.finished.connect(lambda _: setattr(self, 'remote_scope_dialog', None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "04163bfac87e95611f07d92efb5c9f1c7c587aa68dca673d9cbf8cf3e859a0d3",
     "expression": "window.devices_action.triggered.connect(self.open_device_inventory)",
     "callbacks": {
@@ -6568,7 +6584,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "0885c04438198ccd96c32545425faadb2cf26ddc16901f836f285f0f9c6ad1cb",
     "expression": "menu.addAction('重命名…', self.rename_project)",
     "callbacks": {
@@ -6577,7 +6593,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "0e61d85aaae49b0972b6d760b50093f1e501e258363d69b5473eaf6f9bab2130",
     "expression": "dialog.checkpoint_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_checkpoint', key, values))",
     "callbacks": {
@@ -6586,7 +6602,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "0f458c5da3f0324a2ba89c778079afb31b8b9e82cb8b8a7104fc0a24e12809e6",
     "expression": "self.window.detail.serial_requested.connect(self.open_serial)",
     "callbacks": {
@@ -6595,7 +6611,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "10134d133bd90fc941cd0165a9bfcb4e9981661f13c6b98974e304e0eb3811e6",
     "expression": "self.window.detail.start_button.clicked.connect(self.start_test)",
     "callbacks": {
@@ -6604,14 +6620,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "132b60522e775d3e3e32f29150a71d05c8832f1c47e3d1988112a096f421146b",
     "expression": "settings.addAction('安装飞书 SDK…', self.feishu_repair.open)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "1367842970f9202c6af17e73a09e8f21d5f7169648797a05190f36a01eca6db5",
     "expression": "dialog.property_confirm_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_property_confirm', key, values))",
     "callbacks": {
@@ -6620,7 +6636,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "177cb8322fdc5e1d91884ea6261d11b473f31aaba1bf50d3c33ff4481730725e",
     "expression": "menu.addAction('打开项目…', self.open_project)",
     "callbacks": {
@@ -6629,7 +6645,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "17a61715a0eabdf787828ddc41fbf6c85645547e4089290045213165c2e1e316",
     "expression": "self.window.detail.channels_configuration_requested.connect(self.open_channels)",
     "callbacks": {
@@ -6638,7 +6654,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "17f174c356b070b73d2e91fff9d77f1bb610828b633afee601ed41b8e00def24",
     "expression": "dialog.selection_requested.connect(self._select_imported_connection)",
     "callbacks": {
@@ -6647,7 +6663,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "1e5631af0616a5695b8f640c9631b5d10bf75c7fbcde8f610861b0c50206adaa",
     "expression": "dialog.version_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_version_preview', key, values))",
     "callbacks": {
@@ -6656,7 +6672,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "1e91f928c06bb07694c2cd0ab10070503570e6422df006a8b9f7a93ef9113508",
     "expression": "dialog.start_requested.connect(lambda tasks: self._start_pipeline(identifier, tasks))",
     "callbacks": {
@@ -6665,7 +6681,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "236aa82844ed9c592cda2d9c1bd90a97baa9796439868a5f0ede0e392465165e",
     "expression": "dialog.inventory_requested.connect(self.refresh_resources)",
     "callbacks": {
@@ -6674,7 +6690,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "24586bff1791672e0c33005f26df9ef6b479a125bd8f01727f5e91ca8589c37e",
     "expression": "self.recent_menu.aboutToShow.connect(self._populate_recent_menu)",
     "callbacks": {
@@ -6683,7 +6699,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "24a3dfde9d32c88d320e0ed18fd2088d0091702e00675b4fdd4647cec740ec8b",
     "expression": "window.navigation.customContextMenuRequested.connect(self.project_menu)",
     "callbacks": {
@@ -6692,14 +6708,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "319316d3de2e65f09739c82f779ba265e91bfa0e971a8b241fe87db52f27db5c",
     "expression": "dialog.finished.connect(lambda _: setattr(self, 'platform_configuration_dialog', None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "340eaa64177c6afeceb0c813311e82966fa17b65ab0cf5967692ce4d3064d898",
     "expression": "self.platform_settings_menu.addAction('飞书应用配置…', lambda : self.open_platform_configuration('feishu'))",
     "callbacks": {
@@ -6708,7 +6724,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "35e76120581765ca911d456dd9a7d163c740bda1df07d91156fdcdf21ce5e3f3",
     "expression": "menu.addAction('保存当前项目', self.save_project)",
     "callbacks": {
@@ -6717,7 +6733,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "370ad5d7ff9c8fb61f25e77cde6df85a6184a6d2bc3d1d8a1620d9858c1f088a",
     "expression": "self.window.detail.configuration_requested.connect(self.open_configuration)",
     "callbacks": {
@@ -6726,7 +6742,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "392f4564004b8e637f3f280a267fb30646ade42f6f41c5784ab250ecc54ec40b",
     "expression": "dialog.command_requested.connect(lambda action, values, key=identifier: self._upgrade_submit(key, action, values))",
     "callbacks": {
@@ -6735,7 +6751,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "3a2e67ef1b2eb3b84f5a9ea2317844a2f82d2b1d32dcfae1564e7dc534b4a902",
     "expression": "dialog.resources_requested.connect(self.refresh_resources)",
     "callbacks": {
@@ -6744,7 +6760,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "3f19cb586c2f69cd5e508b9e41f1e59e9451b79895dc95760313790e13f42d31",
     "expression": "menu.addAction('选择导入的接入配置…', self.open_imported_connections)",
     "callbacks": {
@@ -6753,14 +6769,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
-    "action": "3fe2e4c7cb4598202abb88ce5ed26348e0ffa73789edb864a413242af31ff5fa",
-    "expression": "window.model_settings_action.triggered.connect(self.model_settings.open)",
-    "callbacks": {}
-  },
-  {
-    "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "423011568b9ef1775e20cac5b4b015c4530085b8aec18a8f95fe3c274f492624",
     "expression": "window.detail.resume_requested.connect(self.resume_channel)",
     "callbacks": {
@@ -6769,7 +6778,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "43bb483ec92dcac44af9a1215dd8731928648499087e2a944dfd96d7a1d57a2f",
     "expression": "settings.addAction('受控扩展…', self.open_extensions)",
     "callbacks": {
@@ -6778,7 +6787,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "46936aa37c42b0049e497c748cfdf89ab0e2350e9b8fc4ff2895493513ecb67b",
     "expression": "self.window.detail.test_type_panel.record_requested.connect(lambda project_id, values: self.submit('service_aging_record', project_id, values))",
     "callbacks": {
@@ -6787,7 +6796,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "46f3b069cec034c6680a60b5c25ec7c84b6dca8a7898b37e88ddfc14fcdddf62",
     "expression": "menu.addAction('关闭当前项目', self.close_project)",
     "callbacks": {
@@ -6796,7 +6805,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "47cd554bca4d7fea9a8ff986e5e43d7a720f88e71c4fdefdc23ec668c6f7bcf6",
     "expression": "self.window.detail.snapshot_directory_requested.connect(self.open_run_configuration)",
     "callbacks": {
@@ -6805,7 +6814,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "4d8fe351698f2cbc97ac3ad82415a1aa15f09fbf511412b69b018625d50f37f1",
     "expression": "dialog.finished.connect(lambda _: self._forget_pipeline(identifier, dialog))",
     "callbacks": {
@@ -6814,7 +6823,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "5301d834268d495a87024667e763e9738aed455fdd6f9b72061960b161caebfe",
     "expression": "self.platform_settings_menu.addAction('钉钉应用配置…', lambda : self.open_platform_configuration('dingtalk'))",
     "callbacks": {
@@ -6823,7 +6832,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "54a6c6dada27fb4ae6fa0dd5ad400a6a6524242bc2848f0196eabd4650a44be7",
     "expression": "dialog.pretest_stop_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_pretest_stop', key, values))",
     "callbacks": {
@@ -6832,14 +6841,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "554651f6cc94acf2ea4357e8c20b5342753c72c7387c129c74d429f1e91237fe",
     "expression": "dialog.finished.connect(lambda _: setattr(self, 'extensions_dialog', None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "57cb65f48ed66ee521c25c7ffb363a8d69949ecb3c0c84266a6cd5e83410c1f7",
     "expression": "dialog.finished.connect(lambda outcome, key=identifier, token=draft.token, editor_kind=kind: self._configuration_closed(key, token, editor_kind, getattr(dialog, 'discard_revision', '')))",
     "callbacks": {
@@ -6848,21 +6857,21 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "57e227eb2da5ef475a2e5454ac1389f0bb28ad3c16971f37da94f97b40fd438b",
     "expression": "dialog.window_state_changed.connect(lambda state, key=identifier, name=result.payload['project_name']: self.adapter.record_serial_window_state(key, name, state))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "5a0df0dbae8e097b0c3ea0e73365de9b060d352692ad7011b61f87d324a6d7cf",
     "expression": "menu.addAction('归档日志…', self.archived_logs.open)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "5e38bec567a4c7ad6910eff492d1f9dcb4cf4cc7634c76bf9beef42fad8333ff",
     "expression": "dialog.defaults_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_defaults', key, values))",
     "callbacks": {
@@ -6871,7 +6880,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "5f49d42ba6a3902d0eb2a2139bf86e83759455a69810f475c8a9ef5b0276e261",
     "expression": "self.window.dashboard.open_requested.connect(self.open_project)",
     "callbacks": {
@@ -6880,7 +6889,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "65d475e50fb557ce4f07b3c841a205b04bc64dc6c9056c1b18da7d6628486b58",
     "expression": "window.detail.power_log_requested.connect(self.open_power_log)",
     "callbacks": {
@@ -6889,7 +6898,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "662993a11275e8bc3cd264929c92cc85ae8af90e790433dfc9654ea851070473",
     "expression": "self.window.detail.environment_button.clicked.connect(self.check_environment)",
     "callbacks": {
@@ -6898,14 +6907,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "6758c423c5ce2bff89a9d740c38c19d8b961c14eac9d4a69d5219bb47658736b",
     "expression": "menu.addAction('任务历史…', self.log_history.open)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "6afc8de8ff6e391063106d7b58d0ec4695b9c569ce48a2bca7feb3121cefad1c",
     "expression": "self.serial_input_ready.connect(self._serial_input_result, Qt.ConnectionType.QueuedConnection)",
     "callbacks": {
@@ -6914,7 +6923,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "72a19f4b9d8659bcadfb866c1282784d4f34173d8baa77290b70f5d14525ba5a",
     "expression": "self.device_inventory_dialog.finished.connect(self._device_inventory_closed)",
     "callbacks": {
@@ -6923,7 +6932,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "72fc643cfae0592df14169d768d4a6574afdcece01d2241d4c53100be0fa547a",
     "expression": "dialog.property_capture_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_property_capture', key, values))",
     "callbacks": {
@@ -6932,14 +6941,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "79c5fa3f345ed7b6631599cbabb900bc35e6b4f548fc69f2bad8386403c3527b",
     "expression": "window.detail.channel_history_requested.connect(self.channel_history.open)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "7a0820d06cab098567a6763fd06d06c633372f2e15eed8130d37eac153f97f0a",
     "expression": "dialog.property_export_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_property_export', key, values))",
     "callbacks": {
@@ -6948,23 +6957,23 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "7c209511397e7eef511563bb2e20ac109cc075862c227ab0400c0d2186293d09",
     "expression": "history_menu.aboutToShow.connect(self._sync_actions)",
     "callbacks": {
-      "_sync_actions": "687d1e3c59bd0bc8b2f31b95526011d98253d99e05b8e3bf1459e2031a210206"
+      "_sync_actions": "19c409c636b71dc197cd54d8cc3b36c96f2b967523253ffbc9fc1b03ece5f747"
     }
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "7f12205fb17f0783e2d255d2f548146c203022e8fe4c7fa856b865eb7bda0889",
     "expression": "window.destroyed.connect(after_window_destroyed)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "82f57a061c614e26e2cc2dace7f75488b71438d84a29f219f22b674bc212e064",
     "expression": "dialog.save_requested.connect(lambda values, key=identifier, op=save_op: self._configuration_submit(op, key, values))",
     "callbacks": {
@@ -6973,7 +6982,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "86b5a1b325b4688d0fe44303a62c97ddf734417b500ade47d85ee6c46095635d",
     "expression": "dialog.review_requested.connect(lambda target: self._review_single_power(dialog.project_id, target))",
     "callbacks": {
@@ -6982,23 +6991,23 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "883adc8bfdef7f21f2228c5c379aa07075ae12ebf5873d9bde25cae89101958c",
     "expression": "menu.aboutToShow.connect(self._sync_actions)",
     "callbacks": {
-      "_sync_actions": "687d1e3c59bd0bc8b2f31b95526011d98253d99e05b8e3bf1459e2031a210206"
+      "_sync_actions": "19c409c636b71dc197cd54d8cc3b36c96f2b967523253ffbc9fc1b03ece5f747"
     }
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "893ce6d1fa22052971a207d0ebbfea1a2b298d9d72cdff7968febd21664d749f",
     "expression": "dialog.finished.connect(lambda _: self.adapter.remember_window_placement(identifier, module, current_placement(dialog)))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "8b80bda613d1ea3c3c7fcfbc747112d77a441f5d129837cf358cb36591fbb99f",
     "expression": "self.recent_menu.addAction(str(name).replace('&', '&&'), lambda checked=False, path=path: self.open_project(path))",
     "callbacks": {
@@ -7007,7 +7016,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "8d01d9f7355d50c79ef1d762797918b7626e0d19f4bc8aafd3a23d2a861dab13",
     "expression": "dialog.command_requested.connect(lambda action, values, key=identifier: self._dut_submit(key, action, values))",
     "callbacks": {
@@ -7016,14 +7025,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "8d738a581ad8cd21110949a6c5f2080b297d823d3b74fff92e5fa136eba29c80",
     "expression": "window.ai_chat_action.triggered.connect(self.ai_chat.open)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "8f21d1372967ef38768d47a1deb7480512c19ade522872aff694da248edc7474",
     "expression": "menu.addAction('从最近列表移除', self.forget_recent_project)",
     "callbacks": {
@@ -7032,14 +7041,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "9240a77fbea8da4c8bf00fb02e3a4273c1022d606cd423af4f793ecb60a918ae",
     "expression": "settings.addAction('检查更新…', self.app_update.open)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "94f055237e3c18a411e1021b747bbe55b93abc4a17d7e2f05599557b55f31a3e",
     "expression": "dialog.configuration_requested.connect(lambda code: self._pipeline_configure(identifier, code))",
     "callbacks": {
@@ -7048,14 +7057,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "a49c8462924ea1cb1223283990b1a253d0d665ce1da2f70349971df0e38c88ad",
     "expression": "dialog.finished.connect(lambda _: setattr(self, '_single_power_dialog', None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "a580e89c333ca449a7188361f264a0298d7dbc1c4816f15f2976833a80c0535f",
     "expression": "menu.addAction('另存为独立项目…', self.duplicate_project)",
     "callbacks": {
@@ -7064,7 +7073,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "a8dffc93056d454c2e0b4675b565968bf149d19d0f1cf2827ab93af45ebbe72b",
     "expression": "self.window.detail.stop_button.clicked.connect(self.stop_test)",
     "callbacks": {
@@ -7073,7 +7082,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "aa0e04c50297110010b49b13214e25a6c72887cb4f1bee871b642a2a76bd48d4",
     "expression": "dialog.command_requested.connect(lambda action, values, key=identifier: self._serial_submit(key, action, values))",
     "callbacks": {
@@ -7082,7 +7091,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "abc04afdb5aa972c93dcef482631fcaabbfe743f87ec11384336f4fa90be2bc9",
     "expression": "self.window.detail.single_power_requested.connect(self.open_single_power)",
     "callbacks": {
@@ -7091,7 +7100,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "b424e55cea490677c5964302b3008e68f9c40c541a05025292654d25aa13c730",
     "expression": "self.window.detail.pipeline_button.clicked.connect(self.open_pipeline)",
     "callbacks": {
@@ -7100,7 +7109,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "b4ee5aac45afd25c7e2dc2ac10425e36823dea0c93a2778255482c3013038132",
     "expression": "dialog.pretest_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_pretest_preview', key, values))",
     "callbacks": {
@@ -7109,14 +7118,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "b57fca9eeb86379ccd51d47f723d0685e75ce6bdef6092ee92ea5069e739171a",
     "expression": "dialog.review_requested.connect(lambda target: self.blocker_review.open(identifier, target))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "b848ef1f1a7ab9636d58d45bffb7b65fc149b32d8a3b97e23d9ccacb36a388bc",
     "expression": "window.logs.export_requested.connect(self.export_logs)",
     "callbacks": {
@@ -7125,7 +7134,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "b90758808498fc2fbdfe1f718d6e8d8de6aa5f5409fbf464e98823bfb800c589",
     "expression": "dialog.rename_requested.connect(lambda values, key=identifier: self._configuration_submit('channels_editor_rename_preview', key, values))",
     "callbacks": {
@@ -7134,14 +7143,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "b924018caa337aa8fd28b8ff04486223db26f7518e9d8601d51ffaf437171519",
     "expression": "window.detail.test_type_panel.history_requested.connect(self.aging_history.open)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "b988693ec013170ceccb490c6d83cf2fa2873460d3e39146470048819ee35be5",
     "expression": "dialog.reload_requested.connect(lambda values, key=identifier, op=reload_op: self._configuration_submit(op, key, values))",
     "callbacks": {
@@ -7150,14 +7159,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "b9e59237084c5fc33822ef1d7326c686ffc5511a9d10454f511bd02fd9e7e2b1",
     "expression": "dialog.finished.connect(lambda _: setattr(self, '_imported_connection_dialog', None))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "c2b8fb1ee8d4fc2dfddddf9617f5212970f770f9fffd530640afc8fbfe003ca7",
     "expression": "menu.addAction('导入旧配置目录…', self.import_legacy_project)",
     "callbacks": {
@@ -7166,7 +7175,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "c6d8b0c7d01d5d56f36529253b1260fb1f6349201827f27168fcdb83ed7784e1",
     "expression": "menu.addAction('打开项目目录', self.open_project_directory)",
     "callbacks": {
@@ -7175,7 +7184,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "ce0ad5e1c19010eade1255f7a420fe78545391266eb88f77d0f4935c96101b8f",
     "expression": "dialog.property_history_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_property_history', key, values))",
     "callbacks": {
@@ -7184,7 +7193,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "d41bf7fc2449f33de5a44a67395982b0b687c90841606e8f4c0bb5d74ec563a4",
     "expression": "dialog.property_stop_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_property_stop', key, values))",
     "callbacks": {
@@ -7193,7 +7202,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "d76d82bbdd7566d0e09e8c1dfd2bb3b4086b644a7f22088ec9b597f584b96371",
     "expression": "self.window.dashboard.new_requested.connect(self.new_project)",
     "callbacks": {
@@ -7202,7 +7211,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "d86a27b510e75d205c3c919d87104847de62d660aae0955458b09981d7df0259",
     "expression": "menu.addAction('远程可访问项目…', self.open_remote_scope)",
     "callbacks": {
@@ -7211,7 +7220,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "dae9faaea5fb3c56d6e87cc4f668465989f7d3447db69a84ea8bc28485e6cf0c",
     "expression": "window.sidebar_devices_button.clicked.connect(lambda : self.open_device_inventory(refresh_initial=False))",
     "callbacks": {
@@ -7220,14 +7229,14 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "db272048da89ee095484a2dab20d1ec765dbc8f69e2405b7e133b077206d1bc3",
     "expression": "dialog.status_heights_changed.connect(lambda heights, key=identifier: self.adapter.remember_window_placement(key, 'dut', status_heights=heights))",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "e133cd904bb1aecd69764a09c8befbe735b2c5a0050d95eee7721f6e726dbb1c",
     "expression": "dialog.wifi_interfaces_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_wifi_interfaces', key, values))",
     "callbacks": {
@@ -7236,7 +7245,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "e1f2945c0edb2593cd1284f19fb75556b170f62bf145b26dc52af6510eabac43",
     "expression": "menu.addAction('项目向导…', self.open_project_setup)",
     "callbacks": {
@@ -7245,7 +7254,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "e27d545eec43ae2594697d5e58e7575a7da3fd02be0b6ec947c5550674ed622a",
     "expression": "self.window.detail.upgrade_requested.connect(self.open_upgrade)",
     "callbacks": {
@@ -7254,7 +7263,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "eab4dd270f980fc0b439f5a7e3a25b34dada71f1cb21577c8c94416f26dcce0a",
     "expression": "dialog.finished.connect(lambda _, key=identifier, view=dialog: self._serial_finished(key, view))",
     "callbacks": {
@@ -7263,7 +7272,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "eca4b8c25dd525c0ca42a5fbcd62cf4d798204d42c0f27946dc26e8c188e6c7d",
     "expression": "self.recent_menu.addAction('重新定位 · ' + Path(old).name, lambda checked=False, key=identifier: self._relocate_project(key))",
     "callbacks": {
@@ -7272,7 +7281,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "efc90075faf4084b3d07b117cb0b55dd5d879f93102056a166eb76a15ed7b78e",
     "expression": "window.resource_refresh_action.triggered.connect(self.refresh_resources)",
     "callbacks": {
@@ -7281,7 +7290,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "f39fc213134a282e1c4175589cf0f9d26a7fd71d47249277bf67651b9e6f2463",
     "expression": "self.window.detail.dut_requested.connect(self.open_dut)",
     "callbacks": {
@@ -7290,16 +7299,16 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "f4d25a06b8e1d150569dde239a4f2db9a3b6e6ae590d0f5ae8a2950366321a4a",
     "expression": "self.timer.timeout.connect(self.poll)",
     "callbacks": {
-      "poll": "ba30c116764f3a8a42b25b7ee4dd50a62772972dfd7e10c091782e02c3cce2f8"
+      "poll": "85251f390525bbd119761df4204d29a5000e0f3f4f93fb7d8cf8010ebe14b691"
     }
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "f54bc7df45799587db320693af862d032649bb2eb2113f6e2ca56b762e465f4c",
     "expression": "menu.addAction('新建项目…', self.new_project)",
     "callbacks": {
@@ -7308,7 +7317,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "f75d08c1015380e283459ffa30167ed93d9eac7eb2c417599e0ca179935420ef",
     "expression": "dialog.push_trial_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_push_preview', key, values))",
     "callbacks": {
@@ -7317,7 +7326,7 @@
   },
   {
     "file": "src/ui/qt/workspace_controller.py",
-    "file_code_sha256": "18d4b679aa0b7661af723d44eeb6fc9b6fb1ec76495c1c3edcf7302266b5b361",
+    "file_code_sha256": "90c615b506c0a86d948cb01e5217f1cd0df490add4fec5e21e23c2b5d691d29c",
     "action": "f8d15cfb341ceedf0e575d0e7c2b577f51dd3006ded15aaa7e88b72830372bf1",
     "expression": "dialog.refresh_requested.connect(lambda : self._refresh_pipeline(identifier))",
     "callbacks": {

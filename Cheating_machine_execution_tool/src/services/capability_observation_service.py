@@ -13,6 +13,9 @@ class ObservationCapabilities:
     def __init__(self, service, tool_root):
         self.service, self.root = service, Path(tool_root)
         self.lock, self.monitors = threading.RLock(), {}
+        if service.project_context is not None:
+            from src.services.power_round_evidence import register
+            register(service)
         schema = object_schema(CHANNEL_PROPERTIES, ('channel_ids',))
         for identifier, name, handler, risk in (
                 ('serial.monitor.open', '打开被动串口日志', self.open, 'modify'),
@@ -80,6 +83,11 @@ class ObservationCapabilities:
 
     def power(self, arguments, authority):
         self.service.devices.selected(arguments, authority)
+        if self.service.project_context is not None:
+            from src.services.power_round_evidence import project_log_summary
+            jobs = self.service.jobs
+            return dict(items=[project_log_summary(self.service.project_context, jobs.project_status, jobs, n, authority)
+                               for n in arguments['channel_ids']])
         return dict(items=[dict(channel=n, **self.tail(latest_power_test_result_log(self.root / 'Auto_power_on_off_tool', n)))
                           for n in arguments['channel_ids']])
 

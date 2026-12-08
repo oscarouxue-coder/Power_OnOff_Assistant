@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 from src.models.ai_session_scope import dut_label
 from src.models.boot_entry import BOOT_ENTRY_OPTIONS
 from src.services.web_gateway_upgrade_service import TRANSFER_WEB_GATEWAY
+from src.ui.qt.blocker_review import FeedbackText
 from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
 from src.ui.qt.theme import button, card, label
 
@@ -133,7 +134,7 @@ class FirmwareUpgradeDialog(QDialog):
         scroll.setWidget(body)
         self.body = body
         layout.addWidget(scroll, 1)
-        self.feedback = label('')
+        self.feedback = FeedbackText('')
         self.feedback.setContentsMargins(14, 0, 12, 0)
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)

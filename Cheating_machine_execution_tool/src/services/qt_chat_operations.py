@@ -6,6 +6,7 @@ import re
 from time import monotonic
 from uuid import uuid4
 
+from src.models.project_review import InputRequired
 from src.models.ai_session_scope import source_identity, DUT_REFERENCE, dut_labels
 from src.models.capabilities import CapabilityAuthority, CapabilityError, fingerprint
 from src.models.qt_ai_chat import ChatOperationReview
@@ -52,7 +53,7 @@ class QtChatOperations:
         if (self.chat.closing or self.execution.closing or self.execution.workspace_close_requested()
                 or self.chat._is_running() or source_identity(row.get('source')) != source_identity(None)
                 or self.chat.conversation.local_mode(row) not in ('general', 'pc', 'pc_regular', 'channel', 'batch', 'business')):
-            raise ValueError('请选择当前项目中的空闲本机会话')
+            raise InputRequired('请选择当前项目中的空闲本机会话')
         return row
 
     def _target(self, row, number):
@@ -99,7 +100,7 @@ class QtChatOperations:
         if name not in product_operations() and name.split('.')[0] not in ('channels', 'dut', 'device', 'power', 'aging', 'pipeline',
                                      'pretest', 'firmware', 'parameters', 'onu', 'network', 'serial',
                                      'logs', 'resources'):
-            raise ValueError('请选择业务目录中的操作')
+            raise InputRequired('请选择业务目录中的操作')
         spec = self.execution.capabilities.registry.get(name)
         if 'local' not in spec.sources:
             raise ValueError('此操作需要通过原本机控制面执行')
@@ -341,7 +342,7 @@ class QtChatOperations:
         elif command == '/串口目录' and value:
             from pathlib import Path
             if not Path(value).is_absolute():
-                raise ValueError('请选择串口日志目录的绝对路径')
+                raise InputRequired('请选择串口日志目录的绝对路径')
             summary = project + '\n新打开的串口监控将使用此目录下的项目目录\n' + value
             binding = value
         elif command == '/停止任务' and re.fullmatch('[0-9a-f]{32}', value):

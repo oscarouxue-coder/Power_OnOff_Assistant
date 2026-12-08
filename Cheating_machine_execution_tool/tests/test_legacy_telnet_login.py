@@ -40,6 +40,33 @@ class LegacyTelnetLoginTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             return methods["begin_login"](context, "test-user", "test-password", io.BytesIO())
 
+    def test_ra0_observer_uses_original_verdict_and_raw_response_for_both_clients(self):
+        import runpy
+        import time
+        from unittest.mock import patch
+        matcher = runpy.run_path(str(ROOT / 'Auto_power_on_off_tool/common/fuzzy_match.py'))['Fuzzy_Match']
+        clients = (('ssh', 'SSHClient', 'exec_ShellCommand_all', 'exec_ShellCommand', ()),
+                   ('telnet_client', 'TelnetClient', 'execute_some_command_iwconfig_all',
+                    'execute_some_command_iwconfig', ('fixture', 1)))
+        for file, class_name, entry, read, extra in clients:
+            path = ROOT / 'Auto_power_on_off_tool/clients' / (file + '.py')
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name)
+            method = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == entry)
+            ns = {'Fuzzy_Match': matcher, 'time': time}
+            exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), 'exec'), ns)
+            for command in ('ifconfig ra0', 'ifconfig ra1'):
+                with self.subTest(client=class_name, command=command), redirect_stdout(io.StringIO()), patch('time.sleep'):
+                    client = SimpleNamespace(ra0_observer=Mock(), on_retry=Mock(), dingtalk=Mock(),
+                                             command_execute_fail_interval_time=0)
+                    setattr(client, read, Mock(side_effect=['ra0: No such device', 'UP BROADCAST']))
+                    self.assertEqual(ns[entry](client, io.BytesIO(), command, 'UP BROADCAST', 0, 2, *extra), 2)
+                    self.assertEqual(client.on_retry.call_count, 1)
+                    expected = ([call(command, 'UP BROADCAST', 1, False, 'ra0: No such device'),
+                                 call(command, 'UP BROADCAST', 2, True, 'UP BROADCAST')]
+                                if command.endswith('ra0') else [])
+                    self.assertEqual(client.ra0_observer.call_args_list, expected)
+
     def test_config_load_never_reads_deprecated_key(self):
         for old_value in (None, "0", "1", "invalid"):
             with self.subTest(old_value=old_value):

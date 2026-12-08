@@ -1,5 +1,6 @@
 """Project wizard commands on the existing serialized workspace worker."""
 import configparser
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -7,6 +8,7 @@ from uuid import uuid4
 from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
 from src.models.capabilities import CapabilityError, fingerprint
 from src.services.project_model_presets import ProjectModelPresets
+from src.services.diagnostic_methods import DiagnosticMethods
 
 from src.services.project_profile_store import (
     PROFILE_FILE, configured_power_cycles, project_profile_digest, read_project_profile, write_project_profile,
@@ -27,6 +29,7 @@ class QtProjectWizardService:
         self.workspace = workspace
         self.drafts = ProjectWizardDraft(workspace.directory)
         self.presets = ProjectModelPresets(workspace.directory)
+        self.methods = DiagnosticMethods(workspace.directory)
         self.emit = emit
 
     def create(self, directory, name, profile, draft_token=None):
@@ -84,12 +87,15 @@ class QtProjectWizardService:
                 raise WizardCreateError('创建前无法读取向导草稿，请核对工作区草稿文件后重新打开向导') from error
             if token != draft_token:
                 raise WizardCreateError('创建前向导草稿已更新，请重新载入')
+        if (draft_token is not None or 'software_platform' in profile) and not profile.get('software_platform', '').strip():
+            raise WizardCreateError('请填写软件平台', 'platform')
         context = create_project(directory, name, profile=profile, **options)
         if draft_token is not None:
             try:
                 self.drafts.write(None, draft_token)
             except (OSError, ValueError, RuntimeError):
                 self.emit('[项目向导] 项目已创建，工作区草稿保留，请核对')
+        self._remember_platform(profile)
         return context
 
     def profile(self, context):
@@ -139,7 +145,17 @@ class QtProjectWizardService:
             after['power_serial_port'] = before['power_serial_port']
         return dict(after, assignments=request.get('assignments', {}), dut_details=arguments.get('dut_details', ()))
 
+    def _remember_platform(self, profile):
+        try:
+            self.methods.remember_platform(profile.get('software_platform', '').strip())
+        except (OSError, sqlite3.Error) as error:
+            self.emit(f'[项目向导] 项目已保存，自定义平台候选未更新：{error}', 'WARNING')
+
     def with_presets(self, payload):
+        try:
+            payload = dict(payload, platforms=self.methods.platforms())
+        except (OSError, sqlite3.Error) as error:
+            self.emit(f'[项目向导] 软件平台候选读取失败：{error}', 'WARNING')
         try:
             presets = self.presets.list()
         except (OSError, ValueError, RecursionError) as exc:
@@ -163,10 +179,13 @@ class QtProjectWizardService:
     def save_profile(self, context, profile, token, environment=None, final=False):
         if environment is not None:
             value = self._commit_profile(context, profile, token, environment, final)
+            if final:
+                self._remember_platform(value)
             return {'profile': value, 'token': project_profile_digest(value),
                     'environment_revision': self._environment_revision(context)}
         if final:
             value = self._commit_profile(context, profile, token, None, True)
+            self._remember_platform(value)
         else:
             value = write_project_profile(context.config_dir, profile, expected_profile_digest=token)
             self.emit('[项目向导] 项目设置草稿已保存')

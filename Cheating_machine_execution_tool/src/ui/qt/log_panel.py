@@ -5,6 +5,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QSizePolicy, QVBoxLayout
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 from src.models.ai_session_scope import dut_label
+from src.ui.qt.showcase_components import ElidedProjectCombo
 from src.ui.qt.theme import DANGER, SUCCESS, WARNING, assert_gui_thread, button, label
 
 
@@ -30,8 +31,12 @@ class OutcomeHighlight(QSyntaxHighlighter):
             self.setFormat(0, len(text), self.formats[match[1]])
 
 
-class ProjectLogFilter(QComboBox):
+class ProjectLogFilter(ElidedProjectCombo):
     opening = Signal()
+
+    def refresh_caption(self):
+        self.setToolTip(self.currentData(Qt.ItemDataRole.ToolTipRole) or self.currentText())
+        self.updateGeometry()
 
     def showPopup(self):
         self.opening.emit()
@@ -75,7 +80,9 @@ class LogPanel(QFrame):
             self.project_filter.setAccessibleName('按项目筛选实时日志')
             self.project_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             self.project_filter.setMinimumContentsLength(6)
-            self.project_filter.setMaximumWidth(150)
+            self.project_filter.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            self.project_filter.setMaximumWidth(300)
+            self.project_filter.currentIndexChanged.connect(self.project_filter.refresh_caption)
             self.project_filter.opening.connect(self._refresh_project_choices)
             self._refresh_project_choices()
             self.project_filter.currentIndexChanged.connect(self.render)
@@ -195,6 +202,7 @@ class LogPanel(QFrame):
                 combo.setItemData(index, name, name_role)
                 combo.setItemData(index, f'{name}（{project_id}）', Qt.ItemDataRole.ToolTipRole)
             combo.setCurrentIndex(0 if selected is None else combo.findData(selected))
+        combo.refresh_caption()
 
     def set_scope(self, project_id='', name='', run_id='', channels=()):
         assert_gui_thread()

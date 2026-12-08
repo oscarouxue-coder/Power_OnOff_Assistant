@@ -2,6 +2,7 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QVBoxLayout
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.theme import button, label
 
@@ -23,7 +24,7 @@ class ImportedConnectionDialog(QDialog):
             self.candidates.addItem(description, identity)
         self.candidates.setEnabled(bool(choices))
         layout.addWidget(self.candidates)
-        self.feedback = label('保存后保持停用。启用接入须重启后在本机确认。' if choices else '', 'muted')
+        self.feedback = FeedbackText('保存后保持停用。启用接入须重启后在本机确认。' if choices else '', 'muted')
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         layout.addStretch()

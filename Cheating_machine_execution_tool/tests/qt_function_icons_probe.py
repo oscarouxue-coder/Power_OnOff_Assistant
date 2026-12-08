@@ -27,8 +27,8 @@ class FunctionIconTests(unittest.TestCase):
         self.addCleanup(self.window.close)
         self.window.mode_label.setText('离线模拟')
         # Unbound actions. Only the widgets are enabled, with no business controller.
-        for control in (self.window.resource_refresh_action, self.window.model_settings_action,
-                        self.window.ai_chat_action, self.window.devices_action, self.window.settings_button):
+        for control in (self.window.resource_refresh_action, self.window.ai_chat_action,
+                        self.window.devices_action, self.window.settings_button):
             control.setEnabled(True)
         self.window.resize(1440, 900)
         self.toolbar = self.window.findChild(QToolBar, 'GlobalHeader')
@@ -151,8 +151,8 @@ class FunctionIconTests(unittest.TestCase):
         window = self.window
         window.show()
         calls = []
+        self.assertNotIn('AI 模型连接', [action.text() for action in self.toolbar.actions()])
         expected = ((window.resource_refresh_action, '刷新串口/网卡', 'refresh'),
-                    (window.model_settings_action, 'AI 模型连接', 'model-link'),
                     (window.ai_chat_action, 'Ai助手', 'chat'),
                     (window.devices_action, '设备管理', 'devices'))
         for action, title, symbol in expected:

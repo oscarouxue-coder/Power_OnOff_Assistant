@@ -233,9 +233,26 @@ class DiagnosticStore:
 
     def save_report(self, identifier, payload):
         with self.lock:
+            if payload.get('incident_job'):
+                row = self.db.execute('SELECT payload FROM reports WHERE id=?', (identifier,)).fetchone()
+                if row:
+                    existing = json.loads(row[0])
+                    payload = dict(payload, incident=existing['incident'])
+                    if not payload.get('evidence'):
+                        payload['evidence'] = existing.get('evidence', '')
             self.db.execute("INSERT OR REPLACE INTO reports VALUES(?,?,?)",
                             (identifier, datetime.now().isoformat(timespec="seconds"), json.dumps(payload, ensure_ascii=False)))
             self.db.commit()
+
+    def set_incident(self, identifier, data):
+        with self.lock, self.db:
+            changed = self.db.execute("UPDATE reports SET payload=json_set(payload,'$.incident',json(?)) WHERE id=?",
+                                      (json.dumps(data, ensure_ascii=False), identifier)).rowcount
+            if not changed:
+                raise ValueError("事件报告已删除")
+            if data.get('recovered'):
+                self.db.execute("UPDATE reports SET payload=json_set(payload,'$.status','已恢复 · 留证完成') "
+                                "WHERE id=? AND json_extract(payload,'$.incident_job') IS NULL", (identifier,))
 
     def report(self, identifier):
         with self.lock:

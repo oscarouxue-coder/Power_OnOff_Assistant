@@ -3,13 +3,14 @@ from pathlib import Path
 import os
 import tempfile
 
+from src.models.project_review import InputRequired
 from src.models.ai_session_scope import dut_label
 
 
 def export_log_snapshot(destination, scope, entries):
     path = Path(destination)
     if not path.is_absolute() or path.suffix.lower() != '.txt':
-        raise ValueError('请选择绝对路径下的新 .txt 日志文件')
+        raise InputRequired('请选择绝对路径下的新 .txt 日志文件')
     if not entries:
         raise ValueError('当前筛选没有可导出的日志')
     # Publish only after the write succeeds. Never replace another file, even
@@ -35,7 +36,7 @@ def export_log_snapshot(destination, scope, entries):
         else:
             os.link(pending, path)
     except FileExistsError:
-        raise ValueError('文件已存在，请选择新的文件名') from None
+        raise InputRequired('文件已存在，请选择新的文件名') from None
     finally:
         pending.unlink(missing_ok=True)
     return len(entries)

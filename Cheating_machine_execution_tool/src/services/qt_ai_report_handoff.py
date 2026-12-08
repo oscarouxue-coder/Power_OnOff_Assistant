@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from time import monotonic
 from uuid import uuid4
 
-from src.models.ai_session_scope import dut_label
+from src.models.ai_session_scope import dut_label, source_identity
 from line_check_assistant.config_store import ChannelConfigStore
 from line_check_assistant.network_ops import adapter_alias_from_display
 from line_check_assistant.test_item_config_store import TestItemConfigStore
@@ -74,6 +74,11 @@ class QtAiReportHandoff:
             raise ValueError('报告已变化，请刷新报告后重试')
         if not profile or not profile.model.strip():
             raise ValueError('请先保存并选择模型配置')
+        if report.get('incident'):
+            for existing in self.conversation.store.chats():
+                if (existing.get('source_report_id') == report_id and not existing.get('batch_parent')
+                        and source_identity(existing.get('source')) == source_identity(None)):
+                    return existing['id']
         if report.get('target'):
             return self.conversation.create_session_from_report(report_id, profile, expected_report_sha256=revision)
         number = report.get('channel')

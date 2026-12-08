@@ -199,9 +199,9 @@ class PlatformConfigurationDialog(QDialog):
         self.request = None
         if result.error:
             if result.operation == 'platform_peer_save' and self.peer_editor is not None:
-                self.feedback.setText(result.error)
+                for feedback in (self.feedback, self.peer_editor.feedback):
+                    feedback.show_result_error(result)
                 self._sync()
-                self.peer_editor.feedback.setText(result.error)
                 self.peer_editor.open()
                 return
             if result.operation == 'platform_binding_state':

@@ -768,6 +768,48 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
                 self.assertIn('尚未配置密钥', engine)
             self.assertEqual(self.command('ai_model_open', project).payload.engine_results, result.engine_results)
 
+    def test_monitor_learns_via_report_chat_then_reuses_method_in_second_project(self):
+        from dataclasses import replace
+        from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
+        from src.models.ai_diagnostics import ProviderProfile
+        from src.services.ai_store import profile_fingerprint
+
+        models = self.adapter._service.models
+        profile = models.save_profile(ProviderProfile(model='learning-test'), 'fixture-key')
+        profile = models.save_profile(replace(profile, capability='可自动诊断', tested_fingerprint=profile_fingerprint(profile)))
+        self.command('ai_model_select', '', profile.id)
+        for index in (1, 2):
+            project = self.command('create', self.root / ('platform-' + str(index)), '平台项目' + str(index)).project_id
+            context = self.adapter._context(project)
+            ChannelConfigStore(context.config_dir / 'network_card_ip.ini').save([
+                ChannelConfig('channel_1', enabled=True, serial_port='COM791', vlan_name='vlan101',
+                              network_card_ip='192.0.2.1', device_manage_ip='192.0.2.2')])
+            self.command('ai_chat_open', project)
+            settings = self.command('ai_chat_monitor_settings', project).payload
+            self.command('ai_chat_monitor_apply', project, settings['token'], (1,), ('power','telnet','wifi','ping'),
+                         3, 60, (), (), True, 'ask')
+            diagnostic = self.adapter._ai_chats[project].diagnostic
+            diagnostic.observe(dict(type='diagnostic_start', run_id='run-' + str(index),
+                                    diagnostic_scope={'software_platform': 'openWRT', 'model': 'model-' + str(index)}))
+            for cycle, matched in ((1, True), (2, False)):
+                diagnostic.observe(dict(type='ra0_check', channel=1, cycle=cycle, check=1, expected='UP',
+                    command='ifconfig ra0', output='ra0 UP' if matched else 'ra0: No such device', matched=matched))
+            diagnostic.events.join()
+            rid, _, report = diagnostic.store.reports()[0]
+            if index == 2:
+                self.assertEqual(report['incident']['method']['version'], 1)
+                self.assertEqual(report['incident']['method']['rules'][0]['then'], ['串口现场'])
+                self.assertNotIn('192.0.2.', str(report['incident']['method']))
+                continue
+            detail = self.command('ai_report_select', project, rid).payload
+            self.assertTrue(detail.incident)
+            view = self.command('ai_report_handoff', project, rid, detail.revision, '查看排查方法').payload
+            sid = view.selected
+            for command in ('整理排查方法', '如果接口缺失，先看串口现场', '回放排查方法', '确认启用方法'):
+                self.command('ai_chat_send', project, sid, command)
+            view = self.command('ai_report_handoff', project, rid, detail.revision).payload
+            self.assertEqual(sid, view.selected)
+
     def test_armed_monitor_uses_verified_global_model_for_each_new_job(self):
         from dataclasses import replace
         from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore

@@ -1,5 +1,6 @@
 """Local operator controls for the existing shared diagnostic case library."""
 from src.ui.qt.showcase_components import ModuleHeader
+from src.ui.qt.blocker_review import FeedbackText
 from src.ui.qt.layout_preferences import SplitterLayout
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QDialog, QFormLayout, QHBoxLayout, QLineEdit, QListWidget,
@@ -70,9 +71,7 @@ class AiCaseDialog(QDialog):
         splitter.setSizes((280, 700))
         SplitterLayout(splitter, 'ai/cases')
         layout.addWidget(splitter, 1)
-        self.feedback = label('', 'muted')
-        self.feedback.setTextFormat(Qt.TextFormat.PlainText)
-        self.feedback.setWordWrap(True)
+        self.feedback = FeedbackText()
         layout.addWidget(self.feedback)
         self._sync()
 

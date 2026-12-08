@@ -22,6 +22,7 @@ def complete_new_dialog(test, parent, name, test_type='power_cycle'):
     test.wait_for(lambda: wizard.dialog is not None and not wizard.dialog.busy)
     dialog = wizard.dialog
     dialog.name.setText(name)
+    dialog.platform.setCurrentText('openWRT')
     dialog.directory.setText(str(parent))
     dialog.test_type.setCurrentIndex(dialog.test_type.findData(test_type))
     destination = Path(dialog.final_path.toPlainText())
@@ -83,6 +84,7 @@ class ProjectWizardTests(unittest.TestCase):
         self.wait_for(lambda: wizard.dialog is not None and not wizard.dialog.busy)
         dialog = wizard.dialog
         dialog.name.setText(name)
+        dialog.platform.setCurrentText('openWRT')
         dialog.test_type.setCurrentIndex(dialog.test_type.findData(kind))
         return dialog
 
@@ -444,10 +446,43 @@ class ProjectWizardTests(unittest.TestCase):
         self.assertEqual(dialog.directory.text(), '')
         self.assertEqual(dialog.final_path.toPlainText(), '')
         dialog.forward.click()
+        from src.ui.qt.theme import V13_PALETTE
+        dialog.test_type.setCurrentIndex(0)
+        dialog.name.clear()
+        for field in (dialog.test_type, dialog.name, dialog.directory):
+            dialog.forward.click()
+            feedback = dialog.feedback
+            self.assertTrue(feedback.warning_icon.isVisible())
+            self.assertFalse(feedback.warning_icon.pixmap().isNull())
+            self.assertEqual(feedback.message.palette().color(feedback.message.foregroundRole()).name(),
+                             V13_PALETTE.error.text.lower())
+            self.assertTrue(feedback.review_button.isVisible())
+            self.assertLess(feedback.message.geometry().right(), feedback.review_button.geometry().left())
+            feedback.review_button.click()
+            self.assertIs(dialog.focusWidget(), field)
+            if field is dialog.test_type:
+                field.setCurrentIndex(field.findData('service_aging'))
+            elif field is dialog.name:
+                field.setText('旧版草稿')
         self.assertIn('请选择保存位置', dialog.feedback.text())
+        long_message = '请选择项目的保存位置，并确认文件夹名称。' * 12
+        feedback.show_review(long_message, feedback._review, required=True)
+        dialog.layout().activate()
+        self.scope.app.processEvents()
+        self.assertGreater(feedback.message.heightForWidth(feedback.message.width()),
+                           feedback.message.fontMetrics().height())
+        self.assertGreaterEqual(feedback.message.height(), feedback.message.heightForWidth(feedback.message.width()))
+        self.assertTrue(feedback.review_button.isVisible())
         dialog.directory.setText(str(self.root))
+        self.assertEqual(dialog.platform.currentText(), '')
+        self.assertGreaterEqual(dialog.platform.findText('openWRT'), 0)
+        dialog.forward.click()
+        self.assertIn('请填写软件平台', dialog.feedback.text())
+        dialog.platform.setCurrentText('自研系统')
         destination = self.root / '旧版草稿_全业务老化'
         self.reach_review(dialog)
+        self.assertTrue(dialog.feedback.warning_icon.isHidden())
+        self.assertFalse(dialog.feedback.message.property('requiredInput'))
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
             dialog.close_button.click()
         self.assertIs(wizard.dialog, dialog)
@@ -466,6 +501,7 @@ class ProjectWizardTests(unittest.TestCase):
         dialog = wizard.dialog
         dialog.test_type.setCurrentIndex(dialog.test_type.findData('service_aging'))
         dialog.name.setText('同名项目')
+        dialog.platform.setCurrentText('openWRT')
         parent = self.root / 'service-project'
         parent.mkdir()
         destination = parent / '同名项目_全业务老化'
@@ -544,6 +580,7 @@ class ProjectWizardTests(unittest.TestCase):
         self.wait_for(lambda: wizard.dialog is not None and not wizard.dialog.busy)
         dialog = wizard.dialog
         dialog.name.setText('业务来源')
+        dialog.platform.setCurrentText('openWRT')
         dialog.directory.setText(str(self.root))
         dialog.test_type.setCurrentIndex(dialog.test_type.findData('service_aging'))
         self.assertNotIn('lan_ping', dialog.collector_sources)
@@ -847,6 +884,7 @@ class ProjectWizardTests(unittest.TestCase):
         self.wait_for(lambda: wizard.dialog is not None and not wizard.dialog.busy)
         dialog = wizard.dialog
         dialog.name.setText('已有输入')
+        dialog.platform.setCurrentText('openWRT')
         parent = self.root / 'from-template'
         parent.mkdir()
         dialog.directory.setText(str(parent))

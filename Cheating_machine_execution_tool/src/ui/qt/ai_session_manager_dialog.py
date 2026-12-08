@@ -5,6 +5,7 @@ from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QInputDialog,
                                QMenu, QMessageBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import BusyButtonAppearance, button, label
@@ -60,8 +61,7 @@ class AiSessionManagerDialog(QDialog):
         layout.addWidget(self.table, 1)
         self.counts = label('', 'muted')
         layout.addWidget(self.counts)
-        self.feedback = label('', 'muted')
-        self.feedback.setTextFormat(Qt.TextFormat.PlainText)
+        self.feedback = FeedbackText(role='muted')
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
 
@@ -167,7 +167,7 @@ class AiSessionManagerDialog(QDialog):
         chosen = self._selected() or tuple(self.rows)
         groups = {(self.sources[key][0], self.sources[key][2]) for key in chosen}
         if len(groups) != 1:
-            self.feedback.setText('请先选中同一来源的会话。')
+            self.feedback.show_required('请先选中同一来源的会话。')
             return
         self._delete(tuple(key for key, (project, _, label) in self.sources.items() if (project, label) in groups))
 

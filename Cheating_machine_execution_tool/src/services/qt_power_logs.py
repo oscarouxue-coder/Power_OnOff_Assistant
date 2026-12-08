@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import uuid
 
+from src.models.project_review import InputRequired
 from src.models.ai_session_scope import dut_label
 from src.models.capabilities import CapabilitySpec, object_schema
 from src.models.qt_log_history import (ArchivedLogFile, HistoryMaterialBatchSummary, HistoryMaterialBatchTarget,
@@ -38,7 +39,7 @@ def _launch(path):
 
 def open_channel_log(context, number, kind, *, run_root=None, session=None):
     if type(number) is not int or not 1 <= number <= 16 or kind not in ('power', 'wifi'):
-        raise ValueError('请选择有效的日志类型及通道')
+        raise InputRequired('请选择有效的日志类型及通道')
     ProjectStore._validate_paths(context)
     if run_root is not None and (run_root.parent != context.root / 'runs' or run_root.resolve() != run_root):
         raise ValueError('运行日志目录不属于本项目')
@@ -67,20 +68,23 @@ def open_channel_log(context, number, kind, *, run_root=None, session=None):
     return _launch(path)
 
 
+def check_summary_database(database):
+    # Even mode=ro may create WAL sidecars. Native jobs use rollback journals.
+    if not database.is_file() or database.resolve() != database or database.stat().st_nlink > 1:
+        raise ValueError('任务历史库缺失、被重定向或不是独立文件')
+    with database.open('rb') as source:
+        source.seek(18)
+        if source.read(2) == b'\x02\x02':
+            raise ValueError('任务历史库采用 WAL 格式，未打开数据库')
+
+
 def _history_directories(context, job_id, record, *, summary=False):
     """Bind the job's original channels to its project-owned run snapshot."""
     database = job_database_path(context)
     if not database.is_file():
         raise ValueError('该项目的任务历史库不存在')
     if summary:
-        # Even SQLite mode=ro can create WAL sidecars. The original job store
-        # uses the rollback journal; never open an unexpected WAL for summary.
-        if database.stat().st_nlink > 1:
-            raise ValueError('任务历史库不是独立文件，未读取留存资料')
-        with database.open('rb') as source:
-            source.seek(18)
-            if source.read(2) == b'\x02\x02':
-                raise ValueError('任务历史库采用 WAL 格式，未打开数据库')
+        check_summary_database(database)
     try:
         with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.25)) as connection:
             row = connection.execute('SELECT capability,payload FROM jobs WHERE id=?', (job_id,)).fetchone()

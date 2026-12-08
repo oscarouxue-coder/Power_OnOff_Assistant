@@ -1,4 +1,5 @@
 """Review high-use module windows with isolated, fictional presentation data."""
+from collections import defaultdict, deque
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFormLayout, QHBoxLayout,
@@ -15,7 +16,7 @@ from src.ui.qt.visual_preview_data import module_preview_snapshots
 
 
 MODULES = (
-    ('串口日志', SerialTerminalDialog),
+    ('串口日志', lambda snapshot: SerialTerminalDialog(snapshot, defaultdict(lambda: deque(maxlen=100)))),
     ('样机升级', FirmwareUpgradeDialog),
     ('DUT 配置', DutConfigurationDialog),
     ('测试项配置', ConfigurationDialog),

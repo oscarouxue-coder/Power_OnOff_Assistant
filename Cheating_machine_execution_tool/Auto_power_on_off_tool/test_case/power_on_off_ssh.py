@@ -275,6 +275,9 @@ class PowerOnOffSsh(QThread):
                                     f'准备第{attempt + 1}/{total}次验证'
                                 ),
                             )
+                            observer = getattr(self, 'ra0_observer', None)
+                            if observer:
+                                ssh.ra0_observer = lambda *args: observer(power_num, times, *args)
                             if observe_property:
                                 ssh.property_capture = lambda cmd, output: self.property_capture(property_readback, cmd, output)
                             result = ssh.connect_ssh()

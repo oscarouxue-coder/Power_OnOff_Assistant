@@ -661,9 +661,75 @@ class StreamTests(unittest.TestCase):
 
     def test_truncated_stream_never_returns_executable_calls(self):
         client, response = self.client([{"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "read_pc_environment", "arguments": "{"}}]}}]}], terminated=False)
-        with self.assertRaises(ModelServiceError):
+        with self.assertRaisesRegex(ModelServiceError, "未收到完整结束标记"):
             client.complete_stream([], [], on_text=Mock())
         response.close.assert_called_once()
+
+    def test_stream_failure_reasons_are_distinct_and_safe(self):
+        partial = {"choices": [{"delta": {"content": "半段", "reasoning_content": "private-reasoning"}}]}
+        for protocol, event, reason, notice in (
+                ("chat_completions", {"choices": [{"delta": {}, "finish_reason": "length"}]}, "length", "达到输出上限"),
+                ("chat_completions", {"choices": [{"delta": {}, "finish_reason": "content_filter"}]}, "content_filter", "内容过滤"),
+                ("chat_completions", {"error": {"message": "private-message"}}, "error", "服务返回错误"),
+                ("responses", {"type": "response.incomplete", "response": {"incomplete_details": {"reason": "max_output_tokens"}}},
+                 "max_output_tokens", "达到输出上限"),
+                ("responses", {"type": "response.failed"}, "failed", "服务返回错误")):
+            first = partial if protocol == "chat_completions" else {"type": "response.output_text.delta", "delta": "半段"}
+            client, response = self.client([first, event], protocol)
+            with self.subTest(reason=reason), self.assertRaisesRegex(ModelServiceError, notice) as caught:
+                client.complete_stream([], on_text=Mock())
+            evidence = client.last_response
+            self.assertEqual((evidence.status, evidence.text_chars, evidence.finish_reason), (200, 2, reason))
+            self.assertNotIn("private", str(caught.exception) + repr(evidence))
+            response.close.assert_called_once()
+            client.session.request.assert_called_once()
+
+    def test_invalid_event_and_json_only_truncation(self):
+        for body, notice in (
+                (b"data: {invalid private-message}\n\n", "格式异常"),
+                (b"<html>private-message</html>", "格式异常"),
+                (json.dumps({"choices": [{"message": {"content": "partial"}, "finish_reason": "length"}]}).encode(),
+                 "达到输出上限"),
+                (json.dumps({"error": {"message": "private-message"}}).encode(), "服务返回错误")):
+            client, response = self.client([])
+            response.iter_content.side_effect = lambda _size: [body]
+            with self.subTest(notice=notice), self.assertRaisesRegex(ModelServiceError, notice) as caught:
+                client.complete_stream([], on_text=Mock())
+            self.assertNotIn("private-message", str(caught.exception))
+            client.session.request.assert_called_once()
+
+    def test_unfinished_responses_json_never_returns_a_tool_call(self):
+        for status in ("queued", "in_progress", "incomplete", "cancelled"):
+            client, response = self.client([], "responses")
+            body = {"status": status, "output": [{"type": "function_call", "name": "read_pc_environment",
+                                                   "call_id": "c1", "arguments": "{}"}]}
+            response.iter_content.side_effect = lambda _size: [json.dumps(body).encode()]
+            with self.subTest(status=status), self.assertRaisesRegex(ModelServiceError, "回复未完成"):
+                client.complete_stream([], on_text=Mock())
+            self.assertEqual(client.last_response.finish_reason, status)
+
+    def test_transport_cut_after_text_is_distinct_from_timeout_and_cancel(self):
+        import requests
+        from src.core.ai_client import ModelRequestTimeout
+        from src.services.workspace_model_turn import model_failure_notice
+
+        for failure, description in ((requests.exceptions.ChunkedEncodingError(), "回复流中断"),
+                                     (requests.ReadTimeout(), "模型回复超时")):
+            client, response = self.client([])
+
+            def interrupted(_size):
+                yield b'data: {"choices":[{"delta":{"content":"OK"}}]}\n\n'
+                raise failure
+
+            response.iter_content.side_effect = interrupted
+            with self.subTest(description=description), patch('src.core.ai_client.collect_gateway_network', return_value="测试"), \
+                    self.assertRaises(ModelServiceError) as caught:
+                client.complete_stream([], on_text=Mock())
+            self.assertEqual(isinstance(caught.exception, ModelRequestTimeout), isinstance(failure, requests.Timeout))
+            self.assertIn(description, model_failure_notice(caught.exception, client.redactor))
+            self.assertEqual((client.last_response.status, client.last_response.text_chars, client.last_response.finish_reason),
+                             (200, 2, ""))
+            client.session.request.assert_called_once()
 
     def test_split_model_key_never_appears_in_previews(self):
         client, _ = self.client([{"choices": [{"delta": {"content": part}}]} for part in ("密钥：sec", "ret-", "token", "；完成")])

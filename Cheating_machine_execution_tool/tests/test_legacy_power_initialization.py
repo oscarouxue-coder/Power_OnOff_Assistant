@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 from test_legacy_power_test_service import _write_config_tree
 from src.services import legacy_power_test_service as legacy
+from src.services.property_consistency_run import PropertyRun
 from src.models.power_channel_mapping import PowerChannelBinding
 
 
@@ -106,7 +107,7 @@ class SelectedPowerInitializationTests(unittest.TestCase):
                     patch.object(legacy.os, "chdir"), \
                     patch.object(legacy, "_install_headless_legacy_stubs"), \
                     patch.object(legacy, "_connect_legacy_log_signals"), \
-                    patch('src.services.property_consistency_run.PropertyRun.open', return_value=property_runner), \
+                    patch.object(PropertyRun, 'open', return_value=property_runner), \
                     patch.object(legacy, "_install_legacy_result_log_forwarder", return_value=lambda: None):
                 legacy._legacy_start_all_worker(request, messages, event, initialize_power=initialize_power)
         output = list(messages.queue)
@@ -118,6 +119,7 @@ class SelectedPowerInitializationTests(unittest.TestCase):
             self.assertEqual(timeline[-1], ("close",))
         return frames, timeline, output, event
 
+    @patch.object(legacy.time, 'time', new=lambda: 1700000000.0)
     def test_property_observer_branch_keeps_power_frames_waits_and_worker_verdict(self):
         for communication in ('telnet', 'ssh'):
             with self.subTest(communication=communication):
@@ -132,7 +134,7 @@ class SelectedPowerInitializationTests(unittest.TestCase):
                 output = [row for row in output if row['type'] != 'property_lifecycle']
                 self.assertEqual((frames, timeline, output, event.waits),
                                  (basic_frames, basic_timeline, basic_output, basic_event.waits))
-                self.assertEqual(lifecycle, [True, False])
+                self.assertEqual(lifecycle, [True, False], output)
                 collector.power_window.assert_called_once_with(5, 1, 2)
                 close_window.assert_called_once()
                 collector.cancel.assert_called_once()

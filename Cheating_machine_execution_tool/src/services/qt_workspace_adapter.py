@@ -28,7 +28,7 @@ from src.models.qt_ai_chat import CHAT_OPERATIONS
 from src.models.qt_ai_cases import CASE_OPERATIONS
 from src.models.qt_ai_reports import REPORT_HANDOFF_OPERATIONS, REPORT_OPERATIONS
 from src.models.qt_device_inventory import DeviceInventoryView, DeviceLeaseView
-from src.models.project_review import ReviewRequired, ReviewTarget
+from src.models.project_review import InputRequired, ReviewRequired, ReviewTarget
 from src.services.qt_host_inventory import read_host_inventory
 from src.services.qt_controlled_extensions import EXTENSION_OPERATIONS, QtControlledExtensions
 from src.services.qt_project_wizard_service import QtProjectWizardService, WIZARD_COMMANDS, WIZARD_CREATION_COMMANDS
@@ -160,6 +160,7 @@ class ProjectCommandResult:
     error: str = ''
     payload: object = None
     review: Optional[ReviewTarget] = None
+    input_required: bool = False
 
 
 class QtWorkspaceAdapter:
@@ -685,7 +686,7 @@ class QtWorkspaceAdapter:
             chat = QtAiChat(self._models().store(context), self._service, emit, context, execution,
                             model_store=self._models().store(None))
             self._ai_chats[key] = chat
-            execution.ai_event_listener = chat.diagnostic.observe
+            execution.attach_ai_observer(chat.diagnostic.observe)
         return self._ai_chats[key]
 
     def _open_peer_project(self, context):
@@ -1979,6 +1980,7 @@ class QtWorkspaceAdapter:
                 error_text = ''
                 payload = None
                 review = None
+                input_required = False
                 deferred = False
                 previous_ids = set(self._service.projects.opened)
                 try:
@@ -2130,6 +2132,9 @@ class QtWorkspaceAdapter:
                 except Exception as error:
                     if not project_id and args and isinstance(args[0], str) and args[0] in previous_ids:
                         project_id = args[0]
+                    input_required = isinstance(error, InputRequired) or getattr(error, 'code', '') in (
+                        'invalid_parameters', 'invalid_target', 'configuration_incomplete', 'invalid_output'
+                    ) or isinstance(error, WizardCreateError) and error.review is not None
                     if isinstance(error, (ReviewRequired, WizardCreateError)):
                         review = error.review
                     # Match the original window admission: an opened project
@@ -2152,7 +2157,7 @@ class QtWorkspaceAdapter:
                             detail = '创建未完成，请核对执行日志中的最后一步和最终路径'
                         error_text = detail
                     else:
-                        error_text = (str(error) if isinstance(error, (CapabilityError, MissingFeishuSdkError)) or
+                        error_text = (str(error) if isinstance(error, (CapabilityError, InputRequired, MissingFeishuSdkError)) or
                             isinstance(error, ValueError) and not operation.startswith(('configuration_', 'channels_editor_', 'dut_', 'upgrade_', 'parameter_', 'onu_')) else
                             type(error).__name__ + '：项目操作未完成，原文件和当前草稿保留，请核对输入与目录')
                     if operation == 'ai_chat_send' and isinstance(error, ValueError):
@@ -2168,7 +2173,7 @@ class QtWorkspaceAdapter:
                         with self.lock:
                             self._refresh_pending = False
                     if not deferred:
-                        result = ProjectCommandResult(identifier, operation, project_id, error_text, payload, review)
+                        result = ProjectCommandResult(identifier, operation, project_id, error_text, payload, review, input_required)
                         notify = None
                         if operation in self.SERIAL_INPUT:
                             with self.lock:

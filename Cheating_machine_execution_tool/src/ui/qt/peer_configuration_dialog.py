@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBo
                                QHeaderView, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPlainTextEdit, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
 from src.ui.qt.theme import button, label
 
@@ -79,6 +80,10 @@ class PeerConfigurationDialog(QDialog):
             self.add_peer(peer)
         if not view['peers']:
             self.add_peer()
+        # The native line edit hint includes its frame, padding and trailing eye action.
+        for column in (4, 6):
+            editor = self.table.cellWidget(0, column)
+            self.table.setColumnWidth(column, editor.sizeHint().width() + 1)
         self.vpn.toggled.connect(self.update_new_endpoints)
         actions = QHBoxLayout()
         actions.addWidget(button('添加测试电脑', self.add_peer))
@@ -122,7 +127,7 @@ class PeerConfigurationDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.confirm)
         buttons.rejected.connect(self.reject)
-        self.feedback = label('', 'muted')
+        self.feedback = FeedbackText(role='muted')
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         layout.addWidget(buttons)

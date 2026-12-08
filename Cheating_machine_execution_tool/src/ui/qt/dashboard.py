@@ -9,11 +9,11 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, QS
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QComboBox, QGridLayout, QHBoxLayout,
     QFrame, QLineEdit, QListView, QSizePolicy, QStackedWidget, QStyle,
-    QStyledItemDelegate, QStyleOptionComboBox, QStylePainter, QTableView, QVBoxLayout, QWidget)
+    QStyledItemDelegate, QTableView, QVBoxLayout, QWidget)
 
 from src.models.workbench_presentation import matches_project_filter
 from src.models.project_profile import COLLECTOR_LABELS
-from src.ui.qt.showcase_components import MetricCard, project_status_icon, project_status_style, semantic_icon, test_type_symbol
+from src.ui.qt.showcase_components import ElidedProjectCombo, MetricCard, project_status_icon, project_status_style, semantic_icon, test_type_symbol
 from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.table_sorting import sort_key, less_than
 from src.ui.qt.theme import (BORDER, BRAND, CARD_PADDING, DANGER, GAP, MUTED, SUCCESS, TEXT,
@@ -149,28 +149,6 @@ def _attention_summary(project):
                                                    or project.progress_text))))
 
 
-class _AttentionProjectCombo(QComboBox):
-    def _label_width(self, option):
-        field = self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, self)
-        return max(0, field.width() - 4)  # Leave two pixels at each edge of the native label.
-
-    def sizeHint(self):
-        hint = super().sizeHint()
-        option = QStyleOptionComboBox()
-        self.initStyleOption(option)
-        chrome = option.rect.width() - self._label_width(option)
-        hint.setWidth(chrome + option.fontMetrics.horizontalAdvance(self.currentText()))
-        return hint
-
-    def paintEvent(self, event):
-        option = QStyleOptionComboBox()
-        self.initStyleOption(option)
-        option.currentText = option.fontMetrics.elidedText(option.currentText, Qt.ElideMiddle, self._label_width(option))
-        painter = QStylePainter(self)
-        painter.drawComplexControl(QStyle.CC_ComboBox, option)
-        painter.drawControl(QStyle.CE_ComboBoxLabel, option)
-
-
 class AttentionStrip(QFrame):
     """Project-scoped read-only navigation using the same snapshots as the cards."""
     requested = Signal(str)
@@ -186,7 +164,7 @@ class AttentionStrip(QFrame):
         self.mark = label('')
         row.addWidget(self.mark)
         row.addWidget(label('需关注', 'section'))
-        self.projects = _AttentionProjectCombo(self)
+        self.projects = ElidedProjectCombo(self)
         self.projects.setAccessibleName('选择需关注的项目')
         self.projects.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         row.addWidget(self.projects)

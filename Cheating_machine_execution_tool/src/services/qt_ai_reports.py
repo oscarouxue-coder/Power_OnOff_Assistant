@@ -12,8 +12,14 @@ class QtAiReports:
 
     def _detail(self, identifier):
         payload = self.store.report(identifier)
-        return ReportDetail(identifier, str(payload.get('report', '')),
-                            format_diagnostic_evidence(payload.get('evidence', '')), fingerprint(payload))
+        analysis = str(payload.get('report', ''))
+        evidence = format_diagnostic_evidence(payload.get('evidence', ''))
+        if payload.get('incident'):
+            from src.services.diagnostic_incidents import presentation
+            data = payload['incident']
+            analysis = presentation(data) + '\n\n' + analysis
+            evidence = self.diagnostic.redactor.dumps({'事件原始观测': data['rows'], '对照': data['normal']}) + '\n' + evidence
+        return ReportDetail(identifier, analysis, evidence, fingerprint(payload), bool(payload.get('incident')))
 
     def execute(self, operation, args):
         if operation == 'ai_report_select':

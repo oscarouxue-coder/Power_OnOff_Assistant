@@ -68,10 +68,13 @@ class DiagnosticTarget:
     subnet_mask: str = "255.255.255.0"
 
 
+MONITOR_FEATURES = ("power", "telnet", "wifi", "ping")
+
+
 @dataclass(frozen=True)
 class DebugTriggerPolicy:
     channels: tuple[int, ...] = ()
-    features: tuple[str, ...] = ("power", "telnet", "wifi", "ping")
+    features: tuple[str, ...] = MONITOR_FEATURES
     threshold: int = 3
     cooldown: int = 60
     keywords: tuple[str, ...] = ()

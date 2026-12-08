@@ -1,0 +1,379 @@
+{
+  "telnet-start": {
+    "frames": [
+      "5501a10003a3",
+      "5501a00003a2",
+      "5501a10003a3"
+    ],
+    "waits": [
+      0.5,
+      1.0
+    ],
+    "events": [
+      {
+        "type": "stage",
+        "message": "程控电源串口 COM105/19200；打开串口；初始化仅断电已勾选通道。"
+      },
+      {
+        "type": "stage",
+        "message": "初始化仅断电已勾选通道：[3]。"
+      },
+      {
+        "type": "stage",
+        "message": "下发程控电源指令：COM105，CH3，下电"
+      },
+      {
+        "type": "stage",
+        "message": "初始化通道 3 断电指令已下发（未回读电源状态）。"
+      },
+      {
+        "type": "stage",
+        "message": "已勾选通道初始化断电指令全部下发完成。"
+      },
+      {
+        "type": "stage",
+        "message": "开始启动已勾选通道：[3]"
+      },
+      {
+        "type": "stage",
+        "message": "下发程控电源指令：COM105，CH3，上电"
+      },
+      {
+        "type": "stage",
+        "message": "下发程控电源指令：COM105，CH3，下电"
+      },
+      {
+        "type": "channel_result",
+        "channel": 3,
+        "ok": true,
+        "cancelled": false
+      },
+      {
+        "type": "channel_ready",
+        "channel": 3,
+        "attempt": 0,
+        "ok": true,
+        "cancelled": false
+      },
+      {
+        "type": "result",
+        "ok": true,
+        "detail": "1 个通道全部完成"
+      }
+    ],
+    "timeline": [
+      [
+        "write",
+        "5501a10003a3"
+      ],
+      [
+        "consumer"
+      ],
+      [
+        "run",
+        3
+      ],
+      [
+        "write",
+        "5501a00003a2"
+      ],
+      [
+        "write",
+        "5501a10003a3"
+      ],
+      [
+        "close"
+      ]
+    ]
+  },
+  "telnet-resume": {
+    "frames": [
+      "5501a00003a2",
+      "5501a10003a3"
+    ],
+    "waits": [
+      1.0
+    ],
+    "events": [
+      {
+        "type": "stage",
+        "message": "程控电源串口 COM105/19200；打开串口；单通道恢复：跳过初始化断电。"
+      },
+      {
+        "type": "stage",
+        "message": "开始启动已勾选通道：[3]"
+      },
+      {
+        "type": "stage",
+        "message": "下发程控电源指令：COM105，CH3，上电"
+      },
+      {
+        "type": "stage",
+        "message": "下发程控电源指令：COM105，CH3，下电"
+      },
+      {
+        "type": "channel_result",
+        "channel": 3,
+        "ok": true,
+        "cancelled": false
+      },
+      {
+        "type": "channel_ready",
+        "channel": 3,
+        "attempt": 0,
+        "ok": true,
+        "cancelled": false
+      },
+      {
+        "type": "result",
+        "ok": true,
+        "detail": "1 个通道全部完成"
+      }
+    ],
+    "timeline": [
+      [
+        "consumer"
+      ],
+      [
+        "run",
+        3
+      ],
+      [
+        "write",
+        "5501a00003a2"
+      ],
+      [
+        "write",
+        "5501a10003a3"
+      ],
+      [
+        "close"
+      ]
+    ]
+  },
+  "ssh-start": {
+    "frames": [
+      "5501a10003a3",
+      "5501a00003a2",
+      "5501a10003a3"
+    ],
+    "waits": [
+      0.5,
+      1.0
+    ],
+    "events": [
+      {
+        "type": "stage",
+        "message": "程控电源串口 COM105/19200；打开串口；初始化仅断电已勾选通道。"
+      },
+      {
+        "type": "stage",
+        "message": "初始化仅断电已勾选通道：[3]。"
+      },
+      {
+        "type": "stage",
+        "message": "下发程控电源指令：COM105，CH3，下电"
+      },
+      {
+        "type": "stage",
+        "message": "初始化通道 3 断电指令已下发（未回读电源状态）。"
+      },
+      {
+        "type": "stage",
+        "message": "已勾选通道初始化断电指令全部下发完成。"
+      },
+      {
+        "type": "stage",
+        "message": "开始启动已勾选通道：[3]"
+      },
+      {
+        "type": "stage",
+        "message": "下发程控电源指令：COM105，CH3，上电"
+      },
+      {
+        "type": "stage",
+        "message": "下发程控电源指令：COM105，CH3，下电"
+      },
+      {
+        "type": "channel_result",
+        "channel": 3,
+        "ok": true,
+        "cancelled": false
+      },
+      {
+        "type": "channel_ready",
+        "channel": 3,
+        "attempt": 0,
+        "ok": true,
+        "cancelled": false
+      },
+      {
+        "type": "result",
+        "ok": true,
+        "detail": "1 个通道全部完成"
+      }
+    ],
+    "timeline": [
+      [
+        "write",
+        "5501a10003a3"
+      ],
+      [
+        "consumer"
+      ],
+      [
+        "run",
+        3
+      ],
+      [
+        "write",
+        "5501a00003a2"
+      ],
+      [
+        "write",
+        "5501a10003a3"
+      ],
+      [
+        "close"
+      ]
+    ]
+  },
+  "ssh-resume": {
+    "frames": [
+      "5501a00003a2",
+      "5501a10003a3"
+    ],
+    "waits": [
+      1.0
+    ],
+    "events": [
+      {
+        "type": "stage",
+        "message": "程控电源串口 COM105/19200；打开串口；单通道恢复：跳过初始化断电。"
+      },
+      {
+        "type": "stage",
+        "message": "开始启动已勾选通道：[3]"
+      },
+      {
+        "type": "stage",
+        "message": "下发程控电源指令：COM105，CH3，上电"
+      },
+      {
+        "type": "stage",
+        "message": "下发程控电源指令：COM105，CH3，下电"
+      },
+      {
+        "type": "channel_result",
+        "channel": 3,
+        "ok": true,
+        "cancelled": false
+      },
+      {
+        "type": "channel_ready",
+        "channel": 3,
+        "attempt": 0,
+        "ok": true,
+        "cancelled": false
+      },
+      {
+        "type": "result",
+        "ok": true,
+        "detail": "1 个通道全部完成"
+      }
+    ],
+    "timeline": [
+      [
+        "consumer"
+      ],
+      [
+        "run",
+        3
+      ],
+      [
+        "write",
+        "5501a00003a2"
+      ],
+      [
+        "write",
+        "5501a10003a3"
+      ],
+      [
+        "close"
+      ]
+    ]
+  },
+  "ipc": {
+    "result": {
+      "ok": false,
+      "detail": "保留业务最终失败结论"
+    },
+    "states": [
+      [
+        2,
+        "running",
+        "第3轮执行中"
+      ],
+      [
+        2,
+        "failed",
+        "执行指令：echo check 3次验证失败"
+      ],
+      [
+        2,
+        "success",
+        "第3轮测试正常"
+      ],
+      [
+        2,
+        "success",
+        "所有测试项验证成功"
+      ],
+      [
+        7,
+        "failed",
+        "测试失败，详细信息请查看执行日志"
+      ]
+    ],
+    "history": [
+      [
+        2,
+        3,
+        "failed",
+        "执行指令：echo check 3次验证失败"
+      ]
+    ],
+    "progress": [
+      [
+        2,
+        0,
+        4,
+        "等待第1轮"
+      ],
+      [
+        7,
+        0,
+        4,
+        "等待第1轮"
+      ],
+      [
+        2,
+        2,
+        4,
+        "第3轮执行中"
+      ],
+      [
+        2,
+        3,
+        4,
+        "第3轮完成"
+      ],
+      [
+        2,
+        4,
+        4,
+        "所有测试项验证成功"
+      ]
+    ]
+  }
+}

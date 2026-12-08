@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayou
                                QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.models.ai_session_scope import dut_label, dut_labels
 from src.models.qt_log_history import (HistoryEventFilter, HistoryMaterialBatchSummary, HistoryMaterialBatchTarget,
                                       HistoryMaterialSummary, HistoryMaterialTarget, SavedMaterialReport,
@@ -67,7 +68,7 @@ class HistoryResultFilesDialog(QDialog):
         self.summary.setReadOnly(True)
         self.summary.hide()
         layout.addWidget(self.summary, 2)
-        self.feedback = label('', 'muted')
+        self.feedback = FeedbackText(role='muted')
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         actions = QHBoxLayout()
@@ -137,7 +138,7 @@ class HistoryResultFilesDialog(QDialog):
         if target is not None and not self.summary_pending and not self.save_pending:
             self.summary_requested.emit(target)
         elif not self.summary_pending:
-            self.feedback.setText('请选择同一批次的通道；每通道同类文件最多选一份。')
+            self.feedback.show_required('请选择同一批次的通道；每通道同类文件最多选一份。')
 
     def set_summary_pending(self, pending):
         self.summary_pending = pending

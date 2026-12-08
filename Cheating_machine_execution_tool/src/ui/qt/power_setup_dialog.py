@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QInputDialog, QLineEdit, QMenu,
                                QMessageBox, QPlainTextEdit, QToolButton, QVBoxLayout)
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.theme import button, label
 
@@ -27,7 +28,7 @@ class PowerSetupDialog(QDialog):
         self.material.setReadOnly(True)
         self.material.setAccessibleName('本批草稿、复核和实际回执')
         layout.addWidget(self.material, 1)
-        self.status = label('')
+        self.status = FeedbackText()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         row = QHBoxLayout()
@@ -204,7 +205,7 @@ class PowerSetupController:
             if result.operation == 'setup_confirm' and dialog.view:
                 dialog.view = dict(dialog.view, review=None)
             dialog.pending = False
-            dialog.status.setText(result.error)
+            dialog.status.show_result_error(result)
             dialog.refresh()
         else:
             dialog.show_result(result.payload)

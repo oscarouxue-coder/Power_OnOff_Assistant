@@ -28,6 +28,7 @@ class ReportDeletionTests(unittest.TestCase):
         self.service.lock = threading.RLock()
         self.service.stops = set()
         self.service.executors = {}
+        self.service.incidents = None
         self.service.redactor = DiagnosticRedactor()
         self.service.emit_sink = self.logs.append
         for identifier in ("r1", "r2"):

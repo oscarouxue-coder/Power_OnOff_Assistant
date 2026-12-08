@@ -1,6 +1,6 @@
 """Responsive local channel form. Validation and publication stay in services."""
 from html import escape
-from src.ui.qt.showcase_components import ModuleHeader
+from src.ui.qt.showcase_components import ModuleHeader, editable_combo_width
 from src.ui.qt.layout_preferences import window_ratios
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout,
@@ -345,11 +345,12 @@ class ChannelConfigurationDialog(QDialog):
         first = self.rows[0]
         # Allow for the line edit's padding and the editable combos' arrow and frame.
         widths = [first.dut_heading.sizeHint().width()]
-        for field, sample, inset in ((first.vlan, '以太网 VLAN116', 44), (first.port, 'COM256', 44),
-                                     (first.source, '255.255.255.255', 26), (first.power_port, 'COM256', 44),
+        for field, sample, inset in ((first.vlan, '以太网 VLAN116', 0), (first.port, 'COM1024', 0),
+                                     (first.source, '255.255.255.255', 26), (first.power_port, 'COM1024', 0),
                                      (first.power_channel, '未配置', 38)):
             caption = self.header_labels[len(widths)]
-            field_width = field.fontMetrics().horizontalAdvance(sample) + inset
+            field_width = (editable_combo_width(field, sample) if isinstance(field, QComboBox) and field.isEditable()
+                           else field.fontMetrics().horizontalAdvance(sample) + inset)
             if field is first.power_channel:
                 field_width = max(field_width, field.minimumSizeHint().width())
             widths.append(0 if caption.isHidden() else max(caption.sizeHint().width(), field_width))
@@ -702,7 +703,7 @@ class ChannelConfigurationDialog(QDialog):
             f'网卡“{alias}”没有数字尾号，无法自动生成 PC 静态 IP。\n{ADAPTER_NAME_HINT}')
         if accepted:
             if not new_name.strip():
-                self.feedback.setText('请输入新网卡名称')
+                self.feedback.show_required('请输入新网卡名称')
                 return
             self.set_busy(True)
             self.rename_requested.emit(dict(token=self.draft.token, revision=self.draft.revision,

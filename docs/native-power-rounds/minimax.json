@@ -1,0 +1,6 @@
+{
+  "model": "MiniMax",
+  "turns": [],
+  "status": "incomplete",
+  "error": "当前源码工作台未配置唯一的指定模型"
+}

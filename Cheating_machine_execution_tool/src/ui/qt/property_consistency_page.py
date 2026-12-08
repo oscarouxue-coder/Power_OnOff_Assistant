@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
     QSpinBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QTabWidget,
     QVBoxLayout, QWidget)
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.models.property_consistency import (ACTIONS, COMPARISONS, SOURCES, TEMPLATES,
     defaults, template_item, validate_item)
 from src.ui.qt.showcase_components import ModuleHeader
@@ -410,7 +411,7 @@ class PropertyItemDialog(QDialog):
         self.expected_dut.currentIndexChanged.connect(self._show_expected)
         self.expected_text.textEdited.connect(self._change_expected)
         self._show_expected()
-        self.feedback = label('', 'muted')
+        self.feedback = FeedbackText(role='muted')
         self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -474,6 +475,6 @@ class PropertyItemDialog(QDialog):
         try:
             self.result_value = validate_item(item)
         except ValueError as error:
-            self.feedback.setText(str(error))
+            self.feedback.show_required(str(error))
             return
         self.accept()
