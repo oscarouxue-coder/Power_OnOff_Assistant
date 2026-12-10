@@ -1,6 +1,6 @@
 # 项目交接状态
 
-V1.3.1 候选已修复全局会话转交项目后的本机诊断和被动串口取证范围。软件验证与发布记录见 [开发记录](DEVELOPMENT_LOG.md)；现场复验状态保留。
+2026-12-10，[DUTPilot V1.3.1](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.1) 已发布为 GitHub Latest。已验证公开 ZIP 和校验文件、V1.3.0 更新与同版本检查。全局会话转交项目后的本机诊断和被动串口取证已通过软件回归，异机启动和现场复验待确认。详见[开发记录](DEVELOPMENT_LOG.md)。
 
 2026-12-10，实时诊断与监控启用后默认等所选 DUT 业务最终失败再分析。关键词和错误码可选，可提前触发轻量诊断。旧连续异常阈值已停用。现场复验见[验收基线 §2.16 和 §3](ACCEPTANCE_BASELINE.md)。
 
