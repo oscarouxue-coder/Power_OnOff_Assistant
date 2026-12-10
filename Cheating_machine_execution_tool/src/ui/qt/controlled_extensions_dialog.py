@@ -52,7 +52,6 @@ class ControlledExtensionsDialog(QDialog):
         self.rows.customContextMenuRequested.connect(self.open_actions)
         layout.addWidget(self.rows)
         self.feedback = ReviewFeedback(role='muted')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         actions = QHBoxLayout()
         self.refresh_button = button('刷新', self.refresh)
@@ -129,7 +128,8 @@ class ControlledExtensionsDialog(QDialog):
                 text = '已登记所审阅的模板版本。'
             elif result.operation == 'extension_set_enabled':
                 text = '模板状态已更新。'
-            self.feedback.setText(text)
+            self.feedback.setText(text,
+                                  state='completed' if result.operation in ('extension_approve', 'extension_set_enabled') else 'info')
         self._sync()
 
     def finish_review(self, token, answer):

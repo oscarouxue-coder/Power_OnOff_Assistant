@@ -1280,6 +1280,11 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
                 output=None if output is None else str(output)[:8192]))
 
         legacy_worker.ra0_observer = observe_ra0
+        def observe_check(channel, cycle, command, expected, check, matched, output):
+            evidence_event(dict(type='command_check', channel=channel, cycle=cycle,
+                command=str(command)[:512], expected=str(expected)[:512], check=check, matched=matched,
+                output=output[:2048] if isinstance(output, str) else None))
+        legacy_worker.check_observer = observe_check
         legacy_worker.dingtalk.log = logger.info
         from src.services.feishu_notifications import TestNotificationProxy
         legacy_worker.dingtalk = TestNotificationProxy(legacy_worker.dingtalk, message_queue.put,

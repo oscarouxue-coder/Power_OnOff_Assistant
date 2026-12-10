@@ -1,0 +1,5 @@
+#!/bin/sh
+# Git invokes this for automatically-created merge commits, but not fast-forward merges.
+set -eu
+repo_root="$(git rev-parse --show-toplevel)"
+exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$repo_root/Cheating_machine_execution_tool/scripts/run_git_pre_commit.ps1" -Full "$@"

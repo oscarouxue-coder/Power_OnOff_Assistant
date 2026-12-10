@@ -257,7 +257,7 @@ class QtExecutionAdapter:
             self.ai_event_listener = listener
 
     def observe_ai_event(self, message):
-        diagnostic_only = message.get('type') in ('ra0_check', 'power_dispatch')
+        diagnostic_only = message.get('type') in ('ra0_check', 'power_dispatch', 'command_check')
         if not diagnostic_only:
             self.feishu_notifications.observe(message)
         with self.ai_evidence.lock:

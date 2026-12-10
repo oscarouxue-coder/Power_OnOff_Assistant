@@ -56,7 +56,7 @@ class CheckResult(NamedTuple):
 
 # 1. py_compile 文件清单(以 `ACCEPTANCE_BASELINE.md §0` + 当前 `src/` / `line_check_assistant/`
 #    下全部 .py 为准;新增 .py 后必须手工补到本列表)。
-PY_COMPILE_SCRIPT_FILES: tuple[str, ...] = ('scripts/run_project_peer.py', 'scripts/restart_source_after_exit.py', 'scripts/source_environment_guard.py', 'scripts/baseline_receipt.py', 'scripts/compare_baseline_parallel.py', 'scripts/verify_baseline.py', 'scripts/verify_capability_coverage.py', 'scripts/run_tests.py', 'scripts/run_gui_child.py', 'scripts/gui_test_process.py', 'scripts/verify_gui_test_coverage.py', 'scripts/qt_test_guard.py', 'scripts/verify_qt_migration.py', 'run_dutpilot_qt.py', 'run_dutpilot_launcher.py')
+PY_COMPILE_SCRIPT_FILES: tuple[str, ...] = ('scripts/run_project_peer.py', 'scripts/restart_source_after_exit.py', 'scripts/source_environment_guard.py', 'scripts/baseline_receipt.py', 'scripts/git_validation_scope.py', 'scripts/compare_baseline_parallel.py', 'scripts/verify_baseline.py', 'scripts/verify_capability_coverage.py', 'scripts/run_tests.py', 'scripts/run_gui_child.py', 'scripts/gui_test_process.py', 'scripts/verify_gui_test_coverage.py', 'scripts/qt_test_guard.py', 'scripts/verify_qt_migration.py', 'run_dutpilot_qt.py', 'run_dutpilot_launcher.py')
 PY_COMPILE_FILES: tuple[str, ...] = (
     'src/models/project_profile.py',
     'src/services/project_profile_store.py',
@@ -75,6 +75,7 @@ PY_COMPILE_FILES: tuple[str, ...] = (
     'src/ui/qt/aging_inspection_preview.py',
     'src/core/aging_lan_ping.py',
     'src/services/power_run_overview.py',
+    'src/services/interrupted_task_review.py',
     'src/services/power_round_evidence.py',
     'src/services/workspace_power_rounds.py',
     'src/services/service_aging.py',
@@ -96,6 +97,7 @@ PY_COMPILE_FILES: tuple[str, ...] = (
     'src/ui/qt/application.py',
     'src/ui/qt/column_widths.py',
     'src/ui/qt/layout_preferences.py',
+    'src/ui/qt/typography.py',
     'src/ui/qt/table_sorting.py',
     'src/ui/qt/main_window.py',
     'src/ui/qt/theme.py',
@@ -124,6 +126,7 @@ PY_COMPILE_FILES: tuple[str, ...] = (
     'src/ui/qt/ai_approval_card.py',
     'src/ui/qt/ai_chat_dialog.py',
     'src/ui/qt/ai_chat_transcript.py',
+    'src/ui/qt/ai_reply_text.py',
     'src/ui/qt/ai_chat_controller.py',
     'src/ui/qt/workspace_ai_window.py',
     'src/ui/qt/ai_report_dialog.py',
@@ -364,6 +367,7 @@ PY_COMPILE_FILES: tuple[str, ...] = (
     "src/services/ai_context_budget.py",
     "src/services/ai_context_usage.py",
     "src/services/ai_diagnostic_task.py",
+    "src/services/ai_investigation.py",
     "src/core/ai_stream.py",
     "src/ui/ai_diagnostic_task_control.py",
     "src/ui/ai_context_status.py",
@@ -958,9 +962,16 @@ def check_required_baseline_tests(unittest_output: str) -> CheckResult:
     )
 
 
-def run_unittest(project_root: Path) -> tuple[CheckResult, str]:
+QUICK_TEST_MODULES = ('test_baseline_receipt', 'test_verify_baseline',
+                      'test_git_hook_environment', 'test_git_validation_scope',
+                      'test_ai_permissions', 'test_ai_monitor_permissions',
+                      'test_ai_resource_guard', 'test_ai_shell_guard')
+
+
+def run_unittest(project_root: Path, modules=None) -> tuple[CheckResult, str]:
     """运行全量单测，并返回 verbose 输出供关键测试执行检查复用。"""
-    command = [sys.executable, "scripts/run_tests.py", "discover", "-s", "tests", "-v"]
+    command = [sys.executable, "scripts/run_tests.py"]
+    command += ['-v', *modules] if modules else ['discover', '-s', 'tests', '-v']
     lines = []
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           encoding="utf-8", errors="replace", bufsize=1,
@@ -1076,7 +1087,7 @@ def check_runner_preflight(output: str) -> CheckResult:
                        'missing or failed child GUI preflight: ' + output[:1000])
 
 
-def collect_results(project_root: Path) -> list[CheckResult]:
+def collect_results(project_root: Path, *, quick=False) -> list[CheckResult]:
     """Run static gates first, retaining each check and reporting its duration."""
     results: list[CheckResult] = []
 
@@ -1102,12 +1113,18 @@ def collect_results(project_root: Path) -> list[CheckResult]:
         # The supported child entry performs GUI coverage BEFORE importing any
         # tests. Read its initial receipt rather than scanning the same sources
         # again in the parent. Direct test invocations perform the same preflight.
-        unittest_result, unittest_output = timed('unittest (includes GUI preflight)', lambda: run_unittest(project_root))
+        unittest_result, unittest_output = timed('unittest (includes GUI preflight)',
+            lambda: run_unittest(project_root, QUICK_TEST_MODULES) if quick else run_unittest(project_root))
         preflight = check_runner_preflight(unittest_output)
         results.append(preflight)
         results.append(unittest_result)
-        if preflight.passed and unittest_result.passed:
+        if preflight.passed and unittest_result.passed and not quick:
             results.append(timed('required_baseline_tests', lambda: check_required_baseline_tests(unittest_output)))
+        if preflight.passed and unittest_result.passed and quick:
+            executed = unittest_result.test_ids
+            missing = [name for name in QUICK_TEST_MODULES if not any(i.startswith(name + '.') for i in executed)]
+            results.append(CheckResult('quick_test_modules', not missing,
+                                       'missing: ' + ', '.join(missing) if missing else 'all selected modules executed'))
     results.extend(static_results)
     return results
 
@@ -1122,6 +1139,19 @@ def _run_full(project_root):
     return results
 
 
+def _run_quick(project_root):
+    diff = subprocess.run(['git', '-C', str(project_root.parent), 'diff', '--cached', '--check'],
+                          capture_output=True, text=True, encoding='utf-8', errors='replace')
+    result = CheckResult('staged_diff', diff.returncode == 0,
+                         (diff.stdout + diff.stderr).strip() or 'staged diff checked')
+    results = [result]
+    if result.passed:
+        results.extend(collect_results(project_root, quick=True))
+    for check in results:
+        print(check.render(), flush=True)
+    return results
+
+
 def _checked_inputs(root):
     from baseline_receipt import fingerprint, Unavailable
     try:
@@ -1132,8 +1162,9 @@ def _checked_inputs(root):
         return None
 
 
-def _validate_with_receipt(project_root, path, reuse):
+def _validate_with_receipt(project_root, path, reuse, *, auto=False):
     from baseline_receipt import read_receipt, write_receipt
+    from git_validation_scope import quick_scope
     root = project_root.parent
     # Remove the live credential before checking inputs so an interrupted
     # attempt cannot leave an old success available. A hit restores the
@@ -1144,44 +1175,76 @@ def _validate_with_receipt(project_root, path, reuse):
         os.replace(path, claimed)
     else:
         path.unlink(missing_ok=True)
+    scope = quick_scope(root) if auto else None
     before = _checked_inputs(root)
+    if scope is not None and (before is None or quick_scope(root) != scope):
+        scope = None
+    level = 'quick' if scope is not None else 'full'
+    if scope is not None:
+        before = {**before, 'scope': scope}
     expected_checks = ['py_compile', 'compile_inventory', 'capability_coverage', 'gui_test_coverage',
-                       'unittest', 'required_baseline_tests',
+                       'unittest', 'quick_test_modules' if scope is not None else 'required_baseline_tests',
                        *[f'must_exist: {pattern}' for pattern, _ in MUST_EXIST],
                        *[f'must_not_exist: {pattern}' for pattern, _ in MUST_NOT_EXIST]]
+    if scope is not None:
+        expected_checks.insert(0, 'staged_diff')
     try:
-        if reuse and before is not None and read_receipt(claimed, before, expected_checks):
+        # A full result remains full evidence, including when an opt-in docs
+        # branch would otherwise select quick validation. Never downgrade it.
+        if scope is not None and reuse:
+            full_inputs = {key: value for key, value in before.items() if key != 'scope'}
+            full_checks = [name if name != 'quick_test_modules' else 'required_baseline_tests'
+                           for name in expected_checks if name != 'staged_diff']
+            if read_receipt(claimed, full_inputs, full_checks, level='full'):
+                os.replace(claimed, path)
+                print('Git validation level: FULL (existing full result)', flush=True)
+                print('BASELINE RECEIPT HIT (all eight checks, unchanged inputs, within 30 minutes)')
+                print('ALL CHECKS PASSED (reused)')
+                return 0
+        print(f'Git validation level: {level.upper()}', flush=True)
+        if reuse and before is not None and read_receipt(claimed, before, expected_checks, level=level):
             os.replace(claimed, path)
-            print("BASELINE RECEIPT HIT (all eight checks, unchanged inputs, within 30 minutes)")
-            print("ALL CHECKS PASSED (reused)")
+            if level == 'full':
+                print("BASELINE RECEIPT HIT (all eight checks, unchanged inputs, within 30 minutes)")
+                print("ALL CHECKS PASSED (reused)")
+            else:
+                print('QUICK RECEIPT HIT (unchanged scope and inputs, within 30 minutes)')
+                print('QUICK VALIDATION PASSED (reused; not full baseline)')
             return 0
     finally:
         claimed.unlink(missing_ok=True)
-    print("Running full baseline (no reusable receipt)", flush=True)
-    results = _run_full(project_root)
+    print('Running quick validation (no reusable receipt)' if scope is not None else
+          'Running full baseline (no reusable receipt)', flush=True)
+    results = _run_quick(project_root) if scope is not None else _run_full(project_root)
     if not results or any(not result.passed for result in results):
+        return 1
+    if [result.name for result in results] != expected_checks:
+        print('Validation check inventory does not match the required level', flush=True)
         return 1
     if before is not None:
         after = _checked_inputs(root)
+        if scope is not None and after is not None:
+            after = {**after, 'scope': quick_scope(root)}
         if after == before:
             try:
-                write_receipt(path, before, [result._asdict() for result in results])
-                print("Baseline receipt saved (30 minutes)")
+                write_receipt(path, before, [result._asdict() for result in results], level=level)
+                print(f'{level.upper()} validation receipt saved (30 minutes)')
             except OSError:
-                print("Baseline receipt could not be saved; full checks passed")
+                print(f'{level.upper()} validation receipt could not be saved; checks passed')
         else:
             print("Baseline inputs changed during execution; no receipt issued")
             if after is not None:
                 print("Changed fingerprint components: " + ", ".join(
                     key for key in before if before[key] != after.get(key)))
             return 1
-    print("ALL CHECKS PASSED")
+    print('QUICK VALIDATION PASSED (not full baseline)' if scope is not None else 'ALL CHECKS PASSED')
     return 0
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reuse', action='store_true', help='Only for the Git submission gate')
+    parser.add_argument('--git-auto', action='store_true', help='Select an eligible Git validation level')
     args = parser.parse_args(argv)
     from baseline_receipt import receipt_path, locked, Unavailable
     project_root = Path(__file__).resolve().parent.parent
@@ -1199,7 +1262,7 @@ def main(argv=None) -> int:
             return 1
         try:
             with locked(path):
-                return _validate_with_receipt(project_root, path, args.reuse)
+                return _validate_with_receipt(project_root, path, args.reuse, auto=args.git_auto)
         except (Unavailable, OSError) as exc:
             print(f"Baseline gate unavailable: {type(exc).__name__}", file=sys.stderr)
             return 1

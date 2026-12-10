@@ -53,14 +53,14 @@ class ModelSettingsController:
             dialog.set_busy(True, transient=operation in ('ai_model_browse', 'ai_model_provider', 'ai_model_sources'))
             if operation == 'ai_model_test':
                 dialog.results.clear()
-                dialog.feedback.setText('\n'.join(name + ' · 测试中' for name in TEST_ENGINES))
+                dialog.feedback.setText('\n'.join(name + ' · 测试中' for name in TEST_ENGINES), state='running')
         return request is not None
 
     def handle_result(self, result):
         if result.operation == 'ai_model_test_progress':
             dialog = self.requests.get(result.identifier)
             if dialog is not None and not self.workspace.closing and self.windows.get(result.project_id) is dialog:
-                dialog.feedback.setText('\n'.join(result.payload))
+                dialog.feedback.setText('\n'.join(result.payload), state='running')
             return True
         dialog = self.requests.pop(result.identifier, None)
         if dialog is None:
@@ -79,10 +79,10 @@ class ModelSettingsController:
         elif result.operation in ('ai_model_zcode_path', 'ai_model_zcode_test'):
             view = result.payload
             dialog.show_cli(view, saved_path=result.operation == 'ai_model_zcode_path')
-            dialog.feedback.setText(view.notice)
+            dialog.feedback.setText(view.notice, state=view.notice_state)
         elif result.operation == 'ai_model_source_check':
             dialog.set_source(result.payload)
-            dialog.feedback.setText('出口 IP 草稿已更新，保存并选择后生效')
+            dialog.feedback.setText('出口 IP 草稿已更新，保存并选择后生效', state='dirty')
         else:
             dialog.show_view(result.payload)
             if result.operation == 'ai_model_open':

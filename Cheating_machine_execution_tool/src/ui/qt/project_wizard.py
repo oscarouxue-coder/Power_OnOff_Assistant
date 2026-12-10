@@ -17,7 +17,7 @@ from src.models.project import wizard_project_destination
 from src.models.project_profile import COLLECTORS, COLLECTOR_LABELS, FEED_COLLECTORS, TEST_TYPES
 from .showcase_components import semantic_icon, test_type_symbol
 from src.ui.qt.showcase_components import ModuleHeader
-from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
+from src.ui.qt.blocker_review import FeedbackText, ReviewFeedback, focus_widget
 from .theme import button, label
 from .window_placement import restore_placement
 
@@ -171,17 +171,15 @@ class ProjectWizard(QDialog):
             self.environment = environment_editor(self)
             self.pages.addWidget(self.environment)
             self.pages.addWidget(self._scrollable_page(self.type_settings))
-            self.power_message = label('', 'muted')
+            self.power_message = FeedbackText()
             self.power_layout.addWidget(self.power_message)
         self.review = QPlainTextEdit()
         self.review.setReadOnly(True)
         self.review.setAccessibleName('创建或保存前核对')
         self.pages.addWidget(self.review)
         self.feedback = ReviewFeedback(role='muted')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
-        self.preset_error = label('', 'muted')
-        self.preset_error.setWordWrap(True)
+        self.preset_error = FeedbackText()
         self.preset_error.hide()
         layout.addWidget(self.preset_error)
         actions = QHBoxLayout()
@@ -289,7 +287,7 @@ class ProjectWizard(QDialog):
             self.preset_cycles = preset['type_config'].get('target_cycles')
             if self.power_editor and self.preset_cycles is not None:
                 self.power_editor.fields['runtime']['number_of_tests'].setText(str(self.preset_cycles))
-        self.feedback.setText('已应用「' + title + '」，可继续修改或保存草稿')
+        self.feedback.setText('已应用「' + title + '」，可继续修改或保存草稿', state='completed')
 
     def _type_changed(self):
         selected = self.test_type.currentData()
@@ -338,7 +336,7 @@ class ProjectWizard(QDialog):
     def set_test_defaults(self, values, error=''):
         self.test_defaults = values
         self.test_defaults_error = error or '测试配置模板尚未载入'
-        self.power_message.setText(self.test_defaults_error if values is None else '')
+        self.power_message.setText(self.test_defaults_error if values is None else '', state='error')
         self.power_message.setVisible(values is None)
         if values is None:
             return
@@ -485,7 +483,7 @@ class ProjectWizard(QDialog):
             self.load({})
             self.set_busy(False)
             self.blank.hide()
-            self.feedback.setText('已开始空白向导')
+            self.feedback.setText('已开始空白向导', state='info')
 
     def _back(self):
         self.pages.setCurrentIndex(max(0, self.pages.currentIndex() - 1))

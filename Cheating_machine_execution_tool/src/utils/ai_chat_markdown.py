@@ -92,7 +92,10 @@ def _inline(text, bold=False):
     return tuple(spans)
 
 
-def parse_markdown(text):
+REPORT_SECTIONS = frozenset(("已观察事实", "证据引用", "原因假设", "建议检查步骤", "缺失信息", "临时操作恢复状态"))
+
+
+def parse_markdown(text, *, report_sections=False):
     """返回显示行；仅压缩代码区以外的连续空行，代码负载不做行内解析。"""
     lines = text.split("\n")
     result = []
@@ -134,6 +137,8 @@ def parse_markdown(text):
         elif re.match(r"^ {0,3}>[ \t]?", line):
             quote = re.sub(r"^ {0,3}>[ \t]?", "", line, count=1)
             result.append(MarkdownLine(_inline(quote), "quote", marker="│ "))
+        elif report_sections and line.strip().rstrip(":：") in REPORT_SECTIONS:
+            result.append(MarkdownLine(((line, ()),), "h2"))
         else:
             result.append(MarkdownLine(_inline(line)))
         index += 1

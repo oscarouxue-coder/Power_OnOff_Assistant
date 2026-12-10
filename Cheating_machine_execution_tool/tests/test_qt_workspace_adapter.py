@@ -347,7 +347,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             return result.settings
         def confirm(view, channels=(1,), **kwargs):
             return self.command('ai_chat_monitor_apply', project, view['token'], channels, ('ping',),
-                                3, 60, (), (), False, 'ask', **kwargs)
+                                60, (), (), False, 'ask', **kwargs)
 
         with patch.object(chat, '_dispatch_local_business') as dispatch:
             first = prepare()
@@ -558,7 +558,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.assertEqual(frozen.model, 'model-a')
         monitor = self.command('ai_chat_set_permission', first, '', 'ask').payload
         self.command('ai_chat_monitor_apply', first, monitor['token'], (7,), ('telnet',),
-                     3, 60, (), (), False, 'ask', 'zcode')
+                     60, (), (), False, 'ask', 'zcode')
         self.command('ai_model_select', first, model_b.id)
         self.assertEqual(chat.access.current_profile(), frozen)
         renewed = self.command('ai_chat_set_permission', first, chat.access.permission_revision, 'full_access').payload
@@ -568,7 +568,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         monitor = self.command('ai_chat_set_permission', first, chat.access.permission_revision, 'ask').payload
         self.assertEqual(monitor['zcode_model'], 'model-b')
         self.command('ai_chat_monitor_apply', first, monitor['token'], (7,), ('telnet',),
-                     3, 60, (), (), False, 'ask', 'zcode')
+                     60, (), (), False, 'ask', 'zcode')
         self.assertEqual(chat.access.current_profile().model, 'model-b')
         new = self.command('ai_chat_new', first, 'zcode').payload.selected
         self.assertEqual(chat.conversation._profile(chat.store.chat(new)).model, 'model-b')
@@ -787,7 +787,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.command('ai_chat_open', project)
             settings = self.command('ai_chat_monitor_settings', project).payload
             self.command('ai_chat_monitor_apply', project, settings['token'], (1,), ('power','telnet','wifi','ping'),
-                         3, 60, (), (), True, 'ask')
+                         60, (), (), True, 'ask')
             diagnostic = self.adapter._ai_chats[project].diagnostic
             diagnostic.observe(dict(type='diagnostic_start', run_id='run-' + str(index),
                                     diagnostic_scope={'software_platform': 'openWRT', 'model': 'model-' + str(index)}))
@@ -827,7 +827,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.command('ai_model_select', '', a.id)
         self.command('ai_chat_open', project)
         settings = self.command('ai_chat_monitor_settings', project).payload
-        self.command('ai_chat_monitor_apply', project, settings['token'], (1,), ('ping',), 3, 60, (), (), True, 'ask')
+        self.command('ai_chat_monitor_apply', project, settings['token'], (1,), ('ping',), 60, (), (), True, 'ask')
         diagnostic = self.adapter._ai_chats[project].diagnostic
         diagnostic.observe(dict(type='diagnostic_start', run_id='fixture-run'))
         diagnostic.events.join()
@@ -920,7 +920,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             with patch.object(runtime, 'execute', side_effect=admit):
                 token = review.settings['token']
                 self.command('ai_chat_monitor_apply', project, token, (7,), ('telnet',),
-                             3, 60, (), (), False, 'ask', 'zcode')
+                             60, (), (), False, 'ask', 'zcode')
                 self.wait_for(lambda: backend.store.actions(backend.selected, ('waiting_approval',)))
                 action = backend.store.actions(backend.selected, ('waiting_approval',))[0]
                 thread = next(row for row in backend.snapshot().sessions if row.identifier == sid)
@@ -931,7 +931,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
                 self.wait_for(lambda: backend.store.chat(backend.selected).get('native_job_id') == 'fake')
                 execute.assert_called_once()
                 self.command('ai_chat_monitor_apply', project, token, (7,), ('telnet',),
-                             3, 60, (), (), False, 'ask', 'zcode', expected_error=True)
+                             60, (), (), False, 'ask', 'zcode', expected_error=True)
                 execute.assert_called_once()
 
     def test_zcode_session_uses_only_operator_confirmed_serial_target(self):
@@ -963,7 +963,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         sid = self.command('ai_chat_new', project, 'zcode').payload.selected
         settings = self.command('ai_chat_set_permission', project, '', 'ask').payload
         self.command('ai_chat_monitor_apply', project, settings['token'], (7,), ('telnet',),
-                     3, 60, (), (), False, 'ask', 'zcode')
+                     60, (), (), False, 'ask', 'zcode')
         candidate_session, choices = self.command('ai_chat_commands', project, sid).payload
         self.assertEqual(candidate_session, sid)
         self.assertIn(('/串口', '/串口 <DUT> <文本>'), choices)
@@ -987,7 +987,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         revision = chat.access.permission_revision
         grant = self.command('ai_chat_set_permission', project, revision, 'full_access').payload
         full = self.command('ai_chat_monitor_apply', project, grant['token'], (7,), ('telnet',),
-                            3, 60, (), (), False, 'full_access', 'zcode').payload
+                            60, (), (), False, 'full_access', 'zcode').payload
         self.assertFalse(full.monitor_status.enabled)
         self.assertEqual(full.project_permission, 'full_access')
         self.command('ai_chat_set_permission', project, revision, 'ask', expected_error=True)
@@ -2393,8 +2393,12 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.command('ai_chat_open', project)
             origin = self.command('ai_chat_new', project).payload.selected
             chat = self.adapter._ai_chats[project]
-            policy = ((7, 9), ('ping',), 3, 60, (), (), True, 'ask')
+            saved = dict(threshold=1, channels=[7, 9], features=['ping'], cooldown=45,
+                         keywords=['超时'], error_codes=['123'])
+            chat.diagnostic.store.set_setting('trigger_policy', saved)
+            policy = ((7, 9), ('ping',), 45, ('超时',), ('123',), True, 'ask')
             view = self.command('ai_chat_monitor_settings', project).payload
+            self.assertEqual(view['policy'], {k: v for k, v in saved.items() if k != 'threshold'})
             config.save(rows[:1])
             self.command('ai_chat_monitor_apply', project, view['token'], *policy, expected_error=True)
             self.assertFalse(chat.diagnostic.trigger.enabled)
@@ -2402,11 +2406,15 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             view = self.command('ai_chat_monitor_settings', project).payload
             self.command('ai_chat_monitor_apply', project, view['token'], *policy)
             self.assertTrue(chat.diagnostic.trigger.enabled)
+            persisted = chat.diagnostic.store.setting('trigger_policy')
+            self.assertNotIn('threshold', persisted)
+            for key in ('channels', 'features', 'cooldown', 'keywords', 'error_codes'):
+                self.assertEqual(persisted[key], saved[key])
             self.assertFalse(chat.access.permission_revision)
             self.assertEqual(chat.access.permission_mode, 'auto_review')
             grant = self.command('ai_chat_set_permission', project, '', 'ask').payload
             self.command('ai_chat_monitor_apply', project, grant['token'], (7, 9), ('ping',),
-                         3, 60, (), (), False, 'ask')
+                         60, (), (), False, 'ask')
             self.assertTrue(chat.diagnostic.trigger.enabled)
             revision = chat.access.permission_revision
             self.command('ai_chat_monitor_off', project)
@@ -2420,7 +2428,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             remote = CapabilityAuthority('model', 'session', 'test', (7, 9), source='local', approved=True)
             with self.assertRaises(CapabilityError) as denied:
                 chat.access.execution.capabilities.execute('diagnostics.qt.configure',
-                    dict(token=view['token'], channel_ids=[7, 9], features=['ping'], threshold=3,
+                    dict(token=view['token'], channel_ids=[7, 9], features=['ping'],
                          cooldown=60, keywords=[], codes=[], monitor=True, permission='ask'), remote)
             self.assertEqual(denied.exception.code, 'source_forbidden')
             self.assertEqual(chat.diagnostic.trigger.policy.channels, (7, 9))
@@ -2467,7 +2475,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             stack.enter_context(patch('src.services.qt_device_diagnostics.probe_connectivity', ping))
             grant = self.command('ai_chat_set_permission', project, chat.access.permission_revision, 'full_access').payload
             full = self.command('ai_chat_monitor_apply', project, grant['token'], (7, 9), ('ping',),
-                                3, 60, (), (), False, 'full_access').payload
+                                60, (), (), False, 'full_access').payload
             self.assertTrue(full.monitor_status.enabled)
             self.assertEqual(full.project_permission, 'full_access')
             self.assertEqual(chat.diagnostic.monitor.mode, 'ask')

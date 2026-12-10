@@ -62,6 +62,8 @@ class QtDiagnosticToolExecutor(DiagnosticToolExecutor):
 
 
 class QtDiagnosticMonitor(AiMonitorService):
+    goal_directed = True
+
     def __init__(self, diagnostic, selected_profile):
         super().__init__(diagnostic)
         self.selected_profile = selected_profile
@@ -92,7 +94,7 @@ class QtDiagnosticMonitor(AiMonitorService):
         super().before_dispatch(identifier, name, target, stop)
         report_id = self.get(identifier)['report_id']
         incident = self.store.report(report_id).get('incident')
-        if incident and (incident.get('recovered') or not self.diagnostic.run_active):
+        if not self.diagnostic.run_active or (incident and incident.get('recovered')):
             raise ValueError('事件随后已恢复或批次已结束，继续分析留存材料')
 
     def admission_profile(self):
@@ -368,6 +370,7 @@ class QtDeviceDiagnostics:
         if not chat_scope:
             d.monitor.refresh_selection()
         policy = self.store.setting('trigger_policy', {}) or asdict(d.trigger.policy)
+        policy.pop('threshold', None)  # 旧配置的连续异常次数已停用。
         return dict(token=token, engine=engine, chat_scope=chat_scope, zcode_model=cli.model if cli else '',
             native_model=native.model if native else '',
             model=profile.model if profile else '', provider=profile.base_url if profile else '',
@@ -394,7 +397,7 @@ class QtDeviceDiagnostics:
                 or not same_model_connection(self._binding(self.chat_engine)[0], self.profile)):
             return dict(view, permission=mode)
         policy = self.chat.diagnostic.trigger.policy
-        self.confirm(view['token'], channels, policy.features, policy.threshold, policy.cooldown, policy.keywords,
+        self.confirm(view['token'], channels, policy.features, policy.cooldown, policy.keywords,
                      policy.error_codes, False, mode, self.chat_engine)
         return None
 
@@ -416,7 +419,7 @@ class QtDeviceDiagnostics:
                     receiver(vlan, event)
         return receive
 
-    def confirm(self, token, channels, features, threshold, cooldown, keywords, codes, monitor, permission, engine='native'):
+    def confirm(self, token, channels, features, cooldown, keywords, codes, monitor, permission, engine='native'):
         registry = self.execution.instance_registry()
         if not self.registered:
             words = dict(type='array', items=dict(type='string', minLength=1, maxLength=256), maxItems=64)
@@ -424,13 +427,13 @@ class QtDeviceDiagnostics:
                 channel_ids=dict(type='array', items=dict(type='integer', minimum=1, maximum=16),
                                  minItems=1, maxItems=16, uniqueItems=True),
                 features=dict(type='array', items=dict(type='string', enum=list(MONITOR_FEATURES)), uniqueItems=True),
-                threshold=dict(type='integer', minimum=1, maximum=20), cooldown=dict(type='integer', minimum=1, maximum=3600),
+                cooldown=dict(type='integer', minimum=1, maximum=3600),
                 keywords=words, codes=words, monitor=dict(type='boolean'),
                 permission=dict(type='string', enum=list(PERMISSION_LABELS)), engine=dict(type='string', enum=['native','zcode']))
             registry.register(CapabilitySpec(CONFIGURE, '确认项目诊断通道', '应用本机确认的诊断范围与监控策略',
                 object_schema(fields, tuple(key for key in fields if key != 'engine')), self._apply, risk='modify', sources=('gui',)))
             self.registered = True
-        args = dict(token=token, channel_ids=list(channels), features=list(features), threshold=threshold,
+        args = dict(token=token, channel_ids=list(channels), features=list(features),
                     cooldown=cooldown, keywords=list(keywords), codes=list(codes), monitor=monitor, permission=permission, engine=engine)
         operator = CapabilityAuthority('local-operator:' + self.execution.context.identity.project_id,
             self.execution.session, uuid4().hex, tuple(channels), source='gui', approved=True)
@@ -438,7 +441,7 @@ class QtDeviceDiagnostics:
 
     def _apply(self, args, authority):
         token, channels, features = args['token'], args['channel_ids'], args['features']
-        threshold, cooldown = args['threshold'], args['cooldown']
+        cooldown = args['cooldown']
         keywords, codes, monitor, permission = args['keywords'], args['codes'], args['monitor'], args['permission']
         pending, self.pending = self.pending, None
         engine = args.get('engine', 'native')
@@ -461,11 +464,12 @@ class QtDeviceDiagnostics:
                                profile.tested_fingerprint != profile_fingerprint(profile)):
             raise ValueError('请先选择已通过工具验证的模型')
         if not set(channels) <= {t.channel for t in targets} or (monitor and not features):
-            raise ValueError('请核对诊断通道、监控条件、阈值和冷却时间')
+            raise ValueError('请核对诊断通道、监控条件和冷却时间')
         chat_scope = pending[6]
         if chat_scope and monitor:
             raise ValueError('聊天授权不能启用自动监控')
-        policy = DebugTriggerPolicy(tuple(channels), tuple(features), threshold, cooldown, tuple(keywords), tuple(codes))
+        policy = DebugTriggerPolicy(tuple(channels), tuple(features), cooldown=cooldown,
+                                    keywords=tuple(keywords), error_codes=tuple(codes))
         d = self.chat.diagnostic
         conversation = self.chat.conversation
         with conversation.lock:

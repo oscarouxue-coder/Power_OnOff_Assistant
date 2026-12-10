@@ -4,9 +4,11 @@ from pathlib import Path
 import sys
 from typing import NamedTuple
 
-from PySide6.QtCore import QThread, QTimer, Qt
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton
+from src.ui.qt.typography import FONT_PRESETS, base_points, refresh_widgets, sized_stylesheet
+
+from PySide6.QtCore import QRectF, QThread, QTimer, Qt
+from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QStyle, QStyledItemDelegate
 
 
 SUCCESS = '#16A34A'
@@ -52,6 +54,36 @@ class DesignPalette:
 
 
 V13_PALETTE = DesignPalette()
+
+
+class TreeRowHighlight(QStyledItemDelegate):
+    """Paint a single highlight behind native content in a single-column navigation tree."""
+
+    def __init__(self, tree, *, selected, hover=None, radius=0):
+        super().__init__(tree)
+        self.selected = QColor(selected)
+        self.hover = QColor(hover) if hover else None
+        self.radius = radius
+
+    def paint(self, painter, option, index):
+        state = QStyle.StateFlag
+        fill = self.hover if option.state & state.State_MouseOver else None
+        if option.state & state.State_Selected:
+            fill = self.selected
+        if fill is not None:
+            bounds = QRectF(option.rect)
+            # Include the child's indentation, but leave group expanders exposed.
+            if index.parent().isValid():
+                bounds.setLeft(0)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setBrush(fill)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(bounds, self.radius, self.radius)
+            painter.restore()
+        super().paint(painter, option, index)
+
+
 # Keep the public names used by existing windows on the same palette.
 BRAND = V13_PALETTE.brand
 HEADER = NAVIGATION = V13_PALETTE.navigation
@@ -129,7 +161,6 @@ QSpinBox, QDoubleSpinBox {{
     padding: 5px 8px; min-height: 20px; min-width: 36px;
     spincontrol-disable-on-bounds: 1;
 }}
-QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {BRAND}; }}
 QSpinBox:disabled, QDoubleSpinBox:disabled,
 QSpinBox:read-only, QDoubleSpinBox:read-only {{ background: {BACKGROUND}; color: {MUTED}; }}
 QSpinBox QLineEdit, QDoubleSpinBox QLineEdit {{
@@ -165,7 +196,7 @@ QWidget#WorkbenchHeader > QToolButton, QWidget#WorkbenchHeader > QMenuBar::item 
     padding: 5px; border: 1px solid transparent; border-radius: 5px; background: transparent;
 }}
 QWidget#WorkbenchHeader > QToolButton:hover, QWidget#WorkbenchHeader > QMenuBar::item:selected {{ background: #166569; }}
-QWidget#WorkbenchHeader > QToolButton:focus, QWidget#WorkbenchHeader > QMenuBar::item:selected {{ border-color: #8FCFE6; }}
+QWidget#WorkbenchHeader > QMenuBar::item:selected {{ border-color: #8FCFE6; }}
 QWidget#GlobalHeader QLabel {{ color: white; background: transparent; }}
 QWidget#GlobalHeader QPushButton {{ color: white; border: none; background: transparent; }}
 QWidget#GlobalHeader QPushButton:hover {{ background: {BRAND}; }}
@@ -177,14 +208,15 @@ QWidget#Sidebar QLabel {{ color: #C1D6DA; }}
 QWidget#Sidebar QPushButton {{ text-align: left; color: white; border: none; background: transparent; }}
 QWidget#Sidebar QPushButton:hover, QWidget#Sidebar QPushButton:checked {{ background: {BRAND}; }}
 QTreeView#ProjectNavigation::item {{ padding: 7px 3px; }}
-QTreeView#ProjectNavigation::item:selected {{ background: {BRAND}; color: white; }}
+QTreeView#ProjectNavigation {{ show-decoration-selected: 0; }}
+QTreeView#ProjectNavigation::item:selected {{ background: transparent; color: white; }}
 QSplitter::handle {{ background: {BACKGROUND}; }}
 QSplitter::handle:hover {{ background: #C6DEDC; }}
 QStatusBar {{ background: {SURFACE}; color: {MUTED}; border-top: 1px solid {BORDER}; }}
 ''' + DARK_MENU_INDICATOR_QSS
 
 COMPONENT_QSS = f'''
-QWidget {{ color: {TEXT}; }}
+QWidget {{ color: {TEXT}; outline: none; }}
 QDialog {{ background: {BACKGROUND}; }}
 QToolTip {{ color: {SURFACE}; background: {TEXT}; border: 1px solid {V13_PALETTE.navigation}; padding: 4px 7px; }}
 QLabel {{ background: transparent; }}
@@ -204,12 +236,10 @@ QFrame[attention="true"] {{ border-color: #F0B7B7; }}
 QPushButton {{ background: white; border: 1px solid #CDD6DE; border-radius: 4px; padding: 6px 12px; min-height: 20px; }}
 QPushButton:enabled:hover {{ border-color: {BRAND}; color: {V13_PALETTE.selected}; background: {V13_PALETTE.hover_background}; }}
 QPushButton:enabled:pressed {{ background: {V13_PALETTE.selected_background}; }}
-QPushButton:focus {{ border-color: {V13_PALETTE.info}; }}
 QPushButton:disabled {{ color: {MUTED}; background: {BACKGROUND}; border-color: {BORDER}; }}
 QPushButton[kind="primary"], QPushButton:checked {{ color: white; background: {BRAND}; border-color: {BRAND}; }}
 QPushButton[kind="primary"]:enabled:hover, QPushButton:checked:enabled:hover {{ color: white; background: {V13_PALETTE.hover}; }}
 QPushButton[kind="primary"]:enabled:pressed {{ color: white; background: {V13_PALETTE.selected}; }}
-QPushButton[kind="primary"]:focus, QPushButton[kind="danger"]:focus {{ border-color: {V13_PALETTE.info}; }}
 QPushButton[kind="danger"] {{ color: white; background: {DANGER}; border-color: {DANGER}; }}
 QToolButton[kind="primary"] {{ color: white; background: {BRAND}; border: 1px solid {BRAND}; border-radius: 4px; padding: 6px 18px; min-height: 20px; }}
 QToolButton[kind="primary"]::menu-button {{ width: 20px; border-left: 1px solid white; }}
@@ -222,7 +252,6 @@ QPushButton[kind="danger"][busyGrace="true"]:disabled {{ background: {DANGER}; c
 QPushButton[kind="link"] {{ color: {BRAND}; border: none; background: transparent; padding: 2px; }}
 QPushButton[channelTile="true"] {{ padding: 4px 5px; }}
 QLineEdit, QComboBox {{ background: white; border: 1px solid #CDD6DE; border-radius: 4px; padding: 5px 8px; min-height: 20px; }}
-QLineEdit:focus, QComboBox:focus {{ border-color: {BRAND}; }}
 QLineEdit:read-only, QLineEdit:disabled, QComboBox:disabled {{ background: {BACKGROUND}; color: {MUTED}; }}
 QCheckBox:disabled {{ color: {MUTED}; }}
 QProgressBar {{ border: none; background: #E2E7EC; border-radius: 4px; min-height: 8px; max-height: 8px; }}
@@ -237,10 +266,11 @@ QWidget#ConfigurationPage {{ background: {SURFACE}; }}
 QWidget#ConfigurationViewport {{ background: {BACKGROUND}; }}
 QWidget#SystemHealthDetails {{ background: {SURFACE}; }}
 QTableView {{ background: {SURFACE}; border: 1px solid {BORDER}; gridline-color: {BORDER}; selection-background-color: {V13_PALETTE.selected_background}; selection-color: {TEXT}; }}
+QListWidget::item:focus, QTreeView::item:focus, QTableView::item:focus {{ outline: none; border: none; }}
 QHeaderView::section {{ background: #EEF4F6; color: #41576A; border: none; border-bottom: 1px solid {BORDER}; padding: 7px; }}
 QPlainTextEdit {{ background: #FAFCFE; border: 1px solid {BORDER}; border-radius: 4px; padding: 4px; }}
 QScrollArea {{ background: transparent; border: none; }}
-QCheckBox {{ spacing: 6px; }}
+QCheckBox, QRadioButton {{ spacing: 6px; }}
 ''' + SPIN_BOX_QSS + MENU_INDICATOR_QSS
 
 
@@ -262,22 +292,17 @@ QWidget#Sidebar QPushButton {{ padding: 5px 8px; border-radius: 6px; }}
 QWidget#Sidebar QPushButton:checked {{ background: #156761; }}
 QWidget#Sidebar QPushButton:disabled {{ color: #91ACB4; }}
 QTreeView#ProjectNavigation::item {{ padding: 8px 3px; border-radius: 5px; }}
-QTreeView#ProjectNavigation::item:hover {{ background: #144E58; }}
-QTreeView#ProjectNavigation::item:selected {{ background: #156761; color: white; }}
+QTreeView#ProjectNavigation::item:hover {{ background: transparent; }}
 QFrame[card="true"] {{ border: 1px solid {V13_PALETTE.border}; border-radius: 9px; }}
 QPushButton[overviewMetric="true"] {{ background: {V13_PALETTE.surface};
     border: 1px solid {V13_PALETTE.border}; border-radius: 9px; padding: 0; }}
 QPushButton[overviewMetric="true"]:hover {{ background: {V13_PALETTE.hover_background}; border-color: {V13_PALETTE.brand}; }}
-QPushButton[overviewMetric="true"]:focus {{ border-color: {V13_PALETTE.info}; }}
 QLabel[role="title"] {{ font-size: 22px; font-weight: 700; color: {V13_PALETTE.text}; }}
 QLabel[role="section"] {{ font-size: 14px; color: {V13_PALETTE.text}; }}
 QLabel[role="muted"] {{ color: {V13_PALETTE.muted}; }}
 QLabel[requiredInput="true"] {{ color: {V13_PALETTE.error.text}; }}
 QLabel[role="metric"] {{ font-size: 25px; font-weight: 700; color: {V13_PALETTE.text}; }}
 QPushButton, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ border-radius: 6px; }}
-QPushButton:focus, QTabBar:focus {{ border: 1px solid {V13_PALETTE.info}; }}
-QWidget#Sidebar QPushButton:focus, QToolBar#GlobalHeader QToolButton:focus,
-QToolBar#GlobalHeader QPushButton:focus {{ border: 1px solid #8FCFE6; }}
 QPushButton[kind="primary"]:enabled {{ background: {V13_PALETTE.brand}; }}
 QPushButton[kind="primary"]:hover {{ background: {V13_PALETTE.hover}; }}
 QPushButton[kind="primary"]:enabled:pressed {{ background: {V13_PALETTE.selected}; }}
@@ -292,7 +317,6 @@ QTabBar#ProjectModuleTabs {{
     background: {V13_PALETTE.surface}; border: 1px solid {V13_PALETTE.border}; border-radius: 6px;
     font-size: 13px; font-weight: 600;
 }}
-QTabBar#ProjectModuleTabs:focus {{ border-color: {V13_PALETTE.info}; }}
 QTabBar#ProjectModuleTabs::tab {{
     color: {V13_PALETTE.text}; padding: 9px 12px; border-bottom: 3px solid transparent;
 }}
@@ -322,9 +346,21 @@ def assert_gui_thread():
         raise RuntimeError('Qt presentation updates require the GUI main thread')
 
 
-def apply_theme(app):
-    app.setFont(QFont('Microsoft YaHei UI', 9))
-    app.setStyleSheet(COMPONENT_QSS + SHELL_QSS)
+def apply_theme(app, points=None):
+    preferences = getattr(app, 'dutpilot_column_widths', None)
+    user_selected = points is not None
+    if not user_selected:
+        points = preferences.font_points() if preferences else 9
+    if points not in FONT_PRESETS:
+        points = 9
+    changed = points != base_points()
+    app.dutpilot_base_points = points
+    app.setFont(QFont('Microsoft YaHei UI', points))
+    app.setStyleSheet(sized_stylesheet(COMPONENT_QSS + SHELL_QSS))
+    if changed:
+        refresh_widgets(app)
+    if preferences and changed and user_selected:
+        preferences.remember_font_points(points)
 
 
 def label(text, role='', parent=None):

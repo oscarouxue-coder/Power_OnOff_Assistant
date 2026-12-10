@@ -1,18 +1,20 @@
 """Qt workbench shell. It owns views, never devices or test execution."""
 from datetime import datetime
 
+from src.ui.qt.typography import set_sized_style
 from src.ui.qt.layout_preferences import SplitterLayout, layout_store
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QHBoxLayout, QLineEdit, QMainWindow, QMenu,
     QSplitter, QStackedWidget, QToolBar, QToolButton, QTreeView, QVBoxLayout, QWidget)
 from src.models.workbench_presentation import LogView, matches_project_filter
+from src.ui.qt.blocker_review import FeedbackStatusBar
 from src.ui.qt.dashboard import Dashboard
 from src.ui.qt.log_panel import LogPanel
 from src.ui.qt.project_detail import ProjectDetail
 from src.ui.qt.project_templates_page import ProjectTemplatesPage
 from src.ui.qt.showcase_components import project_status_icon, semantic_icon
-from src.ui.qt.theme import GAP, V13_PALETTE, WORKBENCH_QSS, assert_gui_thread, button, label
+from src.ui.qt.theme import BRAND, GAP, V13_PALETTE, WORKBENCH_QSS, TreeRowHighlight, assert_gui_thread, button, label
 
 
 class MainWindow(QMainWindow):
@@ -34,6 +36,7 @@ class MainWindow(QMainWindow):
         self.demo = demo
         self._last_log_height = 180
         self._layout_store = layout_store(self)
+        self.setStatusBar(FeedbackStatusBar(self))
         self.project_status = label('', 'muted')
         self.statusBar().addPermanentWidget(self.project_status)
         header = QWidget(self)
@@ -55,7 +58,7 @@ class MainWindow(QMainWindow):
             logo.setPixmap(self.windowIcon().pixmap(24, 24))
             row.addWidget(logo)
         brand = label('DUTPilot')
-        brand.setStyleSheet('QLabel { font-size: 19px; font-weight: 700; padding: 0 12px; }')
+        set_sized_style(brand, 'QLabel { font-size: 19px; font-weight: 700; padding: 0 12px; }')
         row.addWidget(brand)
         row.addWidget(label('综合测试工作台'))
         row.addStretch()
@@ -95,7 +98,7 @@ class MainWindow(QMainWindow):
         self.settings_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.settings_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         if refreshed:
-            header.setStyleSheet(WORKBENCH_QSS)
+            set_sized_style(header, WORKBENCH_QSS)
             toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             toolbar.setIconSize(QSize(16, 16))
             collapse.setIcon(semantic_icon('navigation', '#DDECEF', on_dark=True))
@@ -151,6 +154,8 @@ class MainWindow(QMainWindow):
         self.navigation.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.navigation.setIndentation(12)
+        self.navigation.setItemDelegate(TreeRowHighlight(self.navigation, selected='#156761' if refreshed else BRAND,
+            hover='#144E58' if refreshed else None, radius=5 if refreshed else 0))
         self.navigation_model = QStandardItemModel(self)
         self.navigation.setModel(self.navigation_model)
         self.navigation.clicked.connect(self._navigation_selected)
@@ -186,7 +191,7 @@ class MainWindow(QMainWindow):
         self.logs = LogPanel(global_project_filter=True)
         if refreshed:
             for surface in (self.sidebar, self.dashboard, self.detail, self.logs):
-                surface.setStyleSheet(WORKBENCH_QSS)
+                set_sized_style(surface, WORKBENCH_QSS)
             self.logs.layout().setContentsMargins(12, 7, 12, 8)
         self.logs.setMinimumHeight(60)
         self.vertical.addWidget(self.logs)
@@ -248,6 +253,9 @@ class MainWindow(QMainWindow):
             self._layout_store.remember_ratios(key, (sizes[1] / sum(sizes),))
         self._layout_timer.start(0)
 
+    def refresh_typography(self):
+        self._layout_timer.start(0)
+
     def _fit_log(self):
         if self._refreshed:
             self._fit_log_visibility()
@@ -300,7 +308,6 @@ class MainWindow(QMainWindow):
         if compact == self._compact:
             return
         self._compact = compact
-        self.dashboard.set_compact_metrics(compact)
         if not self._user_sidebar:
             self._set_sidebar_visible(not compact)
         self._fit_log_visibility()
@@ -447,7 +454,7 @@ class MainWindow(QMainWindow):
         except Exception as error:
             self.show_dashboard()
             self.navigation.setCurrentIndex(self.navigation.rootIndex())
-            self.statusBar().showMessage(f'无法显示项目“{project.name}”（{type(error).__name__}），已返回总览')
+            self.statusBar().showMessage(f'无法显示项目“{project.name}”（{type(error).__name__}），已返回总览', state='error')
             return False
         self.overview_button.setChecked(False)
         self.templates_button.setChecked(False)
@@ -508,5 +515,6 @@ class MainWindow(QMainWindow):
             self.vertical.setSizes((max(100, total - self._last_log_height), self._last_log_height))
         else:
             self._last_log_height = sizes[1]
-            self.logs.setMinimumHeight(44)
-            self.vertical.setSizes((max(100, total - 44), 44))
+            height = max(44, self.logs.minimumSizeHint().height())
+            self.logs.setMinimumHeight(height)
+            self.vertical.setSizes((max(100, total - height), height))

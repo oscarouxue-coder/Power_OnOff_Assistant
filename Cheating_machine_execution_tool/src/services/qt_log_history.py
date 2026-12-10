@@ -8,6 +8,7 @@ import sqlite3
 from src.models.qt_log_history import (ChannelHistoryEvent, HistoryEventFilter, HistoryJob, HistoryPage, LegacyRun,
     job_event_channel, job_event_level, job_event_message, job_event_view)
 from src.services.project_store import ProjectStore
+from src.services.interrupted_task_review import read_task_review
 
 
 JOBS_PER_PAGE = 50
@@ -130,6 +131,13 @@ def _event_preview(message, keyword):
     return head + '\n[记录过长，本页仅显示前 8192 个字符，原数据库保留原文]'
 
 
+def _history_review(context, job, updated):
+    try:
+        return read_task_review(context, job, updated)
+    except (OSError, ValueError, TypeError):
+        return '现场核对记录暂时无法读取'
+
+
 def read_log_history(context, before, job_id=None, filters=HistoryEventFilter(), *, closing_event=None):
     def check_cancelled():
         if closing_event is not None and closing_event.is_set():
@@ -147,11 +155,13 @@ def read_log_history(context, before, job_id=None, filters=HistoryEventFilter(),
             if closing_event is not None:
                 connection.set_progress_handler(closing_event.is_set, 1000)
             if job_id is None:
-                rows = connection.execute('SELECT rowid,id,capability,state,created FROM jobs '
+                rows = connection.execute('SELECT rowid,id,capability,state,created,stage,updated FROM jobs '
                     'WHERE rowid < ? ORDER BY rowid DESC LIMIT ?', (boundary, JOBS_PER_PAGE + 1)).fetchall()
                 entries = tuple(HistoryJob(identifier, capability, state,
-                    datetime.fromtimestamp(created).strftime('%Y-%m-%d %H:%M:%S'))
-                    for _, identifier, capability, state, created in rows[:JOBS_PER_PAGE])
+                    datetime.fromtimestamp(created).strftime('%Y-%m-%d %H:%M:%S'),
+                    _history_review(context, identifier, updated)
+                    if state == 'unknown' and stage == 'process_interrupted' else '')
+                    for _, identifier, capability, state, created, stage, updated in rows[:JOBS_PER_PAGE])
                 check_cancelled()
                 return HistoryPage(entries, rows[JOBS_PER_PAGE - 1][0] if len(rows) > JOBS_PER_PAGE else None)
             job = connection.execute('SELECT 1 FROM jobs WHERE id = ?', (job_id,)).fetchone()

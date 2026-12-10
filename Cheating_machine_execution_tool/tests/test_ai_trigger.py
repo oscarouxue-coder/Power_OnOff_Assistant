@@ -20,40 +20,48 @@ class TriggerTests(unittest.TestCase):
         return replace(DiagnosticEvent("run", 1, "wifi", "error", "扫描失败", cycle=1,
                                       attempt=str(attempt), band="5G", feature="wifi"), **values)
 
-    def test_third_distinct_attempt_triggers_and_fourth_escalates(self):
-        self.assertIsNone(self.trigger.observe(self.event(1)))
-        self.assertIsNone(self.trigger.observe(self.event(2)))
-        self.assertEqual(self.trigger.observe(self.event(3)).level, "light")
-        self.assertEqual(self.trigger.observe(self.event(4)).level, "deep")
+    def test_default_retries_never_trigger_even_after_cooldown(self):
+        for attempt in range(1, 22):
+            self.now += 61
+            self.assertIsNone(self.trigger.observe(self.event(attempt, status="retry")))
+            self.assertIsNone(self.trigger.observe(self.event(attempt)))
+        self.assertIsNone(self.trigger.observe(self.event("recovered", status="success")))
 
     def test_final_failure_triggers_immediately_and_can_bypass_cooldown(self):
         self.assertEqual(self.trigger.observe(self.event("final", status="failed")).level, "deep")
         self.assertIsNone(self.trigger.observe(self.event("final", status="failed")))
 
     def test_final_failure_bypasses_cooldown_even_when_deep_disabled(self):
-        self.trigger.policy = replace(self.trigger.policy, deep_enabled=False)
-        for i in (1, 2, 3):
-            self.trigger.observe(self.event(i))
+        self.trigger.policy = replace(self.trigger.policy, deep_enabled=False, keywords=("失败",))
+        self.assertEqual(self.trigger.observe(self.event(1)).level, "light")
         self.assertIsNotNone(self.trigger.observe(self.event("final", status="failed")))
 
-    def test_duplicate_attempt_never_counts_again_even_after_cooldown(self):
-        for i in (1, 2, 3):
-            self.trigger.observe(self.event(i))
+    def test_matching_attempts_are_deduplicated_and_cooled_until_final_failure(self):
+        self.trigger.policy = replace(self.trigger.policy, keywords=("失败",))
+        self.assertEqual(self.trigger.observe(self.event(1)).reason, "命中关键词")
+        self.assertIsNone(self.trigger.observe(self.event(2)))
         self.now = 100
-        self.assertIsNone(self.trigger.observe(self.event(3, detail="同次尝试另一摘要")))
+        self.assertIsNone(self.trigger.observe(self.event(1)))
+        self.assertIsNone(self.trigger.observe(self.event(2)))
+        self.assertEqual(self.trigger.observe(self.event(3)).level, "light")
+        self.assertEqual(self.trigger.observe(self.event(3, status="failed")).level, "deep")
+        self.now = 200
+        self.assertIsNone(self.trigger.observe(self.event(4, status="failed")))
 
     def test_success_resets_and_new_cycle_resume_and_run_do_not_mix(self):
-        for i in (1, 2):
-            self.trigger.observe(self.event(i))
+        self.trigger.policy = replace(self.trigger.policy, keywords=("失败",))
+        self.assertIsNotNone(self.trigger.observe(self.event(1)))
         self.trigger.observe(self.event("ok", status="success"))
-        self.assertIsNone(self.trigger.observe(self.event(3)))
-        self.assertIsNone(self.trigger.observe(self.event(4, cycle=2)))
+        self.assertIsNotNone(self.trigger.observe(self.event(1)))
+        self.assertIsNotNone(self.trigger.observe(self.event(1, cycle=2)))
         self.trigger.reset_channel(1)
-        self.assertIsNone(self.trigger.observe(self.event(5, cycle=2)))
-        self.assertIsNone(self.trigger.observe(self.event(6, run_id="old")))
+        self.assertIsNotNone(self.trigger.observe(self.event(1, cycle=2)))
+        self.assertIsNone(self.trigger.observe(self.event(1, run_id="old", status="failed")))
 
     def test_channels_stages_and_bands_are_isolated(self):
-        for event in (self.event(1), self.event(2, channel=2), self.event(3, stage="ping"), self.event(4, band="2.4G")):
+        self.trigger.policy = replace(self.trigger.policy, keywords=("失败",))
+        for event in (self.event(1), self.event(1, channel=2), self.event(1, stage="ping"), self.event(1, band="2.4G")):
+            self.assertEqual(self.trigger.observe(event).level, "light")
             self.assertIsNone(self.trigger.observe(event))
 
     def test_stop_wait_skip_and_untrusted_text_never_trigger(self):
@@ -74,7 +82,7 @@ class TriggerTests(unittest.TestCase):
         self.assertIsNone(self.trigger.observe(self.event(1, detail="acb")))
         self.assertIsNotNone(self.trigger.observe(self.event(2, detail="a.*b")))
         self.trigger.reset_channel(1)
-        self.assertIsNotNone(self.trigger.observe(self.event(1, error_code="10054")))
+        self.assertEqual(self.trigger.observe(self.event(1, error_code="10054")).reason, "命中错误码")
 
     def test_context_time_and_byte_bounds(self):
         self.trigger.append(1, "old")
@@ -114,6 +122,8 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(final.status, "failed")
         cancelled = self.adapter.consume("r", {"type": "channel_result", "channel": 1, "ok": False, "cancelled": True})[0]
         self.assertEqual(cancelled.status, "cancelled")
+        self.assertFalse(self.adapter.consume("r", {"type": "channel_ready", "channel": 1, "ok": False}))
+        self.assertFalse(self.adapter.consume("r", {"type": "channel_result", "channel": 1}))
 
     def test_command_retries_use_attempt_and_command_stage(self):
         result = self.log("通道 1 执行指令：cat /proc/version，在第3次时出现错误；准备第4/4次验证")

@@ -8,12 +8,12 @@ from src.ui.ai_report_target_dialog import AiReportTargetDialog
 from src.ui.ai_chat_markdown import configure_markdown_tags, insert_markdown
 from src.ui.window_paint import center_toplevel_on_parent
 from src.utils.ai_output import format_diagnostic_evidence
+from src.utils.ai_chat_markdown import REPORT_SECTIONS
 from src.services.ai_record_titles import AiRecordTitles
 from src.ui.ai_record_presentation import AiRecordActions, record_labels
 
 
 REPORT_FONT = "Microsoft YaHei UI"
-REPORT_SECTIONS = frozenset(("已观察事实", "证据引用", "原因假设", "建议检查步骤", "缺失信息", "临时操作恢复状态"))
 
 
 class AiReportsWindow:

@@ -35,7 +35,8 @@ class ConversationBudget:
         self.total = len(groups)
         self.groups = list(groups)
         self.prefix, self.current = prefix, current
-        self.capacity, self.max_output, self.dumps = capacity, max_output, dumps
+        self.capacity, self.dumps = capacity, dumps
+        self.output_reserve = max_output if max_output is not None else 0
         if not capacity.tokens:
             selected, size = [], 0
             for group in reversed(self.groups):
@@ -73,11 +74,11 @@ class ConversationBudget:
                 payload["stream"] = True
             estimated = len(self.dumps(payload).encode("utf-8"))
             limit = self.capacity.tokens
-            if not limit or estimated + self.max_output + math.ceil(limit * .05) <= limit:
+            if not limit or estimated + self.output_reserve + math.ceil(limit * .05) <= limit:
                 return history, estimated
             if not self.groups:
                 raise ContextBudgetError(
-                    f"上下文预算不足：估算输入{estimated} Token，输出预留{self.max_output} Token，"
+                    f"上下文预算不足：估算输入{estimated} Token，输出预留{self.output_reserve} Token，"
                     f"容量{limit} Token（另留5%余量）；当前问题及本轮工具链未截断。"
                     "请调整容量、缩短材料或新建会话。")
             self.groups.pop(0)

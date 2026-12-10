@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
 
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
-from src.ui.qt.theme import V13_PALETTE as COLORS, card, label
+from src.ui.qt.theme import TreeRowHighlight, V13_PALETTE as COLORS, card, label
 
 
 STAGES = ('开始基线', '运行中', '结束')
@@ -66,9 +66,10 @@ class AgingInspectionPreview(QDialog):
         self.tree.setIndentation(12)
         self.tree.setRootIsDecorated(False)
         self.tree.setItemsExpandable(False)
-        self.tree.setStyleSheet(f'QTreeView {{border: 0; background: {COLORS.surface};}}'
+        self.tree.setItemDelegate(TreeRowHighlight(self.tree, selected=COLORS.selected_background))
+        self.tree.setStyleSheet(f'QTreeView {{border: 0; background: {COLORS.surface}; show-decoration-selected: 0;}}'
                                 'QTreeView::item {padding: 3px;}'
-                                f'QTreeView::item:selected {{background: {COLORS.selected_background};'
+                                'QTreeView::item:selected {background: transparent;'
                                 f'color: {COLORS.selected};}}')
         nav.addWidget(self.tree, 1)
         body.addWidget(self.navigation)

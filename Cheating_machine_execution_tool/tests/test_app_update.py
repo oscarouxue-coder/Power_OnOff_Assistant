@@ -127,7 +127,7 @@ class AppUpdateModelCompatibilityTests(unittest.TestCase):
         from src.services.qt_app_update import qt_release_version
 
         source = Path(__file__).resolve().parents[1]
-        self.assertEqual(qt_release_version(source), '1.3.0')
+        self.assertEqual(qt_release_version(source), '1.3.1')
         with tempfile.TemporaryDirectory() as directory:
             installed = Path(directory) / 'VERSION_INFO.txt'
             installed.write_text('DUTPilot V1.4.2 · PySide6\n', encoding='utf-8-sig')

@@ -13,6 +13,7 @@ from src.ui.qt.showcase_components import StatusCard, STATUS_STYLES, semantic_ic
 from src.models.project_profile import COLLECTOR_LABELS
 from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.table_sorting import SORT_VALUE_ROLE
+from src.ui.qt.typography import set_row_height
 from src.ui.qt.theme import button, label
 
 
@@ -122,7 +123,7 @@ class TestTypePanel(QWidget):
             self.inspections.setProperty('role', 'muted')
             for table in (self.presence, self.table):
                 table.setAlternatingRowColors(True)
-                table.verticalHeader().setDefaultSectionSize(26)
+                set_row_height(table, 26)
         self.inspections.setWordWrap(True)
         self.inspections.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.inspections)
@@ -233,13 +234,12 @@ class TestTypePanel(QWidget):
         selected = self._selected() if same_view and rows_changed else None
         self._key = None
         self._project, self._data = project.project_id, data
-        self.setVisible(bool(kind))
-        self._show_presence(data.get('dut_presence', ()) if kind == 'service_aging' else ())
-        if not kind:
+        show_panel = bool(kind) and not (self._refreshed and power)
+        self.setVisible(show_panel)
+        if not show_panel:
             self._key = key
             return
-        if self._refreshed:
-            self.heading_band.setVisible(not power)
+        self._show_presence(data.get('dut_presence', ()) if kind == 'service_aging' else ())
         self.observation_title.setVisible(self._refreshed and not power)
         self.record_button.setVisible(not power)
         self.history_button.setVisible(not power)
@@ -249,14 +249,11 @@ class TestTypePanel(QWidget):
             self.feed_path.setText(path or '')
             self.feed_path.setCursorPosition(0)
         if power:
-            if self._refreshed:
-                self.title.clear()
-            else:
-                target = data.get('target')
-                heading = f"自动开关机 · 每台目标 {target or '—'} 轮"
-                if data.get('job_id'):
-                    heading += ' · 记录所属任务 ' + data['job_id']
-                self.title.setText(heading)
+            target = data.get('target')
+            heading = f"自动开关机 · 每台目标 {target or '—'} 轮"
+            if data.get('job_id'):
+                heading += ' · 记录所属任务 ' + data['job_id']
+            self.title.setText(heading)
             headers = ('样机名称','样机编号','阶段','当前轮','完成轮','正常回执','失败轮','重试记录','本轮耗时')
         else:
             run_state = {'running':'监测中','stopped':'已停止','target_reached':'已到计划时长',

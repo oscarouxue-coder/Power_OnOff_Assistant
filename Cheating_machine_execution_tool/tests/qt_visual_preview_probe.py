@@ -5,7 +5,7 @@ from itertools import combinations
 from pathlib import Path
 import unittest
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QTextDocumentFragment
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel
@@ -48,7 +48,11 @@ class VisualPreviewTests(unittest.TestCase):
                         QTest.qWait(250)
                         self.assertEqual((self.window.width(), self.window.height()), size)
                         self._capture(workbench, size, variant, name)
-                        self.assertGreaterEqual(workbench.logs.height(), 100 if size[0] > 800 else 44)
+                        if variant and identifier == AGING:
+                            self.assertFalse(workbench.logs.expanded)
+                            self.assertGreaterEqual(workbench.logs.height(), 44)
+                        else:
+                            self.assertGreaterEqual(workbench.logs.height(), 100 if size[0] > 800 else 44)
                         if variant and size[0] == 800:
                             self.assertTrue(workbench.sidebar.isHidden())
                             self.assertFalse(workbench.logs.expanded)
@@ -58,7 +62,10 @@ class VisualPreviewTests(unittest.TestCase):
                             caption = QTextDocumentFragment.fromHtml(detail.progress_text.text()).toPlainText()
                             self.assertIn('320 / 500', caption)
                             self.assertEqual(detail.test_type_panel.ring.value, 64)
-                            self.assertEqual(detail.test_type_panel.table.item(2, 7).text(), '2')
+                            if variant:
+                                self.assertTrue(detail.test_type_panel.isHidden())
+                            else:
+                                self.assertEqual(detail.test_type_panel.table.item(2, 7).text(), '2')
                             self.assertIn('异常', detail.channels.tiles[2].text())
                             if variant:
                                 self.assertIn('PON 注册超时', detail.channels.tiles[2].text())
@@ -79,12 +86,10 @@ class VisualPreviewTests(unittest.TestCase):
                             self.assertEqual(workbench.dashboard.proxy.rowCount(), 6)
                             self.assertTrue(workbench.dashboard.system_health.isVisible())
                             if variant:
-                                metrics = workbench.dashboard.metric_cards
-                                for metric in metrics:
-                                    self.assertGreaterEqual(metric.value_label.height(), metric.value_label.sizeHint().height())
-                                    self.assertLess(metric.geometry().bottom(), workbench.dashboard.search.geometry().top())
-                                for first, second in combinations(metrics, 2):
-                                    self.assertFalse(first.geometry().intersects(second.geometry()))
+                                board = workbench.dashboard
+                                self.assertGreaterEqual(board.summary.width(), board.summary.sizeHint().width())
+                                self.assertFalse(board.summary.geometry().intersects(board.search.geometry()))
+                                self.assertLess(board.filter_bar.geometry().bottom(), board.views.y())
 
     def _capture(self, workbench, size, variant, page):
         directory = os.environ.get('DUTPILOT_VISUAL_PREVIEW_DIRECTORY')
@@ -348,10 +353,9 @@ class ProjectOverviewTests(unittest.TestCase):
                 self.assertEqual(detail.execution_layout.indexOf(detail.test_type_panel),
                                  detail.execution_layout.indexOf(detail.aging_status) + 1)
                 if name != 'aging-running':
-                    self.assertTrue(panel.title.parentWidget().isHidden())
-                    self.assertTrue(panel.table.isVisible())
-                    self.assertEqual(panel.table.geometry().top(), panel.contentsRect().top())
-                    self.assertEqual(panel.table.columnCount(), 9)
+                    self.assertTrue(panel.isHidden())
+                    self.assertTrue(detail.execution_layout.itemAt(detail.execution_layout.indexOf(panel)).isEmpty())
+                    self.assertTrue(detail.channel_card.isVisible())
                 if name == 'idle':
                     self.assertEqual(self._values(detail.cycle_metrics), ('—', '—', '—', '—'))
                     self.assertIsNone(detail.test_type_panel.ring.value)
@@ -365,10 +369,6 @@ class ProjectOverviewTests(unittest.TestCase):
                     self.assertEqual(caption.accessibleName(), self.power.progress_text)
                     self.assertIn('font-size: 20px', caption.text())
                     self.assertIn('DUT03 PON 注册超时', detail.stage.text())
-                    self.assertEqual(panel.table.rowCount(), 8)
-                    self.assertEqual([panel.table.horizontalHeaderItem(i).text() for i in (0, 1)], ['样机名称', '样机编号'])
-                    self.assertEqual([panel.table.item(2, i).text() for i in (0, 1)], ['DUT-03', 'DUT03'])
-                    self.assertEqual(panel.table.item(2, 7).text(), '2')
                 else:
                     self.assertTrue(panel.title.isVisible())
                     self.assertIn('全业务老化 · 监测中', panel.title.text())
@@ -391,7 +391,7 @@ class ProjectOverviewTests(unittest.TestCase):
                 self.assertTrue(all(metrics.rect().contains(frame.geometry()) for frame in metrics.cards))
                 self._capture_overview(name, evidence)
                 viewport = detail.execution_scroll.viewport()
-                if name == 'power-running' and self.window.devicePixelRatioF() >= 1.5:
+                if name == 'power-running':
                     detail.table_button.click()
                     QTest.qWait(35)
                     self.assertEqual(detail.channel_model.rowCount(), 8)
@@ -401,12 +401,16 @@ class ProjectOverviewTests(unittest.TestCase):
                     self.assertTrue(viewport.rect().intersects(table.rect().translated(table.mapTo(viewport, table.rect().topLeft()))))
                     self._capture_overview('power-running-list', evidence)
                     detail.matrix_button.click()
+                    self.assertTrue(detail.channels.isVisible())
                 if name == 'aging-running':
                     table = detail.test_type_panel.table
                     detail.execution_scroll.ensureWidgetVisible(table, 0, 2)
                     self.scope.app.processEvents()
                     self.assertTrue(viewport.rect().intersects(table.rect().translated(table.mapTo(viewport, table.rect().topLeft()))))
 
+        self.window.select_project(self.power.project_id)
+        self.assertTrue(panel.isHidden())
+        self.assertTrue(panel.ring.isVisible())
         self.window.show_dashboard()
         QTest.qWait(40)
         self.assertTrue(self.window.logs.expanded)
@@ -510,6 +514,28 @@ class DashboardPriorityTests(unittest.TestCase):
 
     def _index_for(self, identifier, column=0):
         return self.board.proxy.index(self._visible_ids().index(identifier), column)
+
+    def test_single_running_project_overview(self):
+        project = replace(self.power, name='开关机_NP7287XGS', attention_count=0, attention_records=(),
+                          dut='', success_count=None, failure_count=None,
+                          progress=0, progress_text='0 / 100 轮', elapsed='00:00:05',
+                          task_stage='自动开关机流程执行中')
+        self.window.set_projects((project,))
+        QTest.qWait(70)
+        view = self.board.cards
+        card = view.visualRect(self._index_for(POWER))
+        self.assertTrue(view.viewport().rect().contains(card))
+        self.assertFalse(self.board.attention.isVisible())
+        self.assertEqual(self.board.summary.accessibleName(), '共 1 个项目 · 运行中 1 · 需关注 0')
+        visible_caption = QTextDocumentFragment.fromHtml(self.board.summary.text()).toPlainText()
+        self.assertEqual(' '.join(visible_caption.split()), self.board.summary.accessibleName())
+        self.assertNotIn('color:', self.board.summary.text())
+        output = os.environ.get('DUTPILOT_SINGLE_OVERVIEW_CAPTURE')
+        if output:
+            frame = self.board.rect().translated(self.board.mapTo(self.window, QPoint(0, 0)))
+            self.assertTrue(self.window.grab(frame).save(output))
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=card.bottomRight() - QPoint(30, 18))
+        self.assertEqual(self.window.selected_project, POWER)
 
     def test_attention_project_name_fits_and_elides_between_name_and_model(self):
         from PySide6.QtWidgets import QComboBox, QStyle, QStyleOptionComboBox
@@ -619,7 +645,9 @@ class DashboardPriorityTests(unittest.TestCase):
 
         self.assertEqual(self._visible_ids(), [POWER, AGING, self.unknown.project_id, self.queued.project_id,
                                                self.idle.project_id, self.done.project_id, self.pending.project_id])
-        self.assertEqual([metric.text() for metric in self.board.metric_numbers], ['7', '2', '1', '1', '3', '1'])
+        caption = '共 7 个项目 · 运行中 2 · 需关注 3 · 等待中 1'
+        self.assertEqual(self.board.summary.accessibleName(), caption)
+        self.assertIn('color:', self.board.summary.text())
         self.board.list_button.click()
         self.board.table.sortByColumn(3, Qt.SortOrder.DescendingOrder)
         self.assertEqual(self._visible_ids()[:3], [AGING, POWER, self.done.project_id])
@@ -630,6 +658,7 @@ class DashboardPriorityTests(unittest.TestCase):
         self.assertEqual(self._visible_ids(), [AGING, self.idle.project_id])
         self.board.state_filter.setCurrentIndex(self.board.state_filter.findData('attention'))
         self.assertEqual(self._visible_ids(), [AGING])
+        self.assertEqual(self.board.summary.accessibleName(), caption)
         self.board.state_filter.setCurrentIndex(self.board.state_filter.findData(''))
         self.board.cards_button.click()
         QTest.qWait(25)
@@ -655,7 +684,7 @@ class DashboardPriorityTests(unittest.TestCase):
         self.window.set_projects((*self.projects, changed))
         self.assertEqual(self._visible_ids()[:3], [self.idle.project_id, POWER, AGING])
         self.assertEqual(self.board.proxy.rowCount(), 7)
-        self.assertEqual(self.board.metric_numbers[1].text(), '3')
+        self.assertIn('运行中 3', self.board.summary.accessibleName())
         self.assertTrue(persistent.isValid())
         self.assertEqual(persistent.data(Qt.ItemDataRole.UserRole).project_id, AGING)
         self.assertEqual(self.board.table.currentIndex().data(Qt.ItemDataRole.UserRole).project_id, AGING)
@@ -701,4 +730,6 @@ class DashboardPriorityTests(unittest.TestCase):
 
         self.window.set_projects(())
         self.assertEqual(self.board.proxy.rowCount(), 0)
-        self.assertEqual([metric.text() for metric in self.board.metric_numbers], ['0'] * 6)
+        self.assertEqual(self.board.summary.accessibleName(), '共 0 个项目 · 运行中 0 · 需关注 0')
+        self.window.set_projects((self.queued,))
+        self.assertIn('等待中 1', self.board.summary.accessibleName())

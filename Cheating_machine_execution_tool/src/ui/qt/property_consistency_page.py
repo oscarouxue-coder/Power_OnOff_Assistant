@@ -168,8 +168,7 @@ class PropertyConsistencyPage(QWidget):
         tabs.addTab(items, '检测项')
         records = QWidget()
         history_layout = QVBoxLayout(records)
-        self.summary = label('', 'muted')
-        self.summary.setWordWrap(True)
+        self.summary = FeedbackText()
         capture_actions = QHBoxLayout()
         capture_actions.addWidget(self.summary, 1)
         self.capture_button = button('获取基准值', self.capture_requested.emit)
@@ -310,7 +309,8 @@ class PropertyConsistencyPage(QWidget):
             return f'{numerator / denominator:.1%}' if denominator else 'N/A'
         self.summary.setText(payload.get('error') or ' · '.join((
             '比较成功 ' + rate(compared, attempted), '一致率 ' + rate(passed, compared),
-            *(f'{text} {counts[state]}' for state, text in STATE_NAMES.items() if state in counts))))
+            *(f'{text} {counts[state]}' for state, text in STATE_NAMES.items() if state in counts))),
+                             state='error' if payload.get('error') else 'warning' if mismatched else 'info')
         rows = payload.get('rows', ())
         self.history.setRowCount(len(rows))
         for index, row in enumerate(rows):
@@ -337,10 +337,11 @@ class PropertyConsistencyPage(QWidget):
             control.setEnabled(not awaiting_confirm)
         self.next_page.setEnabled(not awaiting_confirm and bool(self.history_before))
         if view['active']:
-            self.summary.setText('正在获取基准值，请查看主执行日志')
+            self.summary.setText('正在获取基准值，请查看主执行日志', state='running')
             return
         self.summary.setText('基准采集已确认，保存配置后生效' if view['confirmed'] else
-            '基准采集完成，请核对后确认' if view['state'] == 'succeeded' else view['error'] or '基准采集已结束')
+            '基准采集完成，请核对后确认' if view['state'] == 'succeeded' else view['error'] or '基准采集已结束',
+            state='warning' if awaiting_confirm else view['state'])
         self.history.setRowCount(len(view['rows']))
         for index, row in enumerate(view['rows']):
             state = row['state']
@@ -412,7 +413,6 @@ class PropertyItemDialog(QDialog):
         self.expected_text.textEdited.connect(self._change_expected)
         self._show_expected()
         self.feedback = FeedbackText(role='muted')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._save)

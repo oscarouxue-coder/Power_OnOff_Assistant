@@ -249,7 +249,7 @@ class QtPlatformConfiguration:
         if not service.idle:
             return dict(busy=True, message=service.last_result)
         self.trials.pop(context.identity.project_id)
-        return dict(busy=False, message=service.last_result)
+        return dict(busy=False, message=service.last_result, state=service.last_result_state)
 
     def close_trials(self, project_id=None):
         for owner, service in tuple(self.trials.items()):

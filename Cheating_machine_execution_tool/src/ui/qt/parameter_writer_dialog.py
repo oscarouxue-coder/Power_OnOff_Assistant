@@ -88,7 +88,6 @@ class ParameterWriterDialog(QDialog):
         self.results.setMinimumHeight(100)
         layout.addWidget(self.results, 1)
         self.feedback = ReviewFeedback()
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         actions = QHBoxLayout()
         self.preflight_button = button('重新预检', lambda: self._preview('preflight'))
@@ -183,7 +182,7 @@ class ParameterWriterDialog(QDialog):
         if snapshot['ok']:
             self.feedback.clear()
         else:
-            self.feedback.show_review('参数表预检未通过', lambda: focus_widget(self.results))
+            self.feedback.show_review('参数表预检未通过', lambda: focus_widget(self.results), state='error')
 
     def apply_job(self, snapshot):
         self.active, self.stoppable = snapshot['active'], snapshot['stoppable']
@@ -194,7 +193,7 @@ class ParameterWriterDialog(QDialog):
                       'stop_requested': '等待工厂模式清理', 'succeeded': '批次完成',
                       'stopped': '已停止', 'unknown': '结果待核实', 'failed': '写参失败', 'skipped': '未执行'}
             title = states.get(snapshot['state'], '等待原任务结果')
-            self.feedback.setText(title)
+            self.feedback.setText(title, state=snapshot['state'])
             lines = []
             for item in snapshot['items']:
                 condition = '已停止' if item['cancelled'] else '成功' if item['ok'] else '失败'
@@ -206,7 +205,7 @@ class ParameterWriterDialog(QDialog):
         self.username.setText(self.username.text().strip())
         self.saved = self.settings()
         self._update_controls()
-        self.feedback.setText('已保存项目写参设置')
+        self.feedback.setText('已保存项目写参设置', state='completed')
         if self.close_after_save:
             self.close_after_save = False
             self.request('detach')

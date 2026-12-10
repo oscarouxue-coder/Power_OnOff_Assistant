@@ -137,7 +137,7 @@ class AiCaseDialog(QDialog):
             self.action_requested.emit('ai_case_save', (row.identifier if row else None,
                 row.version if row else None, report_id, values))
         else:
-            self.feedback.setText('已取消保存')
+            self.feedback.setText('已取消保存', state='stopped')
 
     def _toggle(self):
         row = self.row
@@ -165,7 +165,7 @@ class AiCaseDialog(QDialog):
             if view.selected not in self.rows:
                 self.cases.setCurrentRow(-1)
         self._fill(self.rows.get(view.selected), view.report_id)
-        self.feedback.setText(view.notice)
+        self.feedback.setText(view.notice, state='completed')
 
     def close_for_project(self):
         self.closing_project = True

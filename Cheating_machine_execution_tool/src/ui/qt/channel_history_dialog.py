@@ -2,6 +2,7 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QPlainTextEdit, QVBoxLayout
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.models.ai_session_scope import dut_label
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.theme import BusyButtonAppearance, button, label
@@ -28,8 +29,7 @@ class ChannelHistoryDialog(QDialog):
         self.body = QPlainTextEdit(readOnly=True)
         self.body.setAccessibleName('本次通道重试与失败记录')
         layout.addWidget(self.body, 1)
-        self.feedback = label('', 'muted')
-        self.feedback.setWordWrap(True)
+        self.feedback = FeedbackText('', 'muted')
         layout.addWidget(self.feedback)
         actions = QHBoxLayout()
         actions.addStretch()
@@ -80,7 +80,7 @@ class ChannelHistoryController:
         target = (project_id, job, number)
         project = self._project(target, self.workspace.window.projects)
         if project is None:
-            self.workspace.window.statusBar().showMessage('开关机批次或通道已变化，请重新打开通道历史')
+            self.workspace.window.statusBar().showMessage('开关机批次或通道已变化，请重新打开通道历史', state='warning')
             return
         if self.dialog is not None and self.dialog.target == target:
             self.dialog.showNormal()
@@ -129,7 +129,7 @@ class ChannelHistoryController:
             self.last_event = marker
         if result.error:
             dialog.set_busy(False)
-            dialog.feedback.setText(result.error)
+            dialog.feedback.setText(result.error, state='error')
         else:
             dialog.show_page(result.payload, before)
         return True

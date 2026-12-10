@@ -331,6 +331,8 @@ class QtSerialTerminalTests(unittest.TestCase):
         self.assertEqual(result['failures'], ['vlan122'])
         self.assertTrue(result['tabs'][0]['monitoring'])
         self.assertIn('fixture device unavailable', result['tabs'][1]['state'])
+        self.assertFalse(result['tabs'][0]['failed'])
+        self.assertTrue(result['tabs'][1]['failed'])
 
     def test_reader_error_visible_without_log_event_delivery(self):
         self.call('open_all')

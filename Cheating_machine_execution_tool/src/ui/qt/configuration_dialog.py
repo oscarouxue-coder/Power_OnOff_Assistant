@@ -68,7 +68,6 @@ class ConfigurationDialog(QDialog):
         self.tabs.setUsesScrollButtons(True)
         outer.addWidget(self.tabs, 1)
         self.feedback = ReviewFeedback(role='muted')
-        self.feedback.setWordWrap(True)
         outer.addWidget(self.feedback)
         actions = QHBoxLayout()
         self.reload_button = button('重新加载', self.request_reload)
@@ -97,7 +96,7 @@ class ConfigurationDialog(QDialog):
         if not self._loading:
             self.dirty = True
             warning = self.draft.recovery_warning
-            self.feedback.setText(('有未保存的修改。' + warning) if warning else '有未保存的修改')
+            self.feedback.setText(('有未保存的修改。' + warning) if warning else '有未保存的修改', state='dirty')
             if not warning and not self.embedded:
                 self._checkpoint_timer.start()
 
@@ -442,7 +441,7 @@ class ConfigurationDialog(QDialog):
             draft.recovery_warning,
             '已保留旧版页面草稿。请核对已保存的配置并补录未提交的修改' if draft.legacy_recovery else '',
             '缺少配置文件：' + '、'.join(draft.missing_files) + '；已加载原存储默认值，保存前请核对'
-            if draft.missing_files else ''))))
+            if draft.missing_files else ''))), state='warning')
 
     @staticmethod
     def _integer(value, title):
@@ -539,7 +538,7 @@ class ConfigurationDialog(QDialog):
 
     def request_property_capture(self):
         if self.busy or self.dirty:
-            self.feedback.setText('请先保存当前检测项配置，再获取基准值')
+            self.feedback.setText('请先保存当前检测项配置，再获取基准值', state='warning')
             return
         if QMessageBox.question(self, '获取基准值', '请确认相关 DUT 已正常上电并就绪。将只读采集已保存的手动基准检测项，是否继续？',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
@@ -554,7 +553,7 @@ class ConfigurationDialog(QDialog):
 
     def request_property_confirm(self):
         if self.busy or self.dirty:
-            self.feedback.setText('配置已编辑，请保存后重新获取基准值')
+            self.feedback.setText('配置已编辑，请保存后重新获取基准值', state='warning')
             return
         if QMessageBox.question(self, '确认基准', '将确认本次所有有效采集值，并选择为当前项目基准。原历史不变，保存配置后生效。是否继续？',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
@@ -569,8 +568,14 @@ class ConfigurationDialog(QDialog):
         self.set_busy(self.busy)
         if self.property_page is not None:
             self.property_page.set_capture_view(view)
-        self.feedback.setText('正在获取基准值' if view['active'] else view['error'] or
-                              ('已确认基准，保存配置后生效' if view['confirmed'] else '采集完成，请核对结果'))
+        if view['active']:
+            self.feedback.setText('正在获取基准值', state='running')
+        elif view['error']:
+            self.feedback.setText(view['error'], state='error')
+        elif view['confirmed']:
+            self.feedback.setText('已确认基准，保存配置后生效', state='completed')
+        else:
+            self.feedback.setText('采集完成，请核对结果', state='warning')
 
     @property
     def _push_trial_active(self):
@@ -587,7 +592,7 @@ class ConfigurationDialog(QDialog):
             return
         self._push_trial_view = view
         self.set_busy(self.busy)
-        self.feedback.setText(view.message)
+        self.feedback.setText(view.message, state=view.state)
 
     def request_version_query(self):
         channel = self.version_channel.currentData()
@@ -612,7 +617,7 @@ class ConfigurationDialog(QDialog):
         states = {'queued': '等待查询', 'running': '正在查询', 'stop_requested': '正在收尾',
             'succeeded': '查询成功', 'failed': '查询失败', 'unknown': '查询结果待核实', 'stopped': '查询已停止'}
         status = f'{dut_label(view.channel)} · {states.get(view.state, view.state)}'
-        self.feedback.setText(status + (f' · {view.error}' if view.error else ''))
+        self.feedback.setText(status + (f' · {view.error}' if view.error else ''), state=view.state)
 
     def request_pretest(self):
         if self.busy or self._pretest_view[2]:
@@ -640,7 +645,7 @@ class ConfigurationDialog(QDialog):
             'stop_requested': '已请求停止，等待连接和日志收尾', 'stopped': '预备测试已停止',
             'succeeded': '预备测试完成', 'failed': '预备测试失败', 'unknown': '预备测试结果待核实',
             'skipped': '预备测试未执行', 'unchecked': '预备测试完成（含未校验）'}
-        self.feedback.setText(' · '.join(filter(None, (label_text.get(state, state), message))))
+        self.feedback.setText(' · '.join(filter(None, (label_text.get(state, state), message))), state=state)
 
     def request_save(self):
         if self.busy:
@@ -716,7 +721,8 @@ class ConfigurationDialog(QDialog):
         self.dirty = was_dirty
         if names and not current:
             self._changed()
-        self.feedback.setText('已读取无线网卡，原选择保留' if names else '未发现无线网卡，原选择保留，请检查网卡及驱动')
+        self.feedback.setText('已读取无线网卡，原选择保留' if names else '未发现无线网卡，原选择保留，请检查网卡及驱动',
+                              state='completed' if names else 'warning')
 
     def reject(self):
         if not self.embedded:
@@ -727,20 +733,20 @@ class ConfigurationDialog(QDialog):
             event.accept()
             return
         if self.busy:
-            self.feedback.setText('正在处理配置操作，请等待结果后关闭')
+            self.feedback.setText('正在处理配置操作，请等待结果后关闭', state='waiting')
             event.ignore()
         elif self._pretest_view[2]:
             self.request_pretest_stop()
-            self.feedback.setText('预备测试正在停止并保存日志，请等待后再关闭')
+            self.feedback.setText('预备测试正在停止并保存日志，请等待后再关闭', state='stopping')
             event.ignore()
         elif self._version_view and self._version_view.active:
-            self.feedback.setText('样机版本查询正在收尾，请等待结束后关闭')
+            self.feedback.setText('样机版本查询正在收尾，请等待结束后关闭', state='waiting')
             event.ignore()
         elif self._property_capture_view and self._property_capture_view['active']:
-            self.feedback.setText('属性基准采集仍在执行，请先停止并等待收尾')
+            self.feedback.setText('属性基准采集仍在执行，请先停止并等待收尾', state='waiting')
             event.ignore()
         elif self._push_trial_active:
-            self.feedback.setText('测试消息正在发送，请等待结果后关闭')
+            self.feedback.setText('测试消息正在发送，请等待结果后关闭', state='waiting')
             event.ignore()
         elif not self._discard('关闭配置窗口'):
             event.ignore()

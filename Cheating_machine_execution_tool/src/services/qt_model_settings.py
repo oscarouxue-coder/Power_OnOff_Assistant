@@ -9,7 +9,7 @@ from typing import Optional
 from src.core.ai_client import DiagnosticModelClient, ModelRequestTimeout
 from src.core.zcode_client import ZCodeClient, installed_cli, make_profile, resolve_entry, stored_profile
 from src.core.ai_source_ip import list_source_ips, require_source_ip
-from src.models.ai_diagnostics import PROVIDERS, ProviderProfile
+from src.models.ai_diagnostics import PROVIDERS, ProviderProfile, parse_max_output
 from src.models.qt_model_settings import ModelSettingsView, QT_DEFAULT_MAX_OUTPUT, TEST_ENGINES
 from src.models.project_review import ReviewRequired
 from src.services.ai_context_budget import ContextCapacity, context_capacity, refresh_model_context
@@ -60,7 +60,7 @@ class QtModelSettings:
             self.stores[identifier] = self.workspace.ai_store(context)
         return self.stores[identifier]
 
-    def _view(self, store, profile=None, *, draft=False, notice='', model_ids=(), review_field=''):
+    def _view(self, store, profile=None, *, draft=False, notice='', model_ids=(), review_field='', notice_state='info'):
         profiles = tuple(store.profiles())
         if profile is None:
             selected = store.setting('selected_profile', '')
@@ -98,7 +98,7 @@ class QtModelSettings:
                 state = '未测试'
             results.append(' · '.join(filter(None, (engine, model, state))))
         return ModelSettingsView(profiles, profile, capacity.tokens, capacity.source, draft, notice, model_ids,
-                                 review_field, path, source.model if source else '', tuple(results))
+                                 review_field, path, source.model if source else '', tuple(results), notice_state)
 
     @staticmethod
     def _result_key(engine, profile):
@@ -123,9 +123,12 @@ class QtModelSettings:
         raw = values['context_tokens']
         for field in ('context_tokens', 'timeout', 'max_output'):
             try:
-                values[field] = int(values[field] or '0') if field == 'context_tokens' else int(values[field])
+                if field == 'max_output':
+                    values[field] = parse_max_output(values[field])
+                else:
+                    values[field] = int(values[field] or '0') if field == 'context_tokens' else int(values[field])
             except ValueError:
-                raise ReviewRequired('invalid_parameters', '超时、输出上限和手填上下文上限须为整数',
+                raise ReviewRequired('invalid_parameters', '超时和手填上下文上限须为整数，输出上限可选「无限制」或填写整数',
                                      'model', field) from None
         if raw and values['context_tokens'] <= 0:
             raise ReviewRequired('invalid_parameters', '上下文上限须为正整数，留空表示自动识别', 'model', 'context_tokens')
@@ -150,9 +153,9 @@ class QtModelSettings:
                 save_cli_path(self.workspace.models, entry)
                 self.cli_path_generation += 1
             self.emit('[AI配置] 已保存本机 ZCode CLI 路径：' + entry)
-            return self._view(store, notice='已保存本机 CLI 路径')
+            return self._view(store, notice='已保存本机 CLI 路径', notice_state='completed')
         if operation == 'ai_model_save':
-            return self._view(store, self._save(store, *args), notice='已保存并选择')
+            return self._view(store, self._save(store, *args), notice='已保存并选择', notice_state='completed')
         if operation in ('ai_model_browse', 'ai_model_select'):
             profile = next((p for p in store.profiles() if p.id == args[0]), None)
             if profile is None:
@@ -179,7 +182,7 @@ class QtModelSettings:
                 if store.setting('selected_profile', '') == base.id:
                     store.set_setting('selected_profile', '')
             self.emit('[AI配置] 已按本机确认删除共享模型配置及其加密密钥')
-            return self._view(store, notice='已删除共享配置')
+            return self._view(store, notice='已删除共享配置', notice_state='completed')
         raise ValueError('未知模型配置操作')
 
     def start_probe(self, identifier, context, operation, args):
@@ -208,7 +211,7 @@ class QtModelSettings:
         except (ValueError, RuntimeError) as error:
             notice = DiagnosticRedactor((args[-1].strip(),)).text(error)
             self.emit('[AI配置] 请求跳过：' + notice)
-            return self._view(store, profile, notice='已保存。' + notice,
+            return self._view(store, profile, notice='已保存。' + notice, notice_state='warning',
                               review_field=error.review.field if isinstance(error, ReviewRequired) else '')
         stop, replies = threading.Event(), queue.SimpleQueue()
         redactor = DiagnosticRedactor((key,))
@@ -329,6 +332,7 @@ class QtModelSettings:
 
     def _finish_engine_tests(self, store, base, outcomes, generation, source):
         messages = []
+        verified = True
         for outcome in outcomes:
             engine, actual, capability = outcome.engine, outcome.profile, outcome.capability
             detail = f'{outcome.summary} · {outcome.seconds:.1f} 秒'
@@ -355,10 +359,11 @@ class QtModelSettings:
             elif actual:
                 feedback = engine + ' · 配置已变化，已丢弃旧测试结果'
                 self.emit('[AI配置] ' + feedback)
+            verified = verified and bool(valid) and capability == '可自动诊断'
             messages.append(feedback)
         view = self._view(store)
         notice = ('\n'.join(messages) if view.profile.id == base.id else '当前选择已变化，已显示所选配置的测试记录')
-        return replace(view, notice=notice)
+        return replace(view, notice=notice, notice_state='completed' if verified and view.profile.id == base.id else 'warning')
 
     def take_result(self):
         if self.probe is None:
@@ -380,9 +385,11 @@ class QtModelSettings:
                     return identifier, operation, project_id, view, ''
                 result, problem = outcome
                 if operation == 'ai_model_zcode_test':
+                    state = 'warning'
                     if generation != self.cli_path_generation:
                         notice = '测试期间已重新保存本机 CLI 路径，请测试当前路径'
                     elif problem or not result or result[0] != '可自动诊断':
+                        state = 'error'
                         notice = problem or 'ZCode 未通过本机 MCP 工具回执验证'
                     elif not self._unchanged_cli_test(store, profile, source):
                         notice = '测试期间 ZCode 程序、模型配置或选择已变化，请重新测试'
@@ -390,17 +397,19 @@ class QtModelSettings:
                         tested = replace(profile, capability=result[0], tested_fingerprint=profile_fingerprint(profile))
                         save_cli_path(self.workspace.models, tested.base_url)
                         remember_verified_model(store, source, tested)
+                        state = 'completed'
                         notice = 'ZCode CLI 问答与 MCP 工具验证通过，已保存本机连接'
                     self.emit('[AI配置] ' + notice)
-                    return identifier, operation, project_id, self._view(store, notice=notice), ''
+                    return identifier, operation, project_id, self._view(store, notice=notice, notice_state=state), ''
                 current = next((p for p in store.profiles() if p.id == profile.id), None)
                 if current is None or profile_fingerprint(current) != profile_fingerprint(profile):
                     self.emit('[AI配置] 共享配置已改变，跳过旧请求结果')
-                    return identifier, operation, project_id, self._view(store, notice='共享配置已变化，请核对'), ''
+                    return identifier, operation, project_id, self._view(store, notice='共享配置已变化，请核对', notice_state='warning'), ''
                 model_ids = () if problem else result
                 notice = problem or '模型列表及容量已刷新'
                 self.emit('[AI配置] ' + notice)
-                return identifier, operation, project_id, self._view(store, current, notice=notice, model_ids=model_ids), ''
+                return identifier, operation, project_id, self._view(store, current, notice=notice, model_ids=model_ids,
+                                                                    notice_state='error' if problem else 'completed'), ''
         except Exception as error:
             self.emit('[AI配置] 模型请求结果保存失败：' + type(error).__name__)
             return identifier, operation, project_id, None, '模型请求结果未能保存，请重新打开配置核对'

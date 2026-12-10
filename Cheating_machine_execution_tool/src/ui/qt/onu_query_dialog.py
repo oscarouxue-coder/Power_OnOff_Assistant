@@ -1,10 +1,12 @@
 """Project OLT profiles and read-only ONU results."""
 from copy import deepcopy
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLineEdit,
-    QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from src.models.onu_registration_models import OLT_FAMILIES, OnuTemplate
@@ -13,7 +15,37 @@ from src.ui.qt.onu_provision_page import OnuProvisionPage
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
 from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
-from src.ui.qt.theme import button, label
+from src.ui.qt.theme import V13_PALETTE, button, label
+from src.ui.qt.typography import set_sized_style
+
+
+class _ConnectionHeader(QPushButton):
+    def __init__(self):
+        super().__init__('连接配置')
+        self.setCheckable(True)
+        self.setAutoDefault(False)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        set_sized_style(self, f'''
+            QPushButton {{
+                background: #EDF5F4; color: {V13_PALETTE.text}; border: 1px solid transparent;
+                border-radius: 5px; padding: 5px 32px 5px 12px; min-height: 20px;
+                text-align: left; font-size: 14px; font-weight: 600;
+            }}
+            QPushButton:hover {{ background: #E2F0EE; }}
+            QPushButton:pressed {{ background: {V13_PALETTE.selected_background}; }}
+        ''')
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(self.width() - 19, self.height() / 2)
+        if not self.isChecked():
+            painter.rotate(-90)
+        painter.setPen(QPen(QColor(V13_PALETTE.muted), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPolyline(QPolygonF([QPointF(-4.5, -2.25), QPointF(0, 2.25), QPointF(4.5, -2.25)]))
+        painter.end()
 
 
 class OnuQueryDialog(QDialog):
@@ -45,6 +77,8 @@ class OnuQueryDialog(QDialog):
         content.setProperty('moduleSurface', True)
         scroll.setWidget(content)
         layout.addWidget(scroll, 1)
+        self.profile_toggle = _ConnectionHeader()
+        body.addWidget(self.profile_toggle)
         self.profile = QWidget()
         fields = QFormLayout(self.profile)
         fields.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -81,7 +115,6 @@ class OnuQueryDialog(QDialog):
         scope.addStretch()
         fields.addRow('发现范围', scope)
         self.profile.setToolTip('机框、槽位和 PON 同时为 0 时，可查询整台 OLT 的未注册 ONU')
-        body.addWidget(self.profile)
 
         self.buttons = {}
         row = QHBoxLayout()
@@ -90,7 +123,10 @@ class OnuQueryDialog(QDialog):
         self.save_button.setAutoDefault(False)
         row.addWidget(self.save_button)
         row.addStretch()
-        body.addLayout(row)
+        fields.addRow(row)
+        body.addWidget(self.profile)
+        self.profile_toggle.toggled.connect(self.profile.setVisible)
+        self.profile_toggle.setChecked(True)
 
         self.tabs = QTabWidget()
         self.tables = {}
@@ -123,7 +159,6 @@ class OnuQueryDialog(QDialog):
         body.addWidget(self.tabs, 1)
 
         self.feedback = ReviewFeedback(role='muted')
-        self.feedback.setWordWrap(True)
         row = QHBoxLayout()
         row.addWidget(self.feedback, 1)
         self.stop_button = button('停止任务', lambda: self.request('stop'), 'danger')
@@ -252,7 +287,7 @@ class OnuQueryDialog(QDialog):
         self._saved = dict(family=payload['family'], profiles=deepcopy(self._profiles))
         self._load_profile()
         self._changed()
-        self.feedback.setText('已保存本项目设置')
+        self.feedback.setText('已保存本项目设置', state='completed')
         if self.close_after_save:
             self.close_after_save = False
             self.request('detach')
@@ -288,7 +323,11 @@ class OnuQueryDialog(QDialog):
 
     def focus_review(self, target):
         widget = self.scope.get(target.field) or self.inputs.get(target.field) or self.tables.get(target.field)
-        return focus_widget(widget if widget is not None else getattr(self, target.field, None))
+        if widget is None:
+            widget = getattr(self, target.field, None)
+        if isinstance(widget, QWidget) and (widget is self.profile or self.profile.isAncestorOf(widget)):
+            self.profile_toggle.setChecked(True)
+        return focus_widget(widget)
 
     def show_registration_preview(self, payload):
         self._registration_preview = payload
@@ -311,7 +350,7 @@ class OnuQueryDialog(QDialog):
         self.provision.saved(payload)
         self.invalidate_registration()
         self._update_controls()
-        self.feedback.setText('已保存当前型号业务参数')
+        self.feedback.setText('已保存当前型号业务参数', state='completed')
 
     def _selected_registered(self):
         table = self.tables['registered']
@@ -342,7 +381,7 @@ class OnuQueryDialog(QDialog):
             self.provision.set_discovery(target_job, snapshot['discovered'] if target_job else [])
             if snapshot['action'] != 'register':
                 self.invalidate_registration()
-        record = (snapshot['job'], snapshot['state'], snapshot.get('stale'), snapshot.get('save_notice'))
+        record = (snapshot['job'], snapshot['state'], snapshot.get('stale'), snapshot.get('save_notice'), snapshot.get('message'))
         if snapshot['job'] and record != self._displayed and snapshot['family'] == self._shown_family:
             self._displayed = record
             states = {'queued': '等待查询', 'running': '查询中…', 'stop_requested': '正在停止…',
@@ -356,7 +395,10 @@ class OnuQueryDialog(QDialog):
                           'running': '正在保存 OLT 启动配置…', 'stop_requested': '正在停止保存…',
                           'stopped': '已停止保存 OLT 启动配置', 'unknown': 'OLT 保存结果待核实'}
                 text = ' · '.join(filter(None, ('注册验证完成', saving.get(snapshot['state'], ''), snapshot['message'])))
-            self.feedback.setText(text)
+            state = snapshot['state']
+            if snapshot['stale'] or (state == 'succeeded' and snapshot.get('save_notice')):
+                state = 'warning'
+            self.feedback.setText(text, state=state)
             action = snapshot['action']
             if action == 'unregistered':
                 self._fill('unregistered', ((r['pon_interface'], r['serial_number'],
@@ -366,7 +408,7 @@ class OnuQueryDialog(QDialog):
                 self.provision.set_cleanup(snapshot['job'] if rows else '', rows)
             elif action == 'delete':
                 if snapshot['state'] == 'unknown':
-                    self.feedback.setText('删除结果待核实 · ' + text)
+                    self.feedback.setText('删除结果待核实 · ' + text, state='warning')
                 states = {'success': '成功', 'failed': '失败', 'not_executed': '未执行'}
                 self.tables['registered'].setHorizontalHeaderLabels(('ONU 接口', '序列号', '结果', '说明'))
                 self.table_columns['registered'].set_columns(('interface', 'sn', 'result', 'message'),

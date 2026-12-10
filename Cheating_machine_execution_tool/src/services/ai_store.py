@@ -132,8 +132,10 @@ class DiagnosticStore:
         base = canonical_url(profile.base_url)
         if profile.protocol not in ("chat_completions", "responses"):
             raise ValueError("不支持的 API 协议")
-        if not 5 <= profile.timeout <= 180 or not 256 <= profile.max_output <= 32768:
-            raise ValueError("超时须为5–180秒，输出上限须为256–32768")
+        if not 5 <= profile.timeout <= 180:
+            raise ValueError("超时须为5–180秒")
+        if profile.max_output is not None and (type(profile.max_output) is not int or not 256 <= profile.max_output <= 32768):
+            raise ValueError("输出上限须为256–32768的整数或选择「无限制」")
         if type(profile.context_tokens) is not int or profile.context_tokens < 0:
             raise ValueError("上下文上限须为正整数，留空表示自动识别")
         profile = replace(profile, base_url=base, source_ip=normalize_source_ip(profile.source_ip))

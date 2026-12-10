@@ -1,0 +1,63 @@
+{
+  "model": "deepseek-flash",
+  "material": "合成盲编号场景；所有工具只返回模拟结果",
+  "runs": [
+    {
+      "case": "A",
+      "calls": [
+        [
+          "read_serial_log",
+          {}
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "pon"
+          }
+        ]
+      ],
+      "answer": "## 本轮定位结论\n\n**定位层级：DUT 的 PON 注册与光接收层未完成上线流程，失败点在 ONU 侧未能达到 O5。**\n\n### 已观察事实\n\n| 证据 | 内容 | 支持方向 |\n|---|---|---|\n| E1 | 通道最终失败（本轮） | 失败确实发生，但只说明结果 |\n| E2 | `ponmgr gpon get info`：期望 `ONU State: O5`，实测 `O2`，原检查失败 | 失败发生在 ONU 状态检查：DUT 有回显且不是通信失败，说明命令已下发，是状态不符 |\n| E3 | 串口缓存：`PON receiver LOS asserted` | 指向 PON 接收侧无光，与“卡在 O2、未进入 O3–O5”方向一致 |\n| E4 | PON 状态复核被跳过（无模拟现场），配置读取命令为 `/userfs/bin/ponmgr gpon get info` | 这是取证限制，**不能**据此判断 DUT 故障 |\n| E5/E6 | 关键词检索匹配 0 条 | 无额外历史可佐证，只能依赖 E1–E3 |\n\n### 原因假设（尚未确认）\n\n- 最可能：光路中断或对端未发下行光，导致 DUT 收光 LOS、ONU 停在 O2，无法进入 O5。\n- 其他待排除：DUT 光模块或收光异常、分光器或尾纤故障、OLT 侧该 PON 口或该 ONU 未授权。\n\n### 不能确认的项\n\n- E2 与 E3 都**没有同一时钟时间戳**，因此不能把 LOS 宣布为本次 O2 采样的确定原因；只能说方向一致。\n- 无法读取当前 PON 实时状态（E4 跳过），所以不能确认失败时是否持续 LOS，也不能确认已恢复。\n- 没有证据支持供电问题；即使存在 power 类标签，也不能证明供电故障。\n\n### 建议的下一项检查（按优先级）\n\n1. **读取 DUT 光模块收光功率和发光状态**（如 `ponmgr gpon get optical-info`），与 LOS 告警对照：如果收光低于灵敏度，就指向光路或对端。\n2. **在 OLT 侧核对该 PON 口和该 ONU 的注册、授权与告警**，用于区分“光不通”与“光通但未授权或未测距”。\n3. 重新采样时**同步记录串口与命令时间戳**，建立 LOS→O2 的时序对应；必要时检查光纤、分光器连接与清洁。\n\n简言之：已确认失败环节是 DUT 未达到 O5（实测 O2），并有 LOS 告警旁证；尚缺同时间的光功率与 OLT 侧数据，才能把原因从“光层接收异常”细化到具体器件或配置。",
+      "stop": "连续三次检查没有新进展",
+      "evidence": {
+        "E1": "{\"evidence\": \"通道最终失败；可读取本轮串口缓存\", \"timing\": \"本轮\"}",
+        "E2": "{\"evidence\": \"挂测检查记录（按采样列出）\\n时间未记录 第1轮第1次 ponmgr gpon get info，期望 ONU State: O5，实测 O2，原检查失败\"}",
+        "E3": "{\"evidence\": \"PON receiver LOS asserted\"}",
+        "E4": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"该检查没有模拟现场\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+        "E5": "{\"matched\": 0, \"history\": []}",
+        "E6": "{\"matched\": 0, \"history\": []}"
+      }
+    },
+    {
+      "case": "B",
+      "calls": [
+        [
+          "read_network_state",
+          {
+            "category": "addresses"
+          }
+        ],
+        [
+          "read_network_state",
+          {
+            "category": "route"
+          }
+        ],
+        [
+          "probe_connectivity",
+          {
+            "path": "wired"
+          }
+        ]
+      ],
+      "answer": "## 结论\n\n**已观察事实（本地取证）**\n- E1：本轮失败信号为 Telnet 绑定源地址失败，错误码 10049（WSAEADDRNOTAVAIL，即“请求的地址在本机不可用”）。\n- E2：`target_source_assigned = false`，同时 `adapter_admin = enabled`。也就是说，测试所选源地址当前并未落在任何已启用的本地接口上，而适配器管理员状态本身正常。\n- E4：按该错误关键字检索历史记录时命中 0 条。因此本轮没有可对照的同类历史快照。\n- E3（路由）、E5（有线连通性探测）均返回 `skipped / 没有模拟现场`；ARP 查询触发取证停止条件。这三项均**没有取得现场数据**，因此不属于“检查通过”，也不能当作 DUT 侧异常的证据。\n\n**原因假设**\n- 主假设：失败发生在本地 TCP 绑定阶段，尚未发出 SYN。配置中写定的源地址与网卡实际地址不一致（配置写死旧地址、地址被 DHCP 变更，或绑定到了别的接口或子网的地址），与 E1 的 10049 和 E2 的 `target_source_assigned=false` 一致。E2 的 `adapter_admin=enabled` 削弱了“网卡被禁用导致绑定失败”这一方向。\n\n**无法确认**\n- 测试配置中源地址的具体取值，E2 仅返回布尔结果，未返回地址清单，故不能核对是否为笔误或过期地址。\n- 路由表中是否存在通往 DUT 管理地址的路由、是否有可用出接口，E3/E5 未取证。\n- DUT01 是否在线、Telnet 端口是否开放、认证是否正常。由于绑定即失败，链路和 DUT 侧**完全没有被触达**，上述项目既未被证实也未被否证。\n- E1 无时间戳，E2 与 E1 是否同一时刻的状态未知，不宜写成严格因果。\n\n**定位层级**：已定位到本机应用层与传输层的 bind 调用，早于 connect；网络层及 DUT 侧尚无证据。\n\n**下一项最有用的检查（按优先级）**\n1. 读取测试配置中的源地址字段，与 E2 的实际本机地址清单逐项比对，确认是否“配置值不存在于本机”。\n2. 若源地址本意为“自动选择”，应留空，改由系统按到 DUT 的路由选源，而不要固定填入某个地址。\n3. 恢复被跳过的现场取证：到 DUT 管理地址的路由与出接口，以及该网卡的可达性。获取这些信息后，才能判断此前链路是否本来就通。\n\n建议先完成第 1 步的地址比对。仅凭当前证据，只能确认“本地绑定值不是本机现用地址”，不能判定 DUT 或网络故障。",
+      "stop": "连续三次检查没有新进展",
+      "evidence": {
+        "E1": "{\"evidence\": \"Telnet 绑定源地址失败，错误码10049，可读取当前网卡地址\", \"timing\": \"本轮\"}",
+        "E2": "{\"result\": {\"target_source_assigned\": false, \"adapter_admin\": \"enabled\"}}",
+        "E3": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"该检查没有模拟现场\"}",
+        "E4": "{\"matched\": 0, \"history\": []}",
+        "E5": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"该检查没有模拟现场\"}"
+      }
+    }
+  ]
+}

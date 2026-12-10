@@ -1,9 +1,13 @@
-"""Present an actionable warning and focus its existing control without invoking it."""
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QScrollArea, QStackedWidget, QTabWidget, QWidget
+"""Shared Qt status feedback and navigation to fields requiring operator review."""
+from html import escape
+
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMessageBox, QScrollArea, QSizePolicy, QStackedWidget,
+                               QStatusBar, QStyle, QStyleOption, QTabWidget, QWidget)
 
 from src.ui.qt.theme import V13_PALETTE, button, label
-from src.ui.qt.showcase_components import semantic_icon
+from src.ui.qt.showcase_components import STATUS_STYLES, StatusStyle, semantic_icon
 
 
 def show_warning(parent, title, message, review=None):
@@ -27,51 +31,108 @@ def show_warning(parent, title, message, review=None):
     box.open()
 
 
+# Job snapshots and the presentation layer use different names for some states.
+_FEEDBACK_STYLES = {
+    **STATUS_STYLES,
+    'info': StatusStyle('提示', *V13_PALETTE.information, 'info'),
+    'required': StatusStyle('需要补填', *V13_PALETTE.error, 'warning'),
+}
+_JOB_STYLES = {
+    'queued': 'waiting', 'succeeded': 'completed', 'success': 'completed',
+    'failed': 'error', 'stop_requested': 'stopping', 'cancelled': 'stopped',
+    'skipped': 'stopped', 'unknown': 'warning', 'unchecked': 'warning',
+    'sending': 'running', 'recovery_required': 'warning', 'not_started': 'warning',
+    'handed_off': 'accepted', 'cancelled_before_start': 'stopped',
+}
+
+
+class _FeedbackLabel(QLabel):
+    def __init__(self, role):
+        super().__init__()
+        self._summary = ''
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        if role:
+            self.setProperty('role', role)
+
+    def setText(self, text):
+        lines = (line for line in text.splitlines() if line.strip())
+        self._summary = next(lines, '')
+        if next(lines, None) is not None:
+            self._summary = self._summary.rstrip() + '…'
+        self._fit_text()
+
+    def _fit_text(self):
+        super().setText(self.fontMetrics().elidedText(
+            self._summary, Qt.TextElideMode.ElideRight, self.contentsRect().width()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_text()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit_text()
+
+
 class FeedbackText(QWidget):
-    """Plain-text feedback with an optional required-input indicator."""
-    def __init__(self, text='', role=''):
+    """Display the supplied operation state alongside its plain-text receipt."""
+    def __init__(self, text='', role='', *, state='info', multiline=False):
         super().__init__()
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.warning_icon = label('')
-        self.warning_icon.setPixmap(semantic_icon('warning', V13_PALETTE.error.text).pixmap(16, 16))
-        layout.addWidget(self.warning_icon)
-        self.warning_icon.hide()
-        self.message = label(text, role)
-        self.message.setTextFormat(Qt.TextFormat.PlainText)
-        self.message.setWordWrap(True)
+        layout.setSpacing(6)
+        self.status_icon = label('')
+        self.status_icon.setFixedSize(16, 16)
+        layout.addWidget(self.status_icon)
+        if multiline:
+            self.message = label('', role)
+            self.message.setWordWrap(True)
+        else:
+            self.message = _FeedbackLabel(role)
         layout.addWidget(self.message, 1)
+        self._text = ''
+        self.state = None
+        self._display(text, state)
 
-    def _set_required(self, required):
-        if self.message.property('requiredInput') == required:
-            return
-        self.message.setProperty('requiredInput', required)
-        self.message.style().unpolish(self.message)
-        self.message.style().polish(self.message)
-        self.warning_icon.setVisible(required)
+    def _display(self, text, state):
+        state = _JOB_STYLES.get(state, state) if text else ''
+        if state != self.state:
+            self.state = state
+            style = _FEEDBACK_STYLES.get(state, _FEEDBACK_STYLES['info'])
+            self.message.setProperty('requiredInput', state == 'required')
+            self.message.setStyleSheet(f'color: {style.ink};' if state else '')
+            self.status_icon.setVisible(bool(state))
+            if state:
+                self.status_icon.setPixmap(semantic_icon(style.icon, style.ink).pixmap(16, 16))
+            else:
+                self.status_icon.clear()
+        if self._text != text:
+            self._text = text
+            self.message.setText(text)
+            self.message.setAccessibleName(text)
+            self.setToolTip(text)
 
-    def setText(self, text):
-        self._set_required(False)
-        self.message.setText(text)
+    def setToolTip(self, text):
+        # Qt guesses rich text in tooltips. Render device output and paths literally.
+        plain_lines = '<br>'.join(escape(line) for line in text.splitlines())
+        super().setToolTip('<qt>' + plain_lines + '</qt>' if text else '')
+
+    def setText(self, text, *, state='info'):
+        self._display(text, state)
 
     def show_required(self, text):
-        self.setText(text)
-        self._set_required(True)
+        self.setText(text, state='required')
 
     def show_result_error(self, result):
-        if getattr(result, 'input_required', False):
-            self.show_required(result.error)
-        else:
-            self.setText(result.error)
+        self.setText(result.error, state='required' if getattr(result, 'input_required', False) else 'error')
 
     def text(self):
-        return self.message.text()
+        return self._text
 
     def clear(self):
         self.setText('')
-
-    def setWordWrap(self, value):
-        self.message.setWordWrap(value)
 
 
 class ReviewFeedback(FeedbackText):
@@ -88,20 +149,51 @@ class ReviewFeedback(FeedbackText):
         if self._review is not None:
             self._review()
 
-    def show_review(self, message, review, *, required=False):
-        self.setText(message)
-        self._set_required(required)
+    def show_review(self, message, review, *, required=False, state='warning'):
+        self.setText(message, state='required' if required else state)
         self._review = review
         self.review_button.setVisible(review is not None)
 
-    def setText(self, text):
-        if text != self.message.text():
+    def setText(self, text, *, state='info'):
+        if text != self.text() or _JOB_STYLES.get(state, state) != self.state:
             self._review = None
             self.review_button.hide()
-        super().setText(text)
+        super().setText(text, state=state)
 
     def clear(self):
         self.show_review('', None)
+
+
+class FeedbackStatusBar(QStatusBar):
+    """Keep native message signals and timeout while rendering a semantic receipt."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.feedback = FeedbackText()
+        self.feedback.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.addPermanentWidget(self.feedback, 1)
+        self.feedback.hide()
+        self.messageChanged.connect(self._sync_message)
+        self._state = 'info'
+
+    def showMessage(self, message, timeout=0, *, state='info'):
+        self._state = state
+        if message == self.currentMessage():
+            self._sync_message(message)
+        super().showMessage(message, timeout)
+
+    def _sync_message(self, text):
+        self.feedback.setText(text, state=self._state)
+        self.feedback.setVisible(bool(text))
+
+    def paintEvent(self, event):
+        if not self.currentMessage():
+            return super().paintEvent(event)
+        # Qt normally draws the temporary text directly underneath the child widget.
+        painter = QPainter(self)
+        option = QStyleOption()
+        option.initFrom(self)
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_PanelStatusBar, option, painter, self)
+        painter.end()
 
 
 def focus_widget(widget):
@@ -147,7 +239,7 @@ class BlockerReview:
 
     def inline(self, dialog, result, identifier=''):
         dialog.feedback.show_review(result.error, self.action(result, identifier),
-                                    required=getattr(result, 'input_required', False))
+                                    required=getattr(result, 'input_required', False), state='error')
 
     def status(self, message, identifier, target):
         bar = self.workspace.window.statusBar()
@@ -155,7 +247,7 @@ class BlockerReview:
             self._status_button = button('前往确认', self._go_from_status)
             bar.addPermanentWidget(self._status_button)
             bar.messageChanged.connect(self._clear_status_action)
-        bar.showMessage(message, 8000)
+        bar.showMessage(message, 8000, state='warning')
         self._status_action = (identifier, target)
         self._status_button.show()
 
@@ -171,7 +263,7 @@ class BlockerReview:
 
     def _report(self, identifier, message, *, level='INFO'):
         workspace = self.workspace
-        workspace.window.statusBar().showMessage(message, 7000)
+        workspace.window.statusBar().showMessage(message, 7000, state='warning' if level == 'WARN' else 'info')
         workspace.adapter.record_review(identifier, message, level)
 
     def _unavailable(self, identifier):
@@ -215,7 +307,7 @@ class BlockerReview:
                 editor.raise_()
                 editor.activateWindow()
                 message = '请先处理当前配置窗口中的修改，窗口关闭后将打开需要核对的配置'
-                editor.feedback.setText(message)
+                editor.feedback.setText(message, state='warning')
                 self._report(identifier, message)
                 return
             project = workspace._current()

@@ -2,7 +2,7 @@
 
 本表由 scripts/verify_capability_coverage.py 生成；登记、自动化验证和现场验收分别判断。
 
-业务清单 131 项；已有接口 81 项；部分接入 16 项；待接入 5 项；人工控制面 29 项。
+业务清单 132 项；已有接口 81 项；部分接入 16 项；待接入 5 项；人工控制面 30 项。
 现有诊断/交互接口不代表该组所有管理动作已开放；部分接入见限制列，不将分组数字称为最终覆盖率。
 
 | 功能ID | GUI业务 | 真实入口 | 业务实现 | AI接口 | 状态/限制 | 资源/风险 | 自动化测试入口 |
@@ -109,6 +109,7 @@
 | projects.remote_scope | 本机确认远程项目范围 | remote_project_range | WorkspaceService / ProjectStore | local_confirmation | manual_control：涉及本地目录所有权、配置版本、运行生命周期或远程授权，限本机操作员；AI不可模拟GUI或自行确认 | project/configuration/manual | test_project_management.py, test_project_workspace.py, test_workspace_platforms.py, test_project_completion.py, test_multi_project_business_validation.py；Windows/真实模型及设备待验收 |
 | projects.resolve_unknown | 本机核实GUI未知任务 | resolve_unknown | WorkspaceService / ProjectStore | local_confirmation | manual_control：涉及本地目录所有权、配置版本、运行生命周期或远程授权，限本机操作员；AI不可模拟GUI或自行确认 | project/configuration/manual | test_project_management.py, test_project_workspace.py, test_workspace_platforms.py, test_project_completion.py, test_multi_project_business_validation.py；Windows/真实模型及设备待验收 |
 | projects.imported_connection | 选择导入的接入配置 | imported_connection | WorkspaceService / ProjectStore | local_confirmation | manual_control：涉及本地目录所有权、配置版本、运行生命周期或远程授权，限本机操作员；AI不可模拟GUI或自行确认 | project/configuration/manual | test_project_management.py, test_project_workspace.py, test_workspace_platforms.py, test_project_completion.py, test_multi_project_business_validation.py；Windows/真实模型及设备待验收 |
+| projects.review_interruption | 现场核对中断任务 | _confirm_review | interrupted_task_review.save_task_review | local_confirmation | manual_control：现场情况由本机操作员确认，按原中断回执登记核对记录。 | project/run/manual | test_power_run_overview.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | ai.native_skills | 原生助手只读技能查询 | submit | WorkspaceSkills / run_review / QtExecutionAdapter / CapabilityJobs | native.skills.use | connected：本机原生会话在原项目、授权通道与批次范围内复盘、核对配置和读回，不提交设备写操作。 | project/run/read | test_native_skills.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | ai.native_skill_teaching | 教助手、修订和恢复操作习惯 | submit | WorkspaceSkills / native_skill_catalog | local_confirmation | manual_control：技能用法咨询只返回当前保存范围和教学说明。操作员确认草稿后，教法按本项目或本机通用分别保存。 | project/run/manual | test_native_skills.py, test_qt_workspace_chat.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | ai.power_setup | 本机开关机挂测准备 | open_setup | WorkspaceChat / QtPowerSetup / QtConfigurationService / QtExecutionAdapter | local_confirmation | manual_control：本机操作员在原对话核对自动预览并明确回复确认，修改、取消、失败重试及安全停止沿用原项目和任务 | project/run/manual | test_qt_power_setup.py, test_qt_workspace_chat.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
@@ -141,7 +142,7 @@
 
 ## GUI动作审查
 
-当前审查快照包含 906 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
+当前审查快照包含 924 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
 界面辅助动作（窗口显隐/最小化/置顶/滚动/复制/显密/清屏等）不计业务覆盖；动态控件须结合运行测试复核。
 Qt 拦截提示的「前往确认」是本机定位动作，使用原请求项目与结构化目标打开配置、对象或任务视图。保存、执行和人工批准继续使用原业务入口及权限检查。
 
@@ -152,6 +153,7 @@ Qt 拦截提示的「前往确认」是本机定位动作，使用原请求项�
 
 ## Qt迁移入口审查
 
+界面字号属于本机显示偏好，由操作员从全局设置选择。两处菜单共享选择，只更新 Qt 排版与本机偏好。
 Qt 信号、菜单及子目录界面纳入动作快照。本机双引擎和项目直连的普通项目管理复用 WorkspaceService 与 ProjectStore。旧配置导入沿用原备份与转换，启用平台和授权远程项目仍由本机操作员确认。
 独立组件展示页（--showcase）中的控件只操作窗口内的示例数据。该预览没有项目上下文或业务绑定，属于本机展示交互。
 工作台改版预览（--visual-preview）以同一组模拟快照对比当前版与改版。切页、确认和日志筛选属于本机展示交互，模拟起停只显示窗口反馈。
@@ -195,7 +197,7 @@ Qt 的全流程、测试项配置、样机升级、写样机参数、ONU 注册�
 Qt日志范围根据实际项目、完整Job ID和原结构化通道字段筛选。实时批次仅追加匹配行及移除超出显示上限的记录。导出由本机文件选择发起，使用触发时的筛选快照，只写入用户选定的新TXT，原日志、任务和AI访问范围保持。
 Qt 通道右键菜单打开开关机结果日志或本次 WiFi 日志。定位沿用 latest_power_test_result_log / current_wifi_log，只将已校验的项目日志路径交给 Windows 文件关联。本机打开动作不授予 AI 或远程桌面操作能力，日志读取仍由原受控入口处理。
 Qt 通道详情和右键菜单允许本机分页查看当前开关机批次的原重试/失败事件及续跑记录。按项目、任务和授权通道绑定，只读任务库，沿用原业务状态和原因。
-Qt 运行概览的成功、失败和当前异常卡片是本机只读展示入口，使用当前项目与任务的已发布快照。点击打开详情并记录查阅结果，属于界面操作。
+Qt 运行概览卡片展示当前项目与任务快照。重新读取任务回执复用工作台只读刷新；现场核对仅由本机操作员确认，独立留存审阅记录，原回执与资源保护继续生效。
 总览关注项按项目及批次定位原异常和观测。定位、工具页切换、查看运行配置与日志范围属于本机阅读操作。AI 任务详情展示当前会话的请求及已有执行回执，审批入口关联原确认对象。通道配置复核窗口提交原预览令牌，沿用 channels.editor.* 权限和保存校验。
 Qt 任务历史的批次结果文件仅供本机操作员。使用原任务库、项目运行快照和原通道范围定位，浏览不读取正文，打开交给 Windows 文件关联。历史 WiFi 文件保持所选批次归属，不登记为当前尝试或扩大 AI / 远程权限。
 Qt任务历史通过本机只读窗口预筛当前页，并可按通道、级别、关键词查询选定项目的完整任务事件。按匹配记录分页，导出只写用户选定的新TXT。
@@ -342,6 +344,7 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | projects.remote_scope | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 项目 |
 | projects.resolve_unknown | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 项目 |
 | projects.imported_connection | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 项目 |
+| projects.review_interruption | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 项目 |
 | ai.native_skills | 本机原生会话 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
 | ai.native_skill_teaching | 本机原生会话 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
 | ai.power_setup | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |

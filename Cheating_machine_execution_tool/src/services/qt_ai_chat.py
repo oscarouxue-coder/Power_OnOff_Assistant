@@ -441,6 +441,8 @@ class QtLocalConversation(AiConversationService):
     def capabilities_for(self, identifier):
         session = self.store.chat(identifier)
         access = getattr(self, 'global_access', None)
+        if access and access.read_scope(identifier):
+            return None
         if access and access.permission(session):
             return getattr(self, 'global_capabilities', None)
         if session.get('qt_business_tool') and self.local_mode(session) == 'business':
@@ -475,12 +477,19 @@ class QtLocalConversation(AiConversationService):
     def collection_status(self, identifier):
         session = self.store.chat(identifier)
         access = getattr(self, 'global_access', None)
-        if access and access.permission(session):
+        if access and (access.read_scope(identifier) or access.permission(session)):
             frozen = ProviderProfile(**session['profile'])
             current = current_profile(self.store, frozen)
             capable = current is not None and profile_fingerprint(current) == profile_fingerprint(frozen)
             turn = access.valid(session) if capable else None
             target = DiagnosticTarget(**session['target']) if session.get('target') else None
+            read_scope = access.read_scope(identifier)
+            if read_scope:
+                ready = bool(turn)
+                passive = bool(ready and read_scope == 'serial' and target and turn.targets == (target,) and target.port)
+                return dict(enabled=ready and read_scope == 'pc', capable=ready, read_scope=read_scope,
+                            passive_serial=passive, reason=('仅可读取已打开的本项目串口' if passive else
+                            '仅使用本机电脑取证范围' if ready else '当前取证授权或目标已变化'))
             return dict(enabled=bool(turn), capable=capable, global_project=True,
                         global_channels=tuple(t.channel for t in turn.targets) if turn else (),
                         fixed_device=bool(turn and target in turn.targets),
@@ -542,6 +551,15 @@ class QtLocalConversation(AiConversationService):
         return state
 
     def tools_for_turn(self, state, scope):
+        if state.get('read_scope'):
+            if not state['capable']:
+                return []
+            allowed = {'ask_user', 'read_test_evidence'}
+            if state.get('passive_serial'):
+                allowed.add('read_serial_log')
+            if state['enabled'] and state['read_scope'] == 'pc':
+                allowed.update(('read_pc_environment', 'read_network_state'))
+            return [t for t in super().tools_for_turn(dict(enabled=True, capable=True), scope) if t['name'] in allowed]
         if state.get('global_project'):
             if not state['enabled']:
                 return []
@@ -563,6 +581,8 @@ class QtLocalConversation(AiConversationService):
 
     def _collect(self, identifier, name, params, target, settings, stop, executor):
         state = self.collection_status(identifier)
+        if state.get('read_scope') and name not in {t['name'] for t in self.tools_for_turn(state, 'pc' if state['read_scope'] == 'pc' else 'device')}:
+            raise ValueError('此操作超出本轮只读取证范围或授权已失效。')
         if name == HISTORY_TOOL['name']:
             if params or not state.get('native_history') or stop.is_set() or target != DiagnosticTarget(**self.store.chat(identifier)['target']):
                 raise ValueError('历史查询仅可使用当前授权会话的绑定通道。')
@@ -1056,7 +1076,7 @@ class QtAiChat:
                 future = self._intent_worker.submit(self.conversation.resolve_intent, text, session, targets, profile, stop, root)
                 self._intent = _PendingIntent(identifier, original_text, profile, targets, run_id, stop, future, root, authorization_review)
         else:
-            diagnosis_only = None if mode == 'archived' else mode == 'pc'
+            diagnosis_only = None if mode in ('report', 'archived') else mode == 'pc'
             self.conversation.send(identifier, text, diagnosis_only=diagnosis_only)
         self.cursor = None
 
@@ -1101,6 +1121,13 @@ class QtAiChat:
         if control:
             self._change_targets(session, control, text)
             return
+        mode = self.conversation.local_mode(session)
+        permission = access.permission(session)
+        if mode == 'pc' and self._intent is None and self._is_running():
+            if access.valid(session) and access.read_scope(session['id']) == 'pc':
+                self.conversation.send(session['id'], text, diagnosis_only=True, _supplement_only=True)
+                self.cursor = None
+                return
         if self._is_running() or self._intent:
             raise ValueError('上一条消息正在处理，请等待本次请求收尾')
         if session.get('qt_operator_jobs'):
@@ -1112,6 +1139,17 @@ class QtAiChat:
             respond(self, session, user_text, clarify)
             return
         root = selection.root(session)
+        pc_request = re.search(r'(?:查询|查看|检查|读取|诊断|排查|核对)(?:一下)?(?:本机|本地电脑|测试电脑)(?:电脑)?(?:环境|网络|状态|网卡|路由|连接|问题)', text)
+        if (not target_resolved and not requested_project_duts(text) and not named_dut_query(text)
+                and (pc_request or mode in ('pc', 'pc_regular') and not text.startswith('/'))):
+            profile = self._session_profile(session)
+            stop = self.conversation.new_turn_stop(session, profile)
+            self._configure_local(profile, targets)
+            future = self._intent_worker.submit(self.conversation.resolve_intent, text, session, targets, profile, stop, root)
+            self._intent = _PendingIntent(session['id'], text, profile, targets, self.conversation.context.run_id,
+                stop, future, dict(root, global_pc_revision=permission))
+            self.cursor = None
+            return
         if (not target_resolved and re.search(r'切换|切回|切到|换到|换成|换个|改查|改为|改成|更换', text)
                 and re.search(r'目标|样机|设备|对象|通道|测试位|本机|DUT', text, re.I)):
             profile = self._session_profile(session)
@@ -1178,7 +1216,14 @@ class QtAiChat:
             selection.bind(root, root['id'], targets)
             self._select(root['id'])
             session = self.store.chat(root['id'])
-        access.freeze(session, tuple(selected[n] for n in numbers), text, fixed=fixed)
+        channel_route = explicit_channel_route(text, session)
+        query = channel_route['question'] if channel_route else text
+        passive = re.fullmatch(r'(?:请)?(?:读取|查看|查询)(?:一下)?(?:当前|这条|该|已打开的)?串口(?:的)?'
+                              r'(?:近期|最近|当前)?(?:日志|输出)[。？?]?', query.strip())
+        if passive and len(numbers) != 1:
+            raise ValueError('读取已打开串口需要一个明确的 DUT 通道。')
+        access.freeze(session, tuple(selected[n] for n in numbers), text, fixed=fixed,
+                      read_scope='serial' if passive else '')
         self.conversation.send(session['id'], text, diagnosis_only=False, _batch_dispatch=True, _user_text=user_text)
         self.cursor = None
 
@@ -1249,7 +1294,7 @@ class QtAiChat:
                     or self.access.permission_revision != pending.revision
                     or self.access.bound_profile(pending.profile) is None):
                 raise ValueError('确认期间会话、模型、目标、授权或批次已变化，请重新发送')
-            if ((args[9] if len(args) > 9 else 'native') != pending.engine or args[7]
+            if ((args[8] if len(args) > 8 else 'native') != pending.engine or args[6]
                     or not set(pending.business[1]) <= set(args[1])):
                 raise ValueError('请确认原请求的模型及全部 DUT 通道，不启用自动监控')
             self.access.confirm(*args)
@@ -1315,6 +1360,26 @@ class QtAiChat:
             if (self._session_profile(self.store.chat(pending.origin)) != pending.profile or self.handoff.configured_targets() != pending.targets
                     or self.conversation.context.run_id != pending.run_id):
                 raise ValueError('识别期间目标、批次或模型已变化，请重新发送')
+            if 'global_pc_revision' in pending.selection_root:
+                session = self.store.chat(pending.origin)
+                access = self.conversation.global_access
+                expected = pending.selection_root['global_pc_revision']
+                def current():
+                    return access.permission(session) == expected and bool(expected[2])
+                if not current():
+                    raise ValueError('识别期间全局授权已变化，请重新发送')
+                if decision['intent'] == 'clarify' or decision['scope'] != 'pc':
+                    respond(self, session, pending.text, decision.get('clarification') or '请明确本机诊断或新的目标。')
+                    return
+                def select_pc(identifier):
+                    if not current() or session_scope(self.store.chat(identifier)) != 'pc':
+                        raise ValueError('本机取证目标或全局授权已变化')
+                    self._select_channel_route(identifier)
+                    access.freeze(self.store.chat(identifier), (), pending.text, read_scope='pc', origin=session)
+                self.conversation.router.send(pending.text, pending.profile, selected=pending.origin,
+                    local_intent=decision, selection_root=pending.selection_root, guard=current, on_selected=select_pc)
+                self.cursor = None
+                return
             if 'global_selection_revision' in pending.selection_root:
                 session = self.store.chat(pending.origin)
                 access = self.conversation.global_access
@@ -1468,7 +1533,8 @@ class QtAiChat:
             if not action or (action['id'], action['fingerprint']) != (action_id, fingerprint):
                 raise ValueError('待确认监控操作已变化，请重新查看')
             self.diagnostic.monitor.actions.decide(action['session_id'], action_id, fingerprint, approved)
-            return self.snapshot(decision_notice=('已批准监控操作 ' if approved else '已拒绝监控操作 ') + action_id[:8])
+            return self.snapshot(decision_notice=('已批准监控操作 ' if approved else '已拒绝监控操作 ') + action_id[:8],
+                                 decision_state='completed' if approved else 'stopped')
         if operation in REPORT_OPERATIONS:
             return self.reports.execute(operation, args)
         if operation in REPORT_HANDOFF_OPERATIONS:
@@ -1515,7 +1581,8 @@ class QtAiChat:
             if not current or current['id'] != action_id or current['fingerprint'] != fingerprint:
                 raise ValueError('待批准操作已失效，请重新核对')
             self.conversation.actions.decide(current['session_id'], action_id, fingerprint, approved)
-            return self.snapshot(decision_notice=('已批准会话操作 ' if approved else '已拒绝会话操作 ') + action_id[:8])
+            return self.snapshot(decision_notice=('已批准会话操作 ' if approved else '已拒绝会话操作 ') + action_id[:8],
+                                 decision_state='completed' if approved else 'stopped')
         if operation == 'ai_chat_delete_many':
             return self._delete(args[0])
         if operation == 'ai_chat_manage_rename':
@@ -1766,7 +1833,7 @@ class QtAiChat:
                 lines.append(f'{label}状态待核实，请先查看任务记录。')
         return ChatActivityView.from_reply_end(sid, end, lines)
 
-    def snapshot(self, *, deleted=None, decision_notice=''):
+    def snapshot(self, *, deleted=None, decision_notice='', decision_state='info'):
         self._snapshot_generation = getattr(self, '_snapshot_generation', 0) + 1
         generation = self._snapshot_generation
         records = self.store.chats()
@@ -1812,7 +1879,7 @@ class QtAiChat:
             local = tuple(m for sid, _, pair in self._identity_messages if not sid for m in pair)
             self._last_view = ChatWorkspaceView(view_rows, '', local, deleted=deleted, monitor_status=monitor_status,
                                                 monitor_approval=monitor_approval, snapshot_generation=generation,
-                                                decision_notice=decision_notice, project_permission=self.access.permission_mode,
+                                                decision_notice=decision_notice, decision_state=decision_state, project_permission=self.access.permission_mode,
                                                 permission_revision=self.access.permission_revision)
             return self._last_view
         root_id = thread_id(selected)
@@ -1950,11 +2017,12 @@ class QtAiChat:
         self._last_view = ChatWorkspaceView(view_rows, root_id, page, draft['text'] if draft else '',
             usage.detail, running, bool(mode), next_page, history_analysis=mode in ('report', 'archived') or (mode == 'channel' and not passive and not self.conversation.collection_status(self.selected)['enabled']),
             deleted=deleted, latest_status=latest_status, pc_diagnosis=(mode == 'pc'), passive_serial=passive,
+            global_read_scope=global_access.read_scope(self.selected) if global_access else '',
             business_input_token=input_request.token if input_request else '',
             project_question=self.pending_project_question(selected),
             routing=self._intent is not None, retry_input=self._route_errors.get(self.selected, ('', ''))[0],
             monitor_status=monitor_status, monitor_approval=monitor_approval, session_approval=session_approval,
-            decision_notice=decision_notice,
+            decision_notice=decision_notice, decision_state=decision_state,
             project_permission=self.access.permission_mode, permission_revision=self.access.permission_revision,
             operator_review=operator_review,
             ordinary_chat=mode == 'general', snapshot_generation=generation,

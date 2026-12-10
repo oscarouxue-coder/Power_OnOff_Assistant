@@ -74,6 +74,17 @@ class StoreTests(unittest.TestCase):
         raw = (Path(self.temp.name) / "diagnostics.sqlite3").read_bytes()
         self.assertNotIn(b"first-secret", raw)
 
+    def test_output_limit_round_trip_preserves_key_and_rejects_invalid_numbers(self):
+        profile = self.store.save_profile(ProviderProfile(model="m"), "secret")
+        for limit in (None, 32768):
+            self.store.save_profile(dataclasses.replace(profile, max_output=limit))
+            saved, = self.store.profiles()
+            self.assertEqual(saved.max_output, limit)
+            self.assertEqual(self.store.key(saved), "secret")
+        for invalid in (0, -1, 255, 32769, 1024.5, ""):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.store.save_profile(dataclasses.replace(profile, max_output=invalid))
+
     def test_endpoint_change_invalidates_key_and_verified_capability(self):
         profile = self.store.save_profile(ProviderProfile(model="m"), "secret")
         verified = dataclasses.replace(profile, capability="可自动诊断", tested_fingerprint=profile_fingerprint(profile))
@@ -220,9 +231,30 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(client.tool_result(reply.calls[0], {})["call_id"], "c1")
         self.assertFalse(session.request.call_args.kwargs["json"]["store"])
 
+    def test_output_limit_fields_on_native_requests(self):
+        fields = {"max_tokens", "max_completion_tokens", "max_output_tokens"}
+        for provider, protocol, field in (("DeepSeek", "chat_completions", "max_tokens"),
+                                          ("MiniMax", "chat_completions", "max_completion_tokens"),
+                                          ("OpenAI", "chat_completions", "max_completion_tokens"),
+                                          ("OpenAI", "responses", "max_output_tokens")):
+            reply = {"output": []} if protocol == "responses" else chat()
+            client, session = self.client([(reply, 200)] * 4, provider, protocol)
+            for limit in (None, 32768):
+                client.profile = dataclasses.replace(client.profile, max_output=limit)
+                for streaming in (False, True):
+                    with self.subTest(provider=provider, protocol=protocol, limit=limit, streaming=streaming):
+                        client.complete([{"role": "user", "content": "test"}], on_text=Mock() if streaming else None)
+                        payload = session.request.call_args.kwargs["json"]
+                        actual = {key: payload[key] for key in fields if key in payload}
+                        self.assertEqual(actual, {} if limit is None else {field: limit})
+                        self.assertEqual(payload["stream"], streaming)
+
     def test_connection_check_requires_tool_call_and_result_round_trip(self):
-        client, _ = self.client([(chat(), 200), (chat(None, [call()]), 200), (chat(), 200)])
+        client, session = self.client([(chat(), 200), (chat(None, [call()]), 200), (chat(), 200)])
+        client.profile = dataclasses.replace(client.profile, max_output=None)
         self.assertEqual(client.test_connection()[0], "可自动诊断")
+        for request in session.request.call_args_list:
+            self.assertNotIn("max_tokens", request.kwargs["json"])
 
     def test_plain_text_fake_tool_is_never_executed(self):
         client, _ = self.client([(chat(), 200), (chat('connection_test({})'), 200)])

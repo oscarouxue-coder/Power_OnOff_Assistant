@@ -14,6 +14,7 @@ from src.services.adapter_rename_service import ADAPTER_NAME_HINT, adapter_has_n
 from src.services.qt_channel_configuration import DUT_CHANNEL_DETAILS
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
 from src.ui.qt.column_widths import resizable_columns
+from src.ui.qt.typography import scaled, set_row_height
 from src.ui.qt.theme import BACKGROUND, BORDER, SURFACE, V13_PALETTE, assert_gui_thread, button, card, label
 
 
@@ -47,13 +48,7 @@ class ChannelRow(QWidget):
         self.dut_label = label(dut_name)
         self.dut_label.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.dut_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        font = self.dut_label.font()
-        font.setPixelSize(15)
-        font.setBold(True)
-        self.dut_label.setFont(font)
-        metrics = self.dut_label.fontMetrics()
-        width = max(metrics.horizontalAdvance(f'DUT{number:02d}') for number in range(1, CHANNEL_LIMIT + 1))
-        self.dut_label.setFixedWidth(width + 18)
+        self.update_dut_font()
         self._dut_label_pressed = False
         self.dut_label.installEventFilter(self)
         heading.addWidget(self.enabled)
@@ -108,6 +103,15 @@ class ChannelRow(QWidget):
         self.power_port.currentTextChanged.connect(self._power_changed)
         self.power_channel.currentIndexChanged.connect(lambda *_: self.changed.emit())
         self.reflow(())
+
+    def update_dut_font(self):
+        font = self.dut_label.font()
+        font.setPixelSize(scaled(15))
+        font.setBold(True)
+        self.dut_label.setFont(font)
+        metrics = self.dut_label.fontMetrics()
+        width = max(metrics.horizontalAdvance(f'DUT{number:02d}') for number in range(1, CHANNEL_LIMIT + 1))
+        self.dut_label.setFixedWidth(width + 18)
 
     def eventFilter(self, watched, event):
         if watched is self.dut_label and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
@@ -288,7 +292,6 @@ class ChannelConfigurationDialog(QDialog):
         outer.addWidget(self.column_header)
         outer.addWidget(self.scroll, 1)
         self.feedback = ReviewFeedback(role='muted')
-        self.feedback.setWordWrap(True)
         outer.addWidget(self.feedback)
         footer = QHBoxLayout()
         self.reload_button = button('重新加载', self.request_reload)
@@ -312,7 +315,7 @@ class ChannelConfigurationDialog(QDialog):
     def _changed(self, *_args):
         if not self._loading:
             self.dirty = True
-            self.feedback.setText('有未保存的通道修改')
+            self.feedback.setText('有未保存的通道修改', state='dirty')
             self._update_source_ips()
             self._update_channel_options()
             self._update_power_claims()
@@ -337,6 +340,11 @@ class ChannelConfigurationDialog(QDialog):
         if watched is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
             self._layout_columns()
         return super().eventFilter(watched, event)
+
+    def refresh_typography(self):
+        for row in self.rows:
+            row.update_dut_font()
+        self._layout_columns()
 
     def _layout_columns(self):
         if not self.rows:
@@ -410,7 +418,7 @@ class ChannelConfigurationDialog(QDialog):
         self._show_selected()
         self._loading = False
         self.dirty = False
-        self.feedback.setText('' if self.embedded else '已载入项目配置')
+        self.feedback.setText('' if self.embedded else '已载入项目配置', state='completed')
 
     def _insert_row(self, channel):
         row = ChannelRow(self._display_channel(channel, self.draft.values['power_serial_port']), self.content)
@@ -436,7 +444,8 @@ class ChannelConfigurationDialog(QDialog):
         with QSignalBlocker(row.enabled):
             row.enabled.setChecked(not blocked)
         self._changed()
-        self.feedback.setText(f'已添加 DUT{number:02d}，' + ('电源通道被占用，暂未勾选' if blocked else '等待保存'))
+        self.feedback.setText(f'已添加 DUT{number:02d}，' + ('电源通道被占用，暂未勾选' if blocked else '等待保存'),
+                              state='warning' if blocked else 'dirty')
         self.rows_layout.activate()
         focus_widget(row.vlan)
 
@@ -554,7 +563,7 @@ class ChannelConfigurationDialog(QDialog):
         if self.busy:
             return
         self.set_busy(True)
-        self.feedback.setText('正在生成保存预览')
+        self.feedback.setText('正在生成保存预览', state='running')
         self.save_requested.emit(dict(token=self.draft.token, revision=self.draft.revision, **self._input()))
 
     def show_save_review(self, preview, decided):
@@ -602,7 +611,7 @@ class ChannelConfigurationDialog(QDialog):
         table.setAccessibleName('所选通道映射预览')
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setAlternatingRowColors(True)
-        table.verticalHeader().setDefaultSectionSize(31)
+        set_row_height(table, 31)
         table.setHorizontalHeaderLabels(headers)
         table.verticalHeader().hide()
         for index, mapping in enumerate(mappings):
@@ -640,7 +649,8 @@ class ChannelConfigurationDialog(QDialog):
         def finished(result):
             self.save_review = None
             approved = result == QDialog.DialogCode.Accepted
-            self.feedback.setText('正在保存项目配置' if approved else '正在取消本次预览')
+            self.feedback.setText('正在保存项目配置' if approved else '正在取消本次预览',
+                                  state='running' if approved else 'stopping')
             decided(approved)
         review.finished.connect(finished)
         available = self.screen().availableGeometry()
@@ -709,7 +719,8 @@ class ChannelConfigurationDialog(QDialog):
             self.rename_requested.emit(dict(token=self.draft.token, revision=self.draft.revision,
                 number=row.number, old_name=alias, new_name=new_name.strip()))
         else:
-            self.feedback.setText('已取消改名，原选择保留' + ('；有未保存的通道修改' if self.dirty else ''))
+            self.feedback.setText('已取消改名，原选择保留' + ('；有未保存的通道修改' if self.dirty else ''),
+                                  state='dirty' if self.dirty else 'stopped')
 
     def apply_rename(self, payload):
         prior, base = self._input(), self._draft_input()
@@ -808,7 +819,8 @@ class ChannelConfigurationDialog(QDialog):
             self._update_options()
             error = '；'.join(values['errors'])
         status = error or '串口/网卡候选已更新'
-        self.feedback.setText(f'{status}；有未保存的通道修改' if self.dirty else status)
+        self.feedback.setText(f'{status}；有未保存的通道修改' if self.dirty else status,
+                              state='error' if error else 'dirty' if self.dirty else 'completed')
 
     def _discard(self, title):
         from PySide6.QtWidgets import QMessageBox
@@ -825,7 +837,7 @@ class ChannelConfigurationDialog(QDialog):
         if self.embedded:
             return
         if self.busy:
-            self.feedback.setText('通道操作尚未完成，请等待结果后关闭')
+            self.feedback.setText('通道操作尚未完成，请等待结果后关闭', state='waiting')
         elif self._discard('关闭通道配置'):
             super().reject()
 

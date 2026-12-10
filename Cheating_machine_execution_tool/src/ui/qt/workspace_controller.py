@@ -6,8 +6,8 @@ from pathlib import Path
 import time
 from weakref import ref
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer, Qt, Signal, Slot
-from PySide6.QtGui import QKeySequence
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QMenu, QMessageBox, QToolBar, QToolButton
+from PySide6.QtGui import QActionGroup, QKeySequence
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QMessageBox, QToolBar, QToolButton
 from shiboken6 import isValid
 from src.models.workbench_presentation import LogView
 from src.models.project_review import ReviewTarget
@@ -20,7 +20,8 @@ from src.ui.qt.app_update_dialog import AppUpdateController
 from src.ui.qt.blocker_review import BlockerReview, show_warning
 from src.ui.qt.log_presentation import project_live_log
 from src.ui.qt.showcase_components import semantic_icon
-from src.ui.qt.theme import assert_gui_thread
+from src.ui.qt.theme import apply_theme, assert_gui_thread
+from src.ui.qt.typography import FONT_PRESETS, base_points
 from src.ui.qt.layout_preferences import window_ratios
 from src.ui.qt.window_placement import current_placement, restore_placement
 
@@ -43,6 +44,7 @@ class WorkspaceController(QObject):
         self._allow_close = False
         self._workspace_refs_released = False
         self._next_refresh = time.monotonic() + 1
+        self._receipt_reads = {}
         self._next_health = self._next_refresh - 1
         self._last_gui_poll = None
         self._gui_gap_peak = None
@@ -85,6 +87,8 @@ class WorkspaceController(QObject):
         self._upgrade_next_poll = time.monotonic()
         self.window._close_coordinator = self.request_close
         window.detail.resume_requested.connect(self.resume_channel)
+        window.detail.review_requested.connect(self._review_interruption)
+        window.detail.receipt_reread_requested.connect(self._reread_task_receipt)
         window.detail.power_log_requested.connect(self.open_power_log)
         window.resource_refresh_action.triggered.connect(self.refresh_resources)
         window.devices_action.triggered.connect(self.open_device_inventory)
@@ -132,6 +136,15 @@ class WorkspaceController(QObject):
         from src.ui.qt.feishu_repair_dialog import FeishuRepairController
         self.feishu_repair = FeishuRepairController(self)
         settings = window.settings_action.menu()
+        self.font_menu = settings.addMenu('界面字号')
+        group = QActionGroup(self.font_menu)
+        for points, title in FONT_PRESETS.items():
+            action = self.font_menu.addAction(title)
+            action.setCheckable(True)
+            action.setData(points)
+            group.addAction(action)
+            action.setChecked(points == base_points())
+        group.triggered.connect(self._set_interface_font)
         self.update_action = settings.addAction('检查更新…', self.app_update.open)
         self.extensions_action = settings.addAction('受控扩展…', self.open_extensions)
         self.feishu_repair_action = settings.addAction('安装飞书 SDK…', self.feishu_repair.open)
@@ -339,7 +352,7 @@ class WorkspaceController(QObject):
             row = next((item for item in self.window.projects if item.project_id == identifier), None)
             dialog.set_availability(bool(allowed and row and row.can_start and identifier not in self._preparing
                 and identifier not in self._configuration_pending and identifier not in self._pipeline_pending.values()))
-            dialog.feedback.setText(row.pipeline_detail if row else '')
+            dialog.feedback.setText(row.pipeline_detail if row else '', state=row.state if row else 'info')
         self.window.detail.stop_button.setEnabled(bool(allowed and project and project.can_stop))
         edit = getattr(self.window.detail, 'edit_button', None)
         if edit is not None:
@@ -382,7 +395,7 @@ class WorkspaceController(QObject):
         elif dialog is not None and suffix != 'poll':
             dialog.detaching = False
             dialog.set_busy(False)
-            dialog.feedback.setText('升级操作未提交，请稍后重试')
+            dialog.feedback.setText('升级操作未提交，请稍后重试', state='error')
 
     def _upgrade_result(self, result, identifier, suffix):
         dialog = self.upgrade_windows.get(identifier)
@@ -438,7 +451,7 @@ class WorkspaceController(QObject):
         if suffix != 'poll':
             dialog.set_busy(False)
         if suffix == 'cancel':
-            dialog.feedback.setText('已取消，未启动升级')
+            dialog.feedback.setText('已取消，未启动升级', state='stopped')
         elif suffix == 'save':
             dialog.saved()
 
@@ -531,7 +544,7 @@ class WorkspaceController(QObject):
             dialog = self.dut_windows.get(identifier)
             if dialog is not None:
                 dialog.set_busy(False)
-                dialog.feedback.setText('DUT操作未提交，请稍后重试')
+                dialog.feedback.setText('DUT操作未提交，请稍后重试', state='error')
 
     def _dut_result(self, result, identifier, suffix):
         dialog = self.dut_windows.get(identifier)
@@ -584,7 +597,7 @@ class WorkspaceController(QObject):
         if suffix != 'poll':
             dialog.set_busy(False)
         if suffix == 'cancel':
-            dialog.feedback.setText('已取消，未启动DUT操作')
+            dialog.feedback.setText('已取消，未启动DUT操作', state='stopped')
 
     def open_serial(self):
         project = self._current()
@@ -616,13 +629,13 @@ class WorkspaceController(QObject):
             self._serial_requests[request] = (identifier, suffix, arguments if submitted_line is None else submitted_line)
             self._serial_pending.add(identifier)
             if suffix == 'preview_send':
-                self.serial_windows[identifier].feedback.setText('正在发送…')
+                self.serial_windows[identifier].feedback.setText('正在发送…', state='running')
         else:
             dialog = self.serial_windows.get(identifier)
             if dialog is not None:
                 if suffix not in ('show', 'poll'):
                     dialog.set_busy(False)
-                dialog.feedback.setText('串口操作未提交，请稍后重试')
+                dialog.feedback.setText('串口操作未提交，请稍后重试', state='error')
 
     @Slot(object)
     def _serial_input_result(self, result):
@@ -689,9 +702,10 @@ class WorkspaceController(QObject):
             dialog.show_diagnostics(result.payload)
         elif suffix == 'send':
             dialog.send_completed(arguments['target'], result.payload['port'], arguments['entry'])
-            dialog.feedback.setText('发送完成')
+            dialog.feedback.setText('发送完成', state='completed')
         elif suffix == 'cancel':
-            dialog.feedback.setText('取消关闭 ' + arguments['target'] if arguments.get('target') else '已取消，未发送字符')
+            dialog.feedback.setText('取消关闭 ' + arguments['target'] if arguments.get('target') else '已取消，未发送字符',
+                                    state='stopped')
         elif suffix == 'directory':
             dialog.path.setText(result.payload['log_dir'])
         elif suffix in ('show', 'poll', 'open_all', 'stop_all', 'detach', 'close_tab'):
@@ -714,10 +728,10 @@ class WorkspaceController(QObject):
         else:
             dialog = self.configuration_editors.get(identifier)
             if dialog is not None and operation == 'configuration_checkpoint':
-                dialog.feedback.setText('恢复草稿暂未写入，请稍后编辑重试')
+                dialog.feedback.setText('恢复草稿暂未写入，请稍后编辑重试', state='warning')
             elif dialog is not None:
                 dialog.set_busy(False)
-                dialog.feedback.setText('配置操作暂未提交，请稍后重试')
+                dialog.feedback.setText('配置操作暂未提交，请稍后重试', state='error')
         self._sync_actions()
         return request
 
@@ -752,7 +766,7 @@ class WorkspaceController(QObject):
             return
         self._inventory_request = self.submit('refresh_inventory')
         if self._inventory_request is not None:
-            self.window.statusBar().showMessage('正在读取本机串口和网卡…')
+            self.window.statusBar().showMessage('正在读取本机串口和网卡…', state='running')
             for editor in self.configuration_editors.values():
                 if editor.editor_kind == 'channels':
                     editor.set_resources_refreshing(True)
@@ -788,11 +802,14 @@ class WorkspaceController(QObject):
             if editor.editor_kind == 'channels':
                 editor.finish_resources(result.payload, result.error)
         message = result.error
+        state = 'error'
         if result.payload is not None:
-            message = '；'.join(result.payload['errors']) or '串口/网卡候选已更新'
+            errors = result.payload['errors']
+            message = '；'.join(errors) or '串口/网卡候选已更新'
+            state = 'error' if errors else 'completed'
             if self._single_power_dialog is not None:
                 self._single_power_dialog.update_inventory(result.payload['ports'])
-        self.window.statusBar().showMessage(message, 7000)
+        self.window.statusBar().showMessage(message, 7000, state=state)
 
     def open_configuration(self):
         self._open_editor('configuration')
@@ -830,7 +847,7 @@ class WorkspaceController(QObject):
                 if result.error:
                     dialog.feedback.show_result_error(result)
                 elif dialog.feedback.text() == '有未保存的修改':
-                    dialog.feedback.setText('恢复草稿已保存，正式配置待提交')
+                    dialog.feedback.setText('恢复草稿已保存，正式配置待提交', state='completed')
             return
         if opening:
             self._configuration_pending.discard(identifier)
@@ -928,28 +945,29 @@ class WorkspaceController(QObject):
             dialog.set_busy(False)
             if operation == 'configuration_defaults':
                 dialog.set_default_commands(result.payload)
-                dialog.feedback.setText('默认命令已载入草稿，等待保存；全局重试间隔保留')
+                dialog.feedback.setText('默认命令已载入草稿，等待保存；全局重试间隔保留', state='dirty')
             elif operation == 'configuration_wifi_interfaces':
                 dialog.set_wifi_interfaces(result.payload)
             elif operation == 'configuration_property_history':
                 dialog.property_page.set_history(result.payload)
             elif operation == 'configuration_property_export':
-                dialog.feedback.setText(f'已导出 {result.payload} 条属性检测记录')
+                dialog.feedback.setText(f'已导出 {result.payload} 条属性检测记录', state='completed')
             elif operation in ('configuration_property_capture', 'configuration_property_stop'):
                 dialog.show_property_capture(result.payload)
             elif operation == 'configuration_property_confirm':
                 dialog.property_page.select_capture(result.payload['batch'], result.payload['item_ids'])
-                dialog.feedback.setText('基准已确认，请保存项目配置后使用')
+                dialog.feedback.setText('基准已确认，请保存项目配置后使用', state='completed')
             elif operation == 'channels_editor_cancel':
-                dialog.feedback.setText('已取消保存，界面输入保留，未写入文件')
+                dialog.feedback.setText('已取消保存，界面输入保留，未写入文件', state='stopped')
             elif operation == 'channels_editor_save':
                 dialog.set_draft(result.payload, keep_rows=True)
-                dialog.feedback.setText('保存成功，项目版本已更新')
+                dialog.feedback.setText('保存成功，项目版本已更新', state='completed')
             else:
                 dialog.set_draft(result.payload)
                 if operation == 'configuration_reload':
                     self.blocker_review.finish(identifier, kind, dialog)
-                dialog.feedback.setText('保存成功，项目版本已更新' if operation == 'configuration_save' else '已重新加载磁盘配置')
+                dialog.feedback.setText('保存成功，项目版本已更新' if operation == 'configuration_save' else '已重新加载磁盘配置',
+                                        state='completed')
 
     def _adapter_rename_result(self, identifier, dialog, operation, payload):
         if operation == 'preview':
@@ -964,7 +982,7 @@ class WorkspaceController(QObject):
             return
         dialog.set_busy(False)
         if operation == 'cancel':
-            dialog.feedback.setText('已取消改名，原选择和通道配置保留')
+            dialog.feedback.setText('已取消改名，原选择和通道配置保留', state='stopped')
             return
         if payload['state'] == 'done':
             inventory, _ = self.adapter.device_inventory_snapshot()
@@ -974,7 +992,8 @@ class WorkspaceController(QObject):
             show_warning(dialog, '网卡改名未完成', payload['message'],
                          lambda: self.blocker_review.open(identifier, ReviewTarget('channels', 'resources')))
         extra = '\n有未保存的通道修改' if dialog.dirty else ''
-        dialog.feedback.setText(payload['message'] + extra)
+        dialog.feedback.setText(payload['message'] + extra,
+                                state='warning' if payload['state'] != 'done' or dialog.dirty else 'completed')
 
     def _pretest_result(self, identifier, dialog, action, payload):
         if action == 'preview':
@@ -993,7 +1012,7 @@ class WorkspaceController(QObject):
         if action == 'execute':
             dialog.show_pretest((payload, 'queued', True, ''))
         elif action == 'cancel':
-            dialog.feedback.setText('已取消，未启动预备测试')
+            dialog.feedback.setText('已取消，未启动预备测试', state='stopped')
         elif action == 'stop' and payload.get('state') == 'stop_requested':
             dialog.show_pretest((payload['job_id'], 'stop_requested', True, ''))
 
@@ -1014,7 +1033,7 @@ class WorkspaceController(QObject):
         if action == 'execute':
             dialog.show_version_query(payload)
         elif action == 'cancel':
-            dialog.feedback.setText('已取消，未查询样机版本')
+            dialog.feedback.setText('已取消，未查询样机版本', state='stopped')
 
     def _push_trial_result(self, identifier, dialog, action, payload):
         if action == 'preview':
@@ -1031,7 +1050,7 @@ class WorkspaceController(QObject):
         if action == 'execute':
             dialog.show_push_trial(payload)
         elif action == 'cancel':
-            dialog.feedback.setText('已取消，未发送测试消息')
+            dialog.feedback.setText('已取消，未发送测试消息', state='stopped')
 
     def _configuration_closed(self, identifier, token, kind='configuration', discard_revision=''):
         self.configuration_editors.pop(identifier, None)
@@ -1047,7 +1066,7 @@ class WorkspaceController(QObject):
 
     def _close_editor(self, identifier):
         if identifier in self._configuration_pending:
-            self.window.statusBar().showMessage('正在加载配置，请等待后关闭')
+            self.window.statusBar().showMessage('正在加载配置，请等待后关闭', state='waiting')
             return False
         dialog = self.configuration_editors.get(identifier)
         return dialog is None or dialog.close()
@@ -1190,8 +1209,47 @@ class WorkspaceController(QObject):
         try:
             return self.adapter.submit(operation, *args, **options)
         except (ValueError, RuntimeError) as error:
-            self.window.statusBar().showMessage(str(error))
+            self.window.statusBar().showMessage(str(error), state='error')
             return None
+
+    def _reread_task_receipt(self, project_id, run_id):
+        project = self._current()
+        if project and (project.project_id, project.run_id) == (project_id, run_id) and not self.closing:
+            request = self.submit('refresh')
+            message = '等待工作台自动刷新'
+            if request is not None:
+                self._receipt_reads[request] = (project_id, project.name, run_id)
+                message = '已请求重新读取任务回执'
+            self.window.logs.append_batch((LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', project_id,
+                                                  project.name, '[当前异常] ' + message, run_id),))
+
+    def _receipt_read_finished(self, scope, projects, error):
+        identifier, name, run = scope
+        project = next((p for p in projects if (p.project_id, p.run_id) == (identifier, run)), None)
+        if project is None:
+            message = '原批次已切换'
+        elif error:
+            message = error
+        else:
+            error = next((r.receipt_read_error for r in project.attention_records or () if r.receipt_read_error), '')
+            message = error or '已刷新原批次异常详情'
+        self.window.logs.append_batch((LogView(datetime.now().strftime('%H:%M:%S'), 'WARN' if error else 'INFO',
+                                              identifier, name, '[当前异常] 重新读取：' + message, run),))
+
+    def _review_interruption(self, target, note):
+        project = self._current()
+        identifier = None
+        if project and project.project_id == target.project_id and not self.closing:
+            identifier = self.submit('review_interruption', target.project_id, target, note)
+        self.window.detail.review_submitted(identifier)
+
+    def _set_interface_font(self, action):
+        points = action.data()
+        if points == base_points():
+            return
+        apply_theme(QApplication.instance(), points)
+        message = f'界面字号已切换为{action.text()}（{points} 磅）'
+        self.window.logs.append_batch((LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', '', '工作区', message),))
 
     def new_project(self):
         self.project_wizard.open()
@@ -1271,7 +1329,7 @@ class WorkspaceController(QObject):
             return
         if result.operation == 'imported_connection_choices':
             if result.error:
-                self.window.statusBar().showMessage(result.error, 10000)
+                self.window.statusBar().showMessage(result.error, 10000, state='error')
                 return
             from src.ui.qt.imported_connection_dialog import ImportedConnectionDialog
             dialog = ImportedConnectionDialog(result.payload, self.window)
@@ -1285,7 +1343,7 @@ class WorkspaceController(QObject):
             if result.error:
                 dialog.feedback.show_result_error(result)
             else:
-                self.window.statusBar().showMessage(result.payload + '接入配置已保存，启用须重启后在本机确认', 10000)
+                self.window.statusBar().showMessage(result.payload + '接入配置已保存，启用须重启后在本机确认', 10000, state='completed')
                 dialog.accept()
 
     def open_project_directory(self):
@@ -1395,6 +1453,14 @@ class WorkspaceController(QObject):
         if logs:
             self.window.logs.append_batch(logs)
         for result in results:
+            scope = self._receipt_reads.pop(result.identifier, None)
+            if scope:
+                self._receipt_read_finished(scope, projects, result.error)
+            if result.operation == 'review_interruption':
+                self.window.detail.review_finished(result)
+                self.window.statusBar().showMessage(result.error or '现场核对已保存', 7000,
+                                                    state='error' if result.error else 'completed')
+                continue
             if self.feishu_repair.handle_result(result):
                 continue
             if result.operation in EXTENSION_OPERATIONS:
@@ -1422,12 +1488,14 @@ class WorkspaceController(QObject):
                     or self.channel_history.handle_result(result)):
                 continue
             if result.operation in ('open_power_log', 'open_project_directory'):
-                self.window.statusBar().showMessage(result.error or result.payload, 7000)
+                self.window.statusBar().showMessage(result.error or result.payload, 7000,
+                                                    state='error' if result.error else 'completed')
                 continue
             if result.operation == 'export_logs':
                 self._log_export_pending = False
-                message = ('⚠ ' if result.input_required else '') + result.error or f'已导出 {result.payload} 项筛选日志'
-                self.window.statusBar().showMessage(message, 7000)
+                message = result.error or f'已导出 {result.payload} 项筛选日志'
+                self.window.statusBar().showMessage(message, 7000,
+                                                    state='required' if result.input_required else 'error' if result.error else 'completed')
                 continue
             if result.operation == 'refresh_inventory':
                 self._inventory_finished(result)
@@ -1482,7 +1550,7 @@ class WorkspaceController(QObject):
                 if result.operation == 'prepare_execution':
                     self.ai_chat.power_request_feedback(result.identifier, result.error)
                 if result.operation == 'refresh':
-                    self.window.statusBar().showMessage('自动刷新失败，当前显示上次取得的项目状态。' + result.error, 5000)
+                    self.window.statusBar().showMessage('自动刷新失败，当前显示上次取得的项目状态。' + result.error, 5000, state='error')
                     continue
                 if result.operation == 'close_rejected':
                     self.closing = False
@@ -1497,7 +1565,8 @@ class WorkspaceController(QObject):
                         dialog.set_busy(False)
                     for dialog in self.upgrade_windows.values():
                         dialog.set_busy(False)
-                self.window.statusBar().showMessage(('⚠ ' if result.input_required else '') + result.error)
+                self.window.statusBar().showMessage(result.error,
+                                                    state='required' if result.input_required else 'error')
                 if result.operation == 'initialization_failed':
                     self.window.set_mode_message('项目服务加载失败')
                     if self.app_update.trial_token:
@@ -1513,7 +1582,7 @@ class WorkspaceController(QObject):
                     self.window.select_project(result.project_id)
                 self._recent_projects, recent_error = result.payload
                 if recent_error:
-                    self.window.statusBar().showMessage(recent_error, 10000)
+                    self.window.statusBar().showMessage(recent_error, 10000, state='warning')
                 self.window.set_mode_message('')
                 self.window.dashboard.new_button.setToolTip('通过原项目服务创建独立项目')
                 self.window.dashboard.open_button.setToolTip('打开原项目格式，不自动恢复设备任务')
@@ -1548,11 +1617,12 @@ class WorkspaceController(QObject):
             elif result.operation in RECENT_CHANGES:
                 self._recent_projects = result.payload
                 if result.operation == 'forget_recent':
-                    self.window.statusBar().showMessage('已从最近列表移除，项目文件保留', 7000)
+                    self.window.statusBar().showMessage('已从最近列表移除，项目文件保留', 7000, state='completed')
                 elif result.project_id:
                     self.window.select_project(result.project_id)
                     if result.operation == 'import_legacy':
-                        self.window.statusBar().showMessage('旧配置已导入独立项目，原目录已保留。请核对网卡、COM 和文件路径。', 15000)
+                        self.window.statusBar().showMessage('旧配置已导入独立项目，原目录已保留。请核对网卡、COM 和文件路径。', 15000,
+                                                            state='warning')
         self._sync_actions()
         self._show_device_inventory()
         opened = {project.project_id for project in projects}
@@ -1640,7 +1710,7 @@ class WorkspaceController(QObject):
         if self.platform_configuration_dialog is not None and not self.platform_configuration_dialog.close():
             return
         if self.remote_scope_dialog is not None and not self.remote_scope_dialog.close():
-            self.window.statusBar().showMessage('正在保存远程项目范围，请等待实际写入结果', 5000)
+            self.window.statusBar().showMessage('正在保存远程项目范围，请等待实际写入结果', 5000, state='running')
             return
         if self._imported_connection_dialog is not None and not self._imported_connection_dialog.close():
             return

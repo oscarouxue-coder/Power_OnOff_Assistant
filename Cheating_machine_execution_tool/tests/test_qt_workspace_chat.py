@@ -1098,10 +1098,18 @@ class WorkspaceChatTests(unittest.TestCase):
         self.assertEqual(view.context_usage.used, 168)
 
     def test_model_limit_receipt_matches_chat_details_and_request_log(self):
+        profile = self.model()
+        self._check_model_limit_receipt(profile, f'输出上限：{profile.max_output} Token')
+
+    def test_model_limit_receipt_with_interface_default(self):
+        from dataclasses import replace
+        profile = self.adapter._service.models.save_profile(replace(self.model(), max_output=None))
+        self._check_model_limit_receipt(profile, '输出上限：接口默认')
+
+    def _check_model_limit_receipt(self, profile, limit_text):
         from src.core.ai_client import ModelServiceError
         from src.core.ai_stream import ResponseDetails
 
-        profile = self.model()
         project = self.project('动画项目', 'animation')
         root = self.command('workspace_chat_new', project, 'native').root
         question = '请生成动画，private-prompt'
@@ -1127,7 +1135,7 @@ class WorkspaceChatTests(unittest.TestCase):
         logs = (self.root / 'workspace/workspace.log').read_text(encoding='utf-8')
         lines = [line for line in logs.splitlines() if view.activity.request_id in line]
         summary, = [line for line in lines if '正文字符' in line]
-        for token in (profile.model, profile.protocol, '耗时', str(profile.max_output), 'HTTP 200', '正文字符 15', '结束原因 length'):
+        for token in (profile.model, profile.protocol, '耗时', limit_text, 'HTTP 200', '正文字符 15', '结束原因 length'):
             self.assertIn(token, summary)
         self.assertTrue(any(view.activity.headline in line for line in lines))
         for private in ('private-prompt', 'private-partial', 'fixture-key'):

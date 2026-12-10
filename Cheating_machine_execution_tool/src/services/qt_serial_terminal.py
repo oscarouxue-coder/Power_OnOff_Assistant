@@ -183,7 +183,7 @@ class QtSerialTerminal:
                 self._open(vlan, item)
             except Exception as error:
                 if item is not None and item['session'] is None and item['ticket'] is None and not item['error']:
-                    item['state'] = '打开失败：' + str(error)
+                    item.update(state='打开失败：' + str(error), open_failed=True)
                 failures.append(vlan or channel.section)
                 self._log('全流程串口预启动失败 ' + failures[-1] + '：' + str(error))
         self._log(f'全流程串口预启动完成，成功 {len(channels) - len(failures)} 项，失败 {len(failures)} 项')
@@ -227,7 +227,7 @@ class QtSerialTerminal:
             delivery.invalidate()
             self.manager.release(owner, item['port'], wait=True)
             raise
-        item.update(session=session, owner=owner, delivery=delivery,
+        item.update(session=session, owner=owner, delivery=delivery, open_failed=False,
                     state='监控中' if session.log_path else '监控中（共享会话未启用文件落盘）',
                     path=str(session.log_path) if session.log_path else '')
         self._log('已打开监控 ' + vlan + ' / ' + item['port'] +
@@ -265,7 +265,7 @@ class QtSerialTerminal:
             try:
                 self._open(vlan, item)
             except Exception as error:
-                item['state'] = '打开失败：' + str(error)
+                item.update(state='打开失败：' + str(error), open_failed=True)
                 failures.append(vlan)
                 self._log(item['state'] + ' / ' + vlan + ' / ' + item['port'])
         result = self.poll(dict(token=self.token, active=''), authority)
@@ -492,6 +492,7 @@ class QtSerialTerminal:
         for vlan, item in self.tabs.items():
             delivery = item['delivery']
             items.append(dict(target=vlan, port=item['port'], state=item['state'], path=item['path'],
+                failed=bool(item.get('open_failed') or item['error'] or (item['session'] and item['session'].error)),
                 monitoring=item['session'] is not None, closing=item['ticket'] is not None,
                 writable=self.manager.manual_writable(item['port']), text=text if vlan == active else '',
                 dropped=item['dropped'] + (delivery.trimmed + delivery.merged if delivery else 0)))

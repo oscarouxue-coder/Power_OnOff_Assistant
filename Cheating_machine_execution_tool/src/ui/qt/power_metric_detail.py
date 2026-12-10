@@ -1,9 +1,10 @@
-"""Read-only details for an opened run overview metric."""
+"""Details and local review of an opened run overview metric."""
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QPlainTextEdit,
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QPlainTextEdit,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.services.power_run_overview import matching_power_overview, power_attention_records
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
@@ -14,10 +15,18 @@ POWER_METRIC_LABELS = {'success': '成功', 'failure': '失败', 'attention': '�
 
 
 class PowerMetricDetailDialog(QDialog):
+    review_requested = Signal(object, str)
+    reread_requested = Signal(str, str)
+
     def __init__(self, project, metric, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         title = POWER_METRIC_LABELS[metric]
+        self.project_name = project.name
+        self.batch = (project.project_id, project.run_id)
+        self.unknown_task = project.state == 'unknown'
+        self.request_id = None
+        self.confirmation = None
         self.setWindowTitle(f'{title}详情 · {project.name}')
         available = self.screen().availableGeometry()
         width, height = (960, 560) if metric == 'attention' else (720, 400)
@@ -29,7 +38,9 @@ class PowerMetricDetailDialog(QDialog):
         scope = [project.run_id, f'{title} {counts[metric]}']
         if overview and project.run_id not in (overview['job_id'], overview.get('run_id')):
             scope.append(f"原批次 {overview['job_id']}")
+        self.scope = scope
         summary = label(' · '.join(filter(None, scope)), 'muted')
+        self.summary = summary
         summary.setTextFormat(Qt.TextFormat.PlainText)
         summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         summary.setWordWrap(True)
@@ -41,9 +52,8 @@ class PowerMetricDetailDialog(QDialog):
             columns = ('样机名称 / 对象', '样机编号', '时间', '异常事件', '原因')
             self.attention_records = (project.attention_records if project.attention_records is not None
                                       else power_attention_records(project))
-            entries = [(row.label, self._channel(row.channel) if row.channel is not None else None,
-                        row.time, row.event, row.reason) for row in self.attention_records]
-            empty = '原批次回执已确认异常通道恢复' if project.attention_recovered else '当前暂无已记录的异常'
+            entries = self._attention_entries()
+            empty = self._empty_attention(project)
         elif metric == 'failure':
             columns = ('样机名称', '样机编号', '失败轮数', '最近失败轮次', '原因')
             entries = [(row['label'], self._channel(row['channel']), row['failure'], row.get('last_failure'),
@@ -68,13 +78,10 @@ class PowerMetricDetailDialog(QDialog):
         widths = (120, 62, 166, 180) if metric == 'attention' else (120, 62, 100, 110)
         resizable_columns(self.table, 'power/metric-detail', ('dut', 'channel', 'value', 'context', 'detail'),
                           variant=metric, widths=widths, stretch=(4,))
-        for index, entry in enumerate(entries):
-            for column, value in enumerate(entry):
-                item = QTableWidgetItem('—' if value is None or value == '' else str(value))
-                self.table.setItem(index, column, item)
+        self._populate(entries)
         layout.addWidget(self.table, 1)
         self.table.setVisible(self.has_records)
-        if self.has_records:
+        if self.has_records or metric == 'attention':
             self.record_text = QPlainTextEdit(readOnly=True)
             self.record_text.setAccessibleName('异常事件详情' if metric == 'attention' else columns[-1])
             if metric == 'attention':
@@ -84,19 +91,164 @@ class PowerMetricDetailDialog(QDialog):
                 self.record_text.setMaximumHeight(94)
                 layout.addWidget(self.record_text)
             self.table.currentCellChanged.connect(self._show_selected_record)
-            self.table.setCurrentCell(0, 0)
-        else:
-            layout.addWidget(label(empty, 'muted'), 1)
+            if self.has_records:
+                self.table.setCurrentCell(0, 0)
+            self.record_text.setVisible(self.has_records)
+        self.empty = label(empty, 'muted')
+        layout.addWidget(self.empty, 1)
+        self.empty.setVisible(not self.has_records)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        self.review_button = close.addButton('标记为已核对…', QDialogButtonBox.ButtonRole.ActionRole)
+        self.review_button.clicked.connect(self._confirm_review)
+        self.reread_button = close.addButton('重新读取', QDialogButtonBox.ButtonRole.ActionRole)
+        self.reread_button.clicked.connect(self._reread)
+        self.receipt_status = FeedbackText('', 'muted')
+        self.retry_delay = QTimer(self)
+        self.retry_delay.setSingleShot(True)
+        self.retry_delay.setInterval(1500)
+        self.retry_delay.timeout.connect(self._show_read_error)
+        self.waiting_for_receipt = False
+        self.feedback = FeedbackText('', 'muted')
+        self.feedback.hide()
+        layout.addWidget(self.feedback)
         close.button(QDialogButtonBox.StandardButton.Close).setText('关闭')
         close.rejected.connect(self.close)
-        layout.addWidget(close)
+        footer = QHBoxLayout()
+        footer.addWidget(self.receipt_status, 1)
+        footer.addWidget(close)
+        layout.addLayout(footer)
+        self._update_review_controls()
+
+    @staticmethod
+    def _empty_attention(project):
+        if project.reviewed_interruption:
+            return '该任务已现场核对'
+        return '原批次回执已确认异常通道恢复' if project.attention_recovered else '当前暂无已记录的异常'
+
+    def _selected_record(self):
+        row = self.table.currentRow()
+        if self.attention_records and 0 <= row < len(self.attention_records):
+            return self.attention_records[row]
+
+    def _update_review_controls(self):
+        record = self._selected_record()
+        show = bool(record and record.channel is None and self.unknown_task)
+        eligible = bool(show and record.review_target)
+        self.review_button.setVisible(show)
+        self.review_button.setEnabled(eligible and self.request_id is None)
+        waiting = bool(show and not eligible and record.receipt_read_error)
+        if waiting and not self.waiting_for_receipt:
+            self.retry_delay.start()
+        elif not waiting:
+            self.retry_delay.stop()
+        self.waiting_for_receipt = waiting
+        if waiting and not self.retry_delay.isActive():
+            self._show_read_error()
+            return
+        self.reread_button.hide()
+        message = ''
+        if waiting:
+            message = '正在重新读取任务回执…'
+        elif show and not eligible:
+            message = '尚无可核对的进程中断回执'
+        self.receipt_status.setText(message, state='running' if waiting else 'info')
+        self.receipt_status.setVisible(bool(message))
+
+    def _show_read_error(self):
+        record = self._selected_record()
+        if self.waiting_for_receipt and record and record.receipt_read_error:
+            self.receipt_status.setText(record.receipt_read_error, state='error')
+            self.receipt_status.show()
+            self.reread_button.show()
+
+    def _reread(self):
+        if self.waiting_for_receipt:
+            self.retry_delay.start()
+            self._update_review_controls()
+            self.reread_requested.emit(*self.batch)
+
+    def _attention_entries(self):
+        return [(row.label, self._channel(row.channel) if row.channel is not None else None,
+                 row.time, row.event, row.reason) for row in self.attention_records]
+
+    def _populate(self, entries):
+        self.table.setRowCount(len(entries))
+        for index, entry in enumerate(entries):
+            for column, value in enumerate(entry):
+                self.table.setItem(index, column, QTableWidgetItem('—' if value is None or value == '' else str(value)))
+
+    def _confirm_review(self):
+        record = self._selected_record()
+        target = record.review_target if record else None
+        if not target or self.confirmation or self.request_id is not None:
+            return
+        dialog = QDialog(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.setWindowTitle('确认现场核对')
+        layout = QVBoxLayout(dialog)
+        info = label(f'{self.project_name} · {record.event}\n任务 {target.job_id}\n{record.time}\n{record.reason}')
+        info.setTextFormat(Qt.TextFormat.PlainText)
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        note = QLineEdit()
+        note.setMaxLength(500)
+        note.setPlaceholderText('核对备注（选填）')
+        note.setAccessibleName('核对备注')
+        layout.addWidget(note)
+        actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        actions.button(QDialogButtonBox.StandardButton.Ok).setText('确认已核对')
+        actions.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
+        actions.accepted.connect(dialog.accept)
+        actions.rejected.connect(dialog.reject)
+        layout.addWidget(actions)
+        dialog.accepted.connect(lambda: self.review_requested.emit(target, note.text()))
+        dialog.finished.connect(self._confirmation_closed)
+        self.confirmation = dialog
+        dialog.open()
+
+    def _confirmation_closed(self, _result):
+        self.confirmation = None
+
+    def review_status(self, request_id, message):
+        self.request_id = request_id
+        self._update_review_controls()
+        self.feedback.setText(message, state='running' if request_id is not None else 'error')
+        self.feedback.setVisible(bool(message))
+
+    def refresh_review(self, project):
+        if (self.batch != (project.project_id, project.run_id) or
+                self.attention_records is None or project.attention_records is None):
+            return
+        self.unknown_task = project.state == 'unknown'
+        if self.attention_records == project.attention_records:
+            self._update_review_controls()
+            return
+        # Keep the original dialog open on its run when an acknowledgement arrives.
+        previous_row = self.table.currentRow()
+        previous_channel = (self.attention_records[previous_row].channel
+                            if 0 <= previous_row < len(self.attention_records) else None)
+        self.attention_records = project.attention_records
+        self.has_records = bool(self.attention_records)
+        self._populate(self._attention_entries())
+        self.scope[1] = f'当前异常 {project.attention_text}'
+        self.summary.setText(' · '.join(filter(None, self.scope)))
+        self.table.setVisible(self.has_records)
+        self.record_text.setVisible(self.has_records)
+        self.empty.setText(self._empty_attention(project))
+        self.empty.setVisible(not self.has_records)
+        if self.has_records:
+            index = next((i for i, row in enumerate(self.attention_records) if row.channel == previous_channel), 0)
+            self.table.setCurrentCell(index, 0)
+            self._show_selected_record(index)
+        self._update_review_controls()
 
     @staticmethod
     def _channel(number):
         return f'DUT{number:02d}'
 
     def _show_selected_record(self, row, *_):
+        if hasattr(self, 'retry_delay'):
+            self._update_review_controls()
         if self.attention_records is not None and 0 <= row < len(self.attention_records):
             record = self.attention_records[row]
             lines = [f'异常事件：{record.event}', f'原因：{record.reason}']

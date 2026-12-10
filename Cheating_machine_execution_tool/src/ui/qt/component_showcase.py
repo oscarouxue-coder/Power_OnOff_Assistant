@@ -3,10 +3,11 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout, QScrollArea,
-    QSlider, QStackedWidget, QVBoxLayout, QWidget,
+    QSlider, QStackedWidget, QStyle, QVBoxLayout, QWidget,
 )
 
 from . import demo_data
+from .blocker_review import FeedbackText
 from .dashboard import CardList, ProjectTableModel
 from .log_panel import LogPanel
 from .progress_widgets import CircularProgress, ProgressBar
@@ -15,9 +16,17 @@ from .showcase_components import (
     SHOWCASE_QSS, STATUS_STYLES, MetricCard, StatusBadge, StatusCard, icon_button,
     primary_button, secondary_button,
 )
+from .typography import set_sized_style
 from .theme import CARD_PADDING, GAP, card, label
 
 from src.models.ai_session_scope import dut_label
+
+
+class ProgressSlider(QSlider):
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        # Windows paints the focused thumb itself, independently of QSS outlines.
+        option.state &= ~QStyle.StateFlag.State_HasFocus
 
 
 class ComponentShowcase(QWidget):
@@ -25,7 +34,7 @@ class ComponentShowcase(QWidget):
         super().__init__(parent)
         self.setObjectName('ComponentShowcase')
         self.setWindowTitle('DUTPilot · GUI 组件展示')
-        self.setStyleSheet(SHOWCASE_QSS)
+        set_sized_style(self, SHOWCASE_QSS)
         self.confirm_dialog = None
         self.resize(880, 760)
         root = QVBoxLayout(self)
@@ -65,7 +74,7 @@ class ComponentShowcase(QWidget):
         preview.addLayout(controls, 1)
         self.progress_bar = ProgressBar()
         controls.addWidget(self.progress_bar)
-        self.progress_slider = QSlider(Qt.Orientation.Horizontal)
+        self.progress_slider = ProgressSlider(Qt.Orientation.Horizontal)
         self.progress_slider.setAccessibleName('示例进度百分比')
         self.progress_slider.setRange(0, 100)
         self.progress_slider.setValue(68)
@@ -86,8 +95,7 @@ class ComponentShowcase(QWidget):
         for control in (self.primary_action, self.secondary_action, self.refresh_action):
             row.addWidget(control)
         row.addStretch()
-        self.action_feedback = label('', 'muted')
-        self.action_feedback.setWordWrap(True)
+        self.action_feedback = FeedbackText(role='muted')
         self.action_feedback.hide()
         column.addWidget(self.action_feedback)
         self._update_progress(animate=False)
@@ -161,8 +169,7 @@ class ComponentShowcase(QWidget):
         card_height = self.project_cards.sizeHintForIndex(self.project_model.index(0, 0)).height()
         self.project_cards.setFixedHeight(card_height + 2 * self.project_cards.frameWidth())
         body.addWidget(self.project_cards)
-        self.project_feedback = label('', 'muted')
-        self.project_feedback.setWordWrap(True)
+        self.project_feedback = FeedbackText(role='muted')
         self.project_feedback.hide()
         self.project_cards.clicked.connect(self._show_project)
         body.addWidget(self.project_feedback)
@@ -170,7 +177,7 @@ class ComponentShowcase(QWidget):
         self.channel_matrix.set_channels(channels)
         self.channel_matrix.selected.connect(self._show_channel)
         body.addWidget(self.channel_matrix)
-        self.channel_feedback = label('', 'muted')
+        self.channel_feedback = FeedbackText(role='muted')
         self.channel_feedback.hide()
         body.addWidget(self.channel_feedback)
         statuses = QVBoxLayout()

@@ -305,7 +305,7 @@ class PowerRoundChatTests(unittest.TestCase):
         self.command('ai_model_select', project, profile.id)
         owner = self.adapter._project_chat(execution.context)
         settings = owner.access.view(chat_scope=True)
-        self.command('ai_chat_monitor_apply', project, settings['token'], (3,), (), 1, 60, (), (), False, 'ask')
+        self.command('ai_chat_monitor_apply', project, settings['token'], (3,), (), 60, (), (), False, 'ask')
         with patch.object(owner.access, 'probe', side_effect=AssertionError('unexpected probe')), \
                 patch.object(execution.manager, 'acquire_control', side_effect=AssertionError('unexpected serial')), \
                 patch.object(execution.capabilities.jobs, 'start', side_effect=AssertionError('unexpected job')):

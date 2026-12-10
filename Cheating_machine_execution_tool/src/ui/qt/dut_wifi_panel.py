@@ -2,11 +2,12 @@
 from dataclasses import replace
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QLineEdit, QSizePolicy
+from src.ui.qt.blocker_review import FeedbackText
 from src.models.dut_config_models import DutWifiSettings, DutWifiRadioSettings
 from src.models.dut_wifi_form import wifi_editor_defaults, wifi_status_form_values, wifi_choice_options, WIFI_SSID_INDEX_OPTIONS
 from src.ui.qt.dut_wan_panel import AdaptiveWanForm
 from src.ui.qt.showcase_components import configure_password_field
-from src.ui.qt.theme import label
+
 
 
 class DutWifiPanel(QFrame):
@@ -59,8 +60,7 @@ class DutWifiPanel(QFrame):
             self.inputs[key] = widget
             self.form.addRow('' if isinstance(widget,QCheckBox) else title,widget)
         configure_password_field(self.inputs['password'])
-        self.feedback = label('','muted')
-        self.feedback.setWordWrap(True)
+        self.feedback = FeedbackText(role='muted')
         self.form.addRow(self.feedback)
         self.inputs['security_mode'].currentTextChanged.connect(lambda *_:self.update_rules())
         self.inputs['dual_band_enabled'].toggled.connect(self._dual_changed)
@@ -143,7 +143,8 @@ class DutWifiPanel(QFrame):
         if raw is None:
             self._last_status=None
             self._choices(reset=True)
-            self.feedback.setText('目标参数或能力不一致，未自动回填' if query['all_succeeded'] else '查询未全部成功，未自动回填')
+            self.feedback.setText('目标参数或能力不一致，未自动回填' if query['all_succeeded'] else '查询未全部成功，未自动回填',
+                                  state='warning' if query['all_succeeded'] else 'error')
             self.form._signature=None;self.form.reflow()
             return
         raw=dict(raw)
@@ -163,5 +164,5 @@ class DutWifiPanel(QFrame):
         finally:self._updating=False
         self.update_rules()
         self.dual_changed.emit(settings.dual_band_enabled)
-        self.feedback.setText('已同步 '+self.band+' WiFi 当前参数与实际能力')
+        self.feedback.setText('已同步 '+self.band+' WiFi 当前参数与实际能力', state='completed')
         self.form._signature=None;self.form.reflow()

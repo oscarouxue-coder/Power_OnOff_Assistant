@@ -4,11 +4,11 @@ from html import escape
 import re
 
 from PySide6.QtCore import Qt, QRectF, Signal, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat, QTextOption
-from PySide6.QtWidgets import QLabel, QPlainTextEdit, QSizePolicy, QTextEdit
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat, QTextOption
+from PySide6.QtWidgets import QLabel, QPlainTextEdit, QSizePolicy
 
-from src.ui.qt.theme import BACKGROUND, BRAND, DANGER, MUTED, TEXT, V13_PALETTE
-from src.utils.ai_chat_markdown import parse_markdown
+from src.ui.qt.ai_reply_text import AiReplyTextEdit
+from src.ui.qt.theme import BRAND, DANGER, MUTED, TEXT, V13_PALETTE
 from src.core.ai_web_search import public_url
 
 
@@ -196,15 +196,11 @@ class _ReplyWaitLabel(QLabel):
         painter.end()
 
 
-class AiChatTranscript(QTextEdit):
+class AiChatTranscript(AiReplyTextEdit):
     def __init__(self):
         super().__init__()
         self.setAccessibleName('会话消息')
-        self.setReadOnly(True)
         self._pressed_source = None
-        self.setAcceptRichText(False)
-        self.setUndoRedoEnabled(False)
-        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self._session = ''
         self._messages = ()
         self._draft = ''
@@ -340,6 +336,11 @@ class AiChatTranscript(QTextEdit):
             self._scroll_changes -= 1
         self._schedule_latest()
 
+    def refresh_typography(self):
+        super().refresh_typography()
+        self.wait_label.adjustSize()
+        self._set_wait_label(self.wait_label.text())
+
     def _reflow_message_blocks(self, width):
         self._layout_width = width
         # Reflow only formats, not text. Keep the existing cursor/selection and
@@ -407,8 +408,7 @@ class AiChatTranscript(QTextEdit):
 
     def _insert_message(self, cursor, role, stamp, text, kind, sources=()):
         heading = QTextCharFormat()
-        heading.setFontWeight(QFont.Weight.Bold)
-        heading.setForeground(QColor(DANGER if kind == 'error' else BRAND))
+        heading.setForeground(QColor(DANGER if kind == 'error' else MUTED))
         name = '本地证据' if kind == 'local_evidence' else {'user': '我', 'assistant': 'AI'}.get(role, role)
         heading_text = f'{name} · {stamp[:19].replace("T", " ")}'
         metrics = self.fontMetrics()
@@ -469,31 +469,5 @@ class AiChatTranscript(QTextEdit):
             cursor.insertBlock(_message_block(role, self._layout_width, natural_width=natural_width), body)
             cursor.insertText(text, body)
             return
-        for line in parse_markdown(text):
-            self._insert_markdown_line(cursor, line, body, natural_width)
-
-    def _insert_markdown_line(self, cursor, line, body, natural_width):
-        indent = 0
-        style = QTextCharFormat(body)
-        if line.kind in ('h1', 'h2'):
-            style.setFontWeight(QFont.Weight.Bold)
-            style.setFontPointSize(self.fontInfo().pointSizeF() + (2 if line.kind == 'h1' else 1))
-        elif line.kind.startswith('code'):
-            indent = 12
-            style.setFontFamilies(['Consolas'])
-            style.setBackground(QColor(BACKGROUND))
-        elif line.marker:
-            indent = 8 + min(24, line.indent) * self.fontMetrics().horizontalAdvance(' ')
-        block = _message_block('assistant', self._layout_width, indent, natural_width)
-        if line.kind in ('h1', 'h2'):
-            block.setTopMargin(5)
-        cursor.insertBlock(block, style)
-        cursor.insertText(line.marker, style)
-        for value, flags in line.spans:
-            span = QTextCharFormat(style)
-            if 'md_bold' in flags:
-                span.setFontWeight(QFont.Weight.Bold)
-            if 'md_inline_code' in flags:
-                span.setFontFamilies(['Consolas'])
-                span.setBackground(QColor(BACKGROUND))
-            cursor.insertText(value, span)
+        self.insert_reply(cursor, text, body,
+                          lambda indent: _message_block(role, self._layout_width, indent, natural_width))

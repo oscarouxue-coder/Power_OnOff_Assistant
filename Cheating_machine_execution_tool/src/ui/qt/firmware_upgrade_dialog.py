@@ -136,7 +136,6 @@ class FirmwareUpgradeDialog(QDialog):
         layout.addWidget(scroll, 1)
         self.feedback = FeedbackText('')
         self.feedback.setContentsMargins(14, 0, 12, 0)
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         footer = card()
         actions = QHBoxLayout(footer)
@@ -217,7 +216,7 @@ class FirmwareUpgradeDialog(QDialog):
 
     def saved(self):
         self.saved_credentials = (self.username.text(), self.password.text())
-        self.feedback.setText('已保存项目升级设置')
+        self.feedback.setText('已保存项目升级设置', state='completed')
         self._update_controls()
 
     def request(self, operation, **fields):
@@ -231,7 +230,8 @@ class FirmwareUpgradeDialog(QDialog):
                 'stop_requested': '等待安全停止', 'succeeded': '已完成', 'failed': '失败',
                 'stopped': '已停止', 'unknown': '结果待核实', 'skipped': '未执行'}
         if snapshot['job']:
-            self.feedback.setText(snapshot['notice'] or text.get(snapshot['state'], '等待原任务结果'))
+            self.feedback.setText(snapshot['notice'] or text.get(snapshot['state'], '等待原任务结果'),
+                                  state=snapshot['state'])
         lines = []
         for item in snapshot['items']:
             target = item['vlan']

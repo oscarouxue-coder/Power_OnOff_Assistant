@@ -170,7 +170,7 @@ class SSHClient():
             timestamp = time.strftime('%Y-%m-%d-%H:%M:%S', time.localtime(time.time()))
             f.write(f'\n{timestamp}：第{times}次执行 {command} 指令 ===============================》\n\n'.encode())
             response = self.exec_ShellCommand(f, command, timeout)
-            observe = getattr(self, 'ra0_observer', None) if command.strip().split() == ['ifconfig', 'ra0'] else None
+            observe = getattr(self, 'ra0_observer', None) if command.strip().split() == ['ifconfig', 'ra0'] else getattr(self, 'check_observer', None)
             if response is False:
                 if observe:
                     observe(command, value, times, False, None)

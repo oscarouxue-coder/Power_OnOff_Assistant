@@ -144,7 +144,7 @@ class AiMonitorService:
             if enabled and mode == FULL:
                 self.grant = {"id": uuid.uuid4().hex, "binding": self.binding}
             self.diagnostic.enable_monitor(enabled)
-        self.emit(f"已应用设置：通道={','.join(map(str, policy.channels))}，连续异常={policy.threshold}，"
+        self.emit(f"已应用设置：通道={','.join(map(str, policy.channels))}，"
                   f"冷却={policy.cooldown}秒，权限={PERMISSION_LABELS[self.mode]}；目标={MONITOR_GOAL}")
         if not enabled and mode == FULL:
             self.emit("已保存完全访问偏好；监控保持关闭，启用时校验目标、模型和批次")

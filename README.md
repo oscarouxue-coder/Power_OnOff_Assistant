@@ -10,7 +10,7 @@
 
 ## 从这里开始
 
-- 用 VS Code 打开本仓库根目录，按 **Ctrl+F5** 启动当前 PySide6 源码工作台。如果运行面板此前选过其他配置，先选择 **DUTPilot V1.3.0 · PySide6 工作台**。该配置使用独立的 `qt-dev-py39` 环境并传入 `--workspace`。[启动配置](.vscode/launch.json)
+- 用 VS Code 打开本仓库根目录，按 **Ctrl+F5** 启动当前 PySide6 源码工作台。如果运行面板此前选过其他配置，先选择 **DUTPilot V1.3.1 · PySide6 工作台**。该配置使用独立的 `qt-dev-py39` 环境并传入 `--workspace`。[启动配置](.vscode/launch.json)
 
 - Qt 后续开发遵循[统一 GUI 设计规范](GUI_DESIGN_GUIDELINES.md)。V1.3.0 迁移交接条件、两份指导书的业务口径和 V1.3.x 增量清单见[升级执行记录](docs/GUI_UPGRADE_EXECUTION_PLAN.md)。
 
@@ -44,7 +44,7 @@
 - Qt 源码入口：`Cheating_machine_execution_tool/run_dutpilot_qt.py`
 - 进入主源码目录执行 `python run_dutpilot_qt.py`。如需打开指定项目，执行 `python run_dutpilot_qt.py "项目目录/project.linecheck.json"`。旧脚本 `run_line_check_assistant.py` 已移除，快捷方式、批处理和计划任务改用 `run_dutpilot_qt.py`，原启动参数可沿用。
 - 日常修改默认只运行相关检查：按影响范围执行必要的局部编译、相关专项测试及差异检查；纯文档只检查内容一致性、链接和差异格式，不运行代码测试。
-- 完整基线：仅在 Git 提交阶段（暂存后的预提交验证及实际提交钩子）执行；Git 提交门禁允许复用输入完全一致且 30 分钟内的完整成功凭证。独立全量回归请求、重大结构调整、标准打包及 `-CheckOnly` 均不触发完整基线。局部行为、显示修改及小范围等价抽取或适配不因涉及已验收功能自动触发完整基线，原复验要求仍保留；详细规则见 [AGENTS.md](AGENTS.md) 和 [开发工作流 §5](.claude/skills/line-check-dev/SKILL.md#5-验证范围与完整基线触发条件)。
+- 完整基线：仅在 Git 提交阶段（暂存后的预提交验证及实际提交/合并提交钩子）执行。主干、发布、业务和未知改动仍必须完整验证，明确准入的文档开发分支可快速验证；输入和级别完全一致的 30 分钟内成功凭证可复用。独立全量回归请求、重大结构调整、标准打包及 `-CheckOnly` 均不触发完整基线。局部行为、显示修改及小范围等价抽取或适配不因涉及已验收功能自动触发完整基线，原复验要求仍保留；详细规则见 [Git 分级验证与凭证复用](docs/GIT_VALIDATION_LEVELS.md)、[AGENTS.md](AGENTS.md) 和 [开发工作流 §5](.claude/skills/line-check-dev/SKILL.md#5-验证范围与完整基线触发条件)。
 
 ## 开发测试与窗口隔离
 
@@ -96,7 +96,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Cheating_machine_execution
 git config --local --unset linecheck.pythonExecutable
 ```
 
-提交时显示实际 Python 路径、版本与位数，进入主源码目录检查完整基线。静态检查先行，GUI 静态预检由正式测试入口执行一次，Tk/Qt 运行时隔离和主线程垃圾回收保护保持不变。实时显示测试进度、阶段/模块和垃圾回收耗时；检查失败保留原始输出和退出码，阻止提交。钩子进程内使用 UTF-8，并将已有 TMPDIR/TEMP/TMP 的 Windows 短路径规范化为完整路径，不修改系统设置。
+提交时显示实际 Python 路径、版本与位数，进入主源码目录按 [分级规则](docs/GIT_VALIDATION_LEVELS.md) 选择验证级别。主干及合并提交保持完整门禁。静态检查先行，GUI 静态预检由正式测试入口执行一次，Tk/Qt 运行时隔离和主线程垃圾回收保护保持不变。实时显示测试进度、阶段/模块和垃圾回收耗时；检查失败保留原始输出和退出码，阻止提交。钩子进程内使用 UTF-8，并将已有 TMPDIR/TEMP/TMP 的 Windows 短路径规范化为完整路径，不修改系统设置。
 
 **提前验证与提交复用：**先用 `git status` 核对并暂存本次拟提交的文件，从仓库根目录执行同一个版本化钩子（不创建提交）：
 
@@ -104,15 +104,15 @@ git config --local --unset linecheck.pythonExecutable
 git hook run pre-commit -- -Force
 ```
 
-这会实际执行八类完整基线。成功后生成位于当前 worktree 的 Git 元数据目录中的 `dutpilot-baseline-v1.json`，记录 Git index、实际工作区内容、测试 ID、全部检查结果、Python 及依赖实际文件和环境指纹、完成时间。相同输入且 30 分钟内提交时，钩子显示 `BASELINE RECEIPT HIT` 和 `ALL CHECKS PASSED (reused)`，不重复跑测试；命中不会延长有效期。凭证不进 Git。任何未暂存差异、未追踪文件、内容/依赖/规则变化、过期、失败、中断或凭证损坏都不能复用；验证前后输入变化也不会签发凭证。
+这会实际执行八类完整基线。成功后生成位于当前 worktree 的 Git 元数据目录中的 `dutpilot-baseline-v1.json`（当前含验证级别的新格式），记录 Git index、实际工作区内容、测试 ID、全部检查结果、Python 及依赖实际文件和环境指纹、完成时间。相同输入且 30 分钟内提交时，完整凭证命中显示 `BASELINE RECEIPT HIT` 和 `ALL CHECKS PASSED (reused)`；快速凭证单独绑定范围并显示 `QUICK VALIDATION PASSED (reused; not full baseline)`，不能用于满足完整门禁。命中不会延长有效期。凭证不进 Git。任何未暂存差异、未追踪文件、内容/依赖/规则变化、过期、失败、中断或凭证损坏都不能复用；验证前后输入变化也不会签发凭证。
 
-也可运行 `git hook run pre-commit` 尝试复用，或从仓库根目录执行原 PowerShell 入口（需要实际重跑时加 `-Force`）：
+也可运行 `git hook run pre-commit` 自动分级和尝试复用，或加 `-- -Full` 明确要求完整级别。仓库根目录的原 PowerShell 入口同样支持 `-Full`（需要实际重跑完整门禁时加 `-Force`）：
 
 ```powershell
 powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Cheating_machine_execution_tool\scripts\run_git_pre_commit.ps1 -Force
 ```
 
-建议提前验证使用 `git hook run`，保证与提交钩子同一解释器/调用环境；不同环境指纹会安全回退完整验证。完整基线脚本由提交门禁调用，不再作为独立完整回归或标准构建入口。原串行路径保持默认；四进程候选实验入口为主源码目录 `python scripts/compare_baseline_parallel.py`，仅做明确候选组的三轮比较，不能替代完整门禁。当前候选 204 项三轮结果一致但未提速，未启用全量并行。
+建议提前验证使用 `git hook run`，保证与提交钩子同一解释器/调用环境；不同环境指纹不可复用，无法核验输入时回退完整验证。完整基线脚本由提交门禁调用，不再作为独立完整回归或标准构建入口。普通快进不调用本地提交钩子，快速候选必须通过完整合并提交门禁后才能用于主干或发布，具体操作与限制见 [分级规则](docs/GIT_VALIDATION_LEVELS.md)。原串行路径保持默认；四进程候选实验入口为主源码目录 `python scripts/compare_baseline_parallel.py`，仅做明确候选组的三轮比较，不能替代完整门禁。当前候选 204 项三轮结果一致但未提速，未启用全量并行。
 
 出现 `Python was not found` 通常是系统命中了 Microsoft Store 占位入口。新入口会明确指出缺少可用的 CPython 3.9.10 x64，并给出指定路径的方法；不会自动安装 Python 或下载依赖。新电脑仍需先安装对应 Python 和项目依赖；需要标准锁定环境时按下节的 `-CheckOnly` 流程准备。若解释器已找到但缺依赖，应修复所选环境后重试，不能跳过提交检查。修改 PATH 后需重启编辑器，使其读取新环境；使用本仓库显式路径配置则不依赖 Python 的 PATH 设置。此优化只影响提交检查，打包标准及入口保持下节规定。
 
@@ -129,7 +129,7 @@ cd .\Cheating_machine_execution_tool
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant.ps1
 ```
 
-脚本首次自动在`%LOCALAPPDATA%\LineCheckAssistant\qt-build-py39`创建独立环境并联网安装锁定依赖；以后复用并检查该环境。正式打包前必须通过正常 Git 提交门禁，脚本检查存在 HEAD 且全仓库无暂存、未暂存或未追踪改动（忽略正常 Git 忽略项），并在环境准备后及产物核验后复核同一提交及干净状态。每次检查版本、隔离状态和依赖，不再重复运行完整基线；任一步失败即停止构建，不跳过门禁或回退全局环境。其他电脑克隆后的干净仓库可直接打包，无需本机历史提交凭证。使用脚本相对位置解析工程路径，支持移动目录、换盘符、中文及空格路径。每次输出独立目录，保留旧包及正在运行的旧程序。
+脚本首次自动在`%LOCALAPPDATA%\LineCheckAssistant\qt-build-py39`创建独立环境并联网安装锁定依赖；以后复用并检查该环境。正式打包前必须使用通过完整 Git 提交门禁的候选（快速门禁不足），脚本检查存在 HEAD 且全仓库无暂存、未暂存或未追踪改动（忽略正常 Git 忽略项），并在环境准备后及产物核验后复核同一提交及干净状态。每次检查版本、隔离状态和依赖，不再重复运行完整基线；任一步失败即停止构建，不跳过门禁或回退全局环境。其他电脑克隆已完整验证的交付提交后的干净仓库可直接打包，无需本机历史提交凭证；构建脚本不能自动证明历史提交实际通过过本地钩子。使用脚本相对位置解析工程路径，支持移动目录、换盘符、中文及空格路径。每次输出独立目录，保留旧包及正在运行的旧程序。
 
 如果Python不在PATH且没有`py`启动器，在构建命令末尾加`-BasePython "实际安装目录\python.exe"`。若希望使用另一个独立环境，加`-PythonExecutable "新环境目录\Scripts\python.exe"`，脚本仍会自动准备并严格检查它。环境被装入额外库时会拒绝构建；可指定新的环境目录重新准备，不改全局Python。
 

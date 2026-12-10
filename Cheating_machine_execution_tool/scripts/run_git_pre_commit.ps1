@@ -1,6 +1,6 @@
-# Validate using one resolved interpreter; reuse only an exact local full-baseline receipt.
+# Validate using one resolved interpreter; reuse only an exact level-specific receipt.
 [CmdletBinding()]
-param([switch]$Force)
+param([switch]$Force, [switch]$Full)
 
 $ErrorActionPreference = 'Stop'
 $sourceRoot = Split-Path -Parent $PSScriptRoot
@@ -25,6 +25,7 @@ try {
         }
         $baselineArgs = @('scripts/verify_baseline.py')
         if (-not $Force) { $baselineArgs += '--reuse' }
+        if (-not $Force -and -not $Full) { $baselineArgs += '--git-auto' }
         & $profile.executable -X utf8 @baselineArgs
         $baselineExit = $LASTEXITCODE
     }

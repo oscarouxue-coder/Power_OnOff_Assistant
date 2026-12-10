@@ -234,7 +234,7 @@ class MonitorActionTests(unittest.TestCase):
         self.start()
         before = self.store.setting("trigger_policy")
         with self.assertRaises(ValueError):
-            self.monitor.apply(self.profile, (TARGET,), DebugTriggerPolicy(channels=(1,), threshold=7), FULL, True, True)
+            self.monitor.apply(self.profile, (TARGET,), DebugTriggerPolicy(channels=(1,), cooldown=75), FULL, True, True)
         self.assertEqual(self.store.setting("trigger_policy"), before)
         self.assertEqual(self.monitor.mode, AUTO)
         self.monitor.finish(self.identifier)

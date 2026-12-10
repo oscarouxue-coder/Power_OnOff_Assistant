@@ -62,7 +62,7 @@ class OnuQueryController:
         elif action != 'poll' and identifier in self.windows:
             dialog = self.windows[identifier]
             dialog.set_busy(self.workspace.closing)
-            dialog.feedback.setText('请求未提交，请稍后重试')
+            dialog.feedback.setText('请求未提交，请稍后重试', state='error')
 
     def handle_result(self, result):
         entry = self.requests.pop(result.identifier, None)
@@ -118,7 +118,7 @@ class OnuQueryController:
         elif action == 'cancel':
             dialog.invalidate_registration()
             dialog.set_busy(False)
-            dialog.feedback.setText('已取消，未启动任务')
+            dialog.feedback.setText('已取消，未启动任务', state='stopped')
         if action in ('register', 'poll') and payload.get('save_confirmation'):
             self._confirm_save(identifier, dialog, payload['save_confirmation'])
         return True

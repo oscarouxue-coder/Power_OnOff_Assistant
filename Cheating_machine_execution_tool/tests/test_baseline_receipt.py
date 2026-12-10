@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -15,6 +17,9 @@ import verify_baseline as baseline
 
 class ReceiptTests(unittest.TestCase):
     def setUp(self):
+        output = redirect_stdout(StringIO())
+        output.__enter__()
+        self.addCleanup(output.__exit__, None, None, None)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / 'receipt.json'
@@ -109,6 +114,52 @@ class ReceiptTests(unittest.TestCase):
                 baseline._validate_with_receipt(self.path.parent, self.path, True)
         self.assertFalse(self.path.exists())
 
+    def test_receipt_level_mismatch_and_quick_expiry(self):
+        with patch.object(receipt.time, 'time', return_value=1000):
+            receipt.write_receipt(self.path, self.inputs, self.checks, level='quick')
+        self.assertTrue(receipt.read_receipt(self.path, self.inputs, ['one'], 1001, level='quick'))
+        self.assertFalse(receipt.read_receipt(self.path, self.inputs, ['one'], 1001, level='full'))
+        self.assertFalse(receipt.read_receipt(self.path, self.inputs, ['one'], 2801, level='quick'))
+
+    def test_quick_receipt_scope_mismatch_is_a_miss(self):
+        first = {**self.inputs, 'scope': {'branch': 'dev/docs/one'}}
+        other = {**self.inputs, 'scope': {'branch': 'dev/docs/two'}}
+        receipt.write_receipt(self.path, first, self.checks, level='quick')
+        self.assertFalse(receipt.read_receipt(self.path, other, ['one'], level='quick'))
+
+    def test_quick_receipt_is_never_a_full_gate_hit(self):
+        scope = {'branch': 'refs/heads/dev/docs/demo', 'head': 'head'}
+        quick_results = [baseline.CheckResult('staged_diff', True, 'ok')] + [
+            result._replace(name='quick_test_modules') if result.name == 'required_baseline_tests' else result
+            for result in self.results()]
+        with patch('git_validation_scope.quick_scope', return_value=scope), \
+                patch.object(baseline, '_checked_inputs', return_value=self.inputs), \
+                patch.object(baseline, '_run_quick', return_value=quick_results) as quick, \
+                patch.object(baseline, '_run_full', return_value=self.results()) as full:
+            self.assertEqual(baseline._validate_with_receipt(self.path.parent, self.path, True, auto=True), 0)
+            original = self.path.read_bytes()
+            self.assertEqual(baseline._validate_with_receipt(self.path.parent, self.path, True, auto=True), 0)
+            self.assertEqual(self.path.read_bytes(), original)
+            quick.assert_called_once()
+            full.assert_not_called()
+            self.assertEqual(baseline._validate_with_receipt(self.path.parent, self.path, True), 0)
+            full.assert_called_once()
+            self.assertEqual(json.loads(self.path.read_text())['level'], 'full')
+            self.assertEqual(baseline._validate_with_receipt(self.path.parent, self.path, True, auto=True), 0)
+            self.assertEqual(json.loads(self.path.read_text())['level'], 'full')
+            full.assert_called_once()
+            quick.assert_called_once()
+
+    def test_unavailable_quick_fingerprint_falls_back_to_full(self):
+        with patch('git_validation_scope.quick_scope', return_value={'branch': 'docs'}), \
+                patch.object(baseline, '_checked_inputs', return_value=None), \
+                patch.object(baseline, '_run_quick') as quick, \
+                patch.object(baseline, '_run_full', return_value=self.results()) as full:
+            self.assertEqual(baseline._validate_with_receipt(self.path.parent, self.path, True, auto=True), 0)
+            quick.assert_not_called()
+            full.assert_called_once()
+            self.assertFalse(self.path.exists())
+
 
 class GitInputTests(unittest.TestCase):
     def git(self, *args):
@@ -145,6 +196,17 @@ class GitInputTests(unittest.TestCase):
         self.git('update-index', '--assume-unchanged', 'source.py')
         with self.assertRaises(receipt.Unavailable):
             receipt._repository(self.root)
+
+    def test_ignored_legacy_input_change_invalidates_receipt(self):
+        relative = 'Cheating_machine_execution_tool/Auto_power_on_off_tool/ignored.py'
+        (self.root / '.gitignore').write_text(relative + '\n')
+        self.git('add', '.gitignore')
+        ignored = self.root / relative
+        ignored.parent.mkdir(parents=True)
+        ignored.write_text('value = 1\n')
+        before = receipt._repository(self.root)
+        ignored.write_text('value = 2\n')
+        self.assertNotEqual(before, receipt._repository(self.root))
 
     def test_receipt_is_in_git_directory(self):
         self.assertEqual(receipt.receipt_path(self.root), self.root / '.git' / receipt.RECEIPT_NAME)

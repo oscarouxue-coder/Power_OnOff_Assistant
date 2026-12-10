@@ -41,7 +41,7 @@ def _create_application(*, column_width_file=None):
         install_window_layout(app, install_column_width_preferences(app, column_width_file))
     app.installEventFilter(FormWheelFilter(app))
     app.setApplicationName('DUTPilot')
-    app.setApplicationVersion('1.3.0')
+    app.setApplicationVersion('1.3.1')
     assets = Path(getattr(sys, '_MEIPASS', runtime_root()))
     install_scrollbar_translation(app, assets)
     app.setWindowIcon(QIcon(str(assets / 'assets/icons/DUTPilot-01.ico')))

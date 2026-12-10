@@ -12,6 +12,17 @@ class PowerDiagnosticEvents:
         self.cycles = {}
         self.stages = {}
         self.attempts = {}
+        self.checks = {}
+
+    def observe_check(self, message):
+        from src.services.ai_investigation import add_check
+        channel, cycle = message['channel'], message['cycle']
+        if cycle < self.cycles.get(channel, 0):
+            return
+        if self.cycles.get(channel) != cycle:
+            self.checks.pop(channel, None)
+        self.cycles[channel] = cycle
+        add_check(self.checks.setdefault(channel, []), message)
 
     def consume(self, run_id, message):
         kind = message.get("type")
@@ -23,13 +34,16 @@ class PowerDiagnosticEvents:
                 str(message.get("event_id", "final")), str(message.get("band", "")),
                 str(message.get("error_code", "")), str(message.get("feature", "power")))]
         if kind == "channel_started":
+            self.checks.pop(channel, None)
             self.cycles[channel] = int(message.get("completed", 0)) + 1
             self.stages.pop(channel, None)
             self.attempts[channel] = resume
             return []
-        if kind in ("channel_result", "channel_ready"):
+        if kind == "channel_result":
             stage, band, feature = self.stages.get(channel, ("power", "", "power"))
-            status = "cancelled" if message.get("cancelled") else ("success" if message.get("ok") else "failed")
+            if not message.get("cancelled") and not isinstance(message.get("ok"), bool):
+                return []
+            status = "cancelled" if message.get("cancelled") else ("success" if message["ok"] else "failed")
             return [DiagnosticEvent(run_id, channel, stage, status,
                     str(message.get("detail") or "通道最终结果"), self.cycles.get(channel, 1),
                     resume + ":final", band, feature=feature)]

@@ -211,6 +211,9 @@ def business_catalog():
             tests=['test_project_management.py', 'test_project_workspace.py', 'test_workspace_platforms.py',
                    'test_project_completion.py', 'test_multi_project_business_validation.py']))
     local_workflows = (
+        ('projects.review_interruption', '现场核对中断任务', 'power_metric_detail.py', '_confirm_review',
+         'interrupted_task_review.save_task_review', 'local_confirmation',
+         '现场情况由本机操作员确认，按原中断回执登记核对记录。', ['test_power_run_overview.py', 'qt_workbench_probe.py']),
         ('ai.native_skills', '原生助手只读技能查询', 'ai_chat_controller.py', 'submit',
          'WorkspaceSkills / run_review / QtExecutionAdapter / CapabilityJobs', 'native.skills.use',
          '本机原生会话在原项目、授权通道与批次范围内复盘、核对配置和读回，不提交设备写操作。',

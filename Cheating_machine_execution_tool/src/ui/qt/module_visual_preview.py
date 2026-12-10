@@ -1,7 +1,7 @@
 """Review high-use module windows with isolated, fictional presentation data."""
 from collections import defaultdict, deque
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from src.ui.qt.typography import set_sized_style, set_terminal_font
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFormLayout, QHBoxLayout,
                                QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout)
 
@@ -37,7 +37,7 @@ QWidget[previewChannel="true"] {{ background: white; border: 1px solid {V13_PALE
 
 
 def _style_dialog(dialog):
-    dialog.setStyleSheet(WORKBENCH_QSS + MODULE_QSS)
+    set_sized_style(dialog, WORKBENCH_QSS + MODULE_QSS)
     outer = dialog.layout()
     outer.setContentsMargins(14, 12, 14, 12)
     outer.setSpacing(8)
@@ -66,7 +66,7 @@ def _style_serial(dialog):
     for view in dialog.views.values():
         status = 'previewStatus' if view['writable'] else 'previewIssue'
         view['status'].setProperty(status, True)
-        view['output'].setFont(QFont('Consolas', 10))
+        set_terminal_font(view['output'], 10)
         view['enter'].setIcon(semantic_icon('play'))
 
 
@@ -79,7 +79,6 @@ def _style_dut(dialog):
     dialog.query_button.setIcon(semantic_icon('inspect'))
     dialog.stop_button.setIcon(semantic_icon('stop'))
     dialog.feedback.setProperty('previewIssue', True)
-    dialog.status.setFont(QFont('Microsoft YaHei UI', 9))
 
 
 def _style_configuration(dialog):

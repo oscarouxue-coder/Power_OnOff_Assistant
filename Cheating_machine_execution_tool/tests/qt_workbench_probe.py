@@ -330,6 +330,86 @@ class QtWorkbenchTests(unittest.TestCase):
         self.window.show()
         QTest.qWait(30)
 
+    def test_tree_highlight_is_continuous_across_child_indentation(self):
+        from PySide6.QtCore import QEvent, QObject, QPointF
+        from PySide6.QtGui import QHoverEvent, QRegion
+        from src.ui.qt.aging_inspection_preview import AgingInspectionPreview
+        from src.ui.qt.theme import V13_PALETTE
+
+        def check_row(tree, index, fill):
+            self.app.processEvents()
+            rect = tree.visualRect(index)
+            image = tree.viewport().grab().toImage()
+            scale = image.devicePixelRatio()
+            seam = rect.left()
+            self.assertGreater(seam, 6)
+
+            def color(x, y):
+                return image.pixelColor(int((x + .5) * scale), int((y + .5) * scale)).name()
+
+            # Across the indentation and above the text/icon, with no interior corners or focus edge.
+            y = rect.top() + 2
+            self.assertEqual({color(x, y) for x in range(6, seam + 2)}, {fill})
+            self.assertEqual(color(seam, rect.center().y()), fill)
+            self.assertEqual(color(rect.right() - 8, rect.center().y()), fill)
+            if tree is self.window.navigation:
+                self.assertEqual(color(0, rect.top()), V13_PALETTE.navigation.lower())
+                self.assertEqual(color(rect.right(), rect.top()), V13_PALETTE.navigation.lower())
+            x = seam // 2
+            edge = color(x, rect.top())
+            self.assertEqual(edge, color(seam + 8, rect.top()))
+            self.assertEqual(edge, fill)
+
+        tree = self.window.navigation
+        group = tree.model().index(0, 0)
+        first = tree.model().index(0, 0, group)
+        second = tree.model().index(1, 0, group)
+        self.window.activateWindow()
+        tree.setFocus()
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualRect(first).center())
+        with self.subTest(view='project', state='clicked'):
+            self.assertTrue(tree.hasFocus())
+            check_row(tree, first, '#156761')
+        QTest.keyClick(tree, Qt.Key.Key_Down)
+        self.assertEqual(tree.currentIndex(), second)
+        QTest.keyClick(tree, Qt.Key.Key_Return)
+        self.assertEqual(self.window.selected_project, second.data(Qt.ItemDataRole.UserRole))
+        self.window.sidebar_search.setFocus()
+        with self.subTest(view='project', state='unfocused'):
+            check_row(tree, second, '#156761')
+
+        class RepaintObserver(QObject):
+            def eventFilter(self, widget, event):
+                if event.type() == QEvent.Type.Paint:
+                    self.region |= event.region()
+                return False
+
+        observer = RepaintObserver()
+        observer.region = QRegion()
+        tree.viewport().installEventFilter(observer)
+        point = QPointF(tree.visualRect(first).center())
+        self.app.sendEvent(tree.viewport(), QHoverEvent(QEvent.Type.HoverMove, point,
+            QPointF(tree.viewport().mapToGlobal(point.toPoint())), QPointF(tree.visualRect(second).center())))
+        self.app.processEvents()
+        tree.viewport().removeEventFilter(observer)
+        self.assertTrue(observer.region.contains(QPoint(6, int(point.y()))), observer.region.boundingRect())
+        with self.subTest(view='project', state='hover'):
+            check_row(tree, first, '#144e58')
+        arrow = QPoint(tree.indentation() // 2, tree.visualRect(group).center().y())
+        for expanded in (False, True):
+            QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=arrow)
+            self.assertEqual(tree.isExpanded(group), expanded)
+
+        preview = AgingInspectionPreview('项目', self.window)
+        self.addCleanup(preview.close)
+        preview.show()
+        preview.activateWindow()
+        preview.tree.setFocus()
+        QTest.keyClick(preview.tree, Qt.Key.Key_Down)
+        self.assertTrue(preview.title.text().endswith(preview.tree.currentItem().text(0)))
+        with self.subTest(view='aging', state='focused'):
+            check_row(preview.tree, preview.tree.currentIndex(), V13_PALETTE.selected_background.lower())
+
     def test_qt_busy_button_appearance_preserves_enabled_styles_and_immediate_lock(self):
         from PySide6.QtWidgets import QDialog, QHBoxLayout
         from src.ui.qt.theme import BusyButtonAppearance, button
@@ -1159,8 +1239,136 @@ class QtWorkbenchTests(unittest.TestCase):
         if directory:
             self.assertTrue(onu.grab().save(str(Path(directory) / 'onu-table.png')))
 
+    def test_feedback_elides_batch_receipts_without_shrinking_chat(self):
+        from dataclasses import replace
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QHelpEvent, QTextDocument
+        from PySide6.QtWidgets import QApplication, QToolTip
+        from src.models.qt_ai_chat import ChatWorkspaceView
+        from src.ui.qt.ai_chat_dialog import AiChatDialog
+
+        dialog = AiChatDialog(self.window.projects[0], self.window)
+        self.addCleanup(dialog.close)
+        self.addCleanup(apply_theme, self.app, self.app.dutpilot_base_points)
+        view = ChatWorkspaceView((), '', (), decision_state='completed')
+        title = '已删除 10 条全局会话'
+        receipt = '\n'.join([title] + [f'会话 {index} <b>DUT&日志</b> 已删除' for index in range(1, 11)])
+        feedback = dialog.feedback
+        dialog.show()
+
+        def show(text):
+            dialog.show_view(replace(view, decision_notice=text))
+            self.app.processEvents()
+
+        def layout_positions():
+            return (feedback.height(), dialog.transcript.height(), dialog.send_button.mapTo(
+                dialog, dialog.send_button.rect().center()).y())
+
+        for points in (9, 12):
+            apply_theme(self.app, points)
+            for width in (900, 1320):
+                dialog.resize(width, 650)
+                show(title)
+                self.assertEqual(feedback.message.text(), title)
+                positions = layout_positions()
+                show(receipt)
+                self.assertEqual(feedback.message.text(), title + '…')
+                self.assertEqual(positions, layout_positions())
+                self.assertEqual(feedback.text(), receipt)
+                self.assertEqual(feedback.message.accessibleName(), receipt)
+        center = feedback.message.rect().center()
+        QApplication.sendEvent(feedback.message, QHelpEvent(
+            QEvent.Type.ToolTip, center, feedback.message.mapToGlobal(center)))
+        tip = QTextDocument()
+        tip.setHtml(QToolTip.text())
+        self.assertEqual(tip.toPlainText(), receipt)
+        QToolTip.hideText()
+
+        long_line = '核对设备连接状态 ' * 48
+        show(long_line)
+        wide = feedback.message.text()
+        dialog.resize(900, 650)
+        self.app.processEvents()
+        narrow = feedback.message.text()
+        self.assertTrue(narrow.endswith('…'))
+        self.assertLess(len(narrow), len(wide))
+        apply_theme(self.app, 9)
+        self.app.processEvents()
+        self.assertGreater(len(feedback.message.text()), len(narrow))
+        show('\n\r\n' + receipt)
+        self.assertEqual(feedback.message.text(), title + '…')
+        feedback.clear()
+        self.assertEqual((feedback.text(), feedback.message.text(), feedback.toolTip()), ('', '', ''))
+
+    def test_chat_focused_combo_popup_keeps_option_text_visible(self):
+        from PySide6.QtTest import QSignalSpy
+        from src.models.qt_ai_chat import ChatWorkspaceView
+        from src.ui.qt.ai_chat_dialog import AiChatDialog
+
+        dialog = AiChatDialog(self.window.projects[0], None)
+        dialog.show_view(ChatWorkspaceView((), '', (), project_permission='ask', permission_revision='fixture'))
+        dialog.set_busy(False)
+        dialog.resize(1320, 650)
+        dialog.show()
+
+        def open_popup(combo):
+            self.app.setActiveWindow(dialog)
+            combo.setFocus()
+            self.app.processEvents()
+            self.assertTrue(combo.isVisible() and combo.isEnabled())
+            combo.showPopup()
+            view = combo.view()
+            self.assertTrue(QTest.qWaitForWindowExposed(view.window(), 2000))
+            # The private desktop needs an active popup to paint the focused item.
+            self.app.setActiveWindow(view.window())
+            view.setFocus()
+            self.assertTrue(view.isVisible())
+            self.assertTrue(view.hasFocus())
+            return view
+
+        for combo in (dialog.engine, dialog.permission_choice):
+            with self.subTest(combo=combo.accessibleName()):
+                original = combo.currentIndex()
+                activated = QSignalSpy(combo.activated)
+                view = open_popup(combo)
+                self.addCleanup(combo.hidePopup)
+                QTest.keyClick(view, Qt.Key_Home)
+                for row in range(combo.count()):
+                    if row:
+                        QTest.keyClick(view, Qt.Key_Down)
+                    index = view.currentIndex()
+                    self.assertEqual(index.row(), row)
+                    # Measure the label itself so empty row space cannot satisfy the ink check.
+                    label = view.visualRect(index).adjusted(3, 2, -3, -2)
+                    label.setWidth(min(label.width(), view.fontMetrics().horizontalAdvance(combo.itemText(row))))
+                    image = view.viewport().grab(label).toImage()
+                    ink = sum(image.pixelColor(x, y).lightness() < 120
+                              for y in range(image.height()) for x in range(image.width()))
+                    self.assertGreater(ink, 10, combo.itemText(row))
+                QTest.keyClick(view, Qt.Key_Escape)
+                self.assertFalse(view.isVisible())
+                self.assertEqual(combo.currentIndex(), original)
+                self.assertEqual(activated.count(), 0)
+
+                view = open_popup(combo)
+                target = (original + 1) % combo.count()
+                QTest.keyClick(view, Qt.Key_Home)
+                for _ in range(target):
+                    QTest.keyClick(view, Qt.Key_Down)
+                QTest.keyClick(view, Qt.Key_Return)
+                self.assertFalse(view.isVisible())
+                self.assertEqual(activated.count(), 1)
+                self.assertEqual(activated.at(0), [target])
+                view = open_popup(combo)
+                index = view.model().index(original, 0)
+                QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualRect(index).center())
+                self.assertFalse(view.isVisible())
+                self.assertEqual(activated.count(), 2)
+                self.assertEqual(activated.at(1), [original])
+
     def test_qt_monitor_confirms_only_checked_project_channels(self):
         from PySide6.QtGui import QPalette
+        from PySide6.QtWidgets import QLabel
         from src.models.ai_diagnostics import MonitorStatus
         from src.models.qt_ai_chat import ChatSessionView, ChatWorkspaceView
         from src.ui.qt.ai_chat_dialog import AiChatDialog
@@ -1205,7 +1413,10 @@ class QtWorkbenchTests(unittest.TestCase):
                 self.assertEqual(dialog.monitor_status.isVisible(), bool(tasks))
                 if tasks:
                     self.assertIn(tasks, dialog.monitor_button.toolTip())
-                    self.assertIn(color, dialog.monitor_status.styleSheet())
+                    feedback = dialog.monitor_status
+                    self.assertEqual(feedback.message.palette().color(feedback.message.foregroundRole()).name(),
+                                     color.lower())
+                    self.assertTrue(feedback.status_icon.isVisible())
                     self.assertLess(dialog.monitor_button.geometry().bottom(), dialog.monitor_status.geometry().top())
                     self.assertLess(dialog.monitor_status.geometry().bottom(), dialog.sessions.geometry().top())
                     self.assertGreaterEqual(dialog.monitor_status.height(),
@@ -1249,6 +1460,51 @@ class QtWorkbenchTests(unittest.TestCase):
             permission='ask', targets=[(2, 'CH2'), (7, 'CH7')], active=[], policy=dict(features=['ping']),
             status=dict(enabled=False, queued=0, running=0, cleaning=0, waiting_approval=0))
         all_features = ('power', 'telnet', 'wifi', 'ping')
+        enabled_status = dict(monitor_view['status'], enabled=True)
+        dialog.show_monitor(dict(monitor_view, permission='full_access'))
+        panel = dialog.monitor_dialog
+        primary = panel.apply_button
+        self.assertNotIn('连续异常次数', [label.text() for label in panel.findChildren(QLabel)])
+        self.assertEqual(panel.keywords.placeholderText(), '可选，匹配时提前诊断')
+        self.assertEqual(panel.codes.placeholderText(), panel.keywords.placeholderText())
+        panel.cooldown.setValue(80)
+        panel.keywords.setText('待确认')
+        for enabled, checked, full_label, ask_label in (
+                (False, False, '确认授权所选通道完全访问', '确认监控设置'),
+                (False, True, '授权完全访问并开启监控', '应用设置并开启监控'),
+                (True, True, '确认授权所选通道完全访问', '确认监控设置'),
+                (True, False, '确认完全访问设置并关闭监控', '应用设置并关闭监控'),
+                (False, False, '确认授权所选通道完全访问', '确认监控设置')):
+            panel.automatic.setChecked(checked)
+            panel.update_status(enabled_status if enabled else monitor_view['status'])
+            self.assertEqual(panel.automatic.isChecked(), checked)
+            self.assertEqual((panel.cooldown.value(), panel.keywords.text()), (80, '待确认'))
+            self.assertEqual(primary.menu() is not None, enabled)
+            for permission, label in (('full_access', full_label), ('ask', ask_label)):
+                panel.permission.setCurrentIndex(panel.permission.findData(permission))
+                self.assertEqual(primary.text(), label)
+        panel.reject()
+        self.assertEqual(submitted, [])
+
+        dialog.show_monitor(dict(monitor_view, status=enabled_status, active=[2]))
+        panel = dialog.monitor_dialog
+        panel.channels.item(0).setCheckState(Qt.Unchecked)
+        panel.keywords.setText('丢弃此次编辑')
+        primary = panel.apply_button
+        menu = primary.menu()
+        self.assertEqual([action.text() for action in menu.actions()], ['关闭自动监控'])
+        opened = []
+        def select_close():
+            opened.append((menu.isVisible(), list(submitted)))
+            QTest.keyClick(menu, Qt.Key_Down)
+            QTest.keyClick(menu, Qt.Key_Return)
+            menu.close()
+        QTimer.singleShot(0, select_close)
+        QTest.mouseClick(primary, Qt.LeftButton, pos=QPoint(primary.width() - 5, primary.height() // 2))
+        self.app.processEvents()
+        self.assertEqual(opened, [(True, [])])
+        self.assertEqual(submitted, [('ai_chat_monitor_off', ())])
+        submitted.clear()
         dialog.show_monitor(dict(monitor_view, policy={}))
         panel = dialog.monitor_dialog
         self.assertFalse(panel.automatic.isChecked())
@@ -1258,9 +1514,10 @@ class QtWorkbenchTests(unittest.TestCase):
         self.assertTrue(panel.automatic.font().bold())
         self.assertGreaterEqual(panel.automatic.width(), panel.automatic.sizeHint().width())
         QTest.keyClick(panel.automatic, Qt.Key_Space)
-        QTest.mouseClick(panel.apply_button, Qt.LeftButton)
+        panel.apply_button.setFocus(Qt.TabFocusReason)
+        QTest.keyClick(panel.apply_button, Qt.Key_Space)
         self.assertEqual(submitted.pop(), ('ai_chat_monitor_apply',
-            ('fixture', (2,), all_features, 3, 60, (), (), True, 'ask')))
+            ('fixture', (2,), all_features, 60, (), (), True, 'ask')))
         dialog.show_monitor(monitor_view)
         panel = dialog.monitor_dialog
         panel.automatic.click()
@@ -1277,7 +1534,7 @@ class QtWorkbenchTests(unittest.TestCase):
         self.assertIn('等待验证', panel.status.text())
         panel.channels.item(1).setCheckState(Qt.Checked)
         panel.automatic.setChecked(True)
-        panel.threshold.setValue(5)
+        panel.cooldown.setValue(75)
         panel.keywords.setText('断流;超时')
         output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         if output:
@@ -1285,7 +1542,7 @@ class QtWorkbenchTests(unittest.TestCase):
             self.assertTrue(panel.grab().save(str(Path(output) / 'qt-channel-diagnostics.png')))
         QTest.mouseClick(panel.apply_button, Qt.LeftButton)
         self.assertEqual(submitted, [('ai_chat_monitor_apply',
-            ('fixture', (7,), all_features, 5, 60, ('断流', '超时'), (), True, 'ask'))])
+            ('fixture', (7,), all_features, 75, ('断流', '超时'), (), True, 'ask'))])
         submitted.clear()
         dialog.show_monitor(dict(token='chat-fixture', model='fixture', provider='fixture', chat_scope=True,
             permission='auto_review', targets=[(2, 'CH2'), (7, 'CH7')], active=[], policy=dict(features=['ping']),
@@ -1297,7 +1554,7 @@ class QtWorkbenchTests(unittest.TestCase):
         self.assertEqual([panel.channels.item(i).checkState() for i in range(2)], [Qt.Checked, Qt.Checked])
         QTest.mouseClick(panel.apply_button, Qt.LeftButton)
         self.assertEqual(submitted, [('ai_chat_monitor_apply',
-            ('chat-fixture', (2, 7), ('ping',), 3, 60, (), (), False, 'auto_review'))])
+            ('chat-fixture', (2, 7), ('ping',), 60, (), (), False, 'auto_review'))])
         submitted.clear()
         question = '查询 DUT07 的软件版本'
         dialog.show_view(replace(target_view, running=False))
@@ -1335,7 +1592,7 @@ class QtWorkbenchTests(unittest.TestCase):
         dialog.action_requested.connect(submit_authorization)
         QTest.mouseClick(dialog.monitor_dialog.apply_button, Qt.LeftButton)
         self.assertEqual(submitted, [('ai_chat_monitor_apply',
-            ('send-fixture', (7,), ('ping',), 3, 60, (), (), False, 'ask'))])
+            ('send-fixture', (7,), ('ping',), 60, (), (), False, 'ask'))])
         self.assertEqual(dialog.composer.toPlainText(), question)
         self.assertEqual(controller.submitted_inputs[2], ('thread-a', question))
         controller.handle_result(ProjectCommandResult(2, 'ai_chat_monitor_apply', dialog.project_id,
@@ -1665,6 +1922,89 @@ class QtWorkbenchTests(unittest.TestCase):
         dialog.track_reply((view.selected, submitted), replace(view, running=True))
         self.assertNotIn('fixture', dialog.pending_inputs)
         dialog.close()
+
+    def test_qt_report_and_chat_share_reply_formatting(self):
+        from dataclasses import replace
+        from PySide6.QtGui import QFont
+        from src.models.qt_ai_chat import ChatMessageView, ChatSessionView, ChatWorkspaceView
+        from src.models.qt_ai_reports import ReportDetail, ReportRow, ReportView
+        from src.ui.qt.ai_chat_dialog import AiChatDialog
+        from src.ui.qt.ai_report_dialog import AiReportDialog
+
+        project = self.window.projects[0]
+        report = AiReportDialog(project, self.window)
+        chat = AiChatDialog(project, self.window)
+        self.addCleanup(report.close)
+        self.addCleanup(chat.close)
+        markdown = ('# DUT01 诊断报告\n\n### 1. 已观察事实\n**事实 A**　设备返回了命令输出。\n'
+                    '- 检查状态为 `retry`，当前记录为 `attempt=0:4`。\n  - 核对回显的结束标记。\n\n'
+                    '### 2. 回显节选\n```text\n  ONU State: O2\n\t**日志原文**\n```')
+        evidence = '## 原始日志\n\t**字段**  `retry`\nC:\\logs\\_raw.log'
+        row = ReportRow('sample', 'DUT01 命令回显检查', '2026-12-10 10:15:00', '1', '', '', '完成', False)
+        detail = ReportDetail(row.identifier, markdown, evidence, 'r1')
+        report.show_view(ReportView((row,), detail))
+        stamp = row.created
+        session = ChatSessionView('chat', 'DUT01 命令回显检查', '普通问答', '测试模型', '可继续')
+        messages = (ChatMessageView('user', 'DUT01 为什么重试？', stamp, 'text'),
+                    ChatMessageView('assistant', markdown, stamp, 'text'))
+        chat.show_view(ChatWorkspaceView((session,), 'chat', messages, writable=True))
+        chat.set_busy(False)
+        report.show()
+        chat.show()
+        QTest.qWait(50)
+        for editor in (report.analysis, chat.transcript):
+            document = editor.document()
+            self.assertTrue(editor.isReadOnly())
+            self.assertNotIn('###', editor.toPlainText())
+            self.assertEqual(document.find('1. 已观察事实').charFormat().fontWeight(), QFont.Weight.Bold)
+            self.assertEqual(document.find('事实 A').charFormat().fontWeight(), QFont.Weight.Bold)
+            self.assertIn('Consolas', document.find('attempt=0:4').charFormat().fontFamilies())
+            self.assertIn('  ONU State: O2\n\t**日志原文**', editor.toPlainText())
+            self.assertGreater(document.find('核对回显').blockFormat().leftMargin(),
+                               document.find('检查状态').blockFormat().leftMargin())
+        self.assertTrue(chat.transcript.toPlainText().endswith(report.analysis.toPlainText()))
+        self.assertTrue(report.analysis.toPlainText().startswith('DUT01 诊断报告'))
+        report.evidence.selectAll()
+        self.assertEqual(report.evidence.textCursor().selection().toPlainText(), evidence)
+        output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+        if output:
+            for widget, name in ((report, 'diagnostic-report'), (chat, 'ai-chat')):
+                self.assertTrue(widget.grab().save(str(Path(output) / (name + '.png'))))
+
+        original_points = self.app.dutpilot_base_points
+        with patch.object(self.app, 'dutpilot_column_widths', None, create=True):
+            try:
+                apply_theme(self.app, 12)
+                for editor in (report.analysis, chat.transcript):
+                    title = editor.document().find('1. 已观察事实').charFormat()
+                    self.assertAlmostEqual(title.fontPointSize(), 11 * 12 / 9, places=2)
+                    self.assertIn('Consolas', editor.document().find('retry').charFormat().fontFamilies())
+            finally:
+                apply_theme(self.app, original_points)
+
+        long_text = ('已观察事实：\n```text\n原因假设\n```\n' + '返回字段' * 100 + '\n等待下一轮\n' * 60)
+        long_detail = replace(detail, analysis=long_text, revision='r2')
+        report.resize(620, 360)
+        report.show_detail(long_detail)
+        QTest.qWait(30)
+        editor = report.analysis
+        self.assertEqual(editor.document().find('已观察事实：').charFormat().fontWeight(), QFont.Weight.Bold)
+        self.assertNotEqual(editor.document().find('原因假设').charFormat().fontWeight(), QFont.Weight.Bold)
+        self.assertEqual(editor.horizontalScrollBar().maximum(), 0)
+        editor.setTextCursor(editor.document().find('等待下一轮'))
+        scroll = editor.verticalScrollBar()
+        scroll.setValue(scroll.maximum() // 2)
+        offset = scroll.value()
+        self.assertGreater(offset, 0)
+        for refreshed in (long_detail, replace(long_detail, analysis=long_text + '结束', revision='r3')):
+            report.show_detail(refreshed)
+            self.assertEqual(editor.textCursor().selectedText(), '等待下一轮')
+            self.assertEqual(scroll.value(), offset)
+        report.show_detail(replace(long_detail, identifier='another'))
+        self.assertEqual(scroll.value(), 0)
+        self.assertFalse(editor.textCursor().hasSelection())
+        report.show_detail(None)
+        self.assertEqual(editor.toPlainText(), '')
 
     def test_qt_session_list_distinguishes_threads_and_preserves_selection_on_refresh(self):
         from dataclasses import replace
@@ -2084,10 +2424,12 @@ class QtWorkbenchTests(unittest.TestCase):
         self.window.set_projects((replace(busy, state='completed'), waiting, done, uncertain, busy))
         board = self.window.dashboard
         self.assertEqual(self.window.navigation_model.item(0).rowCount(), 2)
-        self.assertEqual([label.text() for label in board.metric_numbers], ['4', '1', '1', '1', '2', '1'])
+        caption = '共 4 个项目 · 运行中 1 · 需关注 2 · 等待中 1'
+        self.assertEqual(board.summary.accessibleName(), caption)
         for key, expected in (('running', {'a'}), ('queued', {'b'}), ('completed', {'c'}),
                               ('attention', {'a', 'd'}), ('unknown', {'d'}), ('active', {'a', 'b'})):
             board.state_filter.setCurrentIndex(board.state_filter.findData(key))
+            self.assertEqual(board.summary.accessibleName(), caption)
             for view in (board.table, board.cards):
                 model = view.model()
                 self.assertEqual({model.index(row, 0).data(Qt.UserRole).project_id
@@ -2098,16 +2440,24 @@ class QtWorkbenchTests(unittest.TestCase):
         for width in (1480, 850):
             self.window.resize(width, 750)
             self.app.processEvents()
-            for card in board.metric_cards:
-                self.assertTrue(card.isVisible())
-                self.assertTrue(board.rect().contains(card.geometry()))
-                self.assertGreaterEqual(card.width(), card.minimumSizeHint().width())
-            for idx, card in enumerate(board.metric_cards):
-                self.assertTrue(all(not card.geometry().intersects(other.geometry())
-                                    for other in board.metric_cards[idx + 1:]))
+            summary = board.summary
+            self.assertTrue(summary.isVisible())
+            self.assertGreaterEqual(summary.width(), summary.sizeHint().width())
+            self.assertTrue(board.filter_bar.rect().contains(summary.geometry()))
+            controls = (board.search, board.state_filter, board.cards_button, board.list_button)
+            for control in controls:
+                self.assertTrue(board.filter_bar.rect().contains(control.geometry()),
+                                (width, board.filter_bar.size(), control, control.geometry()))
+                self.assertFalse(control.geometry().intersects(summary.geometry()))
+            if width == 850:
+                self.assertLess(summary.geometry().bottom(), min(control.y() for control in controls))
+            else:
+                self.assertLess(summary.geometry().right(), board.search.x())
+                self.assertLessEqual(summary.y(), board.search.geometry().center().y())
+                self.assertGreaterEqual(summary.geometry().bottom(), board.search.geometry().center().y())
 
     def test_demo_metrics_keep_task_and_health_distinct(self):
-        self.assertEqual([w.text() for w in self.window.dashboard.metric_numbers], ['5', '3', '1', '0', '1', '0'])
+        self.assertEqual(self.window.dashboard.summary.accessibleName(), '共 5 个项目 · 运行中 3 · 需关注 1 · 等待中 1')
         aging = self.window.projects[-1]
         self.assertEqual(aging.state, 'pending')
         self.assertIsNone(aging.progress)
@@ -2316,10 +2666,10 @@ class QtWorkbenchTests(unittest.TestCase):
 
         first, second = detail.channels.tiles[:2]
         first.setFocus(Qt.FocusReason.TabFocusReason)
+        before_focus = second.grab().toImage()
         QTest.keyClick(first, Qt.Key.Key_Tab)
         self.assertTrue(second.hasFocus())
-        focused = second.grab().toImage()
-        self.assertEqual(focused.pixelColor(focused.width() // 2, 0).name(), V13_PALETTE.info.lower())
+        self.assertEqual(second.grab().toImage(), before_focus)
         self.assertEqual(tile_colors(second)[1], V13_PALETTE.brand.lower())
         QTest.mouseClick(first, Qt.MouseButton.LeftButton)
         dialog = detail.dialogs[-1]
@@ -2388,6 +2738,18 @@ class QtWorkbenchTests(unittest.TestCase):
 
     def test_cards_table_search_and_navigation_share_identity(self):
         dashboard = self.window.dashboard
+        cards = dashboard.cards
+        cards.setCurrentIndex(dashboard.proxy.index(0, 0))
+        self.window.activateWindow()
+        dashboard.search.setFocus()
+        edge = cards.visualRect(cards.currentIndex())
+        edge.setHeight(4)
+        self.assertTrue(cards.isVisible() and edge.width() > 0)
+        before_focus = cards.viewport().grab(edge).toImage()
+        cards.setFocus(Qt.FocusReason.TabFocusReason)
+        self.app.processEvents()
+        self.assertTrue(cards.hasFocus())
+        self.assertEqual(cards.viewport().grab(edge).toImage(), before_focus)
         dashboard.set_mode(1)
         dashboard.search.setText('上下电')
         self.assertEqual(dashboard.proxy.rowCount(), 2)
@@ -2715,6 +3077,97 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.window.show()
         self.wait_for(lambda: self.controller.ready)
         self.startup_window_count = self.scope.runtime.created_windows - startup_windows
+
+    def test_qt_global_font_presets_update_open_windows_and_keep_active_task(self):
+        from collections import defaultdict, deque
+        from src.ui.qt.serial_terminal_dialog import SerialTerminalDialog
+        from src.ui.qt.visual_preview_data import module_preview_snapshots
+        from PySide6.QtWidgets import QBoxLayout, QMessageBox
+        from src.ui.qt.app_update_dialog import AppUpdateDialog
+        from src.ui.qt.column_widths import ColumnWidthPreferences
+        from src.ui.qt.typography import base_points
+
+        engine, project = self._configured_execution()
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            self.wait_for(self.window.detail.start_button.isEnabled)
+            self.window.detail.start_button.click()
+            self.wait_for(lambda: engine.started.is_set() and self.window.projects[0].state == 'running')
+        active = self.window.projects[0].run_id
+        self.window.show_all_projects()
+        panel = self.window.logs
+        panel.search.setText('字号测试')
+        panel.auto_scroll.setChecked(False)
+        document = panel.text.document()
+        settings = self.window.settings_action.menu()
+        self.assertIs(settings, self.window.sidebar_settings_button.menu())
+        menu = self.controller.font_menu
+        self.assertIn(menu.menuAction(), settings.actions())
+        actions = {a.data(): a for a in menu.actions()}
+        self.assertTrue(actions[9].isChecked())
+        dialog = AppUpdateDialog(self.controller.app_update)
+        self.addCleanup(dialog.close)
+        dialog.show()
+        serial = SerialTerminalDialog(module_preview_snapshots()[0], defaultdict(deque))
+        self.addCleanup(serial.close)
+        serial.show()
+        terminal = next(iter(serial.views.values()))['output']
+        terminal_before = terminal.toPlainText()
+        ini = self.root / 'appearance.ini'
+        store = ColumnWidthPreferences(self.app, ini)
+        with patch.object(self.app, 'dutpilot_column_widths', store, create=True):
+            try:
+                for number, points in enumerate((10, 12, 9, 12)):
+                    panel.append_batch((LogView('12:00:00', 'INFO', project, '测试项目', f'字号测试{number}', active),))
+                    actions[points].trigger()
+                    self.app.processEvents()
+                    self.assertEqual([a.data() for a in actions.values() if a.isChecked()], [points])
+                    self.assertEqual(base_points(), points)
+                    for widget in (menu, self.window.sidebar_settings_button, panel.search, panel.text):
+                        self.assertAlmostEqual(widget.font().pointSizeF(), points, places=1, msg=type(widget).__name__)
+                    self.assertEqual(panel.text.font().family(), 'Consolas')
+                    self.assertAlmostEqual(terminal.font().pointSizeF(), points * 10 / 9, places=1)
+                    self.assertEqual(terminal.font().family(), 'Consolas')
+                    self.assertEqual(terminal.toPlainText(), terminal_before)
+                    self.assertEqual(dialog.current_caption.font().pixelSize(), round(14 * points / 9))
+                    self.assertEqual(self.window.dashboard.cards.gridSize().height(), round(174 * points / 9))
+                    self.assertEqual(self.window.dashboard.table.verticalHeader().defaultSectionSize(), round(38 * points / 9))
+                    self.assertIs(panel.text.document(), document)
+                    self.assertEqual(panel.search.text(), '字号测试')
+                    self.assertFalse(panel.auto_scroll.isChecked())
+                    for index in range(number + 1):
+                        self.assertIn(f'字号测试{index}', panel.text.toPlainText())
+                    capture = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+                    if capture and number in (2, 3):
+                        path = Path(capture) / f'workspace-font-{points}pt.png'
+                        self.assertTrue(self.window.grab().save(str(path)))
+                later = AppUpdateDialog(self.controller.app_update)
+                self.addCleanup(later.close)
+                later.show()
+                self.assertEqual(later.current_caption.font().pixelSize(), dialog.current_caption.font().pixelSize())
+                self.window.resize(820, 720)
+                QTest.qWait(50)
+                self.assertEqual(panel.toolbar_rows.direction(), QBoxLayout.Direction.TopToBottom)
+                for control in (panel.search, panel.export_button, panel.fold_button):
+                    self.assertTrue(control.isVisible())
+                    self.assertTrue(panel.rect().contains(control.mapTo(panel, control.rect().bottomRight())))
+                self.assertEqual(self.window.projects[0].run_id, active)
+                self.assertEqual(self.window.projects[0].state, 'running')
+                self.assertEqual(len(engine.calls), 1)
+                store.flush()
+                with patch.object(self.app, 'dutpilot_column_widths', None):
+                    apply_theme(self.app)
+                    self.assertEqual(base_points(), 9)
+                with patch.object(self.app, 'dutpilot_column_widths', ColumnWidthPreferences(self.app, ini)):
+                    apply_theme(self.app)
+                    self.assertEqual(base_points(), 12)
+                store.remember_font_points('broken')
+                store.flush()
+                with patch.object(self.app, 'dutpilot_column_widths', ColumnWidthPreferences(self.app, ini)):
+                    apply_theme(self.app)
+                    self.assertEqual(base_points(), 9)
+            finally:
+                apply_theme(self.app, 9)
+                engine.finish.set()
 
     def test_qt_project_question_continues_from_visible_composer_once(self):
         from src.core.ai_client import DiagnosticModelClient
@@ -3631,7 +4084,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         owner = self.controller.app_update
         portable = PortableUpdate(self.root)
         owner.worker.portable = portable
-        (self.root / 'VERSION_INFO.txt').write_text('DUTPilot V1.3.0')
+        (self.root / 'VERSION_INFO.txt').write_text('DUTPilot V1.3.1')
         data = release_archive()
         client = Mock()
         release = release_payload(version='v1.4.0')
@@ -3644,6 +4097,10 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.wait_for(lambda: owner.dialog.update is not None)
         owner.dialog.primary.click()
         self.wait_for(lambda: owner.dialog.record is not None)
+        self.assertEqual(owner.dialog.latest_caption.text(), '已下载版本')
+        self.assertEqual(owner.dialog.latest_version.text(), 'v1.4.0')
+        self.assertEqual(owner.dialog.badge_text.text(), '待重启')
+        self.assertTrue(owner.dialog.progress.isHidden())
         owner.dialog.dismiss.click()
         self.assertIsNone(owner.dialog)
         with patch.object(owner, 'blocked_reason', return_value='测试尚在运行'):
@@ -3669,27 +4126,80 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         from unittest.mock import Mock
         from PySide6.QtGui import QDesktopServices
         from PySide6.QtWidgets import QFileDialog, QMessageBox
-        from src.core.github_release_client import DownloadCancelled
+        from datetime import datetime, timezone
+        from PySide6.QtWidgets import QLabel
+        from src.core.github_release_client import DownloadCancelled, GitHubReleaseError
         from src.services.app_update_service import AppUpdateService
         from test_app_update import ZIP_CONTENT, ZIP_HASH, release_payload
 
         app_update = self.controller.app_update
         client = Mock()
-        client.latest_release.return_value = release_payload(version='v1.4.0')
+        current = release_payload(version='v1.3.1')
+        current['body'] = ('## 本版更新\n\n'
+                           '- 使用 Qt 多项目工作台集中查看各项目的挂测进度、设备状态和串口日志。\n'
+                           '- 开关机挂测支持同一项目组合多台程控电源，并按 DUT 查看历史轮次。\n\n'
+                           '## 下载与升级\n\n'
+                           '1. 下载完整便携包和校验文件。\n'
+                           '2. 运行 `Get-FileHash .\\DUTPilot_portable.zip -Algorithm SHA256`，核对文件哈希。')
+        current['published_at'] = '2026-12-08T15:13:14Z'
+        newer = release_payload(version='v1.4.0')
+        newer['body'] = current['body'].replace('本版更新', '修复与新增功能')
+        client.latest_release.side_effect = [current, GitHubReleaseError('离线检查失败'), newer, newer]
         client.read_text_asset.return_value = ZIP_HASH + '  DUTPilot_portable.zip'
         app_update.worker.service_factory = lambda: AppUpdateService(client)
         self.assertTrue(self.window.settings_button.isEnabled())
         client.latest_release.assert_not_called()
         self.controller.update_action.trigger()
-        self.wait_for(lambda: app_update.dialog is not None and app_update.dialog.update is not None)
         dialog = app_update.dialog
-        self.assertIn('当前版本 1.3.0', dialog.summary.text())
-        self.assertIn('v1.4.0', dialog.summary.text())
+        self.assertEqual(dialog.current_version.text(), 'v1.3.1')
+        self.assertEqual(dialog.latest_version.text(), '查询中…')
+        self.assertEqual(dialog.badge_text.text(), '检查中')
+        self.wait_for(lambda: app_update.worker.idle)
+        self.assertEqual(dialog.badge_text.text(), '已是最新')
+        self.assertEqual(dialog.latest_version.text(), 'v1.3.1')
+        self.assertFalse(dialog.latest_version.property('highlight'))
+        self.assertTrue(dialog.progress.isHidden())
+        self.assertFalse(any('先备份旧版配置' in w.text() for w in dialog.findChildren(QLabel)))
+        dialog.layout().activate()
+        notes_card = dialog.notes.parentWidget()
+        footer_gap = dialog.primary.y() - notes_card.geometry().bottom() - 1
+        self.assertEqual(footer_gap, dialog.layout().spacing())
+        local = datetime(2026, 12, 8, 15, 13, tzinfo=timezone.utc).astimezone()
+        self.assertEqual(dialog.release_date.text(), f'发布日期  {local:%Y-%m-%d %H:%M}')
+        self.assertEqual(dialog.notes.document().firstBlock().blockFormat().headingLevel(), 2)
+        self.assertIn('Get-FileHash', dialog.notes.toPlainText())
+        self.assertEqual(dialog.notes.horizontalScrollBar().maximum(), 0)
+        output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+        if output:
+            QTest.qWait(60)
+            self.assertTrue(dialog.grab().save(str(Path(output) / 'app-update-current.png')))
+        dialog.primary.click()
+        self.wait_for(lambda: app_update.worker.idle)
+        self.assertEqual(dialog.badge_text.text(), '检查失败')
+        self.assertEqual(dialog.latest_version.text(), '未获取')
+        self.assertIn('离线检查失败', dialog.status.text())
+        self.assertTrue(dialog.status.isVisible())
+        self.assertTrue(dialog.notes.document().isEmpty())
+        dialog.primary.click()
+        self.wait_for(lambda: dialog.update is not None)
+        self.assertEqual(dialog.badge_text.text(), '发现新版')
+        self.assertEqual(dialog.latest_version.text(), 'v1.4.0')
+        self.assertTrue(dialog.latest_version.property('highlight'))
+        self.assertTrue(dialog.package_size.isVisible())
+        self.assertTrue(dialog.progress.isHidden())
+        QTest.qWait(60)  # Qt posts the layout request after the asynchronous caption change.
+        for widget in (dialog.current_caption, dialog.latest_caption, dialog.current_version, dialog.latest_version,
+                       dialog.badge_text, dialog.primary, dialog.dismiss):
+            self.assertTrue(widget.isVisible())
+            self.assertGreaterEqual(widget.width(), widget.fontMetrics().horizontalAdvance(widget.text()), widget.text())
+            self.assertTrue(dialog.rect().contains(widget.mapTo(dialog, widget.rect().bottomRight())))
+        self.assertLess(dialog.current_version.mapTo(dialog, dialog.current_version.rect().topRight()).x(),
+                        dialog.latest_version.mapTo(dialog, QPoint()).x())
         self.assertIn('修复与新增功能', dialog.notes.toPlainText())
-        self.assertIn('2026-10-16', dialog.release_date.text())
+        released = datetime(2026, 10, 16, 1, tzinfo=timezone.utc).astimezone()
+        self.assertEqual(dialog.release_date.text(), f'发布日期  {released:%Y-%m-%d %H:%M}')
         self.assertFalse(dialog.progress.isTextVisible())
         self.assertLessEqual(dialog.height(), dialog.screen().availableGeometry().height())
-        output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         if output:
             QTest.qWait(60)
             self.assertTrue(dialog.grab().save(str(Path(output) / 'app-update-found.png')))
@@ -3714,6 +4224,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             client.download_asset.side_effect = stream(b'x' + ZIP_CONTENT[1:])
             dialog.primary.click()
             self.wait_for(lambda: 'SHA256 校验失败' in dialog.status.text())
+            self.assertEqual(dialog.badge_text.text(), '下载失败')
+            self.assertTrue(dialog.progress.isHidden())
             self.assertEqual(destination.read_bytes(), b'keep original destination')
             self.assertEqual(tuple(self.root.glob('.*.part')), ())
             client.download_asset.side_effect = stream(ZIP_CONTENT)
@@ -3721,6 +4233,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.wait_for(lambda: dialog.saved_path == destination)
         self.assertEqual(destination.read_bytes(), ZIP_CONTENT)
         self.assertIn('SHA256 校验通过', dialog.status.text())
+        self.assertEqual(dialog.badge_text.text(), '已下载')
+        self.assertTrue(dialog.progress.isHidden())
         self.assertEqual(dialog.progress.value(), 100)
         log_started, allow_write = threading.Event(), threading.Event()
         write_log = app_update.worker._write_log
@@ -3763,9 +4277,13 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(pending), 'ZIP')):
             dialog.primary.click()
         self.wait_for(lambda: entered.is_set() and dialog.progress.value() > 0)
+        self.assertTrue(dialog.progress.isVisible())
         self.controller.submit('create', self.root / 'independent-project', '网络读取期间的项目')
         self.wait_for(lambda: len(self.window.projects) == 1)
         self.assertFalse(app_update.worker.idle)
+        dialog.dismiss.click()
+        self.assertEqual(dialog.badge_text.text(), '取消中')
+        self.assertFalse(dialog.dismiss.isEnabled())
         self.controller.request_close()
         self.wait_for(lambda: stopping.is_set() and self.controller.adapter.closed.is_set())
         self.assertTrue(self.window.isVisible())
@@ -3800,7 +4318,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.controller.save_project()
         self.wait_for(lambda: 'save' in self.window.logs.text.toPlainText())
         self.window.show_dashboard()
-        self.assertEqual([w.text() for w in self.window.dashboard.metric_numbers], ['2', '0', '0', '0', '0', '0'])
+        self.assertEqual(self.window.dashboard.summary.accessibleName(), '共 2 个项目 · 运行中 0 · 需关注 0')
         output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         if output:
             Path(output).mkdir(parents=True, exist_ok=True)
@@ -4311,7 +4829,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                     dialog.composer.setPlainText(text)
                     self.assertTrue(dialog.send_button.isEnabled())
                     dialog.send_button.click()
-                send('合成问题 A')
+                send('查询本机环境')
                 self.wait_for(lambda: entered[0].is_set() and dialog.view.running and not dialog.view.routing and not dialog.busy)
                 session_id = dialog.view.selected
                 self.assertTrue(dialog.view.pc_diagnosis)
@@ -5022,7 +5540,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.assertIs(dialog.progress_dialog, retained)
             self.assertLessEqual(retained.width(), retained.screen().availableGeometry().width())
             self.assertLessEqual(retained.height(), retained.screen().availableGeometry().height())
-            self.assertIn('历史证据（失败/受阻）', dialog.progress_text.toPlainText())
+            self.assertRegex(dialog.progress_text.toPlainText(), r'原检查[^\n]*历史证据[^\n]*失败/受阻')
             self.assertIn('结束原因：已停止', dialog.progress_text.toPlainText())
             if output:
                 self.assertTrue(retained.grab().save(str(Path(output) / 'ai-chat-progress.png')))
@@ -5100,7 +5618,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                              pos=dialog.reports.visualItemRect(items['fixture-report-a']).center())
             self.wait_for(lambda: not dialog.busy and dialog.detail.identifier == 'fixture-report-a')
             self.assertEqual(dialog.reports.selectedItems(), [items['fixture-report-a']])
-            self.assertEqual(dialog.analysis.toPlainText(), payload['report'])
+            self.assertEqual(dialog.analysis.toPlainText(), '原始分析\n<img src="https://invalid.example/fixture">')
             self.assertEqual(dialog.evidence.toPlainText(), payload['evidence'])
 
             active = dialog.detail.identifier
@@ -5193,6 +5711,10 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             report.handoff_button.click()
             self.wait_for(lambda: report.handoff_confirmation is not None)
             prompt = report.handoff_confirmation
+            from src.ui.qt.blocker_review import FeedbackText
+            instruction = prompt.findChild(FeedbackText)
+            self.assertTrue(instruction.message.wordWrap())
+            self.assertEqual(instruction.message.text(), instruction.text())
             target = prompt.findChild(QComboBox)
             buttons = prompt.findChild(QDialogButtonBox)
             cancel = buttons.button(QDialogButtonBox.StandardButton.Cancel)
@@ -5913,8 +6435,10 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.wait_for(lambda: panel.view.activity and panel.view.activity.state == 'failed' and not panel.busy)
             transport.assert_called_once()
         detail = panel.view.activity
-        self.assertIn('达到输出上限', detail.detail)
-        self.assertIn(detail.detail, panel.transcript.toPlainText())
+        self.assertIn('达到输出上限', detail.headline)
+        self.assertIn(detail.headline, panel.request_info.text())
+        self.assertIn(detail.headline, panel.transcript.toPlainText())
+        self.assertIn('可要求精简回复，或调整最大输出 Token。', panel.transcript.toPlainText())
         self.assertIn(detail.detail, panel.request_info.text())
         self.assertIn(detail.request_id, panel.request_info.text())
         logs = (self.root / 'workspace/workspace.log').read_text(encoding='utf-8')
@@ -5922,7 +6446,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         summary, = [line for line in lines if '正文字符' in line]
         for token in (profile.model, profile.protocol, '耗时', '8192 Token', 'HTTP 200', '正文字符 0', '结束原因 length'):
             self.assertIn(token, summary)
-        self.assertTrue(any(detail.detail in line for line in lines))
+        self.assertTrue(any(detail.headline in line for line in lines), lines)
         for private in ('private-prompt', 'private-thought', 'fixture-key'):
             self.assertNotIn(private, '\n'.join(lines))
         with patch.object(DiagnosticModelClient, 'complete', return_value=ModelReply('精简版已完成', [], [])):
@@ -6762,7 +7286,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             output_tokens = form.fields['max_output']
             self.assertTrue(output_tokens.isEditable())
             self.assertEqual([output_tokens.itemText(i) for i in range(output_tokens.count())],
-                             ['1024', '2048', '4096', '8192', '16384', '32768'])
+                             ['1024', '2048', '4096', '8192', '16384', '32768', '无限制'])
             self.assertEqual(output_tokens.currentText(), '8192')
             self.assertEqual(output_tokens.width(), form.fields['timeout'].width())
             for text in ('123456', '1048576'):
@@ -6818,16 +7342,19 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.assertTrue(saved.tested_fingerprint)
             self.assertEqual(saved.max_output, 12345)
             self.assertEqual(output_tokens.currentText(), '12345')
-            self.assertEqual(output_tokens.count(), 6)
+            self.assertEqual(output_tokens.count(), 7)
             output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
             if output:
                 self.assertTrue(form.grab().save(str(Path(output) / 'ai-model-settings.png')))
+            output_tokens.setCurrentIndex(output_tokens.findText('无限制'))
+            QTest.mouseClick(form.save_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: not form.busy and form.base.max_output is None)
             form.copy_action.trigger()
             self.assertTrue(form.draft)
             self.assertNotEqual(form.base.id, saved.id)
             self.assertEqual(form.source_ip, saved.source_ip)
             self.assertEqual(form.key.text(), '')
-            self.assertEqual(output_tokens.currentText(), '12345')
+            self.assertEqual(output_tokens.currentText(), '无限制')
             QTest.mouseClick(form.save_button, Qt.MouseButton.LeftButton)
             self.wait_for(lambda: not form.busy and len(form.view.profiles) == 2)
             with self.assertRaisesRegex(ValueError, '尚未配置密钥'):
@@ -6852,8 +7379,11 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             second_form = controller.windows['']
             self.assertEqual(len(second_form.view.profiles), 2)
             self.assertEqual(second_form.base.id, selected_id)
-            self.assertEqual(second_form.fields['max_output'].currentText(), '12345')
+            self.assertEqual(second_form.fields['max_output'].currentText(), '无限制')
             assert_full_editor_text(self, second_form.fields['max_output'].lineEdit())
+            second_form.fields['max_output'].setCurrentText('32768')
+            QTest.mouseClick(second_form.save_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: not second_form.busy and second_form.base.max_output == 32768)
             second_form.provider.setCurrentText('MiniMax')
             self.wait_for(lambda: not second_form.busy and second_form.draft and second_form.base.provider == 'MiniMax')
             self.assertEqual(second_form.fields['max_output'].currentText(), '8192')
@@ -7865,6 +8395,37 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         harness.finished.set()
         self.wait_for(lambda: execution.idle and not dialog.busy and not dialog.stoppable
                       and '已停止' in dialog.feedback.text())
+        from src.ui.qt.theme import V13_PALETTE
+        self.assertEqual(dialog.feedback.state, 'stopped')
+        dialog.tabs.setCurrentIndex(0)
+        from PySide6.QtWidgets import QScrollArea
+        from src.ui.qt.showcase_components import semantic_icon
+        dialog.resize(880, 720)
+        dialog.findChild(QScrollArea, 'OnuConfigurationScroll').verticalScrollBar().setValue(0)
+        receipt = dict(active=False, stoppable=False, registered_job='', registered_family='',
+                       discovery='', discovery_family='', action='connection', job='offline-receipt',
+                       family='C600', stale=False)
+        feedback = dialog.feedback
+        for action, state, message, expected, color, symbol in (
+            ('connection', 'succeeded', 'OLT Telnet 登录成功', 'completed', V13_PALETTE.success.text, 'check'),
+            ('connection', 'failed', 'OLT Telnet 登录失败', 'error', V13_PALETTE.error.text, 'error'),
+            ('save', 'unknown', '保存回执待核实', 'warning', V13_PALETTE.warning.text, 'warning'),
+        ):
+            dialog.apply_job(dict(receipt, action=action, state=state, message=message))
+            self.app.processEvents()
+            self.assertEqual(feedback.state, expected)
+            self.assertIn(message, feedback.text())
+            self.assertEqual(feedback.message.palette().color(feedback.message.foregroundRole()).name(), color.lower())
+            self.assertTrue(feedback.status_icon.isVisible())
+            self.assertFalse(feedback.status_icon.pixmap().isNull())
+            self.assertEqual(feedback.status_icon.pixmap().toImage(), semantic_icon(symbol, color).pixmap(16, 16).toImage())
+            self.assertLess(feedback.status_icon.geometry().right(), feedback.message.geometry().left())
+            output = os.environ.get('DUTPILOT_QT_FEEDBACK_CAPTURE')
+            if output and expected == 'completed':
+                self.assertTrue(dialog.grab().save(str(Path(output) / 'onu-login-success.png')))
+        feedback.clear()
+        self.assertEqual(feedback.text(), '')
+        self.assertTrue(feedback.status_icon.isHidden())
         dialog.close()
         self.wait_for(lambda: identifier not in windows)
         self.controller.onu_query.open()
@@ -11063,6 +11624,127 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual([row.number for row in reopened.rows], [1, 7])
 
 
+    def test_qt_interruption_review_updates_attention_and_keeps_original_history(self):
+        from contextlib import closing
+        import sqlite3
+        from types import SimpleNamespace
+        from PySide6.QtWidgets import QDialogButtonBox, QLineEdit
+        from src.models.workbench_presentation import matches_project_filter
+        from src.services.capability_jobs import CapabilityJobs
+        from test_qt_log_history import QtLogHistoryTests
+
+        root = self.root / 'interrupted-project'
+        self.controller.submit('create', root, '开关机核对')
+        self.wait_for(lambda: len(self.window.projects) == 1)
+        project_id = self.window.selected_project
+        service = self.controller.adapter._service
+        context = service.projects.opened[project_id]
+        job = 'interrupted-power'
+        fixture = CapabilityJobs(context.history / 'ai/business', SimpleNamespace())
+        try:
+            QtLogHistoryTests.insert_job(fixture, job, 1795040380)
+            fixture.event(job, 'pipeline', '已向 CH01 和 CH02 下发上电指令')
+            with fixture.db:
+                fixture.db.execute("""UPDATE jobs SET capability='pipeline.start',state='unknown',
+                                   stage='process_interrupted',payload=? WHERE id=?""",
+                                   (json.dumps({'arguments': {'tasks': ['legacy_power_test'], 'channel_ids': [1, 2]}}), job))
+        finally:
+            fixture.close()
+        run = service.projects.snapshot(context)
+        service.status.begin(context, job, run, 'pipeline.start')
+        service.status.update(job, 'unknown')
+        original = (run / 'run.json').read_bytes()
+        database = fixture.directory / 'capability_jobs.sqlite3'
+        original_jobs = database.read_bytes()
+        with closing(sqlite3.connect(database)) as writer:
+            writer.execute('BEGIN EXCLUSIVE')
+            self.controller.submit('refresh')
+            self.wait_for(lambda: self.window.detail.project and any(
+                row.receipt_read_error for row in self.window.detail.project.attention_records or ()))
+            self.window.detail.focus_attention()
+            dialog = self.window.detail._metric_dialog
+            self.assertTrue(dialog.review_button.isVisible())
+            self.assertFalse(dialog.review_button.isEnabled())
+            self.assertIn('正在重新读取', dialog.receipt_status.text())
+            self.wait_for(dialog.reread_button.isVisible)
+            self.assertIn('被占用', dialog.receipt_status.text())
+            output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+            if output:
+                self.assertTrue(dialog.grab().save(str(Path(output) / 'receipt-read-unavailable.png')))
+            with patch.object(self.controller, 'submit', wraps=self.controller.submit) as submit:
+                dialog.reread_button.click()
+                submit.assert_called_once_with('refresh')
+            self.assertFalse(dialog.review_button.isEnabled())
+            self.wait_for(dialog.reread_button.isVisible)
+        self.wait_for(dialog.review_button.isEnabled)
+        self.assertIs(dialog, self.window.detail._metric_dialog)
+        self.assertTrue(dialog.receipt_status.isHidden())
+        self.assertTrue(dialog.reread_button.isHidden())
+        recovered_batch = self.window.detail.project
+        self.assertTrue(matches_project_filter(self.window.detail.project, 'unknown'))
+        self.assertTrue(dialog.review_button.isVisible())
+        self.assertIn('全流程测试结果未知', dialog.record_text.toPlainText())
+        self.assertIn('已向 CH01 和 CH02 下发上电指令', dialog.record_text.toPlainText())
+        dialog.review_button.click()
+        dialog.confirmation.reject()
+        self.assertEqual(dialog.table.rowCount(), 1)
+        self.assertFalse((context.history / 'attention_reviews').exists())
+        with patch('src.services.interrupted_task_review.atomic_json', side_effect=PermissionError), \
+             patch('src.services.power_worker_lifetime.power_worker_notice', return_value=''):
+            dialog.review_button.click()
+            dialog.confirmation.accept()
+            self.wait_for(lambda: '保存核对记录' in dialog.feedback.text() and dialog.request_id is None)
+        self.assertEqual(dialog.table.rowCount(), 1)
+        dialog.review_button.click()
+        prompt = dialog.confirmation
+        prompt.findChild(QLineEdit).setText('现场确认任务已经结束')
+        with patch('src.services.power_worker_lifetime.power_worker_notice', return_value=''):
+            prompt.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+            self.wait_for(lambda: dialog.table.rowCount() == 0 and dialog.request_id is None)
+        self.assertIn('当前异常 0', dialog.summary.text())
+        self.assertTrue(dialog.empty.isVisible())
+        self.assertIn('已现场核对', dialog.empty.text())
+        dialog.close()
+        old_adapter = self.controller.adapter
+        self.window.close()
+        self.wait_for(lambda: old_adapter.closed.is_set() and not self.window.isVisible())
+        self.window = MainWindow(demo=False)
+        self.controller = WorkspaceController(self.window, Path(__file__).resolve().parents[1],
+                                              directory=self.root / 'workspace')
+        self.window.show()
+        self.wait_for(lambda: self.controller.ready and self.window.selected_project == project_id)
+        project = self.window.projects[0]
+        self.assertEqual((project.attention_text, project.overview_state), ('0', 'reviewed_unknown'))
+        for key in ('unknown', 'attention'):
+            self.assertFalse(matches_project_filter(project, key))
+        self.controller.history_action.trigger()
+        history = self.controller.log_history
+        self.wait_for(lambda: project_id in history.windows and history.windows[project_id].jobs.currentData() == job)
+        panel = history.windows[project_id]
+        self.assertIn('结果未知', panel.jobs.currentText())
+        self.assertIn('现场确认任务已经结束', panel.review_info.text())
+        self.assertRegex(panel.review_info.text(), r'\d{4}-\d\d-\d\d')
+        self.assertEqual(original, (run / 'run.json').read_bytes())
+        self.assertEqual(original_jobs, database.read_bytes())
+        panel.close()
+        restarted = self.controller.adapter._service
+        new_context = restarted.projects.opened[project_id]
+        next_run = restarted.projects.snapshot(new_context)
+        restarted.status.begin(new_context, 'second-interrupted-job', next_run, 'pipeline.start')
+        restarted.status.update('second-interrupted-job', 'unknown')
+        self.controller.submit('refresh')
+        self.wait_for(lambda: self.window.detail.project.run_id == next_run.name)
+        self.window.detail.focus_attention()
+        next_dialog = self.window.detail._metric_dialog
+        self.assertTrue(next_dialog.review_button.isVisible())
+        self.assertFalse(next_dialog.review_button.isEnabled())
+        next_dialog.refresh_review(recovered_batch)
+        self.assertFalse(next_dialog.review_button.isEnabled())
+        self.assertIn(next_run.name, next_dialog.summary.text())
+        with patch.object(self.controller, 'submit', wraps=self.controller.submit) as submit:
+            self.window.detail.receipt_reread_requested.emit(project_id, recovered_batch.run_id)
+            submit.assert_not_called()
+
     def test_qt_history_shows_interrupted_job_without_a_review_action(self):
         from types import SimpleNamespace
         from src.services.capability_jobs import CapabilityJobs
@@ -12650,11 +13332,11 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 with patch('PySide6.QtWidgets.QInputDialog.getText', return_value=(' ', True)):
                     choose()
                     self.assertEqual(dialog.feedback.text(), '请输入新网卡名称')
-                    self.assertTrue(dialog.feedback.warning_icon.isVisible())
+                    self.assertTrue(dialog.feedback.status_icon.isVisible())
                 choose()
                 ask_name.assert_called_once()
                 self.wait_for(lambda: '已取消改名' in dialog.feedback.text())
-                self.assertTrue(dialog.feedback.warning_icon.isHidden())
+                self.assertEqual(dialog.feedback.state, 'stopped')
                 self.assertIn(guid, question.call_args.args[2])
                 self.assertIn('共享网卡项目 · channel_7', question.call_args.args[2])
                 self.assertEqual(question.call_args.args[-1], QMessageBox.StandardButton.No)

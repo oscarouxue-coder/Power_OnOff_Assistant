@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from src.core.ai_client import DiagnosticModelClient
-from src.models.ai_diagnostics import PROVIDERS, ProviderProfile
+from src.models.ai_diagnostics import PROVIDERS, UNLIMITED_OUTPUT_LABEL, ProviderProfile, parse_max_output
 from src.services.ai_store import profile_fingerprint
 from src.services.ai_context_budget import context_capacity, refresh_model_context
 from src.ui.window_paint import center_toplevel_on_parent
@@ -211,6 +211,9 @@ class AiDiagnosticsWindow:
     def _fill_profile(self, profile):
         self.profile = profile
         for key, variable in self.vars.items():
+            if key == "max_output" and profile.max_output is None:
+                variable.set(UNLIMITED_OUTPUT_LABEL)
+                continue
             variable.set("" if key == "key" or (key == "context_tokens" and not profile.context_tokens)
                          else str(getattr(profile, key)))
         self.connection_status.set(profile.capability)
@@ -293,7 +296,8 @@ class AiDiagnosticsWindow:
     def _save(self):
         try:
             values = {key: variable.get().strip() for key, variable in self.vars.items() if key != "key"}
-            values["timeout"], values["max_output"] = int(values["timeout"]), int(values["max_output"])
+            values["timeout"] = int(values["timeout"])
+            values["max_output"] = parse_max_output(values["max_output"])
             raw_context = values["context_tokens"]
             values["context_tokens"] = int(raw_context) if raw_context else 0
             if raw_context and values["context_tokens"] <= 0:

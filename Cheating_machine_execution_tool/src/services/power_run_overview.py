@@ -9,7 +9,8 @@ import sqlite3
 from src.models.ai_session_scope import dut_label
 from src.services.project_profile_store import active_project_duts, configured_power_cycles, read_project_profile
 from src.services.qt_log_history import job_database_path
-from src.models.workbench_presentation import AttentionView
+from src.models.workbench_presentation import AttentionView, InterruptedTaskTarget
+from src.services.interrupted_task_review import read_task_review
 
 
 ROUND_STAGE = re.compile(r'第(\d+)轮(执行中|完成|测试正常)')
@@ -92,6 +93,8 @@ def _task_attention(context, record, project):
     reason = ''
     stage = project.task_stage if project.task_stage not in ('执行失败', '结果未知') else ''
     related = ()
+    target = None
+    read_error = ''
     unavailable = '原任务未保存具体失败原因，请核对执行事件'
     try:
         database = job_database_path(context)
@@ -116,7 +119,7 @@ def _task_attention(context, record, project):
                             result = json.loads(job[3]) if job[3] else None
                         except (ValueError, TypeError, RecursionError):
                             result = None
-                            unavailable = '原任务执行回执暂无法读取，请在任务历史核对'
+                            unavailable = read_error = '原任务执行回执暂无法读取，结果格式无效'
                         if isinstance(result, dict):
                             reason = (_specific_reason(result.get('error')) or _specific_reason(result.get('message')) or
                                       _specific_reason(result.get('detail')))
@@ -141,6 +144,9 @@ def _task_attention(context, record, project):
                                         break
                         if job[1] == 'process_interrupted':
                             reason = reason or '原任务执行进程中断，未取得最终执行回执'
+                            if (job[0] == record.get('state') == project.state == 'unknown'
+                                    and type(job[2]) in (int, float) and record.get('run_id')):
+                                target = InterruptedTaskTarget(project.project_id, owner, record['run_id'], job[2])
                         if not reason:
                             reason = next((message for _, event_stage, message, _ in events
                                            if event_stage == 'pretest.error' or
@@ -154,11 +160,16 @@ def _task_attention(context, record, project):
                         stage = stage or next((event_stage for _, event_stage, _, _ in events
                                                if event_stage not in ('failed', 'unknown', 'succeeded')), '')
                 else:
-                    unavailable = '未找到匹配的任务执行回执'
+                    unavailable = read_error = '未找到匹配的任务执行回执'
         else:
-            unavailable = '原任务事件数据库缺失'
-    except (OSError, ValueError, sqlite3.Error):
-        unavailable = '原任务执行回执暂无法读取，请在任务历史核对'
+            unavailable = read_error = '原任务事件数据库缺失'
+    except (OSError, ValueError, sqlite3.Error) as error:
+        detail = str(error)
+        if 'readonly' in detail.lower():
+            detail = 'SQLite 当前无法以只读方式打开任务历史库'
+        elif 'locked' in detail.lower() or 'busy' in detail.lower():
+            detail = '任务历史库正在被占用'
+        unavailable = read_error = f'原任务执行回执暂无法读取：{detail or type(error).__name__}'
     pretest = project.pretest_run
     if operation != 'aging.resume':
         reason = reason or _specific_reason(project.pipeline_detail)
@@ -168,7 +179,8 @@ def _task_attention(context, record, project):
         reason = ''
     event = f'{stage}{state}' if stage in SUBTASK_LABELS.values() else f'{title}{state}'
     return AttentionView('任务', None, timestamp, event, reason or unavailable,
-                         stage, related_events=related, reason_recorded=bool(reason))
+                         stage, related_events=related, reason_recorded=bool(reason), review_target=target,
+                         receipt_read_error=read_error if project.state == 'unknown' and target is None else '')
 
 
 def _attention_overview(project, fallback_overview):
@@ -190,10 +202,22 @@ def project_power_attention(project, context, record, fallback_overview=None):
     """Project the count and its evidence together for this exact task."""
     overview = _attention_overview(project, fallback_overview)
     entries = power_attention_records(project, context, record, fallback_overview)
+    reviewed = None
+    for entry in entries:
+        target = entry.review_target
+        if target:
+            try:
+                if read_task_review(context, target.job_id, target.interrupted_at, run_id=target.run_id):
+                    reviewed = target
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # An unreadable acknowledgement cannot dismiss the original exception.
+    if reviewed:
+        entries = tuple(entry for entry in entries if entry.review_target != reviewed)
     recovered = (not entries and _failed_channels_recovered(overview) and all(
         row.get('current_status') in ('running', 'success', 'stopped')
         for row in overview['rows']))
-    return replace(project, attention_records=entries, attention_count=len(entries), attention_recovered=recovered)
+    return replace(project, attention_records=entries, attention_count=len(entries), attention_recovered=recovered,
+                   reviewed_interruption=reviewed)
 
 
 def power_attention_records(project, context=None, record=None, fallback_overview=None):
@@ -230,7 +254,7 @@ def power_attention_records(project, context=None, record=None, fallback_overvie
     # failed channel numbers. The individual channel events are more specific.
     aggregate_failure = bool(task and re.match(r'(?:子任务 legacy_power_test 失败[:：]\s*)?失败通道[:：]', task.reason))
     if entries:
-        if task and not aggregate_failure and task.reason_recorded:
+        if task and not aggregate_failure and (task.reason_recorded or task.receipt_read_error):
             entries.append(task)
         return tuple(entries)
     if active_resume:

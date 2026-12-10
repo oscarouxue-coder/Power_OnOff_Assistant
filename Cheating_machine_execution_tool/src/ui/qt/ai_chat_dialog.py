@@ -201,9 +201,6 @@ class AiChatDialog(QDialog):
                 background: {V13_PALETTE.selected_background}; color: {V13_PALETTE.selected};
                 border-color: {V13_PALETTE.selected};
             }}
-            QToolButton#AiTargetButton:focus, QToolButton#AiSessionActions:focus {{
-                border-color: {V13_PALETTE.info};
-            }}
             QToolButton#AiTargetButton:disabled, QToolButton#AiSessionActions:disabled {{
                 background: {BACKGROUND}; color: {V13_PALETTE.muted}; border-color: {BORDER};
             }}
@@ -246,9 +243,8 @@ class AiChatDialog(QDialog):
         self.monitor_button = button('实时诊断与监控')
         self.monitor_button.clicked.connect(lambda: self._submit('ai_chat_monitor_settings'))
         side_layout.addWidget(self.monitor_button)
-        self.monitor_status = label('', 'muted')
+        self.monitor_status = FeedbackText()
         self.monitor_status.setAccessibleName('自动监控任务状态')
-        self.monitor_status.setWordWrap(True)
         side_layout.addWidget(self.monitor_status)
         self._show_monitor_status(None)
         side_layout.addWidget(label('AI 会话', 'section'))
@@ -292,7 +288,6 @@ class AiChatDialog(QDialog):
         self.thread_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         body.addWidget(self.thread_title)
         self.status = FeedbackText(role='muted')
-        self.status.setWordWrap(True)
         body.addWidget(self.status)
         self.latest_status = AiChatStatusLabel()
         body.addWidget(self.latest_status)
@@ -405,7 +400,6 @@ class AiChatDialog(QDialog):
         self.detail_toggle.setCheckable(True)
         header.addWidget(self.detail_toggle)
         self.feedback = ReviewFeedback(role='muted')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         self.set_busy(True)
         self.composer.textChanged.connect(self._sync)
@@ -973,6 +967,7 @@ class AiChatDialog(QDialog):
     def _show_monitor_status(self, status):
         palette = V13_PALETTE
         color = palette.neutral.text
+        feedback_state = 'info'
         parts = []
         if status is None:
             state = '加载中'
@@ -987,6 +982,7 @@ class AiChatDialog(QDialog):
                 parts.append(status.pause_reason)
             if status.waiting_approval or status.cleaning or status.pause_reason:
                 color = palette.warning.text
+                feedback_state = 'warning'
             elif status.running or status.queued:
                 color = palette.information.text
             elif status.enabled:
@@ -999,8 +995,7 @@ class AiChatDialog(QDialog):
         self.monitor_button.setText(title)
         self.monitor_button.setStyleSheet(f'QPushButton:enabled, QPushButton[busyGrace="true"]:disabled {{ color: {color}; }}')
         self.monitor_button.setToolTip(tooltip)
-        self.monitor_status.setText(tasks)
-        self.monitor_status.setStyleSheet(f'QLabel {{ color: {color}; }}')
+        self.monitor_status.setText(tasks, state=feedback_state)
         self.monitor_status.setToolTip(tooltip)
         self.monitor_status.setVisible(bool(tasks))
 
@@ -1023,7 +1018,7 @@ class AiChatDialog(QDialog):
         if prior is not None and prior.selected != view.selected:
             self.feedback.clear()
         if view.decision_notice:
-            self.feedback.setText(view.decision_notice)
+            self.feedback.setText(view.decision_notice, state=view.decision_state)
         if prior is not None and prior.selected != view.selected:
             self.workspace_prefix_messages = ()
             self.command_session = None
@@ -1111,7 +1106,8 @@ class AiChatDialog(QDialog):
                 bound = self.project_name if self.project_id else (row.target if row.target != '普通问答' else '未绑定项目')
                 selected = '、'.join(f'DUT{n:02d}' for n in view.selected_targets)
                 target = ' · '.join(dict.fromkeys(s for s in (bound, selected or target.rstrip(' ·') or '未绑定 DUT') if s)) + ' · '
-            self.status.setText(f'{target}{engine} · 会话配置：{row.model} · {status}' + suffix)
+            self.status.setText(f'{target}{engine} · 会话配置：{row.model} · {status}' + suffix,
+                                state='running' if view.running else 'info')
             self.thread_title.setText(row.title)
             self.thread_title.setAccessibleName(row.title)
             self.thread_title.setToolTip('<qt>' + escape(row.title) + '</qt>')
@@ -1235,13 +1231,13 @@ class AiChatDialog(QDialog):
         panel = self.monitor_dialog = AiMonitorDialog(view, self)
         if submitted is not None:
             self.authorization_input = (view['token'], submitted)
-            self.feedback.setText('等待聊天诊断授权确认')
+            self.feedback.setText('等待聊天诊断授权确认', state='waiting')
             panel.setWindowModality(Qt.WindowModality.WindowModal)
         panel.requested.connect(lambda operation, args: self._submit(operation, *args))
         def closed(result):
             if self.authorization_input is not None and result == QDialog.DialogCode.Rejected:
                 self._submit('ai_chat_cancel_authorization', self.authorization_input[0])
-                self.feedback.setText('已取消授权，原消息仍可编辑或重新发送')
+                self.feedback.setText('已取消授权，原消息仍可编辑或重新发送', state='stopped')
             self.authorization_input = None
             self.monitor_dialog = None
             self._sync()

@@ -1,15 +1,19 @@
 """Manual update check, verified download and cooperative Qt shutdown."""
+from datetime import datetime
 from pathlib import Path
 import os
 
-from PySide6.QtCore import QStandardPaths, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QMessageBox, QPlainTextEdit, QProgressBar, QVBoxLayout
+from PySide6.QtCore import QByteArray, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QTextDocument, QTextOption
+from PySide6.QtWidgets import QDialog, QFileDialog, QFrame, QHBoxLayout, QMessageBox, QProgressBar, QTextEdit, QVBoxLayout
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.models.app_update import UpdateProgressStage
 from src.services.qt_app_update import QtAppUpdate, qt_release_version
-from src.ui.qt.showcase_components import ModuleHeader
-from src.ui.qt.theme import button, label
+from src.services.app_update_service import AppUpdateError
+from src.ui.qt.typography import set_sized_style
+from src.ui.qt.showcase_components import ModuleHeader, semantic_icon
+from src.ui.qt.theme import V13_PALETTE as P, button, card, label
 
 
 def _size(value):
@@ -18,6 +22,26 @@ def _size(value):
     if value < 1024 * 1024:
         return f'{value / 1024:.1f} KiB'
     return f'{value / (1024 * 1024):.1f} MiB'
+
+
+def _version(value):
+    return 'v' + value.lstrip('vV')
+
+
+def _local_date(value):
+    try:
+        stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if stamp.tzinfo is not None:
+            return stamp.astimezone().strftime('%Y-%m-%d %H:%M')
+    except (ValueError, OverflowError, OSError):
+        pass
+    return value or '未提供'
+
+
+class _ReleaseDocument(QTextDocument):
+    def loadResource(self, kind, url):
+        # Release notes only supply text. Embedded images must not read external files.
+        return QByteArray()
 
 
 class AppUpdateDialog(QDialog):
@@ -32,28 +56,84 @@ class AppUpdateDialog(QDialog):
         available = self.screen().availableGeometry()
         self.resize(min(680, int(available.width() * .94)), min(520, int(available.height() * .90)))
         layout = QVBoxLayout(self)
-        layout.addWidget(ModuleHeader(self, 'upload', '检查软件更新'))
-        self.summary = label('', 'muted')
-        self.release_date = label('', 'muted')
-        self.status = label('', 'muted')
-        hint = label('请在测试结束并退出旧版后，将 ZIP 完整解压到新目录。先备份旧版配置，再按便携包说明迁移本机配置。', 'muted')
-        for widget in (self.summary, self.release_date, self.status, hint):
-            widget.setTextFormat(Qt.TextFormat.PlainText)
-            widget.setWordWrap(True)
-        layout.addWidget(self.summary)
-        layout.addWidget(self.release_date)
-        layout.addWidget(label('更新说明'))
-        self.notes = QPlainTextEdit()
+        layout.setContentsMargins(16, 0, 16, 12)
+        layout.setSpacing(10)
+        header = ModuleHeader(self, 'upload', '检查软件更新')
+        layout.addWidget(header)
+        self.badge = QFrame(header)
+        self.badge.setObjectName('ReleaseBadge')
+        badge_row = QHBoxLayout(self.badge)
+        badge_row.setContentsMargins(9, 3, 9, 3)
+        badge_row.setSpacing(5)
+        self.badge_icon = label('', parent=self.badge)
+        self.badge_text = label('', parent=self.badge)
+        badge_row.addWidget(self.badge_icon)
+        badge_row.addWidget(self.badge_text)
+        header.actions.addWidget(self.badge)
+
+        versions = card(self)
+        columns = QHBoxLayout(versions)
+        columns.setContentsMargins(18, 12, 18, 12)
+        columns.setSpacing(18)
+        self.current_caption = label('当前版本', parent=versions)
+        self.latest_caption = label('最新版本', parent=versions)
+        self.current_version = label('', parent=versions)
+        self.latest_version = label('', parent=versions)
+        for caption, number in ((self.current_caption, self.current_version), (self.latest_caption, self.latest_version)):
+            if number is self.latest_version:
+                divider = QFrame(versions)
+                divider.setFixedWidth(1)
+                divider.setStyleSheet(f'background:{P.border};')
+                columns.addWidget(divider)
+            column = QVBoxLayout()
+            column.setSpacing(2)
+            set_sized_style(caption, f'color:{P.text}; font-size:14px; font-weight:600;')
+            column.addWidget(caption)
+            column.addWidget(number)
+            columns.addLayout(column, 1)
+        set_sized_style(versions, f'QLabel[versionNumber="true"] {{color:{P.text}; font-family:"Segoe UI";'
+                               f' font-size:24px; font-weight:600;}} QLabel[highlight="true"] {{color:{P.brand};}}')
+        for number in (self.current_version, self.latest_version):
+            number.setProperty('versionNumber', True)
+        try:
+            self.current_version.setText(_version(qt_release_version(controller.worker.source_root)))
+        except (AppUpdateError, UnicodeError):
+            self.current_version.setText('未知')
+        layout.addWidget(versions)
+
+        article = card(self)
+        body = QVBoxLayout(article)
+        body.setContentsMargins(14, 10, 8, 10)
+        body.setSpacing(4)
+        heading = QHBoxLayout()
+        title = label('更新说明', parent=article)
+        set_sized_style(title, f'color:{P.text}; font-size:15px; font-weight:600;')
+        heading.addWidget(title)
+        heading.addStretch()
+        self.release_date = label('', 'muted', article)
+        heading.addWidget(self.release_date)
+        heading.addSpacing(5)
+        body.addLayout(heading)
+        self.notes = QTextEdit(article)
+        self.notes.setDocument(_ReleaseDocument(self.notes))
         self.notes.setAccessibleName('更新说明')
         self.notes.setReadOnly(True)
-        layout.addWidget(self.notes, 1)
+        set_sized_style(self.notes, f'QTextEdit {{background:{P.surface}; color:{P.text}; border:0; padding:0; font-size:13px;}}')
+        self.notes.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.notes.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.notes.document().setDocumentMargin(4)
+        self.notes.document().setIndentWidth(20)
+        body.addWidget(self.notes, 1)
+        layout.addWidget(article, 1)
+        self.status = FeedbackText('', 'muted')
         layout.addWidget(self.status)
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         layout.addWidget(self.progress)
-        layout.addWidget(hint)
-        hint.setVisible(controller.worker.portable is None)
         row = QHBoxLayout()
+        self.package_size = label('', 'muted', self)
+        row.addWidget(self.package_size)
+        self.package_size.hide()
         row.addStretch()
         self.export = button('另存更新包…', self._export)
         row.addWidget(self.export)
@@ -71,15 +151,40 @@ class AppUpdateDialog(QDialog):
         row.addWidget(self.dismiss)
         layout.addLayout(row)
 
+    def _set_badge(self, text, icon, colors):
+        if self.badge_text.text() == text:
+            return
+        self.badge.setStyleSheet(f'QFrame#ReleaseBadge {{background:{colors.background}; border-radius:10px;}}')
+        self.badge_icon.setPixmap(semantic_icon(icon, colors.text).pixmap(14, 14))
+        self.badge_text.setText(text)
+        self.badge_text.setStyleSheet(f'color:{colors.text}; font-weight:600;')
+        # Reserve the full result caption while the shorter checking state is visible.
+        self.badge_text.setMinimumWidth(self.badge_text.fontMetrics().horizontalAdvance('已是最新'))
+
+    def _set_latest(self, text, *, highlight=False, cached=False):
+        self.latest_caption.setText('已下载版本' if cached else '最新版本')
+        self.latest_version.setText(text)
+        self.latest_version.setProperty('highlight', highlight)
+        self.latest_version.style().unpolish(self.latest_version)
+        self.latest_version.style().polish(self.latest_version)
+
+    def _release_details(self, notes, date):
+        self.release_date.setText('发布日期  ' + _local_date(date or ''))
+        self.release_date.show()
+        self.notes.document().setMarkdown(notes or '此版本未填写更新说明。', QTextDocument.MarkdownFeature.MarkdownNoHTML)
+        self.notes.verticalScrollBar().setValue(0)
+
     def _export(self):
         self.controller.download(offline=True)
 
     def cached(self, record):
         self.record = record
-        self.summary.setText(f'已下载新版 {record["version"]}')
-        self.notes.setPlainText(record['notes'])
-        self.release_date.setText(record['date'])
-        self.release_date.setVisible(bool(record['date']))
+        self._set_latest(_version(record['version']), highlight=True, cached=True)
+        self._set_badge('待重启', 'clock', P.warning)
+        self._release_details(record['notes'], record['date'])
+        self.status.show()
+        self.package_size.hide()
+        self.progress.hide()
         self.progress.setValue(100)
         self.dismiss.setText('稍后')
         self.primary.setText('重启并更新')
@@ -92,7 +197,7 @@ class AppUpdateDialog(QDialog):
         self.primary.setEnabled(not reason)
         status = reason or '新版已就绪，可在保存工作后重启。'
         if self.status.text() != status:
-            self.status.setText(status)
+            self.status.setText(status, state='warning' if reason else 'completed')
 
     def _primary(self):
         if self.record is not None:
@@ -104,7 +209,7 @@ class AppUpdateDialog(QDialog):
             if QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
                 self.controller.worker.log(f'[检查更新] 已打开下载目录：{directory}')
             else:
-                self.status.setText('无法打开下载目录，请从资源管理器打开保存位置。')
+                self.status.setText('无法打开下载目录，请从资源管理器打开保存位置。', state='error')
                 self.controller.worker.log('[检查更新] 打开下载目录失败。')
         elif self.update is not None:
             self.controller.download()
@@ -115,7 +220,8 @@ class AppUpdateDialog(QDialog):
         task = self.controller.worker.task
         if task is not None and task.kind in ('download', 'cache', 'prepare'):
             self.controller.worker.cancel()
-            self.status.setText('正在取消，等待网络读取和临时文件清理…')
+            self._set_badge('取消中', 'clock', P.warning)
+            self.status.setText('正在取消，等待网络读取和临时文件清理…', state='stopping')
             self.dismiss.setEnabled(False)
         else:
             self.close()
@@ -125,17 +231,23 @@ class AppUpdateDialog(QDialog):
         self.export.hide()
         self.refresh.hide()
         self.dismiss.setText('取消')
-        self.progress.setValue(0)
+        self.progress.setRange(0, 0)
+        self.progress.setVisible(kind != 'check')
+        self.package_size.hide()
+        self.status.setVisible(kind != 'check')
         if kind == 'check':
             self.update = self.saved_path = self.record = None
-            self.summary.clear()
+            self._set_latest('查询中…')
+            self._set_badge('检查中', 'clock', P.neutral)
             self.release_date.hide()
             self.primary.setText('重新检查')
             self.notes.clear()
-            self.status.setText('正在检查最新正式版本…')
+            self.status.setText('正在检查最新正式版本…', state='running')
         else:
             message = {'prepare': '正在校验并解压新版…', 'export': '正在校验并另存更新包…'}
-            self.status.setText(message.get(kind, '正在下载更新包…'))
+            badge = {'prepare': '准备更新', 'export': '正在另存'}
+            self._set_badge(badge.get(kind, '下载中'), 'clock', P.information)
+            self.status.setText(message.get(kind, '正在下载更新包…'), state='running')
 
     def show_progress(self, progress):
         total = progress.total_bytes
@@ -144,37 +256,54 @@ class AppUpdateDialog(QDialog):
         size = _size(progress.completed_bytes)
         if total:
             size += f' / {_size(total)}（{percent}%）'
+        self.progress.setRange(0, 100 if total else 0)
         self.progress.setValue(percent)
         if not self.controller.worker.task.cancel.is_set():
-            self.status.setText(f'{phase} · {size}')
+            if progress.stage == UpdateProgressStage.VERIFYING:
+                self._set_badge('校验中', 'clock', P.information)
+            self.status.setText(f'{phase} · {size}', state='running')
 
     def finish(self, kind, outcome, payload):
+        self.progress.hide()
         self.primary.setEnabled(True)
         self.dismiss.setText('关闭')
         self.dismiss.setEnabled(True)
         if outcome != 'success':
+            if kind == 'check':
+                self._set_latest('未获取')
+            failures = {'check': '检查失败', 'prepare': '准备失败', 'export': '另存失败'}
+            if outcome == 'cancelled':
+                self._set_badge('已取消', 'stop', P.neutral)
+            else:
+                self._set_badge(failures.get(kind, '下载失败'), 'error', P.error)
+            self.status.show()
             self.record = None
             self.refresh.setVisible(self.controller.worker.portable is not None)
-            self.status.setText(payload)
+            self.status.setText(payload, state='stopped' if outcome == 'cancelled' else 'error')
             self.primary.setText('重新下载' if self.update else '重新检查')
         elif kind == 'check':
-            self.summary.setText(f'当前版本 {payload.current_version}    最新版本 {payload.latest_version}')
-            self.release_date.setText(f'发布日期 {payload.published_at or "未提供"}')
-            self.release_date.show()
-            self.notes.setPlainText(payload.release_notes or '此版本未填写更新说明。')
+            self.current_version.setText(_version(payload.current_version))
+            self._set_latest(_version(payload.latest_version), highlight=payload.update_available)
+            self._release_details(payload.release_notes, payload.published_at)
+            self.status.hide()
             if payload.update_available:
                 self.update = payload
-                self.status.setText(f'发现新版本，便携包大小 {_size(payload.package_asset.size)}。')
+                self._set_badge('发现新版', 'upload', P.information)
+                self.package_size.setText('便携包大小  ' + _size(payload.package_asset.size))
+                self.package_size.show()
                 self.primary.setText('下载')
                 self.export.setVisible(self.controller.worker.portable is not None)
                 self.dismiss.setText('暂不下载')
             else:
-                self.status.setText('当前已是最新版本。')
+                self._set_badge('已是最新', 'check', P.success)
                 self.primary.setText('重新检查')
         else:
             self.record = None
             self.saved_path = payload
-            self.status.setText(f'下载成功，SHA256 校验通过。\n保存位置 {payload}')
+            self._set_badge('已下载', 'check', P.success)
+            self.status.show()
+            self.status.setText(f'下载成功，SHA256 校验通过。\n保存位置 {payload}', state='completed')
+            self.progress.setRange(0, 100)
             self.progress.setValue(100)
             self.primary.setText('打开所在文件夹')
 
@@ -204,16 +333,17 @@ class AppUpdateController:
                 notice = '工作区已就绪，已更新至 ' + current
             if notice:
                 self.worker.log('[检查更新] ' + notice)
-                self.workspace.window.statusBar().showMessage(notice, 15000)
+                self.workspace.window.statusBar().showMessage(notice, 15000,
+                                                              state='completed' if self.trial_token else 'info')
             if self.workspace.adapter.missing_projects:
                 message = '部分项目目录已移动，请从「项目 → 最近项目 → 重新定位」选择原项目文件。'
                 self.worker.log('[检查更新] ' + message)
-                self.workspace.window.statusBar().showMessage(message, 20000)
+                self.workspace.window.statusBar().showMessage(message, 20000, state='warning')
             if not self.trial_token and not self.workspace.window.projects:
                 self._offer_import(portable)
         except (OSError, ValueError, RuntimeError) as error:
             self.worker.log(f'[检查更新] 启动确认失败：{error}')
-            self.workspace.window.statusBar().showMessage(str(error), 15000)
+            self.workspace.window.statusBar().showMessage(str(error), 15000, state='error')
             if self.trial_token:
                 self.workspace.request_close()
 
@@ -238,7 +368,7 @@ class AppUpdateController:
             return
         if self.dialog is None:
             if not self.worker.idle:
-                self.workspace.window.statusBar().showMessage('正在等待更新任务收尾', 5000)
+                self.workspace.window.statusBar().showMessage('正在等待更新任务收尾', 5000, state='waiting')
                 return
             if self.worker.portable:
                 self.workspace.adapter.watch_update_tasks = True
@@ -333,7 +463,7 @@ class AppUpdateController:
                         self.workspace.request_close(update_version=value)
                 elif kind == 'export' and outcome == 'success':
                     self.dialog.cached(self.dialog.record)
-                    self.workspace.window.statusBar().showMessage('更新包已另存：' + str(value), 10000)
+                    self.workspace.window.statusBar().showMessage('更新包已另存：' + str(value), 10000, state='completed')
                 elif kind == 'cache' and outcome == 'success':
                     self.dialog.cached(dict(version=self.dialog.update.latest_version,
                         notes=self.dialog.update.release_notes, date=self.dialog.update.published_at,

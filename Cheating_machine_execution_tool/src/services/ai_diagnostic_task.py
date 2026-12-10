@@ -24,11 +24,26 @@ TASK_INSTRUCTIONS = """
 程序仅开放只读取证工具和update_diagnostic_plan。不得修改配置、执行自定义Shell、重启、升级、清日志或提高日志级别。
 复杂问题先用update_diagnostic_plan列出简短检查步骤，取得证据后更新；简单问题直接回答，无需凑步骤。
 根据实际结果调整方向，已经失败的相同查询不要反复尝试。工具失败仅表示取证限制，不代表DUT根因。
+每次检查说明要区分的可能性。核对原始回显，区分采样当时、当前状态与配置期望；用证据编号说明为何保留或改变方向。
 任务记忆的checks是实际取证记录；findings是模型观察笔记，仍须核对引用原文，不能自动当成已确认事实。
 用户补充/纠正优先用于后续检查，不代表新的操作授权；未回答现场问题时不得猜测。
 证据充分时直接总结；无新进展、取证受阻或预算结束时说明缺口并给建议，不为延长任务重复调用工具。
 结论区分已观察事实、原因假设、无法确认项和建议；有实际证据才确认原因，不宣称已完成修复。
 """
+
+
+def outcome(result):
+    nested = result.get('result')
+    items = [result] + ([nested] if isinstance(nested, dict) else [])
+    if any(r.get('dispatched') is False for r in items):
+        return '未下发'
+    if any(r.get('action_state') in ('failed', 'unknown', 'blocked', 'cancelled', 'rejected') or
+           r.get('error') or r.get('status') in ('blocked', 'skipped', 'unknown', '待核对',
+                                                  'rejected_or_cancelled') for r in items):
+        return '受阻或结果待核对'
+    if any(r.get('dispatched') is True for r in items):
+        return '已有下发记录，结果已返回'
+    return '已返回取证结果'
 
 
 class DiagnosticTask:
@@ -112,7 +127,11 @@ class DiagnosticTask:
         self.stalled = self.stalled + 1 if failed or empty_search or signature in self.results_seen else 0
         self.results_seen.add(signature)
         summary = json.dumps(result, ensure_ascii=False)[:700]
-        item = {"tool": name, "evidence_id": evidence_id, "failed": failed, "summary": summary}
+        status = outcome(result)
+        direction = next((s['text'] for s in self.memory['steps'] if s['status'] == 'in_progress'), '')
+        item = {"tool": name, "evidence_id": evidence_id, "failed": failed or status in ('未下发', '受阻或结果待核对'),
+                "summary": summary, "direction": direction, "outcome": status,
+                "arguments": json.dumps(params, ensure_ascii=False)[:400]}
         self.cache[self.fingerprint(name, params)] = item
         self.memory["checks"] = (self.memory["checks"] + [item])[-12:]
 

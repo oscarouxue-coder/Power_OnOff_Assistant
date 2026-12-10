@@ -80,6 +80,16 @@ class ContextBudgetTests(unittest.TestCase):
             budget.fit(self.client, huge_tool)
         self.assertEqual(history[0]["role"], "system")
 
+    def test_interface_default_reserves_only_five_percent(self):
+        self.client.profile = replace(self.profile, max_output=None)
+        budget = self.budget(tokens=1000, output=None)
+        _, estimate = budget.fit(self.client, [])
+        budget.current[-1]["content"] += "x" * (950 - estimate)
+        self.assertEqual(budget.fit(self.client, [])[1], 950)
+        budget.current[-1]["content"] += "x"
+        with self.assertRaisesRegex(ContextBudgetError, "输出预留0 Token"):
+            budget.fit(self.client, [])
+
     def test_utf8_estimate_for_chinese_and_english_and_both_protocols(self):
         for protocol in ("chat_completions", "responses"):
             self.client.profile = replace(self.profile, protocol=protocol)
@@ -307,10 +317,13 @@ class ContextConversationTests(unittest.TestCase):
                     self.assertLessEqual(widget.winfo_x() + widget.winfo_width(), dialog.model_choice.master.winfo_width())
                 self.assertIn("50轮 / 100000字符", dialog.context_status.get())
                 dialog.vars["context_tokens"].set("128000")
+                dialog.vars["max_output"].set("无限制")
                 saved = dialog._save()
+                self.assertIsNone(saved.max_output)
                 self.assertEqual(saved.context_tokens, 128000)
                 self.assertIn("手动填写", dialog.context_status.get())
                 dialog._reload_profiles(saved.id)
+                self.assertEqual(dialog.vars["max_output"].get(), "无限制")
                 self.assertEqual(dialog.vars["context_tokens"].get(), "128000")
                 dialog.vars["context_tokens"].set("")
                 self.assertEqual(dialog._save().context_tokens, 0)

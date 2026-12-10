@@ -1,12 +1,13 @@
 """Qt WAN form using the original shared presentation rules and data model."""
 from dataclasses import asdict, fields
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QFrame, QGridLayout, QLineEdit, QSizePolicy, QWidget
+from src.ui.qt.blocker_review import FeedbackText
 from src.models.dut_config_models import DutWanConnectionInfo, DutWanSettings
 from src.models.dut_wan_form import (WAN_ROUTER_SERVICE_TYPES, WAN_BRIDGE_SERVICE_TYPES,
     WAN_LAN_PORT_MASK, _port_bind_mask_value, normalize_wan_address_modes, resolve_wan_form_rules,
     wan_connection_form_values, wan_lan_ports_from_port_bind, wan_port_bind_from_lan_ports)
 from src.ui.qt.showcase_components import configure_password_field
-from src.ui.qt.theme import label
+
 
 
 class AdaptiveWanForm:
@@ -132,8 +133,7 @@ class DutWanPanel(QFrame):
             lan.addWidget(check, (number - 1) // 4, (number - 1) % 4)
             self.lan.append(check)
         self.form.insertRow(7, '端口绑定', self.lan_group)
-        self.feedback = label('', 'muted')
-        self.feedback.setWordWrap(True)
+        self.feedback = FeedbackText('', 'muted')
         self.form.addRow(self.feedback)
         for key in ('operation', 'mode', 'service_type', 'access_type', 'ip_protocol', 'ipv4_type', 'ipv6_type'):
             self.inputs[key].currentTextChanged.connect(lambda _, name=key: self.update_rules(name))
@@ -225,7 +225,7 @@ class DutWanPanel(QFrame):
         combo.clear(); combo.addItems(query['names'])
         if old in query['names']: combo.setCurrentText(old)
         combo.blockSignals(False)
-        self.feedback.setText(f"已查询 {len(query['channel_ids'])} 台，共同 WAN {len(query['names'])} 个")
+        self.feedback.setText(f"已查询 {len(query['channel_ids'])} 台，共同 WAN {len(query['names'])} 个", state='completed')
         self.apply_connection(combo.currentText())
 
     def apply_connection(self, name):
@@ -233,7 +233,7 @@ class DutWanPanel(QFrame):
             return
         info = self.connection_details.get(name)
         if info is None:
-            self.feedback.setText('当前连接的完整参数在目标间不一致；可删除，修改前请人工核对参数')
+            self.feedback.setText('当前连接的完整参数在目标间不一致；可删除，修改前请人工核对参数', state='warning')
             self.form._signature = None
             self.form.reflow()
             return
@@ -259,6 +259,6 @@ class DutWanPanel(QFrame):
         finally:
             self._updating = False
         self.update_rules('snapshot')
-        self.feedback.setText('已同步完整一致的 WAN 信息：' + name)
+        self.feedback.setText('已同步完整一致的 WAN 信息：' + name, state='completed')
         self.form._signature = None
         self.form.reflow()

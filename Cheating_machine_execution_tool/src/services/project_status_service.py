@@ -177,7 +177,7 @@ class ProjectStatusService:
                     record['state'] = outcome
                 self._write(record)
 
-    def snapshot(self, context):
+    def snapshot(self, context, *, reviewed_owner=None):
         self.attach(context)
         key = context.identity.project_id
         with self.lock:
@@ -192,7 +192,7 @@ class ProjectStatusService:
             last_owner, last = max(terminals, key=lambda item: item[1].get('updated_at', 0), default=('', {}))
             current_results = ((last_owner, last),) if self.archive_interrupted and last else states.items()
             unknown = {owner for owner, v in current_results
-                       if v['state'] == 'unknown' and not v.get('reconciled')} | set(fences)
+                       if owner != reviewed_owner and v['state'] == 'unknown' and not v.get('reconciled')} | set(fences)
             result = last.get('state', '')
             busy, closing = self.activity.get(key, (False, False))
             stopping = closing or any(v['state'] == 'stopping' for v in values)

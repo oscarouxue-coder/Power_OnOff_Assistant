@@ -16,6 +16,7 @@ from src.models.project_profile import COLLECTOR_LABELS
 from src.ui.qt.showcase_components import ElidedProjectCombo, MetricCard, project_status_icon, project_status_style, semantic_icon, test_type_symbol
 from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.table_sorting import sort_key, less_than
+from src.ui.qt.typography import scaled, set_row_height
 from src.ui.qt.theme import (BORDER, BRAND, CARD_PADDING, DANGER, GAP, MUTED, SUCCESS, TEXT,
     V13_PALETTE, assert_gui_thread, button, label)
 from src.ui.qt.system_health_panel import SystemHealthPanel
@@ -29,9 +30,6 @@ PROJECT_METRICS = (
     ('attention', '需关注项目', '需关注'),
     ('unknown', '状态待核实项目', '状态待核实'),
 )
-METRIC_CAPTIONS = ('已打开项目', '运行中', '等待中', '最近任务已完成', '需关注', '状态待核实')
-METRIC_SYMBOLS = {'': 'projects', 'running': 'play', 'queued': 'clock', 'completed': 'check',
-                 'attention': 'warning', 'unknown': 'question'}
 WORKBENCH_CARD_HEIGHT = 174
 _RUN_ROLE = Qt.ItemDataRole.UserRole + 2
 _PRIORITY_ROLE = Qt.ItemDataRole.UserRole + 3
@@ -347,7 +345,7 @@ class ProjectFilter(QSortFilterProxyModel):
 class ProjectCardDelegate(QStyledItemDelegate):
     """Paint only visible cards; no per-project widget tree or refresh timer."""
     def sizeHint(self, option, index):
-        return QSize(max(1, self.parent().gridSize().width()), 194)
+        return QSize(max(1, self.parent().gridSize().width()), scaled(194))
 
     def paint(self, painter, option, index):
         project = index.data(Qt.ItemDataRole.UserRole)
@@ -356,7 +354,7 @@ class ProjectCardDelegate(QStyledItemDelegate):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(option.rect).adjusted(1, 1, -GAP, -GAP)
-        if option.state & (QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus):
+        if option.state & QStyle.StateFlag.State_Selected:
             painter.setPen(QPen(QColor(V13_PALETTE.brand), 2))
         else:
             painter.setPen(QColor('#F0B7B7' if project.attention_count else BORDER))
@@ -372,7 +370,7 @@ class ProjectCardDelegate(QStyledItemDelegate):
         style = project_status_style(project.state)
         icon_size, padding, spacing = 16, 7, 4
         badge_width = min(width * .54, metrics.horizontalAdvance(project.state_text) + icon_size + spacing + 2 * padding)
-        badge = QRectF(x + width - badge_width, y, badge_width, 23)
+        badge = QRectF(x + width - badge_width, y, badge_width, scaled(23))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(style.background))
         painter.drawRoundedRect(badge, 11, 11)
@@ -384,20 +382,20 @@ class ProjectCardDelegate(QStyledItemDelegate):
                          metrics.elidedText(project.state_text, Qt.TextElideMode.ElideRight, max(0, int(caption.width()))))
         painter.setFont(title)
         painter.setPen(QColor(TEXT))
-        painter.drawText(QRectF(x, y, width - badge_width - 8, 25), Qt.AlignmentFlag.AlignVCenter,
+        painter.drawText(QRectF(x, y, width - badge_width - 8, scaled(25)), Qt.AlignmentFlag.AlignVCenter,
             painter.fontMetrics().elidedText(project.name, Qt.TextElideMode.ElideRight, int(width - badge_width - 8)))
         painter.setFont(normal)
         painter.setPen(QColor(MUTED))
-        painter.drawText(QRectF(x, y + 29, width, 23), Qt.AlignmentFlag.AlignVCenter,
+        painter.drawText(QRectF(x, y + scaled(29), width, scaled(23)), Qt.AlignmentFlag.AlignVCenter,
             metrics.elidedText(project.dut + '  |  ' + project.test_type, Qt.TextElideMode.ElideRight, int(width)))
         painter.setPen(QColor(TEXT))
         painter.setFont(title)
         progress = f'{project.progress}%' if project.progress is not None else '—'
-        painter.drawText(QRectF(x, y + 58, 64, 26), Qt.AlignmentFlag.AlignVCenter, progress)
+        painter.drawText(QRectF(x, y + scaled(58), 64, scaled(26)), Qt.AlignmentFlag.AlignVCenter, progress)
         painter.setFont(normal)
-        painter.drawText(QRectF(x + 65, y + 58, width - 65, 26), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        painter.drawText(QRectF(x + 65, y + scaled(58), width - 65, scaled(26)), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
             metrics.elidedText(project.progress_text, Qt.TextElideMode.ElideRight, int(width - 65)))
-        bar = QRectF(x, y + 90, width, 8)
+        bar = QRectF(x, y + scaled(90), width, 8)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor('#E2E7EC'))
         painter.drawRoundedRect(bar, 4, 4)
@@ -405,15 +403,15 @@ class ProjectCardDelegate(QStyledItemDelegate):
             painter.setBrush(QColor(BRAND))
             painter.drawRoundedRect(QRectF(x, bar.y(), width * min(100, max(0, project.progress)) / 100, 8), 4, 4)
         painter.setPen(QColor(TEXT))
-        painter.drawText(QRectF(x, y + 102, width, 21), Qt.AlignmentFlag.AlignVCenter,
+        painter.drawText(QRectF(x, y + scaled(102), width, scaled(21)), Qt.AlignmentFlag.AlignVCenter,
             metrics.elidedText(project.channel_text, Qt.TextElideMode.ElideRight, int(width)))
         summary = f'成功 {project.success_text} · 失败 {project.failure_text} · 异常 {project.attention_text}'
-        painter.drawText(QRectF(x, y + 123, width, 21), Qt.AlignmentFlag.AlignVCenter,
+        painter.drawText(QRectF(x, y + scaled(123), width, scaled(21)), Qt.AlignmentFlag.AlignVCenter,
             metrics.elidedText(summary, Qt.TextElideMode.ElideRight, int(width)))
         painter.setPen(QColor(MUTED))
-        painter.drawText(QRectF(x, y + 146, width - 75, 21), Qt.AlignmentFlag.AlignVCenter, project.elapsed)
+        painter.drawText(QRectF(x, y + scaled(146), width - 75, scaled(21)), Qt.AlignmentFlag.AlignVCenter, project.elapsed)
         painter.setPen(QColor(BRAND))
-        painter.drawText(QRectF(x + width - 75, y + 146, 75, 21), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, '查看详情  ›')
+        painter.drawText(QRectF(x + width - 75, y + scaled(146), 75, scaled(21)), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, '查看详情  ›')
         painter.restore()
 
 
@@ -421,7 +419,7 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
     """Show project identity, then the reported run data for its test type."""
 
     def sizeHint(self, option, index):
-        return QSize(max(1, self.parent().gridSize().width()), WORKBENCH_CARD_HEIGHT)
+        return QSize(max(1, self.parent().gridSize().width()), scaled(WORKBENCH_CARD_HEIGHT))
 
     def paint(self, painter, option, index):
         project = index.data(Qt.ItemDataRole.UserRole)
@@ -431,16 +429,16 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         frame = QRectF(option.rect).adjusted(1, 1, -9, -9)
-        focus = option.state & (QStyle.StateFlag.State_HasFocus | QStyle.StateFlag.State_Selected)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         outline = V13_PALETTE.border
         if project.attention_count:
             outline = '#EAB2B2'
         elif matches_project_filter(project, 'running'):
             outline = '#A7CCC8'
-        if focus or hover:
-            outline = V13_PALETTE.brand if focus else '#A7CCC8'
-        painter.setPen(QPen(QColor(outline), 2 if focus else 1))
+        if selected or hover:
+            outline = V13_PALETTE.brand if selected else '#A7CCC8'
+        painter.setPen(QPen(QColor(outline), 2 if selected else 1))
         painter.setBrush(QColor(V13_PALETTE.surface))
         painter.drawRoundedRect(frame, 9, 9)
         x, y, width = frame.x() + 13, frame.y() + 10, frame.width() - 26
@@ -453,7 +451,7 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
         title = QFont(bold)
         title.setPointSizeF(max(9.0, normal.pointSizeF() + 1))
         metric = QFont(title)
-        metric.setPixelSize(23)
+        metric.setPixelSize(scaled(23))
 
         def line(text, left, top, span, ink=V13_PALETTE.text, font=normal, *, right=False):
             if span <= 0:
@@ -470,8 +468,8 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
         badge_x = x + width - badge_width
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(style.background))
-        painter.drawRoundedRect(QRectF(badge_x, y, badge_width, 21), 6, 6)
-        project_status_icon(project.state).paint(painter, QRectF(badge_x + 5, y + 3, 14, 14).toRect())
+        painter.drawRoundedRect(QRectF(badge_x, y, badge_width, scaled(21)), 6, 6)
+        project_status_icon(project.state).paint(painter, QRectF(badge_x + 5, y + scaled(3), 14, 14).toRect())
         line(project.state_text, badge_x + 22, y, badge_width - 26, style.ink)
         metadata = ' · '.join(filter(None, (project.test_type, project.dut if project.dut != '—' else '')))
         symbol = test_type_symbol(project.project_type, project.test_type)
@@ -479,17 +477,17 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
         if symbol and width >= 210:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor('#E9F4F3'))
-            painter.drawRoundedRect(QRectF(x, y + 1, 31, 32), 6, 6)
-            semantic_icon(symbol, V13_PALETTE.brand).paint(painter, QRectF(x + 7, y + 8, 17, 17).toRect())
+            painter.drawRoundedRect(QRectF(x, y + scaled(1), 31, 32), 6, 6)
+            semantic_icon(symbol, V13_PALETTE.brand).paint(painter, QRectF(x + 7, y + scaled(8), 17, 17).toRect())
             inset = 39
         line(project.name, x + inset, y, width - inset - badge_width - 5, font=title)
-        line(metadata, x + inset, y + 20, width - inset, V13_PALETTE.muted)
+        line(metadata, x + inset, y + scaled(20), width - inset, V13_PALETTE.muted)
 
         alert_ink = V13_PALETTE.error.text if project.attention_count else V13_PALETTE.muted
         if run.aging:
-            plan_width = min(110, width * .36) if run.plan else 0
-            line(run.elapsed if run.seconds >= 0 else run.headline, x, y + 44, width - plan_width, font=metric)
-            line(run.plan, x + width - plan_width, y + 46, plan_width, V13_PALETTE.muted, right=True)
+            plan_width = min(scaled(110), width * .36) if run.plan else 0
+            line(run.elapsed if run.seconds >= 0 else run.headline, x, y + scaled(44), width - plan_width, font=metric)
+            line(run.plan, x + width - plan_width, y + scaled(46), plan_width, V13_PALETTE.muted, right=True)
             if run.health_counts:
                 painter.setFont(normal)
                 left = x
@@ -501,13 +499,13 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
                     elif count and state == 'healthy':
                         ink = V13_PALETTE.success.text
                     span = painter.fontMetrics().horizontalAdvance(text) + 2
-                    line(text, left, y + 84, min(span, x + width - left), ink)
+                    line(text, left, y + scaled(84), min(span, x + width - left), ink)
                     left += span + 9
             else:
-                line(run.detail, x, y + 84, width, V13_PALETTE.muted)
+                line(run.detail, x, y + scaled(84), width, V13_PALETTE.muted)
             footer = run.latest or project.channel_text
         else:
-            percent_width = 43 if run.progress is not None else 0
+            percent_width = scaled(43) if run.progress is not None else 0
             headline = run.headline or project.channel_text
             target = None
             if project.project_type == 'power_cycle' and run.progress is not None:
@@ -519,12 +517,12 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
                 metrics = painter.fontMetrics()
                 completed = metrics.elidedText(headline[:target.start()], Qt.TextElideMode.ElideRight, int(span))
                 completed_width = metrics.horizontalAdvance(completed)
-                baseline = y + 46 + (max(20, metrics.height() + 2) - metrics.height()) / 2 + metrics.ascent()
+                baseline = y + scaled(46) + (max(20, metrics.height() + 2) - metrics.height()) / 2 + metrics.ascent()
                 painter.setPen(QColor(V13_PALETTE.text))
                 painter.drawText(QPointF(x, baseline), completed)
                 if completed_width < span:
                     target_font = QFont(metric)
-                    target_font.setPixelSize(15)
+                    target_font.setPixelSize(scaled(15))
                     target_font.setWeight(QFont.Weight.Medium)
                     painter.setFont(target_font)
                     painter.setPen(QColor(MUTED))
@@ -532,11 +530,11 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
                                                                int(span - completed_width))
                     painter.drawText(QPointF(x + completed_width, baseline), caption)
             else:
-                line(headline, x, y + 46, span, font=metric if run.progress is not None else title)
+                line(headline, x, y + scaled(46), span, font=metric if run.progress is not None else title)
             if run.progress is not None:
-                line(f'{run.progress}%', x + width - percent_width, y + 46, percent_width,
+                line(f'{run.progress}%', x + width - percent_width, y + scaled(46), percent_width,
                      V13_PALETTE.brand, bold, right=True)
-                track = QRectF(x, y + 80, width, 6)
+                track = QRectF(x, y + scaled(80), width, 6)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor('#E2ECEE'))
                 painter.drawRoundedRect(track, 2, 2)
@@ -546,17 +544,17 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
             secondary = run.detail or project.channel_text
             if run.elapsed not in ('', '—') and not run.detail:
                 secondary = ' · '.join(filter(None, (secondary, run.elapsed)))
-            line(secondary, x, y + (90 if run.progress is not None else 83), width, alert_ink)
+            line(secondary, x, y + scaled(90 if run.progress is not None else 83), width, alert_ink)
             footer = ' · '.join(f'{label} {value}' for label, value in (
                 ('成功', project.success_text), ('失败', project.failure_text), ('异常', project.attention_text))
                 if value != '—')
             if not footer and run.detail and run.elapsed != '—':
                 footer = run.elapsed
-        link_width = 77
+        link_width = scaled(77)
         painter.setPen(QColor(V13_PALETTE.border))
-        painter.drawLine(int(x), int(y + 122), int(x + width), int(y + 122))
-        line(footer, x, y + 126, width - link_width, V13_PALETTE.muted)
-        line('查看详情 ›', x + width - link_width, y + 126, link_width, V13_PALETTE.brand, bold, right=True)
+        painter.drawLine(int(x), int(y + scaled(122)), int(x + width), int(y + scaled(122)))
+        line(footer, x, y + scaled(126), width - link_width, V13_PALETTE.muted)
+        line('查看详情 ›', x + width - link_width, y + scaled(126), link_width, V13_PALETTE.brand, bold, right=True)
         painter.restore()
 
 
@@ -583,8 +581,8 @@ class CardList(QListView):
             # its wrapping pass, even when the final rows do not need one.
             width = max(1, width - self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent) - 2)
         minimum = (380 if width > 1000 else 270) if self.refreshed else 310
-        columns = max(1, min(count or 1, 4, width // minimum))
-        size = QSize(max(1, width // columns - 1), WORKBENCH_CARD_HEIGHT if self.refreshed else 194)
+        columns = max(1, min(count or 1, 4, width // scaled(minimum)))
+        size = QSize(max(1, width // columns - 1), scaled(WORKBENCH_CARD_HEIGHT if self.refreshed else 194))
         if size != self.gridSize():
             self.setGridSize(size)
             if count:
@@ -629,54 +627,57 @@ class Dashboard(QWidget):
         heading.addWidget(self.open_button)
         heading.addWidget(self.new_button)
         layout.addLayout(heading)
-        self.metrics = QGridLayout()
-        if refreshed:
-            self.metrics.setSpacing(8)
-        self.metric_cards, self.metric_numbers = [], []
-        self._metric_columns = 0
-        for (key, title, _), caption in zip(PROJECT_METRICS, METRIC_CAPTIONS):
-            frame = MetricCard(caption if refreshed else title, 0, self,
-                               symbol=METRIC_SYMBOLS[key] if refreshed else None)
-            frame.setToolTip(title)
-            # These summary tiles share the vertical splitter with live logs
-            # and the expanded health panel. Reserve room for the project row.
-            frame.layout().setContentsMargins(CARD_PADDING, CARD_PADDING // 2,
-                                              CARD_PADDING, CARD_PADDING // 2)
-            number = frame.value_label
-            number.setAccessibleName(title)
-            if key == 'running':
-                number.setStyleSheet(f'color: {SUCCESS}')
-            elif key == 'attention':
-                number.setStyleSheet(f'color: {DANGER}')
-            self.metric_cards.append(frame)
-            self.metric_numbers.append(number)
-        if refreshed:
-            self.set_compact_metrics(False)
-        layout.addLayout(self.metrics)
+        # The original layout is still available in the side-by-side design preview.
+        if not refreshed:
+            self.metrics = QGridLayout()
+            self.metric_cards = []
+            self._metric_columns = 0
+            for key, title, _ in PROJECT_METRICS:
+                card = MetricCard(title, 0, self)
+                card.setToolTip(title)
+                card.layout().setContentsMargins(CARD_PADDING, CARD_PADDING // 2, CARD_PADDING, CARD_PADDING // 2)
+                card.value_label.setAccessibleName(title)
+                if key in ('running', 'attention'):
+                    color = SUCCESS if key == 'running' else DANGER
+                    card.value_label.setStyleSheet(f'color: {color}')
+                self.metric_cards.append(card)
+            layout.addLayout(self.metrics)
         self.attention = None
         if refreshed:
             self.attention = AttentionStrip(self)
             self.attention.requested.connect(self.attention_requested.emit)
             layout.addWidget(self.attention)
-        filters = QHBoxLayout()
-        filters.addWidget(label('▎ 项目运行情况', 'section'))
-        filters.addStretch()
+        self.filter_bar = QWidget()
+        self.filter_bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.filter_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.filter_bar)
+        self.filter_layout.setContentsMargins(0, 0, 0, 0)
+        self.filter_heading = QHBoxLayout()
+        self.filter_heading.addWidget(label('▎ 项目运行情况', 'section'))
+        if refreshed:
+            self.summary = label('', 'muted')
+            self.summary.setTextFormat(Qt.TextFormat.RichText)
+            self.filter_heading.addWidget(self.summary)
+        self.filter_heading.addStretch()
+        self.filter_layout.addLayout(self.filter_heading)
+        self.filter_controls = QHBoxLayout()
+        self.filter_controls.addStretch()
+        self.filter_layout.addLayout(self.filter_controls)
         self.search = QLineEdit()
         self.search.setPlaceholderText('搜索项目名称')
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(240)
-        filters.addWidget(self.search)
+        self.filter_controls.addWidget(self.search, 1)
         self.state_filter = QComboBox()
         for key, _, title in PROJECT_METRICS:
             self.state_filter.addItem(title, key)
         for key, title in (('active', '有活动任务'), ('stopping', '停止中'), ('unchecked', '含未校验'),
                            ('failed', '失败'), ('stopped', '已停止'), ('idle', '空闲'), ('pending', '待接入')):
             self.state_filter.addItem(title, key)
-        filters.addWidget(self.state_filter)
+        self.filter_controls.addWidget(self.state_filter)
         if refreshed:
-            filters.addWidget(self.cards_button)
-            filters.addWidget(self.list_button)
-        layout.addLayout(filters)
+            self.filter_controls.addWidget(self.cards_button)
+            self.filter_controls.addWidget(self.list_button)
+        layout.addWidget(self.filter_bar)
         self.model = ProjectTableModel(self, refreshed=refreshed)
         self.proxy = ProjectFilter(self, prioritize=refreshed)
         self.proxy.setSourceModel(self.model)
@@ -699,7 +700,7 @@ class Dashboard(QWidget):
             self.cards.activated.connect(self._activate_from_keyboard)
             self.table.activated.connect(self._activate_from_keyboard)
             self.table.setAlternatingRowColors(True)
-            self.table.verticalHeader().setDefaultSectionSize(38)
+            set_row_height(self.table, 38)
         self.views.addWidget(self.cards)
         self.views.addWidget(self.table)
         layout.addWidget(self.views, 1)
@@ -709,6 +710,8 @@ class Dashboard(QWidget):
         self.search.textChanged.connect(self._filter)
         self.state_filter.currentIndexChanged.connect(self._filter)
         self.set_mode(0)
+        if refreshed:
+            self._update_project_summary()
 
     def _selected(self, index):
         self.project_requested.emit(index.data(Qt.ItemDataRole.UserRole).project_id)
@@ -717,16 +720,36 @@ class Dashboard(QWidget):
         if not QApplication.mouseButtons():
             self._selected(index)
 
-    def set_compact_metrics(self, compact):
-        direction = QBoxLayout.Direction.LeftToRight if compact else QBoxLayout.Direction.TopToBottom
-        margins = (10, 3, 10, 3) if compact else (12, 5, 12, 5)
-        for metric in self.metric_cards:
-            layout = metric.layout()
-            layout.setDirection(direction)
-            layout.setSpacing(8 if compact else 2)
-            layout.setContentsMargins(*margins)
-            metric.ensurePolished()
-            metric.setMinimumHeight(metric.sizeHint().height())
+    def _update_project_summary(self):
+        projects = self.model.projects
+        running, attention, queued = (sum(matches_project_filter(p, key) for p in projects)
+                                      for key in ('running', 'attention', 'queued'))
+        parts = [f'共 {len(projects)} 个项目', f'运行中 {running}', f'需关注 {attention}']
+        if queued:
+            parts.append(f'等待中 {queued}')
+        caption = ' · '.join(parts)
+        if caption == self.summary.accessibleName():
+            return
+        self.summary.setAccessibleName(caption)
+        if attention:
+            parts[2] = f'<span style="color:{DANGER}; font-weight:600">{parts[2]}</span>'
+        self.summary.setText(' &nbsp;·&nbsp; '.join(parts))
+        self._fit_filter_bar()
+
+    def _fit_filter_bar(self):
+        width = self.filter_heading.sizeHint().width() + self.filter_controls.sizeHint().width()
+        stacked = self.contentsRect().width() < width + self.filter_layout.spacing()
+        direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
+        if direction != self.filter_layout.direction():
+            self.filter_layout.setDirection(direction)
+            self.filter_layout.activate()
+            self.filter_bar.updateGeometry()
+            self.layout().activate()
+
+    def refresh_typography(self):
+        self.cards.reflow()
+        if self.refreshed:
+            self._fit_filter_bar()
 
     def _filter(self):
         self.proxy.set_filter(self.search.text(), self.state_filter.currentData())
@@ -750,16 +773,20 @@ class Dashboard(QWidget):
     def set_projects(self, projects):
         assert_gui_thread()
         self.model.replace(projects)
-        for (key, _, _), frame in zip(PROJECT_METRICS, self.metric_cards):
-            count = sum(matches_project_filter(project, key) for project in self.model.projects)
-            frame.set_value(count)
-        if self.attention is not None:
+        if self.refreshed:
+            self._update_project_summary()
             self.attention.update_projects(self.model.projects)
+        else:
+            for (key, _, _), frame in zip(PROJECT_METRICS, self.metric_cards):
+                frame.set_value(sum(matches_project_filter(p, key) for p in self.model.projects))
         self.cards.reflow()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        # Keep long Chinese headings readable as the sidebar or DPI changes.
+        if self.refreshed:
+            self._fit_filter_bar()
+            return
+        # Keep the original preview cards readable as the sidebar or DPI changes.
         card_width = max(frame.sizeHint().width() for frame in self.metric_cards)
         gap = self.metrics.horizontalSpacing()
         columns = next(n for n in (6, 3, 2, 1)
@@ -767,9 +794,7 @@ class Dashboard(QWidget):
         if columns == self._metric_columns:
             return
         self._metric_columns = columns
-        # Preserve the public metric/model ordering; put attention beside active work visually.
-        ordered = (self.metric_cards[i] for i in (0, 1, 4, 2, 3, 5)) if self.refreshed else self.metric_cards
-        for index, frame in enumerate(ordered):
+        for index, frame in enumerate(self.metric_cards):
             self.metrics.addWidget(frame, index // columns, index % columns)
         for index in range(len(self.metric_cards)):
             self.metrics.setColumnStretch(index, int(index < columns))

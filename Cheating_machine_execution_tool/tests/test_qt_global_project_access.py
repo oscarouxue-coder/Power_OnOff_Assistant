@@ -371,6 +371,25 @@ class GlobalProjectAccessTests(unittest.TestCase):
         self.assertIn('冲突', service.busy_reason(self.targets[0]))
         self.assertIn('serial:' + self.targets[0].port, resources.block_reason_for.call_args.args[1])
 
+    def test_restricted_turn_cannot_acquire_product_authority_before_or_after_revocation(self):
+        access = self.service.global_access
+        session = self.store.chat(self.root)
+        adapter = self.service.global_capabilities
+        for scope in ('pc', 'serial'):
+            access.freeze(session, (), '本轮只读取证', read_scope=scope)
+            self.assertIsNone(self.service.capabilities_for(self.root))
+            self.assertIsNotNone(access.valid(session))
+            with self.assertRaises(CapabilityError):
+                adapter.authority(self.root)
+            self.permission[1] += '-changed'
+            self.assertIsNone(access.valid(session))
+            state = self.service.collection_status(self.root)
+            self.assertFalse(state['enabled'])
+            self.assertFalse(state['passive_serial'])
+            self.assertEqual(self.service.tools_for_turn(state, 'pc'), [])
+            with self.assertRaises(CapabilityError):
+                adapter.authority(self.root)
+
     def test_operator_capability_uses_root_permission_without_an_execution_model(self):
         self.native._send(self.root, '/执行业务 serial.monitor.open {"channel_ids":[2]}')
         self.service.jobs.join()

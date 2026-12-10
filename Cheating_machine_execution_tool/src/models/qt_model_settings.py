@@ -22,3 +22,4 @@ class ModelSettingsView:
     zcode_path: str = ''
     zcode_project_model: str = ''
     engine_results: Tuple[str, ...] = ()
+    notice_state: str = 'info'

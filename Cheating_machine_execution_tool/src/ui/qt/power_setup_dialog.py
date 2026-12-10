@@ -29,7 +29,6 @@ class PowerSetupDialog(QDialog):
         self.material.setAccessibleName('本批草稿、复核和实际回执')
         layout.addWidget(self.material, 1)
         self.status = FeedbackText()
-        self.status.setWordWrap(True)
         layout.addWidget(self.status)
         row = QHBoxLayout()
         self.input = QLineEdit()
@@ -96,7 +95,7 @@ class PowerSetupDialog(QDialog):
     def show_result(self, view):
         self.pending = False
         self.view = view
-        self.status.setText(view.get('note', ''))
+        self.status.setText(view.get('note', ''), state=view.get('note_state', 'info'))
         self.refresh()
 
     def send(self):
@@ -129,7 +128,7 @@ class PowerSetupDialog(QDialog):
         options = [(index, step) for index, step in enumerate(json.loads(self.view['steps']))
                    if step.get('status') in ('failed', 'stopped', 'skipped')]
         if not options:
-            self.status.setText('没有可重新准备的已失败步骤')
+            self.status.setText('没有可重新准备的已失败步骤', state='warning')
             return
         names = [f"{index + 1}. {step['kind']} · {step['channels']}" for index, step in options]
         text, accepted = QInputDialog.getItem(self, '重新准备步骤', '请选择已核对的步骤', names, 0, False)

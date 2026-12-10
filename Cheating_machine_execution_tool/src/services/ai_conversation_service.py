@@ -260,6 +260,8 @@ class AiConversationService:
                    "run_id": run_id, "scope": scope, "target": asdict(target) if target else None, "profile": asdict(profile),
                    "settings": self.context.target_settings(run_id, target.channel) if target else {},
                    "status": "可继续", "pending": None, "source_report_id": source_report_id}
+        if report and report.get('diagnostic_task'):
+            payload.update(diagnosis_only=True, diagnostic_task=report['diagnostic_task'])
         if source is not None:
             payload["source"] = dict(source)
         if diagnosis_only:
@@ -276,6 +278,14 @@ class AiConversationService:
         self.refresh_evidence(identifier)
         if report:
             self.add_evidence(identifier, "历史报告", self.redactor.dumps(report), "历史报告，仅作排查材料")
+            if report.get('diagnostic_task'):
+                ids = {old: self.add_evidence(identifier, '监控材料 ' + old, body, '原报告留存材料')
+                       for old, body in report.get('investigation_evidence', {}).items()}
+                retained = dict(report['diagnostic_task'])
+                for field in ('checks', 'findings'):
+                    retained[field] = [dict(item, evidence_id=ids[item['evidence_id']])
+                                       for item in retained.get(field, ()) if item.get('evidence_id') in ids]
+                self.store.update_chat(identifier, diagnostic_task=retained)
         state = self.collection_status(identifier)
         self.message(identifier, "system", "会话已创建；" + state["reason"] + "。发送问题后按需采集。")
         self.permissions.initialize(identifier, new=True, default_mode=default_permission)
@@ -908,7 +918,7 @@ class AiConversationService:
             budget = ConversationBudget(groups, [{"role": "system", "content": CHAT_INSTRUCTIONS}],
                                         current, capacity, profile.max_output, self.redactor.dumps)
             description = (f"{capacity.tokens} Token，来源={capacity.source}；输入按UTF-8字节保守估算，"
-                           f"输出预留{profile.max_output} Token及5%余量" if capacity.tokens else capacity.source)
+                           f"输出预留{budget.output_reserve} Token及5%余量" if capacity.tokens else capacity.source)
             self.emit(f"会话{identifier[:8]}上下文容量：{description}")
             for turn in range(task.max_rounds + 1 if task else 5):
                 if stop.is_set():

@@ -55,9 +55,9 @@ class LegacyTelnetLoginTests(unittest.TestCase):
             method = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == entry)
             ns = {'Fuzzy_Match': matcher, 'time': time}
             exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), 'exec'), ns)
-            for command in ('ifconfig ra0', 'ifconfig ra1'):
+            for command in ('ifconfig ra0', 'ifconfig ra1', '/userfs/bin/ponmgr gpon get info'):
                 with self.subTest(client=class_name, command=command), redirect_stdout(io.StringIO()), patch('time.sleep'):
-                    client = SimpleNamespace(ra0_observer=Mock(), on_retry=Mock(), dingtalk=Mock(),
+                    client = SimpleNamespace(ra0_observer=Mock(), check_observer=Mock(), on_retry=Mock(), dingtalk=Mock(),
                                              command_execute_fail_interval_time=0)
                     setattr(client, read, Mock(side_effect=['ra0: No such device', 'UP BROADCAST']))
                     self.assertEqual(ns[entry](client, io.BytesIO(), command, 'UP BROADCAST', 0, 2, *extra), 2)
@@ -66,6 +66,10 @@ class LegacyTelnetLoginTests(unittest.TestCase):
                                  call(command, 'UP BROADCAST', 2, True, 'UP BROADCAST')]
                                 if command.endswith('ra0') else [])
                     self.assertEqual(client.ra0_observer.call_args_list, expected)
+                    observed = client.check_observer.call_args_list
+                    self.assertEqual(observed, [] if expected else [
+                        call(command, 'UP BROADCAST', 1, False, 'ra0: No such device'),
+                        call(command, 'UP BROADCAST', 2, True, 'UP BROADCAST')])
 
     def test_config_load_never_reads_deprecated_key(self):
         for old_value in (None, "0", "1", "invalid"):

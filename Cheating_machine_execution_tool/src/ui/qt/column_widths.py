@@ -37,6 +37,15 @@ class ColumnWidthPreferences(QObject):
             self._pending[key] = width
             self._sync.start()
 
+    def font_points(self):
+        try:
+            return int(self._value('appearance/fontPoints'))
+        except (ValueError, TypeError, OverflowError):
+            return 9
+
+    def remember_font_points(self, points):
+        self._store('appearance/fontPoints', points)
+
     def sort_preference(self, key):
         return self._value(key)
 
@@ -141,6 +150,8 @@ class ResizableColumns(QObject):
         if event_type == QEvent.Type.Resize and target is self._view_viewport:
             if target.isVisible() and event.size().width() != event.oldSize().width():
                 self._fit()
+            self.refresh_defaults()
+        elif event_type == QEvent.Type.FontChange:
             self.refresh_defaults()
         elif target is self._header_viewport:
             if event_type in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):

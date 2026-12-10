@@ -135,12 +135,12 @@ def module_preview_snapshots():
     serial = dict(
         identity, log_dir=log_dir, closing=False, dropped_events=0, failures=['COM18 示例占用'],
         tabs=[
-            dict(target='vlan116', port='COM16', writable=True, state='监控中', dropped=0,
+            dict(target='vlan116', port='COM16', writable=True, monitoring=True, closing=False, state='监控中', dropped=0,
                  path=log_dir + r'\vlan116.log', text=(
                      '[14:38:42] DUT01 接收启动日志\n[14:38:44] Boot sequence completed\n'
                      '[14:38:48] PON registered\n[14:38:50] WAN address ready\n'
                      '[14:39:00] 等待下一轮观测\n')),
-            dict(target='vlan118', port='COM18', writable=False, state='打开失败', dropped=0,
+            dict(target='vlan118', port='COM18', writable=False, monitoring=False, closing=False, failed=True, state='打开失败', dropped=0,
                  path='', text='[14:38:48] 示例串口被其他会话占用\n'),
         ],
     )

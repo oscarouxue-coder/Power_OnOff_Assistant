@@ -1,4 +1,4 @@
-"""Local full-baseline receipt. A cache miss never substitutes for validation."""
+"""Local validation receipt. A cache miss never substitutes for validation."""
 from __future__ import annotations
 
 import hashlib
@@ -16,7 +16,7 @@ import time
 from contextlib import contextmanager
 
 TTL_SECONDS = 30 * 60
-SCHEMA = 1
+SCHEMA = 2
 RECEIPT_NAME = 'dutpilot-baseline-v1.json'
 
 
@@ -84,7 +84,7 @@ def _repository(root):
     source = 'Cheating_machine_execution_tool/'
     ignored = _git(root, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--',
                    source + 'src', source + 'line_check_assistant', source + 'tests',
-                   source + 'scripts', source + 'Auto_power_on_off_tool/config').stdout
+                   source + 'scripts', source + 'Auto_power_on_off_tool').stdout
     for name in ignored.split(b'\0'):
         if not name:
             continue
@@ -171,11 +171,12 @@ def fingerprint(root):
     return {'repository': _repository(root), 'environment': _environment(root)}
 
 
-def read_receipt(path, inputs, expected_checks, now=None):
+def read_receipt(path, inputs, expected_checks, now=None, *, level='full'):
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
         age = (time.time() if now is None else now) - data['completed_at']
         return (data['schema'] == SCHEMA and data['passed'] is True
+                and data['level'] == level
                 and data['inputs'] == inputs and 0 <= age <= TTL_SECONDS
                 and data['checksum'] == _digest({k: v for k, v in data.items() if k != 'checksum'})
                 and [c['name'] for c in data['checks']] == expected_checks
@@ -196,8 +197,8 @@ def _valid_test_inventory(checks):
     return True
 
 
-def write_receipt(path, inputs, checks):
-    data = {'schema': SCHEMA, 'passed': True, 'completed_at': time.time(),
+def write_receipt(path, inputs, checks, *, level='full'):
+    data = {'schema': SCHEMA, 'passed': True, 'level': level, 'completed_at': time.time(),
             'inputs': inputs, 'checks': checks}
     data['checksum'] = _digest(data)
     fd, temporary = tempfile.mkstemp(prefix=path.name + '.', dir=path.parent)

@@ -2,6 +2,7 @@
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QDialog, QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.theme import BACKGROUND, assert_gui_thread, label
 
@@ -19,7 +20,7 @@ class SerialObservationDialog(QDialog):
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)
         layout.addWidget(self.tabs, 1)
-        self.status = label('', 'muted')
+        self.status = FeedbackText('', 'muted')
         layout.addWidget(self.status)
 
     @property
@@ -50,7 +51,7 @@ class SerialObservationDialog(QDialog):
             self._append(view[1], item['text'])
         dropped = snapshot['dropped'] + sum(item['dropped'] for item in snapshot['tabs'])
         drops = ' · 显示缓冲已省略部分日志，原文件独立保存' if dropped else ''
-        self.status.setText('只读观察 · 串口由原业务任务控制' + drops)
+        self.status.setText('只读观察 · 串口由原业务任务控制' + drops, state='warning' if dropped else 'info')
 
     @staticmethod
     def _append(output, text):

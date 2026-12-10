@@ -25,7 +25,6 @@ class ImportedConnectionDialog(QDialog):
         self.candidates.setEnabled(bool(choices))
         layout.addWidget(self.candidates)
         self.feedback = FeedbackText('保存后保持停用。启用接入须重启后在本机确认。' if choices else '', 'muted')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         layout.addStretch()
         actions = QHBoxLayout()

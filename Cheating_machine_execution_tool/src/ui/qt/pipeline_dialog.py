@@ -5,8 +5,8 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QGridLayout, QHBoxLayout, QVBo
 from src.models.project_review import ReviewTarget
 from src.services.qt_execution_adapter import PIPELINE_TASKS
 from src.ui.qt.showcase_components import ModuleHeader
-from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
-from src.ui.qt.theme import button, card, label, status_style
+from src.ui.qt.blocker_review import FeedbackText, ReviewFeedback, focus_widget
+from src.ui.qt.theme import button, card
 
 
 class PipelineDialog(QDialog):
@@ -34,13 +34,11 @@ class PipelineDialog(QDialog):
             configure = button('去配置…', lambda task=code: self.configuration_requested.emit(task))
             configure.setAutoDefault(False)
             grid.addWidget(configure, 2 * index - 2, 1)
-            status = self.statuses[code] = label('等待检查', 'muted')
-            status.setWordWrap(True)
+            status = self.statuses[code] = FeedbackText('等待检查', state='waiting')
             grid.addWidget(status, 2 * index - 1, 0, 1, 2)
         layout.addWidget(panel)
         layout.addStretch()
         self.feedback = ReviewFeedback(role='muted')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         row = QHBoxLayout()
         refresh = button('刷新状态', self.refresh_requested.emit)
@@ -67,8 +65,8 @@ class PipelineDialog(QDialog):
             self.ready[code] = status['ready']
             self.reviews[code] = ReviewTarget(**status['review']) if status.get('review') else None
             detail = status['summary'] if status['ready'] else '缺：' + '、'.join(status['missing'])
-            self.statuses[code].setText(('就绪 · ' if status['ready'] else '') + detail)
-            self.statuses[code].setStyleSheet(status_style('completed' if status['ready'] else 'failed'))
+            self.statuses[code].setText(('就绪 · ' if status['ready'] else '') + detail,
+                                        state='completed' if status['ready'] else 'error')
         self._update()
 
     def _update(self):

@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QHoverEvent, QIcon, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLabel, QStyle, QStyleOptionToolButton, QTabWidget, QToolBar, QToolButton, QWidget
+from PySide6.QtWidgets import QLabel, QTabWidget, QToolBar, QToolButton, QWidget
 from qt_test_guard import install_qt_test_scope
 
 from src.ui.qt.main_window import MainWindow
@@ -46,8 +46,7 @@ class FunctionIconTests(unittest.TestCase):
         window = self.window
         window.show()
         self.capture(window, 'overview')
-        self.assertEqual([label.text() for label in window.dashboard.metric_numbers],
-                         ['6', '2', '1', '1', '2', '0'])
+        self.assertEqual(window.dashboard.summary.accessibleName(), '共 6 个项目 · 运行中 2 · 需关注 2 · 等待中 1')
         window.select_project(POWER)
         self.capture(window, 'detail')
         self.assertEqual(window.detail.tabs.tabText(0), '运行概览')
@@ -93,8 +92,7 @@ class FunctionIconTests(unittest.TestCase):
                 toggle.setFocus()
                 QTest.keyClick(toggle, Qt.Key.Key_Space)
                 self.assertEqual(window.sidebar.isHidden(), expected)
-            self.assertEqual([number.text() for number in window.dashboard.metric_numbers],
-                             ['6', '2', '1', '1', '2', '0'])
+            self.assertEqual(window.dashboard.summary.accessibleName(), '共 6 个项目 · 运行中 2 · 需关注 2 · 等待中 1')
 
     def test_native_window_inherits_01_application_icon(self):
         import ctypes
@@ -145,8 +143,7 @@ class FunctionIconTests(unittest.TestCase):
 
     def test_actions_states_and_type_metadata(self):
         from src.models.project_profile import TEST_TYPES
-        from src.ui.qt.dashboard import METRIC_CAPTIONS, METRIC_SYMBOLS
-        from src.ui.qt.showcase_components import SymbolView, semantic_icon, test_type_symbol
+        from src.ui.qt.showcase_components import semantic_icon, test_type_symbol
 
         window = self.window
         window.show()
@@ -182,16 +179,16 @@ class FunctionIconTests(unittest.TestCase):
         hovered = refresh.grab().toImage()
         colors = {hovered.pixelColor(x, y).name() for x in range(hovered.width()) for y in range(hovered.height())}
         self.assertIn('#166569', colors)
-        self.assertTrue('#8fcfe6' in colors, 'focused toolbar action needs its visible focus border')
+        refresh.clearFocus()
+        self.assertEqual(refresh.grab().toImage(), hovered)
         refresh.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
         window.resource_refresh_action.setEnabled(False)
         disabled = refresh.grab().toImage()
         self.assertNotEqual(disabled, hovered)
         QTest.keyClick(refresh, Qt.Key.Key_Space)
         self.assertEqual(len(calls), len(expected))
-        for frame, caption, symbol in zip(window.dashboard.metric_cards, METRIC_CAPTIONS, METRIC_SYMBOLS.values()):
-            self.assertEqual(frame.layout().itemAt(0).layout().itemAt(1).widget().text(), caption)
-            self.assertEqual(frame.findChild(SymbolView).icon.cacheKey(), semantic_icon(symbol, V13_PALETTE.muted).cacheKey())
+        self.assertFalse(window.dashboard.cards_button.icon().isNull())
+        self.assertFalse(window.dashboard.list_button.icon().isNull())
         for key, symbol in (('power_cycle', 'power-cycle'), ('service_aging', 'heartbeat')):
             self.assertEqual(test_type_symbol(key, '其它类型'), symbol)
             self.assertEqual(test_type_symbol('', TEST_TYPES[key]), symbol)
@@ -213,8 +210,7 @@ class FunctionIconTests(unittest.TestCase):
             QTest.qWait(60)
             board = window.dashboard
             self.assertEqual((window.width(), window.height()), (width, height))
-            for card in board.metric_cards:
-                self.assertGreaterEqual(card.width(), card.sizeHint().width())
+            self.assertGreaterEqual(board.summary.width(), board.summary.sizeHint().width())
             board.list_button.click()
             self.assertEqual(board.views.currentWidget(), board.table)
             board.cards_button.click()
@@ -255,6 +251,15 @@ class FunctionIconTests(unittest.TestCase):
         deliver(ProjectCommandResult(1, 'initialization_failed', error='模拟项目服务错误'))
         self.assertEqual(window.mode_label.text(), '项目服务加载失败')
         self.assertEqual(window.statusBar().currentMessage(), '模拟项目服务错误')
+        bar = window.statusBar()
+        self.assertEqual(bar.feedback.state, 'error')
+        self.assertTrue(bar.feedback.status_icon.isVisible())
+        bar.showMessage('同一条回执', state='running')
+        bar.showMessage('同一条回执', 20, state='completed')
+        self.assertEqual(bar.feedback.state, 'completed')
+        QTest.qWait(80)
+        self.assertEqual(bar.currentMessage(), '')
+        self.assertTrue(bar.feedback.isHidden())
         self.assertEqual(window.logs.entries[-1].message, '模拟项目服务错误')
         deliver(ProjectCommandResult(2, 'ready', payload=((), '模拟最近项目读取提示')))
         self.assertEqual(window.statusBar().currentMessage(), '模拟最近项目读取提示')
@@ -314,7 +319,7 @@ class FunctionIconTests(unittest.TestCase):
         self.assertTrue(project.isVisible())
         self.assertTrue(window.settings_button.isVisible())
         chat = self.toolbar.widgetForAction(window.ai_chat_action)
-        for control in (chat, window.settings_button, project, window.project_management_button,
+        for control in (window.settings_button, project, window.project_management_button,
                         window.history_button, window.sidebar_settings_button):
             with self.subTest(chevron=control.text(), location=control.parentWidget().objectName()):
                 self.assertTrue(control.isVisible() and control.isEnabled())
@@ -325,20 +330,16 @@ class FunctionIconTests(unittest.TestCase):
                 finally:
                     control.setEnabled(True)
 
-        option = QStyleOptionToolButton()
-        chat.initStyleOption(option)
-        arrow = chat.style().subControlRect(QStyle.CC_ToolButton, option, QStyle.SC_ToolButtonMenu, chat)
-        main = chat.style().subControlRect(QStyle.CC_ToolButton, option, QStyle.SC_ToolButton, chat)
-        self.assertFalse(arrow.isEmpty())
-        self.assertFalse(arrow.contains(main.center()))
-        QTest.mouseClick(chat, Qt.LeftButton, pos=main.center())
+        self.assertIsNone(chat.menu())
+        QTest.mouseClick(chat, Qt.LeftButton)
         open_chat.assert_called_once()
-        drop_down = chat.menu()
+        drop_down = window.settings_action.menu()
         shown = Mock()
         drop_down.aboutToShow.connect(shown)
         QTimer.singleShot(100, drop_down.close)
-        QTest.mouseClick(chat, Qt.LeftButton, pos=arrow.center())
+        QTest.mouseClick(window.settings_button, Qt.LeftButton)
         shown.assert_called_once()
+        self.assertIn(controller.font_menu.menuAction(), drop_down.actions())
         open_chat.assert_called_once()
 
         height = header.height()
@@ -358,11 +359,11 @@ class FunctionIconTests(unittest.TestCase):
         self.assertEqual((window.width(), window.height()), (800, 520))
         check_single_row()
         self.capture(window, 'workspace-narrow')
-        # Long workspace status can also push the split Ai助手 button into the popup.
+        # Reserve only the space before Ai助手 so this exercises overflow on every font/DPI.
+        self.toolbar.setMaximumWidth(self.toolbar.actionGeometry(window.ai_chat_action).left())
         window.mode_label.setText('正在等待测试、串口、项目和更新操作收尾…')
         QTest.qWait(50)
         self.assertFalse(chat.isVisible())
-        evidence, = chat.menu().actions()
         for keyboard in (False, True):
             observed = []
             def inspect_overflow():
@@ -373,8 +374,7 @@ class FunctionIconTests(unittest.TestCase):
                 observed.append(controller.menu.menuAction() in actions)
                 observed.append(window.settings_button.isVisible() or window.settings_action in actions)
                 observed.append(header.height() == height)
-                observed.append(window.ai_chat_action in actions and actions.count(evidence) == 1
-                                and evidence.isEnabled() == window.ai_chat_action.isEnabled())
+                observed.append(actions.count(window.ai_chat_action) == 1 and window.ai_chat_action.isEnabled())
                 if controller.menu.menuAction() in actions:
                     if keyboard:
                         for _ in range(len(actions) + 1):
@@ -473,6 +473,28 @@ class FunctionIconTests(unittest.TestCase):
                                      'hover should leave the bottom border continuous')
                 self.assertEqual([hovered.pixelColor(selected_x, y).name() for y in divider_rows], selected_underline)
 
+        self.scope.app.setActiveWindow(window)
+        tabs.setFocus(Qt.FocusReason.TabFocusReason)
+        self.assertTrue(tabs.hasFocus())
+        serial_requests = []
+        window.detail.serial_requested.connect(lambda: serial_requests.append(True))
+        serial_index = tabs.count() - 2
+        QTest.mouseClick(tabs, Qt.LeftButton, pos=tabs.tabRect(serial_index).center())
+        self.assertEqual(serial_requests, [True])
+        self.assertEqual(tabs.currentIndex(), 0)
+        focused = tabs.grab().toImage()
+        self.assertEqual(focused.pixelColor(divider_x, 0).name(), V13_PALETTE.border.lower())
+
+        power_requests = []
+        tabs.setTabEnabled(1, True)
+        window.detail.single_power_requested.connect(lambda: power_requests.append(True))
+        QTest.keyClick(tabs, Qt.Key_Right)
+        self.assertEqual(power_requests, [True])
+        self.assertEqual(tabs.currentIndex(), 0)
+        focused = tabs.grab().toImage()
+        self.assertEqual(focused.pixelColor(divider_x, 0).name(), V13_PALETTE.border.lower())
+        self.assertEqual([focused.pixelColor(selected_x, y).name() for y in divider_rows], selected_underline)
+
     def test_global_subtabs_share_hover_and_selection(self):
         from src.ui.qt.configuration_dialog import ConfigurationDialog
         from src.ui.qt.dut_configuration_dialog import DutConfigurationDialog
@@ -489,7 +511,7 @@ class FunctionIconTests(unittest.TestCase):
             with self.subTest(dialog=type(dialog).__name__):
                 dialog.show()
                 self.scope.app.processEvents()
-                self.assertEqual(tabs.count(), 6)
+                self.assertEqual(tabs.count(), 7 if dialog is configuration else 6)
                 tabs.setCurrentIndex(0)
                 tabs.setTabEnabled(2, False)
                 outside = QPoint(-5, -5)
@@ -561,3 +583,92 @@ class FunctionIconTests(unittest.TestCase):
         self.assertTrue(tabs.rect().contains(point))
         QTest.mouseClick(tabs, Qt.MouseButton.LeftButton, pos=point)
         self.assertEqual(widget.currentIndex(), 5)
+
+    def test_keyboard_focus_keeps_control_and_item_borders_unchanged(self):
+        from PySide6.QtWidgets import (QCheckBox, QComboBox, QLineEdit, QListWidget, QPlainTextEdit,
+                                       QPushButton, QRadioButton, QSpinBox,
+                                       QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
+                                       QVBoxLayout)
+        from src.ui.qt.component_showcase import ProgressSlider
+
+        panel = QWidget()
+        self.addCleanup(panel.close)
+        layout = QVBoxLayout(panel)
+        button = QPushButton('Action')
+        check = QCheckBox('Check')
+        radio = QRadioButton('Radio')
+        listing = QListWidget()
+        tree = QTreeWidget()
+        table = QTableWidget(2, 1)
+        for text in ('First', 'Second'):
+            listing.addItem(text)
+            QTreeWidgetItem(tree, [text])
+        for row in range(2):
+            table.setItem(row, 0, QTableWidgetItem(str(row)))
+        field = QLineEdit()
+        combo = QComboBox()
+        combo.addItems(('First', 'Second'))
+        spin = QSpinBox()
+        editor = QPlainTextEdit()
+        editor.setFixedHeight(45)
+        slider = ProgressSlider(Qt.Orientation.Horizontal)
+        controls = (button, check, radio, listing, tree, table, field, combo, spin, editor, slider)
+        for widget in controls:
+            layout.addWidget(widget)
+        panel.show()
+        self.scope.app.setActiveWindow(panel)
+        self.scope.app.processEvents()
+
+        def appearance(widget, surface):
+            image = surface.grab().toImage()
+            if widget in (field, spin, editor):
+                # Text editors have a real caret and can select text on Tab.
+                w, h = image.width(), image.height()
+                edge = round(3 * image.devicePixelRatio())
+                return (image.copy(0, 0, w, edge), image.copy(0, h - edge, w, edge),
+                        image.copy(0, 0, edge, h), image.copy(w - edge, 0, edge, h))
+            return image
+
+        for widget in controls:
+            with self.subTest(widget=type(widget).__name__):
+                view = widget in (listing, tree, table)
+                surface = widget.viewport() if view else widget
+                if view:
+                    widget.setCurrentIndex(widget.model().index(0, 0))
+                widget.setFocus(Qt.FocusReason.TabFocusReason)
+                self.assertTrue(widget.hasFocus())
+                if view:
+                    QTest.keyClick(widget, Qt.Key_Down)
+                    self.assertEqual(widget.currentIndex().row(), 1)
+                    self.assertTrue(widget.selectionModel().isSelected(widget.currentIndex()))
+                    if widget in (listing, tree):
+                        # Windows changes the native selection fill on blur. Check the selected
+                        # row's edge, then compare the entire current row without that fill.
+                        row = surface.grab(widget.visualRect(widget.currentIndex())).toImage()
+                        x = row.width() - round(8 * row.devicePixelRatio())
+                        self.assertEqual(len({row.pixel(x, y) for y in range(1, row.height() - 1)}), 1)
+                        widget.clearSelection()
+                    if widget is table:
+                        cell = table.visualRect(table.currentIndex())
+                        image = surface.grab(cell).toImage()
+                        self.assertEqual(image.pixelColor(image.width() // 2, image.height() // 2).name(),
+                                         V13_PALETTE.selected_background.lower())
+                elif widget in (check, radio):
+                    QTest.keyClick(widget, Qt.Key_Space)
+                    self.assertTrue(widget.isChecked())
+                elif widget is field:
+                    QTest.keyClicks(widget, 'abc')
+                    self.assertEqual(field.text(), 'abc')
+                elif widget is editor:
+                    QTest.keyClicks(editor, 'abc')
+                    self.assertEqual(editor.toPlainText(), 'abc')
+                elif widget is slider:
+                    QTest.keyClick(slider, Qt.Key_Right)
+                    self.assertEqual(slider.value(), 1)
+                elif widget in (spin, combo):
+                    QTest.keyClick(widget, Qt.Key_Up if widget is spin else Qt.Key_Down)
+                    self.assertEqual(spin.value() if widget is spin else combo.currentIndex(), 1)
+                before = appearance(widget, surface)
+                widget.clearFocus()
+                self.assertFalse(widget.hasFocus())
+                self.assertEqual(before, appearance(widget, surface))

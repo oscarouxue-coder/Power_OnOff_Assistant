@@ -45,6 +45,7 @@ class FeishuNotificationService:
         self.stop = threading.Event()
         self.auto_blocked = threading.Event()
         self.active = False
+        self.last_result_state = 'idle'
         self.last_result = "尚未试发"
         self.thread = threading.Thread(target=self._loop, name="feishu-notification", daemon=True)
         if autostart:
@@ -79,10 +80,12 @@ class FeishuNotificationService:
                 if len(self.order) > 4096:
                     self.seen.discard(self.order.popleft())
                 if test:
+                    self.last_result_state = 'sending'
                     self.last_result = "正在发送飞书测试消息…"
             self.emit("[飞书通知] 已接收" + ("手动试发" if test else "测试结果") + "，等待独立发送")
             return True
         except Exception:
+            self.last_result_state = 'failed'
             self.last_result = "通知未入队，请检查飞书配置、绑定群和队列状态"
             self.emit("[飞书通知] " + self.last_result)
             return False
@@ -94,6 +97,7 @@ class FeishuNotificationService:
                 or (not job["test"] and (self.auto_blocked.is_set() or not config["push_enabled"]))):
             self.emit("[飞书通知] 配置已变更或通知关闭，跳过旧队列消息")
             if job["test"]:
+                self.last_result_state = 'cancelled'
                 self.last_result = "配置已变更，已取消本次试发"
             return
         project = load_push_project_name(self.project_path)
@@ -110,6 +114,7 @@ class FeishuNotificationService:
                   "：POST /open-apis/im/v1/messages（凭据省略）")
         self.api_factory(config["app_id"], config["app_secret"]).send_text(config["group"], body, job["id"])
         if job["test"]:
+            self.last_result_state = 'accepted'
             self.last_result = "飞书已接受测试消息，请在绑定群核对收到"
         self.emit("[飞书通知] 发送成功（飞书已接受），请在绑定群核对")
 
@@ -124,6 +129,7 @@ class FeishuNotificationService:
                 self._send(job)
             except Exception:
                 if job["test"]:
+                    self.last_result_state = 'unknown'
                     self.last_result = "飞书试发失败或结果未知，请先在群中核对"
                 self.emit("[飞书通知] 发送失败或结果未知；未重试测试操作，原挂测及钉钉流程继续")
             finally:

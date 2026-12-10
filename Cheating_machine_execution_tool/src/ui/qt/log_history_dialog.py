@@ -69,7 +69,6 @@ class HistoryResultFilesDialog(QDialog):
         self.summary.hide()
         layout.addWidget(self.summary, 2)
         self.feedback = FeedbackText(role='muted')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         actions = QHBoxLayout()
         actions.addStretch()
@@ -91,7 +90,7 @@ class HistoryResultFilesDialog(QDialog):
         self.files.setEnabled(not busy)
         self.open_button.setEnabled(not busy and len(self.files.selectedItems()) == 1)
         if busy:
-            self.feedback.setText('正在打开结果文件…')
+            self.feedback.setText('正在打开结果文件…', state='running')
 
     def _file_menu(self, point):
         if not self.summary_pending and not self.save_pending and self.files.currentItem() is not None:
@@ -159,8 +158,10 @@ class HistoryResultFilesDialog(QDialog):
         if not isinstance(summary, HistoryMaterialBatchSummary) or (summary.completed_count and not summary.cancelled_count):
             self._generated_report = (identifier, summary.target)
             self.save_report_action.setEnabled(True)
-        self.feedback.setText('已取消未完成的通道；已完成的结果保留。' if isinstance(summary, HistoryMaterialBatchSummary)
-                              and summary.cancelled_count else '已完成本次核对；缺失或无法读取的资料见报告。')
+        if isinstance(summary, HistoryMaterialBatchSummary) and summary.cancelled_count:
+            self.feedback.setText('已取消未完成的通道；已完成的结果保留。', state='stopped')
+        else:
+            self.feedback.setText('已完成本次核对；缺失或无法读取的资料见报告。', state='completed')
 
     def _request_save_report(self):
         if (self._generated_report is not None and not self.summary_pending and not self.save_pending
@@ -192,7 +193,7 @@ class SavedMaterialReportsDialog(QDialog):
         self.body = QPlainTextEdit()
         self.body.setReadOnly(True)
         self.body.setAccessibleName('历史报告正文')
-        self.feedback = label(f'已保存 {len(page.reports)} 份；无法读取 {page.invalid_count} 份', 'muted')
+        self.feedback = FeedbackText(f'已保存 {len(page.reports)} 份；无法读取 {page.invalid_count} 份', state='warning' if page.invalid_count else 'info')
         for report in page.reports:
             item = QListWidgetItem(report.saved_at + ' · ' + dut_labels(report.channels), self.reports)
             item.setData(Qt.ItemDataRole.UserRole, report)
@@ -268,6 +269,11 @@ class LogHistoryDialog(QDialog):
         jobs_bar.addWidget(self.newest_jobs)
         jobs_bar.addWidget(self.older_jobs)
         jobs_layout.addLayout(jobs_bar)
+        self.review_info = label('', 'muted')
+        self.review_info.setTextFormat(Qt.TextFormat.PlainText)
+        self.review_info.setWordWrap(True)
+        self.review_info.hide()
+        jobs_layout.addWidget(self.review_info)
         self.logs = LogPanel(history=True)
         jobs_layout.addWidget(self.logs, 1)
         self.legacy_table = QTableWidget(0, 6)
@@ -281,8 +287,7 @@ class LogHistoryDialog(QDialog):
         self.legacy_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.pages.addWidget(self.legacy_table)
         footer = QHBoxLayout()
-        self.feedback = label('', 'muted')
-        self.feedback.setWordWrap(True)
+        self.feedback = FeedbackText('', 'muted')
         footer.addWidget(self.feedback, 1)
         self.newest_logs = button('查询任务日志', lambda: self._request_events(None))
         self.newest_logs.setToolTip('按当前通道、级别和关键词，从此任务最新记录开始查找')
@@ -404,7 +409,7 @@ class LogHistoryDialog(QDialog):
         tip = ('\n右键查看任务操作' if can_stop or can_view_files else '')
         self.jobs.setToolTip(row.job_id + tip if row else '')
         if busy:
-            self.feedback.setText('正在读取历史…')
+            self.feedback.setText('正在读取历史…', state='running')
 
     def show_jobs(self, page):
         self.jobs_cursor = page.next_cursor
@@ -417,6 +422,9 @@ class LogHistoryDialog(QDialog):
 
     def _select_job(self, *_):
         job_id = self.jobs.currentData() or ''
+        job = self.jobs.currentData(Qt.ItemDataRole.UserRole + 1)
+        self.review_info.setText(job.review if job else '')
+        self.review_info.setVisible(bool(job and job.review))
         self.events_cursor = None
         self.logs.clear_display()
         self.logs.set_scope(self.project_id, self.project_name, job_id, tuple(range(1, 17)) if job_id else ())
@@ -529,10 +537,14 @@ class LogHistoryController:
                 matched = isinstance(payload, SavedMaterialReport) and (
                     payload.project_id, payload.job_id, payload.run_id) == (target.project_id, target.job_id, target.run_id)
                 files.set_save_pending(False, saved=not result.error and matched)
-                files.feedback.setText('报告未保存：' + result.error if result.error else
-                                       '已保存历史报告。可从任务菜单查看。' if matched else '报告保存回执范围不符。')
+                if result.error:
+                    files.feedback.setText('报告未保存：' + result.error, state='error')
+                elif matched:
+                    files.feedback.setText('已保存历史报告。可从任务菜单查看。', state='completed')
+                else:
+                    files.feedback.setText('报告保存回执范围不符。', state='warning')
             elif result.error:
-                dialog.feedback.setText('保存报告无法读取：' + result.error)
+                dialog.feedback.setText('保存报告无法读取：' + result.error, state='error')
             elif isinstance(result.payload, SavedMaterialReports) and all(
                     (row.project_id, row.job_id, row.run_id) == (dialog.project_id, target, result.payload.run_id)
                     for row in result.payload.reports):
@@ -544,7 +556,7 @@ class LogHistoryController:
                 view.finished.connect(lambda _: setattr(dialog, 'saved_reports_dialog', None))
                 view.show()
             else:
-                dialog.feedback.setText('保存报告回执范围不符。')
+                dialog.feedback.setText('保存报告回执范围不符。', state='warning')
             return True
         if result.operation in ('history_material_summary', 'history_material_batch_summary'):
             request = self.summary_requests.pop(result.identifier, None)
@@ -558,14 +570,14 @@ class LogHistoryController:
             files.set_summary_pending(False)
             if (not self._summary_matches(dialog, files, target, generation)
                     or result.project_id != target.project_id):
-                files.feedback.setText('选定范围已变化，汇总结果作废。')
+                files.feedback.setText('选定范围已变化，汇总结果作废。', state='warning')
             elif result.error:
-                files.feedback.setText('汇总未完成：' + result.error)
+                files.feedback.setText('汇总未完成：' + result.error, state='error')
             elif (batch and (result.operation != 'history_material_batch_summary'
                              or not isinstance(result.payload, HistoryMaterialBatchSummary) or not result.payload.matches(target))
                   or not batch and (result.operation != 'history_material_summary'
                                     or not isinstance(result.payload, HistoryMaterialSummary) or result.payload.target != target)):
-                files.feedback.setText('汇总回执与选定范围不符，未显示结果。')
+                files.feedback.setText('汇总回执与选定范围不符，未显示结果。', state='warning')
             else:
                 files.show_summary(result.identifier, result.payload)
             return True
@@ -586,10 +598,11 @@ class LogHistoryController:
             files = dialog.result_files_dialog
             if files is not None:
                 files.set_busy(False)
-                files.feedback.setText(result.error or result.payload)
+                files.feedback.setText(result.error or result.payload,
+                                       state='error' if result.error else 'completed')
         elif result.error:
             dialog.set_busy(False)
-            dialog.feedback.setText(result.error)
+            dialog.feedback.setText(result.error, state='error')
         elif result.operation == 'history_jobs':
             dialog.show_jobs(result.payload)
         elif result.operation == 'history_legacy_runs':
@@ -650,7 +663,7 @@ class LogHistoryController:
         if identifier is not None:
             self.report_requests[identifier] = (dialog, files, target, generation, stop)
             files.set_save_pending(True)
-            files.feedback.setText('正在保存已生成的报告…')
+            files.feedback.setText('正在保存已生成的报告…', state='running')
 
     def _read_saved_reports(self, dialog, job):
         generation = dialog.source_generation
@@ -661,7 +674,7 @@ class LogHistoryController:
         identifier = self.workspace.submit('history_material_reports', dialog.project_id, job, stop)
         if identifier is not None:
             self.report_requests[identifier] = (dialog, None, job, generation, stop)
-            dialog.feedback.setText('正在读取已保存报告…')
+            dialog.feedback.setText('正在读取已保存报告…', state='running')
 
     def _cancel_report_requests(self, dialog, files=None):
         for identifier, (owner, window, _, _, stop) in tuple(self.report_requests.items()):
@@ -678,26 +691,26 @@ class LogHistoryController:
         generation = dialog.source_generation
         if (self.workspace.closing or dialog.busy or files.summary_pending
                 or not self._summary_matches(dialog, files, target, generation)):
-            files.feedback.setText('项目、任务或所选通道已变化，未开始汇总。')
+            files.feedback.setText('项目、任务或所选通道已变化，未开始汇总。', state='warning')
             return
         stop = Event()
         batch = isinstance(target, HistoryMaterialBatchTarget)
         operation = 'history_material_batch_summary' if batch else 'history_material_summary'
         identifier = self.workspace.submit(operation, dialog.project_id, target, stop)
         if identifier is None:
-            files.feedback.setText('本次汇总未受理。')
+            files.feedback.setText('本次汇总未受理。', state='error')
             return
         self.summary_requests[identifier] = (dialog, files, target, generation, stop)
         files.set_summary_pending(True)
         scope = f'{len(target.channels)} 个选定通道' if batch else dut_label(target.channel)
-        files.feedback.setText(f'请求 #{identifier} · 正在只读核对 {scope} 留存资料…')
+        files.feedback.setText(f'请求 #{identifier} · 正在只读核对 {scope} 留存资料…', state='running')
 
     def _request_summary_cancel(self, files):
         for _, owner, target, _, stop in tuple(self.summary_requests.values()):
             if owner is files and isinstance(target, HistoryMaterialBatchTarget):
                 stop.set()
                 files.summary_cancel.setEnabled(False)
-                files.feedback.setText('已请求取消；等待已完成通道的结果，其余通道将标记未完成。')
+                files.feedback.setText('已请求取消；等待已完成通道的结果，其余通道将标记未完成。', state='stopping')
                 return
         self._cancel_summary(files, '已取消本次只读汇总。')
 
@@ -708,7 +721,7 @@ class LogHistoryController:
                 del self.summary_requests[identifier]
                 if display:
                     files.set_summary_pending(False)
-                    files.feedback.setText(reason)
+                    files.feedback.setText(reason, state='warning')
 
     def _summary_context_changed(self):
         for dialog, files, target, generation, _ in tuple(self.summary_requests.values()):
@@ -720,7 +733,7 @@ class LogHistoryController:
                 self.report_requests.pop(identifier, None)
                 if files is not None and dialog.result_files_dialog is files:
                     files.set_save_pending(False)
-                    files.feedback.setText('选定范围已变化，本次保存回执不再显示。')
+                    files.feedback.setText('选定范围已变化，本次保存回执不再显示。', state='warning')
         for dialog in tuple(self.windows.values()):
             view = dialog.saved_reports_dialog
             if view is not None and (self.workspace.window.selected_project != dialog.project_id

@@ -17,7 +17,6 @@ from src.ui.qt.theme import CARD_PADDING, GAP, V13_PALETTE, assert_gui_thread, b
 
 
 BRAND = V13_PALETTE.brand
-INFO = V13_PALETTE.info
 MUTED = V13_PALETTE.muted
 TEXT = V13_PALETTE.text
 BORDER = V13_PALETTE.border
@@ -121,6 +120,7 @@ def project_status_style(state):
 
 # A common viewBox and stroke keep the symbols legible at toolbar and badge sizes.
 _SYMBOLS = {
+    'info': '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01"/>',
     'play': '<path d="M6 4l13 8-13 8z"/>',
     'check': '<circle cx="12" cy="12" r="9"/><path d="m7.5 12 3 3 6-6"/>',
     'clock': '<circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l4 2.5"/>',
@@ -267,7 +267,6 @@ QLabel[role="muted"] {{ color: {MUTED}; }}
 QLabel[role="metric"] {{ font-family: "Segoe UI", "Microsoft YaHei UI"; font-size: 26px; font-weight: 700; }}
 QPushButton, QToolButton {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 6px; }}
 QPushButton:hover, QToolButton:hover {{ border-color: {BRAND}; color: {V13_PALETTE.hover}; background: {V13_PALETTE.hover_background}; }}
-QPushButton:focus, QToolButton:focus {{ border-color: {INFO}; }}
 QPushButton[kind="primary"] {{ background: {BRAND}; color: white; border-color: {BRAND}; }}
 QPushButton[kind="primary"]:hover {{ background: {V13_PALETTE.hover}; }}
 QPushButton:pressed, QToolButton:pressed, QToolButton:checked {{ background: {V13_PALETTE.selected_background}; }}
@@ -373,9 +372,7 @@ class PinnableDialog(QDialog):
             QWidget#WindowCaption QToolButton:hover { background: #E8EAED; }
             QWidget#WindowCaption QToolButton:checked { background: #DAE9FA; }
             QWidget#WindowCaption QToolButton#CaptionClose:hover { background: #E81123; }
-            QWidget#WindowCaption QToolButton:focus { border: 1px solid #8FCFE6; }
             QWidget#WindowCaption QToolButton#WindowPinButton:checked { background: transparent; }
-            QWidget#WindowCaption QToolButton#WindowPinButton:focus { border: none; }
             QWidget#WindowCaption QToolButton#WindowPinButton:hover { background: #E8EAED; }
             QWidget#WindowCaption QLabel { color: #202020; background: transparent; }
         ''')

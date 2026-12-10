@@ -62,7 +62,6 @@ class AiSessionManagerDialog(QDialog):
         self.counts = label('', 'muted')
         layout.addWidget(self.counts)
         self.feedback = FeedbackText(role='muted')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
 
         tools = QHBoxLayout()
@@ -134,7 +133,7 @@ class AiSessionManagerDialog(QDialog):
                                                             QItemSelectionModel.SelectionFlag.Rows)
                 scrollbar.setValue(offset)
         if view.deleted is not None:
-            self.feedback.setText(f'已删除 {view.deleted} 个会话，剩余 {len(self.rows)} 条可见会话')
+            self.feedback.setText(f'已删除 {view.deleted} 个会话，剩余 {len(self.rows)} 条可见会话', state='completed')
         self._sync()
 
     def _submit(self, operation, *args):
@@ -217,4 +216,4 @@ class AiSessionManagerDialog(QDialog):
             else:
                 self._submit('ai_chat_delete_many', identifiers)
         else:
-            self.feedback.setText('已取消删除')
+            self.feedback.setText('已取消删除', state='stopped')

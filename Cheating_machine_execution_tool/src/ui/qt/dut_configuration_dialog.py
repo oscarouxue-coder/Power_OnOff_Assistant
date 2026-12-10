@@ -141,7 +141,6 @@ class DutConfigurationDialog(QDialog):
         splitter.splitterMoved.connect(self._status_dragged)
         content.addWidget(splitter, 1)
         self.feedback = FeedbackText('')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         actions = QHBoxLayout()
         self.query_button = button('查询当前状态', lambda: self.preview('query'))
@@ -245,7 +244,7 @@ class DutConfigurationDialog(QDialog):
         self.status.setPlaceholderText(f'尚未查询当前 {feature_name} 状态')
         self.page_scroll.verticalScrollBar().setValue(0)
         self._status_layout_timer.start(0)
-        for view in self.targets.values(): view['result'].setText('待查询 / 执行')
+        for view in self.targets.values(): view['result'].setText('待查询 / 执行', state='waiting')
         if self._last_snapshot is not None: self.apply_snapshot(self._last_snapshot)
 
     def _sync_dual(self,source,checked):
@@ -259,7 +258,7 @@ class DutConfigurationDialog(QDialog):
         panels[feature].invalidate_query()
         if self.feature==feature:
             self.status.clear()
-            for view in self.targets.values():view['result'].setText('待查询 / 执行')
+            for view in self.targets.values():view['result'].setText('待查询 / 执行', state='waiting')
 
     def _invalidate_status(self, *_):
         self._suppressed = True
@@ -270,7 +269,7 @@ class DutConfigurationDialog(QDialog):
                 panel.invalidate_query()
         self.status.clear()
         for view in self.targets.values():
-            view['result'].setText('待查询 / 执行')
+            view['result'].setText('待查询 / 执行', state='waiting')
 
     def preview(self, action):
         self.set_busy(True)
@@ -343,8 +342,7 @@ class DutConfigurationDialog(QDialog):
                 check.toggled.connect(self._invalidate_status)
                 text = label(f"网卡：{target['adapter']}\n{target['source']} → {target['host']}", 'muted')
                 text.setWordWrap(True)
-                result = label('待执行', 'muted')
-                result.setWordWrap(True)
+                result = FeedbackText('待执行', state='waiting')
                 box.addWidget(check)
                 box.addWidget(text)
                 box.addWidget(result)
@@ -383,7 +381,7 @@ class DutConfigurationDialog(QDialog):
             'succeeded': '已完成', 'failed': '失败', 'unknown': '结果未知，需人工核实', 'stopped': '已停止'}
         self.feedback.setText(states.get(snapshot['state'], snapshot['state']) +
             (' · 任务 ' + snapshot['job_id'][:8] if snapshot['job_id'] else '') +
-            (' · ' + snapshot['error'] if snapshot['error'] else ''))
+            (' · ' + snapshot['error'] if snapshot['error'] else ''), state=snapshot['state'])
         details = []
         for row in (() if self._suppressed or display is None else display['rows']):
             stage = {'queued': '等待执行', 'completed': '已完成', 'stopped': '已停止',
@@ -394,7 +392,7 @@ class DutConfigurationDialog(QDialog):
             same = target and (row.get('source'), row.get('host'), row.get('vlan', '').lower()) == (
                 target['source'], target['host'], target['vlan'].lower())
             if row['number'] in self.targets and (same or row['stage'] == 'queued'):
-                self.targets[row['number']]['result'].setText(text)
+                self.targets[row['number']]['result'].setText(text, state=row.get('state', 'info'))
             detail = f"{dut_label(row['number'])} · {text}"
             if row.get('source'):
                 detail += f"\n任务目标：{row['vlan']} · {row['source']} → {row['host']}"

@@ -207,6 +207,7 @@ class QtPowerSetup:
             if self.state['stage'] == 'steps' and not self.state.get('steps_committed'):
                 self.state['step_draft'] = self.state['draft']
             self._change_stage('configuration')
+            self.state['note_state'] = 'warning'
             self.state['note'] = '测试配置版本已变化，请重新核对。已记录的准备步骤和任务回执保留。'
             self._save()
             return False
@@ -343,6 +344,7 @@ class QtPowerSetup:
         thread = Thread(target=lookup, name='qt-power-setup-model', daemon=True)
         self.probe = (thread, stop, reply, stage, self.state['id'], profile)
         thread.start()
+        self.state['note_state'] = 'running'
         self.state['note'] = '正在识别本轮准备信息'
 
     def _project_input(self, text):
@@ -396,6 +398,7 @@ class QtPowerSetup:
             self._merge({'open': rows[0]['project_id']})
         else:
             self.state['ambiguous_project'] = rows[0]['name']
+            self.state['note_state'] = 'required'
             self.state['note'] = '有多个同名项目，请回复项目名称和括号中的保存位置。'
             self._save()
         return True
@@ -412,6 +415,7 @@ class QtPowerSetup:
         if stage != 'project':
             change = {key: value for key, value in change.items() if value not in ({}, [])}
         if not change:
+            self.state['note_state'] = 'info'
             self.state['note'] = '本轮尚未提取到新的准备信息。'
             self._save()
             return '本轮没有更新挂测草稿。'
@@ -518,6 +522,7 @@ class QtPowerSetup:
             self.state.pop('show_recent', None)
             self.state.pop('ambiguous_project', None)
         self.state['draft'] = saved
+        self.state['note_state'] = 'warning'
         self.state['note'] = '' if stage in ('project', 'configuration') else '已收集本轮信息，请核对草稿'
         self._save()
         if stage == 'configuration':
@@ -553,6 +558,7 @@ class QtPowerSetup:
             if (not stop.is_set() and session == self.state['id'] and stage == self.state['stage']
                     and same_model_connection(profile, binding)):
                 if replies and replies[0] is MODEL_REQUEST_FAILED:
+                    self.state['note_state'] = 'error'
                     self.state['note'] = '模型请求失败，请重试或检查模型连接。'
                 else:
                     try:
@@ -560,8 +566,10 @@ class QtPowerSetup:
                             raise ValueError('模型回复格式不正确')
                         self._merge(replies[0])
                     except (ValueError, KeyError, AttributeError, TypeError):
+                        self.state['note_state'] = 'required'
                         self.state['note'] = '这轮信息未能识别，请按当前问题补充。'
             else:
+                self.state['note_state'] = 'warning'
                 self.state['note'] = '模型连接或准备会话已变化，请重新发送本轮信息'
         if not self.state['project'] or self.state['project'] not in self.workspace.projects.opened:
             return
@@ -616,6 +624,7 @@ class QtPowerSetup:
                     (self.state['job'],)).fetchall()
             if result:
                 note = f"原任务 {self.state['job']} · {result['state']} · {result.get('stage', '')}"
+                self.state['note_state'] = result['state']
                 self.state['note'] = note
                 self.state['active'] = result['state'] not in TERMINAL
                 self.state['events'] = '\n'.join(f'{stage} · {line}' for stage, line in reversed(rows))
@@ -646,6 +655,7 @@ class QtPowerSetup:
             self.review_step()
         except ValueError as error:
             # A partial draft stays editable. Keep the specific missing fields or validation failure.
+            self.state['note_state'] = 'error'
             self.state['note'] = str(error)
         else:
             if self.review:
@@ -1021,7 +1031,7 @@ class QtPowerSetup:
         return dict(id=self.state['id'], project=self.state['project'], stage=stage, prompt=prompt, wiring=wiring,
                     project_material=project_material, question_id=question_id,
                     draft=self._public_text(self.state['draft']), steps=self._public_text(self.state['steps']),
-                    note=self.state['note'], busy=bool(self.probe), job=self.state['job'],
+                    note=self.state['note'], note_state=self.state.get('note_state', 'info'), busy=bool(self.probe), job=self.state['job'],
                     committed=self.state.get('steps_committed', False),
                     editable_step=bool(self._editable_step()),
                     active=self.state.get('active', True),

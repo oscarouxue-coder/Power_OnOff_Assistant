@@ -2,6 +2,7 @@
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QDialog, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.models.ai_session_scope import dut_label
 from src.models.workbench_presentation import LogView
 from src.ui.qt.showcase_components import ModuleHeader, editable_combo_width
@@ -106,8 +107,7 @@ class ArchivedLogsDialog(QDialog):
         self.logs = LogPanel(history=True, raw=True)
         layout.addWidget(self.logs, 1)
         footer = QHBoxLayout()
-        self.feedback = label('', 'muted')
-        self.feedback.setWordWrap(True)
+        self.feedback = FeedbackText('', 'muted')
         footer.addWidget(self.feedback, 1)
         self.latest = button('最新日志', lambda: self._read(None))
         self.older = button('更早日志', lambda: self._read(self.cursor))
@@ -146,7 +146,7 @@ class ArchivedLogsDialog(QDialog):
             self.cursor = None
             self.logs.clear_display()
             self.older.setEnabled(False)
-            self.feedback.setText('筛选条件已更改，点击查询最新事件')
+            self.feedback.setText('筛选条件已更改，点击查询最新事件', state='warning')
 
     def set_busy(self, busy):
         self._busy_appearance.update(busy, self.refresh_files, self.latest, self.older, self.logs.export_button)
@@ -164,7 +164,7 @@ class ArchivedLogsDialog(QDialog):
         self.latest.setEnabled(not busy and (not has_files or self.files.currentData() is not None))
         self.older.setEnabled(not busy and self.cursor is not None)
         if busy:
-            self.feedback.setText('正在读取归档…')
+            self.feedback.setText('正在读取归档…', state='running')
             self.logs.set_export_enabled(False)
 
     def refresh_source(self, *_):
@@ -250,7 +250,8 @@ class ArchivedLogsDialog(QDialog):
         self.logs.append_batch(page.entries)
         self.set_busy(False)
         message = f'本页 {len(page.entries)} 行 · 搜索和导出仅作用于本页' if page.entries else '没有可读的日志'
-        self.feedback.setText(message + ('。' + page.note if page.note else ''))
+        self.feedback.setText(message + ('。' + page.note if page.note else ''),
+                              state='warning' if page.note else 'info')
 
 
 class ArchivedLogsController:
@@ -324,7 +325,7 @@ class ArchivedLogsController:
             return True
         if result.error:
             dialog.set_busy(False)
-            dialog.feedback.setText(result.error)
+            dialog.feedback.setText(result.error, state='error')
         elif result.operation in ('archive_serial_files', 'archive_project_files'):
             dialog.show_files(result.payload)
         elif result.operation == 'archive_workspace_events':

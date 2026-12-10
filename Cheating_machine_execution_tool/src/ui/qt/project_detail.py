@@ -4,6 +4,7 @@ from functools import partial
 from html import escape
 import re
 
+from src.ui.qt.typography import scaled, set_row_height, set_sized_style
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.layout_preferences import SplitterLayout
 from PySide6.QtGui import QColor, QFont, QIcon
@@ -31,6 +32,10 @@ _MODULE_TABS = (
 
 class ChannelTile(QPushButton):
     """Keep the native button's hit target and render the channel identity separately."""
+    def fit_text_height(self):
+        minimum = scaled(36) + 2 * (self.fontMetrics().height() + 2)
+        self.setMinimumHeight(max(minimum, self.sizeHint().height()))
+
     def paintEvent(self, event):
         painter = QStylePainter(self)
         option = QStyleOptionButton()
@@ -42,20 +47,20 @@ class ChannelTile(QPushButton):
         lines = self.text().splitlines()
         identity, _, state = lines[0].partition('  ')
         title = QFont(self.font())
-        title.setPixelSize(15)
+        title.setPixelSize(scaled(15))
         title.setBold(True)
         painter.setFont(title)
         title_width = painter.fontMetrics().horizontalAdvance(identity)
-        top = QRect(rect.x(), rect.y(), rect.width(), 22)
+        top = QRect(rect.x(), rect.y(), rect.width(), scaled(22))
         painter.setPen(QColor(V13_PALETTE.text))
         painter.drawText(top, Qt.AlignmentFlag.AlignVCenter, identity)
         painter.setFont(self.font())
         status_width = min(max(0, rect.width() - title_width - 18), painter.fontMetrics().horizontalAdvance(state) + 2)
-        status = QRect(rect.right() - status_width, rect.y(), status_width, 22)
+        status = QRect(rect.right() - status_width, rect.y(), status_width, scaled(22))
         self.icon().paint(painter, QRect(status.left() - 16, rect.y() + 4, 14, 14))
         painter.drawText(status, Qt.AlignmentFlag.AlignVCenter, state)
         detail_lines = [line for line in lines[1:] if line != '已选']
-        y = rect.y() + 24
+        y = rect.y() + scaled(24)
         for index, line in enumerate(detail_lines):
             painter.setPen(QColor(V13_PALETTE.text if index == 0 else V13_PALETTE.muted))
             metrics = painter.fontMetrics()
@@ -140,8 +145,10 @@ class ChannelMatrix(QWidget):
                 for value, width in ((channel.vlan, 115), (channel.port, 80)) if value)
             if binding:
                 tile.setText(tile.text() + '\n' + binding.replace('&', '&&'))
-            minimum = 36 + 2 * (tile.fontMetrics().height() + 2) if self._refreshed else 44
-            tile.setMinimumHeight(max(minimum, tile.sizeHint().height()))
+            if self._refreshed:
+                tile.fit_text_height()
+            else:
+                tile.setMinimumHeight(max(44, tile.sizeHint().height()))
             self.tiles.append(tile)
         self.reflow()
 
@@ -171,8 +178,14 @@ class ChannelMatrix(QWidget):
                            border: 1px solid {V13_PALETTE.border}; border-radius: 6px;
                            text-align: left; padding: 5px 8px; {selection_edge} }}
             QPushButton:hover {{ border-color: {hover_border}; {selection_edge} }}
-            QPushButton:focus {{ border: 2px solid {V13_PALETTE.info}; {selection_edge} }}
         ''')
+
+    def refresh_typography(self):
+        for tile in self.tiles:
+            if isinstance(tile, ChannelTile):
+                tile.fit_text_height()
+        self._columns = 0
+        self.reflow()
 
     def reflow(self):
         minimum = max(88, max((tile.sizeHint().width() for tile in self.tiles), default=0))
@@ -271,19 +284,21 @@ class OverviewMetrics(QWidget):
             frame.value_label.setWordWrap(True)
         self._reflow()
 
+    def refresh_typography(self):
+        self._reflow()
+
     def set_values(self, values, accents=None):
         accents = accents or {}
         for index, (frame, value) in enumerate(zip(self.cards, values)):
             frame.set_value(value)
             color = accents.get(index, V13_PALETTE.muted if value == '—' else V13_PALETTE.text)
             style = f'font-size: 21px; font-weight: 700; color: {color};'
-            if frame.value_label.styleSheet() != style:
-                frame.value_label.setStyleSheet(style)
+            set_sized_style(frame.value_label, style)
 
     def _reflow(self):
         count = len(self.cards)
         columns = next(size for size in (count, count // 2, 2, 1)
-                       if size == 1 or size * 128 + (size - 1) * self.grid.spacing() <= self.width())
+                       if size == 1 or size * scaled(128) + (size - 1) * self.grid.spacing() <= self.width())
         if columns == self.columns:
             return
         self.columns = columns
@@ -312,6 +327,15 @@ class ProjectDetail(QWidget):
     power_log_requested = Signal(str, int, str)
     channel_history_requested = Signal(str, str, int)
     metric_detail_opened = Signal(object, str, bool)
+    review_requested = Signal(object, str)
+    receipt_reread_requested = Signal(str, str)
+
+    def refresh_typography(self):
+        if self._progress_parts:
+            completed, target = self._progress_parts
+            self.progress_text.setText(
+                f'{escape(completed)}<span style="font-size: {scaled(20)}px; font-weight: 500; color: {MUTED}">'
+                f'{escape(target)}</span>')
 
     def __init__(self, parent=None, *, refreshed=False):
         super().__init__(parent)
@@ -344,7 +368,7 @@ class ProjectDetail(QWidget):
             identity.addWidget(self.type_symbol)
         else:
             icon = label('▱')
-            icon.setStyleSheet(f'background: {BRAND}; color: white; padding: 8px; border-radius: 5px; font-size: 22px;')
+            set_sized_style(icon, f'background: {BRAND}; color: white; padding: 8px; border-radius: 5px; font-size: 22px;')
             identity.addWidget(icon)
         heading = QVBoxLayout()
         self.name = label('', 'title')
@@ -422,12 +446,13 @@ class ProjectDetail(QWidget):
         status_row.addWidget(self.percent)
         if not refreshed:
             status_row.addSpacing(16)
+        self._progress_parts = None
         self.progress_text = label('', 'section')
         status_row.addWidget(self.progress_text, 1)
         self.run_id = label('', 'muted')
         if refreshed:
             self.progress_text.setWordWrap(True)
-            self.progress_text.setStyleSheet(f'font-size: 30px; font-weight: 700; color: {V13_PALETTE.text};')
+            set_sized_style(self.progress_text, f'font-size: 30px; font-weight: 700; color: {V13_PALETTE.text};')
             status_row.addWidget(self.test_type_panel.ring)
         else:
             self.elapsed = label('')
@@ -514,7 +539,7 @@ class ProjectDetail(QWidget):
         self.channel_table = QTableView()
         if refreshed:
             self.channel_table.setAlternatingRowColors(True)
-            self.channel_table.verticalHeader().setDefaultSectionSize(26)
+            set_row_height(self.channel_table, 26)
         self.channel_table.setMinimumHeight(140)
         self.channel_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.channel_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -681,6 +706,8 @@ class ProjectDetail(QWidget):
                 (project.project_id, project.run_id, project.project_type) !=
                 (self.project.project_id, self.project.run_id, self.project.project_type)):
             self._metric_dialog.close()
+        elif self._metric_dialog is not None:
+            self._metric_dialog.refresh_review(project)
         new_scope = self.project is None or self.project.project_id != project.project_id
         self.project = None
         self.test_type_panel.set_project(project)
@@ -742,10 +769,10 @@ class ProjectDetail(QWidget):
         target = re.search(r'(?<=\d)(\s*/\s*\d+\s*轮)$', caption) if self._refreshed and cycles_visible else None
         if target:
             self.progress_text.setTextFormat(Qt.TextFormat.RichText)
-            self.progress_text.setText(
-                f'{escape(caption[:target.start()])}<span style="font-size: 20px; font-weight: 500; color: {MUTED}">'
-                f'{escape(target.group())}</span>')
+            self._progress_parts = caption[:target.start()], target.group()
+            self.refresh_typography()
         else:
+            self._progress_parts = None
             self.progress_text.setTextFormat(Qt.TextFormat.PlainText)
             self.progress_text.setText(caption)
         self.progress_text.setAccessibleName(caption)
@@ -868,6 +895,8 @@ class ProjectDetail(QWidget):
         if self._metric_dialog is not None:
             self._metric_dialog.close()
         dialog = PowerMetricDetailDialog(project, metric, self)
+        dialog.review_requested.connect(self.review_requested)
+        dialog.reread_requested.connect(self.receipt_reread_requested)
         self._metric_dialog = dialog
         dialog.finished.connect(self._metric_detail_closed)
         dialog.show()
@@ -875,6 +904,15 @@ class ProjectDetail(QWidget):
 
     def _metric_detail_closed(self, _result):
         self._metric_dialog = None
+
+    def review_submitted(self, identifier):
+        if self._metric_dialog:
+            self._metric_dialog.review_status(identifier, '正在保存核对记录…' if identifier is not None else '核对请求未受理，请重试')
+
+    def review_finished(self, result):
+        dialog = self._metric_dialog
+        if dialog and dialog.request_id == result.identifier:
+            dialog.review_status(None, result.error)
 
     def hideEvent(self, event):
         if self._metric_dialog is not None and not event.spontaneous():

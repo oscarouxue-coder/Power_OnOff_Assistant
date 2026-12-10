@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from dataclasses import asdict
 import threading
 import time
 
@@ -60,39 +59,37 @@ class DiagnosticTrigger:
                     or event.channel not in policy.channels or event.feature not in policy.features):
                 return None
             key = event.channel, event.stage, event.band
-            # 一个阶段的不同轮次/续跑尝试不能串计数。
-            state = self.states.get(key)
-            if state is None or state["cycle"] != event.cycle:
-                state = {"cycle": event.cycle, "seen": set(), "count": 0,
-                         "last": float("-inf"), "level": "", "final": False}
-                self.states[key] = state
             if event.status == "success":
                 self.states.pop(key, None)
                 return None
-            if event.status in ("cancelled", "stopped", "waiting", "skipped", "info", "running"):
+            if event.status == "failed":
+                reason = "业务最终失败"
+            elif event.status in ("retry", "error"):
+                if event.error_code and event.error_code in policy.error_codes:
+                    reason = "命中错误码"
+                elif any(word and word.casefold() in event.detail.casefold() for word in policy.keywords):
+                    reason = "命中关键词"
+                else:
+                    return None
+            else:
                 return None
-            if event.status not in ("retry", "error", "failed"):
+
+            state = self.states.get(key)
+            if state is None or state["cycle"] != event.cycle:
+                state = {"cycle": event.cycle, "seen": set(), "last": float("-inf"), "final": False}
+                self.states[key] = state
+            if state["final"]:
                 return None
+            if event.status == "failed":
+                state["final"] = True
+                return TriggerDecision(event, "deep", reason)
+
             identity = event.attempt or event.detail
-            distinct = identity not in state["seen"]
-            if distinct:
-                state["seen"].add(identity)
-                state["count"] += 1
-            final = event.status == "failed"
-            if not distinct and not final:
+            if identity in state["seen"]:
                 return None
-            custom = (bool(event.error_code) and event.error_code in policy.error_codes) or any(
-                word and word.casefold() in event.detail.casefold() for word in policy.keywords)
-            if not final and not custom and state["count"] < policy.threshold:
-                return None
-            deep = final or state["count"] >= policy.threshold + 1
-            level = "deep" if deep else "light"
+            state["seen"].add(identity)
             now = self.clock()
-            upgrade = (final and not state["final"]) or (bool(state["level"]) and level == "deep" and state["level"] != "deep")
-            if final and state["final"]:
+            if now - state["last"] < policy.cooldown:
                 return None
-            if now - state["last"] < policy.cooldown and not upgrade:
-                return None
-            state.update(last=now, level=level, final=state["final"] or final)
-            reason = "业务最终失败" if final else ("自定义条件" if custom else f"连续{state['count']}次异常")
-            return TriggerDecision(event, level, reason)
+            state["last"] = now
+            return TriggerDecision(event, "light", reason)

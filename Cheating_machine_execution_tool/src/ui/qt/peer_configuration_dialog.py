@@ -128,7 +128,6 @@ class PeerConfigurationDialog(QDialog):
         buttons.accepted.connect(self.confirm)
         buttons.rejected.connect(self.reject)
         self.feedback = FeedbackText(role='muted')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         layout.addWidget(buttons)
         self.resize(760, 470)
@@ -173,7 +172,7 @@ class PeerConfigurationDialog(QDialog):
         secret = secrets.token_urlsafe(32)
         self.table.cellWidget(row, 4).setText(secret)
         QApplication.clipboard().setText(secret)
-        self.feedback.setText('新密钥已复制，请在对端填写同一密钥并分别保存。')
+        self.feedback.setText('新密钥已复制，请在对端填写同一密钥并分别保存。', state='completed')
 
     def confirm(self):
         message = '下次正常启动时使用本机项目直连设置。'

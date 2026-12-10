@@ -3,12 +3,13 @@ from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.models.ai_session_scope import dut_label
 from src.models.qt_device_inventory import inventory_lease_labels
 from src.models.project_profile import adb_serial_from_key
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
-from src.ui.qt.theme import button, label
+from src.ui.qt.theme import button
 
 
 RESOURCE_TYPES = {'serial': '串口 / 电源口', 'power-channel': '程控电源通道', 'adapter': '网卡', 'dut': 'DUT', 'olt': 'OLT',
@@ -98,16 +99,14 @@ class DeviceInventoryDialog(QDialog):
         self.resource_table.setAccessibleName('工作区资源占用与保护明细')
         self.resource_status = self._add_tab('资源保护', self.resource_table)
         outer.addWidget(self.tabs, 1)
-        self.lease_status = label('', 'muted')
-        self.lease_status.setWordWrap(True)
+        self.lease_status = FeedbackText()
         outer.addWidget(self.lease_status)
         self._prior = None
 
     def _add_tab(self, title, table):
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        status = label('', 'muted')
-        status.setWordWrap(True)
+        status = FeedbackText()
         layout.addWidget(status)
         layout.addWidget(table, 1)
         self.tabs.addTab(panel, title)
@@ -120,7 +119,7 @@ class DeviceInventoryDialog(QDialog):
         unavailable = leases.protection_unavailable or leases.read_failed
         if unavailable:
             time_text = '上次成功采样 ' + stamp if leases.sampled_at else stamp
-            self.lease_status.setText(f'工作区租约状态不可用 · {time_text}')
+            self.lease_status.setText(f'工作区租约状态不可用 · {time_text}', state='warning')
         else:
             self.lease_status.setText(f'工作区活动租约 · {stamp}')
         unavailable_projects = tuple(p.name for p in projects if p.saved_channel_bindings is None)
@@ -144,12 +143,14 @@ class DeviceInventoryDialog(QDialog):
         _replace_rows(self.ports, ports, inventory.ports)
         _replace_rows(self.bindings, bindings, binding_ids)
         self._show_resource_details(leases)
-        self.adapter_status.setText(_read_status(adapters, inventory.adapters_at, inventory.adapters_failed))
-        self.port_status.setText(_read_status(ports, inventory.ports_at, inventory.ports_failed))
+        self.adapter_status.setText(_read_status(adapters, inventory.adapters_at, inventory.adapters_failed),
+                                  state='error' if inventory.adapters_failed else 'info')
+        self.port_status.setText(_read_status(ports, inventory.ports_at, inventory.ports_failed),
+                                  state='error' if inventory.ports_failed else 'info')
         status = f'{len(projects)} 个打开的项目 · {len(bindings)} 条通道记录'
         if unavailable_projects:
             status += ' · 已保存配置待核对：' + '、'.join(unavailable_projects)
-        self.binding_status.setText(status)
+        self.binding_status.setText(status, state='warning' if unavailable_projects else 'info')
 
     def focus_resource(self, key):
         from src.ui.qt.blocker_review import focus_widget
@@ -179,7 +180,8 @@ class DeviceInventoryDialog(QDialog):
             summary = f'已持有 {held} 条 · 受保护 {unresolved} 条' + (f' · 已登记 {registered} 条' if registered else '')
         else:
             summary = '本次采样没有活动租约或保护记录'
-        self.resource_status.setText(summary)
+        self.resource_status.setText(summary,
+                                     state='warning' if leases.protection_unavailable or leases.read_failed else 'info')
         details = []
         for entry in entries:
             kind = entry.resource_key.partition(':')[0]

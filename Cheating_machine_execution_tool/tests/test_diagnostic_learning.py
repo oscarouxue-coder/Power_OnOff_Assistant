@@ -172,11 +172,26 @@ class LearningTests(unittest.TestCase):
         self.send('channel_result', ok=True)
         self.assertEqual(len(self.store.reports()), 1)
         rid, _, report = self.store.reports()[0]
-        self.assertEqual(report['status'], '完成')
+        self.assertEqual(self.requests, [])
+        self.assertEqual(report['status'], '已恢复 · 留证完成')
         self.assertTrue(report['incident']['recovered'])
         self.assertIn('随后观察到启动', evaluate('reboot', report['incident']['rows']))
         self.assertIn('synthetic_frame', str(report['incident']['rows']))
         self.assertTrue(report['incident']['normal'])
+
+    def test_crash_keyword_can_start_light_analysis_then_final_uses_saved_timeline_once(self):
+        from dataclasses import replace
+        self.service.trigger.policy = replace(self.service.trigger.policy, keywords=('panic',))
+        self.send('serial_signal', text='Kernel panic - not syncing: fatal exception')
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(any('命中关键词' in line for line in self.output))
+        self.send('channel_result', ok=False)
+        self.send('channel_result', ok=False)
+        self.assertEqual(len(self.requests), 2)
+        _, rid = self.incidents.events[1, 'reboot']
+        report = self.store.report(rid)
+        self.assertTrue(report['incident_job'])
+        self.assertEqual(report['event']['status'], 'failed')
 
     def test_completed_batch_blocks_late_incident_reads(self):
         from src.services.diagnostic_incidents import IncidentAnalysis

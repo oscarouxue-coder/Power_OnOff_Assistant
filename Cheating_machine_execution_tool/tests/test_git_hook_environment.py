@@ -84,6 +84,7 @@ public class FakePython {
         (self.scripts / "verify_baseline.py").write_text("# fixture only\n", encoding="utf-8")
         (self.root / ".githooks").mkdir()
         shutil.copyfile(REPO_ROOT / ".githooks/pre-commit", self.root / ".githooks/pre-commit")
+        shutil.copyfile(REPO_ROOT / ".githooks/pre-merge-commit", self.root / ".githooks/pre-merge-commit")
         self.git("init", "--quiet")
         # Isolate discovery from installed Python/py and the parent's venv/config.
         self.bin_dir = Path(self.temp.name) / "bin"
@@ -254,12 +255,95 @@ public class FakePython {
         self.assert_selected(python)
         calls_path = Path(str(python) + ".calls")
         self.assertIn("--reuse", calls_path.read_text(encoding="utf-8-sig"))
+        self.assertIn("--git-auto", calls_path.read_text(encoding="utf-8-sig"))
         calls_path.unlink()
         result = self.powershell("run_git_pre_commit.ps1", "-Force")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = calls_path.read_text(encoding="utf-8-sig")
         self.assertNotIn("--reuse", calls)
+        self.assertNotIn("--git-auto", calls)
         self.assertIn("scripts/verify_baseline.py", calls)
+
+    def test_full_option_allows_only_full_receipt(self):
+        python = self.fake(self.bin_dir / "python.exe")
+        result = self.powershell("run_git_pre_commit.ps1", "-Full")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = Path(str(python) + ".calls").read_text(encoding="utf-8-sig")
+        self.assertIn("--reuse", calls)
+        self.assertNotIn("--git-auto", calls)
+
+    def prepare_commit_fixture(self):
+        self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        self.git('config', 'core.hooksPath', '.git/no-hooks')
+        self.git('symbolic-ref', 'HEAD', 'refs/heads/main')
+        (self.root / 'README.md').write_text('base\n')
+        self.git('add', 'README.md')
+        self.git('commit', '-qm', 'fixture initial')
+        return self.git('rev-parse', 'HEAD')
+
+    def failing_hook_python(self):
+        python = self.fake(self.root / 'hook env/python.exe')
+        Path(str(python) + '.exit').write_text('23')
+        self.git('config', '--local', 'linecheck.pythonExecutable', str(python))
+        self.git('config', '--local', 'core.hooksPath', '.githooks')
+        return Path(str(python) + '.calls')
+
+    def run_fixture_git(self, *args):
+        # When this suite itself runs inside a Git hook, `git` may resolve to
+        # mingw64/bin/git.exe rather than cmd/git.exe. Preserve Git's own shell
+        # search path for nested hooks without exposing system Python probes.
+        environment = dict(self.env)
+        shell = next((parent / 'bin/sh.exe' for parent in Path(GIT).resolve().parents
+                      if (parent / 'bin/sh.exe').exists()), None)
+        if shell is not None:
+            environment['PATH'] = os.pathsep.join((str(shell.parent),
+                str(shell.parent.parent / 'usr/bin'), environment['PATH']))
+        return subprocess.run([GIT, '-C', str(self.root), *args], env=environment,
+                              capture_output=True, timeout=30)
+
+    def test_actual_commit_failed_gate_blocks_head_update(self):
+        head = self.prepare_commit_fixture()
+        calls = self.failing_hook_python()
+        (self.root / 'README.md').write_text('new\n')
+        self.git('add', 'README.md')
+        result = self.run_fixture_git('commit', '-m', 'must fail')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        self.assertTrue(calls.exists(), result.stdout + result.stderr)
+        self.assertIn('--git-auto', calls.read_text(encoding='utf-8-sig'))
+
+    def test_actual_merge_commit_failed_full_gate_blocks_head_update(self):
+        head = self.prepare_commit_fixture()
+        self.git('switch', '-c', 'dev/docs/demo')
+        (self.root / 'README.md').write_text('new\n')
+        self.git('add', 'README.md')
+        self.git('commit', '-qm', 'fixture docs')
+        self.git('switch', 'main')
+        calls = self.failing_hook_python()
+        result = self.run_fixture_git('merge', '--no-ff', '--no-edit', 'dev/docs/demo')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        self.assertTrue(calls.exists(), result.stdout + result.stderr)
+        args = calls.read_text(encoding='utf-8-sig')
+        self.assertIn('--reuse', args)
+        self.assertNotIn('--git-auto', args)
+
+    def test_fast_forward_does_not_invoke_commit_or_merge_hook(self):
+        # Document Git's local-hook boundary; use --no-ff --no-commit and a
+        # fully validated commit for integration of quick-only candidates.
+        self.prepare_commit_fixture()
+        self.git('switch', '-c', 'dev/docs/demo')
+        (self.root / 'README.md').write_text('new\n')
+        self.git('add', 'README.md')
+        self.git('commit', '-qm', 'fixture docs')
+        candidate = self.git('rev-parse', 'HEAD')
+        self.git('switch', 'main')
+        calls = self.failing_hook_python()
+        result = self.run_fixture_git('merge', '--ff-only', 'dev/docs/demo')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), candidate)
+        self.assertFalse(calls.exists())
 
     def test_baseline_failure_propagates_without_retrying_other_python(self):
         python = self.fake(self.root / ".venv/Scripts/python.exe")

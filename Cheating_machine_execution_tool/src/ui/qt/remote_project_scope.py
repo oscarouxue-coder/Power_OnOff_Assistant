@@ -4,9 +4,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QHBoxLayout, QHeaderView,
                                QMessageBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
-from src.ui.qt.theme import button, label
+from src.ui.qt.theme import button
 
 
 class RemoteProjectScopeDialog(QDialog):
@@ -31,7 +32,7 @@ class RemoteProjectScopeDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         layout.addWidget(self.table)
         footer = QHBoxLayout()
-        self.feedback = label('', 'muted')
+        self.feedback = FeedbackText('', 'muted')
         footer.addWidget(self.feedback, 1)
         self.refresh_button = button('刷新', self.refresh)
         footer.addWidget(self.refresh_button)
@@ -48,7 +49,8 @@ class RemoteProjectScopeDialog(QDialog):
         self.refresh_button.setEnabled(self.request is None)
         self.save_button.setEnabled(False)
         self.table.setEnabled(self.request is None)
-        self.feedback.setText('正在读取…' if self.request is not None else '工作区忙，请重试')
+        self.feedback.setText('正在读取…' if self.request is not None else '工作区忙，请重试',
+                              state='running' if self.request is not None else 'warning')
 
     def _changes(self):
         saved = {key for key, _, allowed in self.review.rows if allowed}
@@ -80,7 +82,7 @@ class RemoteProjectScopeDialog(QDialog):
         self.table.setEnabled(not self.saving)
         self.refresh_button.setEnabled(not self.saving)
         self.update_save()
-        self.feedback.setText('正在保存…' if self.saving else '工作区忙，请重试')
+        self.feedback.setText('正在保存…' if self.saving else '工作区忙，请重试', state='running' if self.saving else 'warning')
 
     def show_result(self, result):
         if self.request != result.identifier:
@@ -111,11 +113,11 @@ class RemoteProjectScopeDialog(QDialog):
                 self.table.setItem(index, 3, QTableWidgetItem('保存时撤销'))
         self.update_save()
         if result.error:
-            self.feedback.setText(result.error + '。请刷新后核对当前范围。')
+            self.feedback.setText(result.error + '。请刷新后核对当前范围。', state='error')
         elif result.operation == 'remote_scope_save':
-            self.feedback.setText('已保存远程项目范围')
+            self.feedback.setText('已保存远程项目范围', state='completed')
         else:
-            self.feedback.setText('已读取本机保存的范围' if rows else '当前没有已打开或已授权的项目')
+            self.feedback.setText('已读取本机保存的范围' if rows else '当前没有已打开或已授权的项目', state='completed' if rows else 'info')
 
     def reject(self):
         if not self.saving:

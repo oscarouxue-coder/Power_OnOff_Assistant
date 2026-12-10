@@ -2,10 +2,11 @@
 from collections import Counter, deque
 import re
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QSizePolicy, QVBoxLayout
-from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor
+from PySide6.QtWidgets import QBoxLayout, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 from src.models.ai_session_scope import dut_label
 from src.ui.qt.showcase_components import ElidedProjectCombo
+from src.ui.qt.typography import set_terminal_font
 from src.ui.qt.theme import DANGER, SUCCESS, WARNING, assert_gui_thread, button, label
 
 
@@ -67,7 +68,12 @@ class LogPanel(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 7, 10, 8)
         layout.setSpacing(5)
-        header = QHBoxLayout()
+        self.toolbar = QWidget(self)
+        self.toolbar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.toolbar_rows = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.toolbar)
+        self.toolbar_rows.setContentsMargins(0, 0, 0, 0)
+        header = self.filter_row = QHBoxLayout()
+        self.toolbar_rows.addLayout(header, 1)
         self.title = label('历史日志' if history else '实时日志（全局）', 'section')
         self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.title.setToolTip('原批次历史记录 · 当前页' if history else '全局实时日志 · 当前显示缓冲')
@@ -103,6 +109,9 @@ class LogPanel(QFrame):
         self.search.setMaximumWidth(240)
         self.search.setClearButtonEnabled(True)
         header.addWidget(self.search)
+        header = self.action_row = QHBoxLayout()
+        header.addStretch()
+        self.toolbar_rows.addLayout(header)
         self.auto_scroll = QCheckBox('自动滚动')
         self.auto_scroll.setChecked(True)
         header.addWidget(self.auto_scroll)
@@ -118,17 +127,34 @@ class LogPanel(QFrame):
         self.fold_button = button('收起', self.toggle_expanded, parent=self)
         self.fold_button.setVisible(not history)
         header.addWidget(self.fold_button)
-        layout.addLayout(header)
+        layout.addWidget(self.toolbar)
         self.text = QPlainTextEdit()
         self.text.setReadOnly(True)
         self.text.setMaximumBlockCount(self.MAX_LINES)
         self.outcome_highlight = OutcomeHighlight(self.text.document())
-        self.text.setFont(QFont('Consolas', 9))
+        set_terminal_font(self.text, 9)
         self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         layout.addWidget(self.text, 1)
         self.level.currentIndexChanged.connect(self.render)
         self.scope.currentIndexChanged.connect(self.render)
         self.search.textChanged.connect(self.render)
+
+    def refresh_typography(self):
+        # Reserve readable space for the title even though it can elide.
+        width = (self.title.sizeHint().width() + self.filter_row.sizeHint().width()
+                 + self.action_row.sizeHint().width() + self.toolbar_rows.spacing())
+        available = self.width() - self.layout().contentsMargins().left() - self.layout().contentsMargins().right()
+        direction = QBoxLayout.Direction.TopToBottom if available < width else QBoxLayout.Direction.LeftToRight
+        if self.toolbar_rows.direction() != direction:
+            self.toolbar_rows.setDirection(direction)
+            self.toolbar_rows.activate()
+            self.toolbar.updateGeometry()
+        if not self.expanded:
+            self.setMinimumHeight(self.minimumSizeHint().height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.refresh_typography()
 
     def append_batch(self, entries):
         assert_gui_thread()
@@ -228,6 +254,7 @@ class LogPanel(QFrame):
         if self.project_filter is not None:
             self.project_filter.setVisible(not bool(project_id))
         self.render()
+        self.refresh_typography()
 
     def _filtered(self, entries):
         keyword, level = self.search.text().casefold(), self.level.currentText()

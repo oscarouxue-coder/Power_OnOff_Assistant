@@ -1,0 +1,105 @@
+{
+  "model": "deepseek-flash",
+  "material": "合成盲编号场景；所有工具只返回模拟结果",
+  "runs": [
+    {
+      "case": "A",
+      "calls": [
+        [
+          "read_serial_log",
+          {}
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "network"
+          }
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "logs"
+          }
+        ],
+        [
+          "probe_connectivity",
+          {
+            "path": "wired"
+          }
+        ],
+        [
+          "read_network_state",
+          {
+            "category": "addresses"
+          }
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "processes"
+          }
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "system"
+          }
+        ]
+      ],
+      "answer": "## 结论：失败环节定位在 PON 光层/注册阶段，而非测试脚本、通道匹配或主机侧\n\n### 已观察事实（均有证据编号）\n\n| 证据 | 内容 | 支持/削弱的判断 |\n|---|---|---|\n| E2 | `ponmgr gpon get info` 期望 `ONU State: O5`，实测 `O2`，该检查判定失败 | **DUT 有回显**，说明命令已经下发并执行，所以不能解释为“命令未发送”或“串口断连”；失败点是真实注册态不符：O2 表示 ONU 尚未完成测距与注册，O5 才是运行态 |\n| E4 | 串口缓存：`PON receiver LOS asserted` | PON 接收方向无光信号告警，直接解释 O2 的成因 |\n| E6 | 系统日志（logread/dmesg）回显同一句 `PON receiver LOS asserted` | 与串口一致，说明这不是脚本侧误报，而是 DUT 自身上报的物理层事件 |\n| E8 | `target_source_assigned: true`，`adapter_admin: enabled` | 主机侧源地址已分配、网卡已启用，**削弱**“源 IP 缺失导致发送失败”这一方向 |\n| E1 | 通道最终失败 | 是下游后果：PON 未注册 → 业务通道不通 |\n| E3/E9 | 按“通道 失败”“LOS 光 power”检索均 0 条 | 属取证/索引限制，**不代表** DUT 无该记录，不能据此排除任何方向 |\n| E5/E7/E10/E11 | 多次 skipped，原因是“该检查没有模拟现场” | 是取证工具限制，不是 DUT 故障证据 |\n\n### 定位到的层级\n- **不是**测试框架层：挂测命令有实际回显（E2）。\n- **不是**主机/网卡层：源地址已分配、适配器已启用（E8）；wired 探测虽 skipped，但没有反向证据。\n- **是 PON 物理层/光链路**：接收 LOS（E4、E6）→ ONU 停在 O2（E2）→ 通道最终失败（E1）。\n\n### 原因假设（尚未确证）\nLOS 指向 DUT 的 PON 接收端无有效光信号，可能来自：光纤/连接器未插好或弯折、分光器或 OLT 侧该 PON 口未发光、光功率低于接收灵敏度、对端 ONT/OLT 配置未使能该口。`PON receiver LOS` 是光接收告警，**不能**据此判定 DUT 供电异常；串口本身仍在输出（E4/E6），供电方向无支持证据。\n\n### 无法确认的项\n1. LOS 是**持续**状态还是仅启动瞬时上报，现有缓存只有单条记录，无时间戳（E1 标注“时间未记录”，E2 同样无时间）。\n2. 光模块实测收发光功率数值（rx_power / tx_power）。\n3. OLT 侧该 PON 口是否发光、是否放行该 ONU 序列号。可用材料中无 OLT 侧视图。\n\n### 下一项最有用的检查（按优先级）\n1. **读取光模块诊断**：`ponmgr gpon get optical-info`（或等价命令）取 rx_power / tx_power / temperature；rx 功率为 `-inf` 或低于灵敏度，即可把“无光”从告警提升为量化结论。\n2. 若光功率正常而仍报 LOS，则转为检查**光模块与 PON MAC 的绑定/驱动状态**，以及 OLT 侧该口使能与 ONU 授权。\n3. 同时请现场确认光纤与分光器物理连接、并对比同口其他 ONU 是否也 LOS（区分单点链路问题与 OLT 端口问题）。\n\n> 本轮仅做只读取证，未修改任何配置、未重启、未升级，也未执行修复动作。",
+      "stop": "连续三次检查没有新进展",
+      "evidence": {
+        "E1": "{\"evidence\": \"通道最终失败；可读取本轮串口缓存\", \"timing\": \"本轮\"}",
+        "E2": "{\"evidence\": \"挂测检查记录（按采样列出）\\n时间未记录 第1轮第1次 ponmgr gpon get info，期望 ONU State: O5，实测 O2，原检查失败\"}",
+        "E3": "{\"matched\": 0, \"history\": []}",
+        "E4": "{\"evidence\": \"PON receiver LOS asserted\"}",
+        "E5": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"该检查没有模拟现场\", \"configured_read_command\": \"ip -s link; ip -4 addr; ip route; cat /proc/net/arp\"}",
+        "E6": "{\"evidence\": \"PON receiver LOS asserted\", \"configured_read_command\": \"logread 2>/dev/null | tail -n 120; dmesg | tail -n 80\"}",
+        "E7": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"该检查没有模拟现场\"}",
+        "E8": "{\"result\": {\"target_source_assigned\": true, \"adapter_admin\": \"enabled\"}}",
+        "E9": "{\"matched\": 0, \"history\": []}",
+        "E10": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"该检查没有模拟现场\", \"configured_read_command\": \"ps w | head -n 100\"}",
+        "E11": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"该检查没有模拟现场\", \"configured_read_command\": \"uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null\"}"
+      }
+    },
+    {
+      "case": "B",
+      "calls": [
+        [
+          "read_network_state",
+          {
+            "category": "addresses"
+          }
+        ],
+        [
+          "read_network_state",
+          {
+            "category": "route"
+          }
+        ],
+        [
+          "probe_connectivity",
+          {
+            "path": "wired"
+          }
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "system"
+          }
+        ]
+      ],
+      "answer": "## 结论：失败定位在主机侧 Telnet 客户端的 `bind()` 阶段，尚未进入网络发送与 DUT 交互\n\n### 已观察事实（有证据）\n- **E1**：本轮测试记录为“Telnet 绑定源地址失败，错误码 10049”。10049 = `WSAEADDRNOTAVAIL`，即请求绑定的源地址不属于本机任何可用接口；这是**客户端本地调用失败**，发生在 connect/发送之前。\n- **E3**：`adapter_admin = enabled`（网卡未被禁用），但 `target_source_assigned = false`——**测试所期望绑定的源地址没有落在本机接口上**。这一条与 E1 的错误码方向一致，是当前最强的直接证据。\n\n### 原因假设（需现场确认，未证实）\n1. Telnet 客户端配置的源 IP 与本机接口实际地址不一致（网段/主机位写错、用了 DUT 侧地址或其它设备的地址）；\n2. 目标绑定地址对应的接口本轮未拿到 IPv4 地址（DHCP 未成功/静态配置未生效）；\n3. 配置的是 IPv6 地址但以 IPv4 socket 绑定，或反之。\n\n### 不能确认的部分（取证限制，不等于 DUT 根因）\n- **E2**：源地址相关历史查询 `matched 0`——仅说明无可引用历史记录，**不能推出“未配置源地址”**。\n- **E4（路由）/ E5（连通性）/ E6（DUT 状态）**：均返回“该检查没有模拟现场”，未派发，**没有任何 DUT 侧或路径侧证据**。因此 DUT 是否正常、管理地址是否可达，本轮**无法确认**；但按 E1/E3 的层级，这些不影响本次失败的直接归因。\n- 最后一条串口日志调用因达到取证停止条件未执行。我不再重复调用工具。\n\n### 下一项最有用的检查（一次即可区分假设 1 与假设 2/3）\n取两项原文做逐字比对，而不是看布尔值：\n1. 测试脚本/Telnet 客户端中配置的 `bind source address` **原始文本**；\n2. 主机**完整接口地址列表**（IPv4/IPv6、DHCP 或静态、是否已获址）。\n- 若接口列表中存在该地址 → 问题在客户端套接字/地址族选择或时序（bind 早于地址就绪）；\n- 若不存在但接口有其它地址 → 配置写错（假设 1）；\n- 若接口根本没有 IPv4 地址 → 假设 2，先修主机侧获址。\n\n### 建议\n- 本轮失败**不是 DUT 供电或设备侧故障**的证据，power 类标签不适用于此现象；也**不是发送失败**——包尚未发出。\n- 保持现有只读状态，不做重启/升版/改日志级别；待现场确认源地址与接口地址后，按上述分支修正再重跑。\n- 若后续要排除 DUT 因素，需先恢复路由与 DUT 状态检查的模拟现场，届时再取 E4/E6 类证据。",
+      "stop": "连续三次检查没有新进展",
+      "evidence": {
+        "E1": "{\"evidence\": \"Telnet 绑定源地址失败，错误码10049，可读取当前网卡地址\", \"timing\": \"本轮\"}",
+        "E2": "{\"matched\": 0, \"history\": []}",
+        "E3": "{\"result\": {\"target_source_assigned\": false, \"adapter_admin\": \"enabled\"}}",
+        "E4": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"该检查没有模拟现场\"}",
+        "E5": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"该检查没有模拟现场\"}",
+        "E6": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"该检查没有模拟现场\", \"configured_read_command\": \"uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null\"}"
+      }
+    }
+  ]
+}

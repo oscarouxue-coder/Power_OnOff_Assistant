@@ -283,16 +283,19 @@ class DiagnosticModelClient:
         profile = self.profile
         payload = {"model": profile.model, "stream": False}
         if profile.protocol == "responses":
-            payload.update(input=history, max_output_tokens=profile.max_output, store=False)
+            payload.update(input=history, store=False)
+            limit_field = "max_output_tokens"
             if tools:
                 payload["tools"] = [{"type": "function", **tool} for tool in tools]
         else:
             payload.update(messages=history)
             # 厂商不支持的参数不发送。MiniMax 新接口使用 max_completion_tokens。
-            payload["max_completion_tokens" if profile.provider in ("MiniMax", "OpenAI") else "max_tokens"] = profile.max_output
+            limit_field = "max_completion_tokens" if profile.provider in ("MiniMax", "OpenAI") else "max_tokens"
             if tools:
                 payload["tools"] = [{"type": "function", "function": tool} for tool in tools]
                 payload["tool_choice"] = "auto"
+        if profile.max_output is not None:
+            payload[limit_field] = profile.max_output
         # 出网内容仅过滤已登记的模型认证密钥，诊断材料保留真实值。
         # 当前厂商思考字段仅供协议续接。
         return self.redactor.object(payload)

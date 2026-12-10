@@ -93,6 +93,7 @@ class GlobalProjectTurn:
     telnet_requested: bool
     fixed: tuple = ()
     other_projects: tuple = ()
+    read_scope: str = ''
 
 
 class GlobalProjectAccess:
@@ -129,16 +130,23 @@ class GlobalProjectAccess:
             return bound[0], mode, revision
         return None
 
-    def freeze(self, session, targets, request, *, fixed=()):
-        root, mode, revision = self.permission(session)
+    def freeze(self, session, targets, request, *, fixed=(), read_scope='', origin=None):
+        source = origin or session
+        root, mode, revision = self.permission(source)
         if not revision:
             raise ValueError('全局会话授权已撤回')
         with self.lock:
-            expected, history = self.next_history.pop(thread_id(session), ('', ()))
+            expected, history = self.next_history.pop(thread_id(source), ('', ()))
             if expected and expected != request:
                 history = ()
             self.turns[session['id']] = GlobalProjectTurn(root, mode, revision, self.chat.context.run_id, tuple(targets),
-                                                         bool(_TELNET_REQUEST.search(request)), fixed, history)
+                                                         bool(_TELNET_REQUEST.search(request)), fixed, history, read_scope)
+
+    def read_scope(self, identifier):
+        # Revocation must not turn a restricted request into a general project request.
+        with self.lock:
+            turn = self.turns.get(identifier)
+            return turn.read_scope if turn else ''
 
     def set_history(self, session, messages, *, request_text=''):
         if not self.permission(session):
@@ -225,8 +233,8 @@ class GlobalProjectCapabilities(AiCapabilityAdapter):
 
     def authority(self, identifier, operation_id='query', approved=False):
         turn = self.owner.global_access.valid(self.owner.store.chat(identifier))
-        if not turn:
-            raise CapabilityError('authorization_changed', '操作前会话授权、目标或项目状态已变化')
+        if not turn or turn.read_scope:
+            raise CapabilityError('authorization_changed', '操作前会话授权、取证范围、目标或项目状态已变化')
         authority = super().authority(identifier, operation_id, approved)
         return replace(authority, principal=fingerprint(('local', turn.root, self.service.project_context.identity.project_id)),
                        channels=tuple(t.channel for t in turn.targets),

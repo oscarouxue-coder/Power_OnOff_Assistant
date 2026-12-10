@@ -17,6 +17,7 @@ class HistoryJob:
     capability: str
     state: str
     created: str
+    review: str = ''
 
 
 @dataclass(frozen=True)

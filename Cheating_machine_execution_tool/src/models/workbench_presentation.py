@@ -38,6 +38,14 @@ class SavedChannelBinding:
 
 
 @dataclass(frozen=True)
+class InterruptedTaskTarget:
+    project_id: str
+    job_id: str
+    run_id: str
+    interrupted_at: float
+
+
+@dataclass(frozen=True)
 class AttentionView:
     label: str
     channel: Optional[int]
@@ -48,6 +56,8 @@ class AttentionView:
     cycle: Optional[int] = None
     related_events: Tuple[str, ...] = ()
     reason_recorded: bool = True
+    review_target: Optional[InterruptedTaskTarget] = None
+    receipt_read_error: str = ''
 
 
 @dataclass(frozen=True)
@@ -100,6 +110,7 @@ class ProjectView:
     attention_records: Optional[Tuple[AttentionView, ...]] = None
     configuration_identity: Tuple[str, str, str] = ()  # original job, run directory, saved revision
     attention_recovered: bool = False
+    reviewed_interruption: Optional[InterruptedTaskTarget] = None
     saved_channel_bindings: Optional[Tuple[SavedChannelBinding, ...]] = ()  # None on read failure
 
     @property
@@ -117,7 +128,7 @@ class ProjectView:
 
     @property
     def attention_text(self):
-        if self.attention_count or self.attention_recovered or self.failure_count == 0:
+        if self.attention_count or self.attention_recovered or self.reviewed_interruption or self.failure_count == 0:
             return str(self.attention_count)
         return '—'
 

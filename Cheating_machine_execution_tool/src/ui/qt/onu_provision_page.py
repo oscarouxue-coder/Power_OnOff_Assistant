@@ -14,6 +14,19 @@ from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import button, label
 
 
+class _TargetCheckBox(QCheckBox):
+    def __init__(self, table, row):
+        super().__init__()
+        self._table = table
+        self._row = row
+
+    def nextCheckState(self):
+        # An already-focused cell widget may not send another FocusIn event.
+        # Keep the table's current cell attached to the clicked logical row.
+        self._table.setCurrentCell(self._row, 0)
+        super().nextCheckState()
+
+
 class OnuProvisionPage(QWidget):
     changed = Signal()
     preview_requested = Signal()
@@ -193,7 +206,7 @@ class OnuProvisionPage(QWidget):
         self.targets = []
         self.table.setRowCount(len(rows))
         for row, target in enumerate(rows):
-            selected = QCheckBox()
+            selected = _TargetCheckBox(self.table, row)
             selected.toggled.connect(lambda checked, onu=target: self._select(checked, onu))
             number = self._number(0)
             number.setSpecialValueText('自动')

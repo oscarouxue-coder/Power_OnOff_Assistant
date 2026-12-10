@@ -46,7 +46,6 @@ class PlatformConfigurationDialog(QDialog):
         self.connection = label('')
         layout.addWidget(self.connection)
         self.feedback = ReviewFeedback(role='muted')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         actions = QHBoxLayout()
         actions.addStretch()
@@ -229,7 +228,8 @@ class PlatformConfigurationDialog(QDialog):
             self.peer_editor = None
         if result.operation in ('platform_trial_start', 'platform_trial_state'):
             self.trial_busy = result.payload['busy']
-            self.feedback.setText(result.payload['message'])
+            self.feedback.setText(result.payload['message'],
+                                  state='running' if self.trial_busy else result.payload.get('state', 'info'))
             if self.trial_busy:
                 self.timer.start()
             else:
@@ -241,11 +241,11 @@ class PlatformConfigurationDialog(QDialog):
             self.binding = state if state['code'] else None
             if self.binding is None:
                 self.timer.stop()
-                self.feedback.setText('群绑定已结束或过期。')
+                self.feedback.setText('群绑定已结束或过期。', state='stopped')
             else:
                 self.timer.start()
                 self.feedback.setText('已收到绑定申请，请核对群 ID。' if state['candidate'] else
-                    f'请在目标群 @机器人发送：绑定 {state["code"]}（五分钟内有效）')
+                    f'请在目标群 @机器人发送：绑定 {state["code"]}（五分钟内有效）', state='warning' if state['candidate'] else 'waiting')
             self._sync()
             return
         self.timer.stop()
@@ -258,7 +258,12 @@ class PlatformConfigurationDialog(QDialog):
         receipt = {'platform_peer_save': '测试电脑配置已保存，下次启动生效。',
                    'platform_configuration_save': '已保存。', 'platform_binding_confirm': '已确认群绑定。',
                    'platform_binding_cancel': '已取消群绑定。'}
-        self.feedback.setText(receipt.get(result.operation, '') + details)
+        state = 'completed' if result.operation in receipt else 'info'
+        if self.view['blocked']:
+            state = 'warning'
+        elif result.operation == 'platform_binding_cancel':
+            state = 'stopped'
+        self.feedback.setText(receipt.get(result.operation, '') + details, state=state)
         self._sync()
         if self.close_after_cancel:
             self.done(QDialog.DialogCode.Rejected)

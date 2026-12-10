@@ -94,6 +94,54 @@ class PowerRunOverviewTests(unittest.TestCase):
         self.assertIn('模拟线路检查失败', failed_subtask.reason)
         self.assertIn('环境线路检查', failed_subtask.event)
 
+    def test_review_interruption_is_bound_to_receipt_and_preserves_channel_and_resource_state(self):
+        from src.services.interrupted_task_review import read_task_review, save_task_review
+        record = self.create_job(state='unknown')
+        with self.db:
+            self.db.execute("UPDATE jobs SET stage='process_interrupted'")
+        view = self.attention_project(record, state='unknown', channels=(ChannelView(1, 'failed', detail='PON 超时'),))
+
+        def snapshot():
+            return project_power_attention(view, self.context, record)
+
+        channel, task = snapshot().attention_records
+        target = task.review_target
+        self.assertIsNone(channel.review_target)
+        self.assertEqual(target.run_id, record['run_id'])
+        original = self.db.execute('SELECT * FROM jobs').fetchall()
+        source = 'src.services.interrupted_task_review.'
+        for notice in ('原开关机子进程仍在运行', '原开关机子进程存活状态暂时无法核实'):
+            with patch('src.services.power_worker_lifetime.power_worker_notice', return_value=notice):
+                with self.assertRaisesRegex(CapabilityError, notice):
+                    save_task_review(self.context, record, target, '')
+        with patch(source + 'guard_power_worker_review'), patch(source + 'atomic_json', side_effect=PermissionError):
+            with self.assertRaisesRegex(ValueError, '保存核对记录'):
+                save_task_review(self.context, record, target, '')
+        self.assertEqual(snapshot().attention_count, 2)
+        with patch(source + 'guard_power_worker_review'):
+            for wrong in (replace(target, project_id='other'), replace(target, run_id='other'),
+                          replace(target, job_id='other'), replace(target, interrupted_at=45)):
+                with self.assertRaises(ValueError):
+                    save_task_review(self.context, record, wrong, '')
+            self.assertTrue(save_task_review(self.context, record, target, '已检查电源'))
+            self.assertFalse(save_task_review(self.context, record, target, '第二次提交'))
+        self.assertEqual(snapshot().attention_records, (channel,))
+        self.assertEqual(snapshot().reviewed_interruption, target)
+        self.assertIn('已检查电源', read_task_review(self.context, 'power', 40))
+        other_project = self.store.create(self.context.root.parent / 'other-project', self.context.identity.name)
+        self.assertEqual(read_task_review(other_project, 'power', 40), '')
+        with self.assertRaises(ValueError):
+            save_task_review(other_project, record, target, '同名项目')
+        self.assertEqual(original, self.db.execute('SELECT * FROM jobs').fetchall())
+        self.ledger.set_activity(target.project_id, unknown_owners=('power',))
+        self.assertEqual(self.ledger.snapshot(self.context, reviewed_owner='power').unknown_task_count, 1)
+        self.ledger.set_activity(target.project_id)
+        self.create_job('other', state='unknown')
+        self.assertEqual(self.ledger.snapshot(self.context, reviewed_owner='power').unknown_task_count, 1)
+        with self.db:
+            self.db.execute("UPDATE jobs SET updated=41 WHERE id='power'")
+        self.assertEqual(snapshot().attention_count, 2)
+
     def test_current_channel_failure_and_recovery_are_independent_of_historical_count(self):
         record = self.create_job()
         with self.db:
@@ -141,6 +189,21 @@ class PowerRunOverviewTests(unittest.TestCase):
             self.context, record, self.profile)), self.context, record)
         self.assertEqual(failed.attention_text, '1')
         self.assertFalse(failed.attention_recovered)
+
+    def test_readonly_receipt_failure_keeps_the_unknown_task_and_its_failed_channel(self):
+        record = self.create_job(state='unknown')
+        project = self.attention_project(record, state='unknown', channels=(ChannelView(1, 'failed'),))
+        with patch('src.services.power_run_overview.job_database_path',
+                   side_effect=sqlite3.OperationalError('attempt to write a readonly database')):
+            channel, task = power_attention_records(project, self.context, record)
+        self.assertFalse(channel.receipt_read_error)
+        self.assertIn('只读', task.receipt_read_error)
+        self.assertIsNone(task.review_target)
+        with self.db:
+            self.db.execute("UPDATE jobs SET stage='process_interrupted'")
+        _, recovered = power_attention_records(project, self.context, record)
+        self.assertEqual(recovered.review_target.job_id, 'power')
+        self.assertFalse(recovered.receipt_read_error)
 
     def test_missing_or_invalid_task_receipt_keeps_an_explicit_unknown_reason(self):
         record = self.create_job()

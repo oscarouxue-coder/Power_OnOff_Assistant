@@ -92,7 +92,7 @@ class ParameterWriterController:
             self.requests[request] = (identifier, action)
         elif dialog is not None:
             dialog.set_busy(self.workspace.closing)
-            dialog.feedback.setText('请求未提交，请稍后重试')
+            dialog.feedback.setText('请求未提交，请稍后重试', state='error')
 
     def handle_result(self, result):
         entry = self.requests.pop(result.identifier, None)
@@ -141,7 +141,7 @@ class ParameterWriterController:
             dialog.close()
             return True
         elif action == 'cancel':
-            dialog.feedback.setText('已取消，未启动写参')
+            dialog.feedback.setText('已取消，未启动写参', state='stopped')
         elif action in ('poll', 'execute', 'stop'):
             dialog.apply_job(payload)
         if action != 'poll':

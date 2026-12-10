@@ -2,13 +2,14 @@
 from PySide6.QtCore import Signal, QSignalBlocker
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QLineEdit, QSizePolicy
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.models.dut_config_models import DutTr069Settings, DutVoiceSettings
 from src.models.dut_voice_tr069_form import (
     tr069_editor_defaults, tr069_status_form_values, voice_choice_options, voice_status_form_values,
 )
 from src.ui.qt.dut_wan_panel import AdaptiveWanForm
 from src.ui.qt.showcase_components import configure_password_field
-from src.ui.qt.theme import label
+
 
 
 VOICE_LABELS = {
@@ -54,8 +55,7 @@ class DutVoiceTr069Panel(QFrame):
             values['manual_inform'] = defaults.manual_inform
             for key, title in TR069_LABELS.items():
                 self.inputs[key] = self._field(key, title, values[key])
-        self.feedback = label('', 'muted')
-        self.feedback.setWordWrap(True)
+        self.feedback = FeedbackText('', 'muted')
         self.form.addRow(self.feedback)
         self.form.finish_initial_layout()
 
@@ -117,8 +117,8 @@ class DutVoiceTr069Panel(QFrame):
             values[key] = values[key].strip()
         return values
 
-    def _update_feedback(self, text):
-        self.feedback.setText(text)
+    def _update_feedback(self, text, state='info'):
+        self.feedback.setText(text, state=state)
         self.form._signature = None
         self.form.reflow()
 
@@ -160,7 +160,8 @@ class DutVoiceTr069Panel(QFrame):
         raw = query['settings']
         if raw is None:
             self._reset_capabilities()
-            self._update_feedback('目标状态或能力不一致，未自动回填' if query['all_succeeded'] else '查询未全部成功，未自动回填')
+            self._update_feedback('目标状态或能力不一致，未自动回填' if query['all_succeeded'] else '查询未全部成功，未自动回填',
+                                  'warning' if query['all_succeeded'] else 'error')
             return
         if self.feature == 'voice':
             settings = DutVoiceSettings(**raw)
@@ -173,4 +174,4 @@ class DutVoiceTr069Panel(QFrame):
             self._tr069_capabilities(settings.supported_fields)
         for key, value in values.items():
             self._write(self.inputs[key], value)
-        self._update_feedback('已同步所有目标的共同状态与能力')
+        self._update_feedback('已同步所有目标的共同状态与能力', 'completed')

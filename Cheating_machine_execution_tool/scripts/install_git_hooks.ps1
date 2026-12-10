@@ -4,8 +4,8 @@ Enable the repository's versioned Git pre-commit baseline gate.
 
 .DESCRIPTION
 Sets this repository's core.hooksPath to the root .githooks directory. After
-installation, every git commit runs scripts/verify_baseline.py before Git
-creates the commit.
+installation, git commit selects a validation level, and an automatic merge
+commit requires the full level, before Git creates the commit.
 An optional -PythonExecutable validates CPython 3.9.10 x64 and saves its path
 in this repository's local Git config. Without it, existing settings are kept
 and the hook discovers an interpreter automatically when no override is set.
@@ -26,9 +26,13 @@ $sourceRoot = Split-Path -Parent $scriptRoot
 $repoRoot = Split-Path -Parent $sourceRoot
 $hookDirectory = Join-Path $repoRoot '.githooks'
 $preCommitHook = Join-Path $hookDirectory 'pre-commit'
+$preMergeCommitHook = Join-Path $hookDirectory 'pre-merge-commit'
 
 if (-not (Test-Path -LiteralPath $preCommitHook)) {
     throw "Versioned pre-commit hook not found: $preCommitHook"
+}
+if (-not (Test-Path -LiteralPath $preMergeCommitHook)) {
+    throw "Versioned pre-merge-commit hook not found: $preMergeCommitHook"
 }
 
 Push-Location -LiteralPath $repoRoot

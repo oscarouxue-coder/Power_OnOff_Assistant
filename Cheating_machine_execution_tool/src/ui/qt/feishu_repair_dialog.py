@@ -3,8 +3,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QMessageBox, QVBoxLayout
 
 from src.models.project_review import ReviewTarget
-from src.ui.qt.blocker_review import show_warning
-from src.ui.qt.theme import label
+from src.ui.qt.blocker_review import FeedbackText, show_warning
 
 
 class FeishuRepairDialog(QDialog):
@@ -14,8 +13,7 @@ class FeishuRepairDialog(QDialog):
         self.setModal(True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.waiting = True
-        self.feedback = label('正在检查源码环境和工作区状态…')
-        self.feedback.setWordWrap(True)
+        self.feedback = FeedbackText('正在检查源码环境和工作区状态…', state='running')
         QVBoxLayout(self).addWidget(self.feedback)
         self.resize(500, self.sizeHint().height())
 
@@ -42,7 +40,7 @@ class FeishuRepairController:
         if not workspace.ready or workspace.closing or self.dialog is not None:
             return
         if not workspace.app_update.worker.idle:
-            workspace.window.statusBar().showMessage('请等待检查更新或下载结束后再安装飞书 SDK。', 5000)
+            workspace.window.statusBar().showMessage('请等待检查更新或下载结束后再安装飞书 SDK。', 5000, state='waiting')
             return
         answer = QMessageBox.question(workspace.window, '安装飞书 SDK 并重启',
             '将把项目锁定的飞书 SDK 安装到当前源码环境。验证成功后请求安全退出并重启。是否继续？',
@@ -62,7 +60,7 @@ class FeishuRepairController:
     def handle_result(self, result):
         if result.operation == 'feishu_repair_release':
             if result.error:
-                self.workspace.window.statusBar().showMessage(result.error, 5000)
+                self.workspace.window.statusBar().showMessage(result.error, 5000, state='error')
             return True
         if result.operation != 'feishu_repair_start':
             return False
@@ -77,7 +75,8 @@ class FeishuRepairController:
         if self.dialog is None or self.request is not None:
             return
         message, success = self.workspace.adapter.feishu_repair_status()
-        self.dialog.feedback.setText(message)
+        self.dialog.feedback.setText(message,
+                                     state='running' if success is None else 'completed' if success else 'error')
         if success is None:
             return
         self._dismiss()
@@ -95,4 +94,4 @@ class FeishuRepairController:
             return
         self.restart_requested = False
         self.workspace.submit('feishu_repair_release')
-        self.workspace.window.statusBar().showMessage('SDK 已安装，请处理当前窗口后手动重启。', 8000)
+        self.workspace.window.statusBar().showMessage('SDK 已安装，请处理当前窗口后手动重启。', 8000, state='warning')

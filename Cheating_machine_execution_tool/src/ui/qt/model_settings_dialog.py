@@ -6,7 +6,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit,
     QMenu, QMessageBox, QScrollArea, QSizePolicy, QStyle, QVBoxLayout, QWidget)
 
-from src.models.ai_diagnostics import PROVIDERS, ProviderProfile
+from src.models.ai_diagnostics import PROVIDERS, UNLIMITED_OUTPUT_LABEL, ProviderProfile
 from src.models.qt_model_settings import QT_DEFAULT_MAX_OUTPUT
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
 from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
@@ -60,7 +60,7 @@ class ModelSettingsDialog(QDialog):
         max_output.setEditable(True)
         max_output.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         max_output.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        max_output.addItems(('1024', '2048', '4096', '8192', '16384', '32768'))
+        max_output.addItems(('1024', '2048', '4096', '8192', '16384', '32768', UNLIMITED_OUTPUT_LABEL))
         max_output.setCurrentText(str(QT_DEFAULT_MAX_OUTPUT))
         self.fields['provider'] = self.provider = QComboBox()
         self.provider.addItems(tuple(PROVIDERS))
@@ -123,7 +123,6 @@ class ModelSettingsDialog(QDialog):
         layout.addWidget(scroll, 1)
 
         self.feedback = ReviewFeedback(role='muted')
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         buttons = QHBoxLayout()
         self.refresh_button = button('刷新模型', lambda: self._save('ai_model_refresh'))
@@ -144,7 +143,7 @@ class ModelSettingsDialog(QDialog):
         for control in (self.refresh_button, self.test_button, self.save_button):
             control.setEnabled(editable)
         if busy:
-            self.feedback.setText('正在处理模型配置…')
+            self.feedback.setText('正在处理模型配置…', state='running')
 
     def _request(self, operation, *args):
         if not self.busy:
@@ -227,6 +226,8 @@ class ModelSettingsDialog(QDialog):
             self.model.addItems(view.model_ids)
             for key, widget in self.fields.items():
                 value = getattr(view.profile, key)
+                if key == 'max_output' and value is None:
+                    value = UNLIMITED_OUTPUT_LABEL
                 if isinstance(widget, QComboBox):
                     widget.setCurrentText(str(value))
                 else:
@@ -239,7 +240,7 @@ class ModelSettingsDialog(QDialog):
         self.set_busy(False)
         self.feedback.show_review(view.notice,
                                   (lambda: focus_widget(self.fields[view.review_field])) if view.review_field else None,
-                                  required=bool(view.review_field))
+                                  required=bool(view.review_field), state=view.notice_state)
 
     def focus_review(self, target):
         widget = self.fields.get(target.field)

@@ -19,7 +19,8 @@ class ProjectWizardController:
             return
         request = self.workspace.submit(operation, *args)
         if request is None:
-            dialog.feedback.setText(self.workspace.window.statusBar().currentMessage())
+            dialog.feedback.setText(self.workspace.window.statusBar().currentMessage(),
+                                    state=self.workspace.window.statusBar().feedback.state)
             return
         self.pending = request
         dialog.set_busy(True)
@@ -110,7 +111,7 @@ class ProjectWizardController:
         problem = self._preset_problem()
         if problem:
             if dialog:
-                dialog.feedback.setText(problem)
+                dialog.feedback.setText(problem, state='warning')
             return
         model, kind = dialog.model.text().strip(), dialog.test_type.currentData()
         version = next((p['version'] for p in dialog.presets
@@ -148,7 +149,7 @@ class ProjectWizardController:
         if operation in ('wizard_draft_get', 'wizard_profile_get', 'wizard_preset_save'):
             dialog.set_presets(payload.get('presets', ()))
             error = payload.get('preset_error', '')
-            dialog.preset_error.setText(error)
+            dialog.preset_error.setText(error, state='error')
             dialog.preset_error.setVisible(bool(error))
         if operation in ('wizard_draft_get', 'wizard_draft_save'):
             self.token = payload['token']
@@ -161,7 +162,7 @@ class ProjectWizardController:
                         old_destination = dialog.load(payload['draft'])
                     except (ValueError, TypeError, KeyError, AttributeError):
                         dialog.load({})
-                        dialog.feedback.setText('向导草稿格式无法读取，可从空白开始')
+                        dialog.feedback.setText('向导草稿格式无法读取，可从空白开始', state='error')
                         dialog.pages.setEnabled(False)
                         dialog.forward.setEnabled(False)
                         dialog.save_draft.setEnabled(False)
@@ -169,12 +170,12 @@ class ProjectWizardController:
                         if old_destination:
                             dialog.feedback.show_required('已恢复旧版草稿，请重新选择「保存到」的父目录')
                         else:
-                            dialog.feedback.setText('已恢复向导草稿')
+                            dialog.feedback.setText('已恢复向导草稿', state='completed')
                 else:
                     dialog.remember()
             else:
                 dialog.remember()
-                dialog.feedback.setText('向导草稿已保存')
+                dialog.feedback.setText('向导草稿已保存', state='completed')
         elif operation == 'wizard_draft_validate':
             dialog.finish_optional_step(True)
         elif operation in ('wizard_profile_get', 'wizard_profile_save'):
@@ -185,7 +186,7 @@ class ProjectWizardController:
                 self.loaded_revision = payload.get('saved_revision', project.saved_revision if project else '')
                 if payload['profile']:
                     if project is not None and project.dirty:
-                        dialog.feedback.setText('已载入项目草稿，请确认设置后保存为正式版本')
+                        dialog.feedback.setText('已载入项目草稿，请确认设置后保存为正式版本', state='warning')
                 self.workspace.blocker_review.finish(dialog.project_id, 'wizard', dialog)
             else:
                 dialog.remember()
@@ -193,9 +194,9 @@ class ProjectWizardController:
                     self.final_save = False
                     self.workspace._recent_projects = payload.get('recent_projects', self.workspace._recent_projects)
                     dialog.accept()
-                    self.workspace.window.statusBar().showMessage('项目设置已保存', 5000)
+                    self.workspace.window.statusBar().showMessage('项目设置已保存', 5000, state='completed')
                 else:
-                    dialog.feedback.setText('项目草稿已保存，正式版本尚未更新')
+                    dialog.feedback.setText('项目草稿已保存，正式版本尚未更新', state='completed')
         elif operation == 'wizard_create':
             dialog.remember()
             dialog.accept()
@@ -203,7 +204,7 @@ class ProjectWizardController:
             window = self.workspace.window
             window.select_project(result.project_id)
         elif operation == 'wizard_preset_save':
-            dialog.feedback.setText('已保存型号模板')
+            dialog.feedback.setText('已保存型号模板', state='completed')
         return True
 
     def prune(self, opened):

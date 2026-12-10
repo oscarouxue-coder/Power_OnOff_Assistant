@@ -282,8 +282,10 @@ def request_decision(client, history, usage, protocol, stop, stream, redactor, i
         finally:
             evidence = getattr(client, 'last_response', None)
             if evidence is not None:
+                limit = client.profile.max_output
+                limit_text = '接口默认' if limit is None else f'{limit} Token'
                 log(redactor.text(f'模型 {usage["model"]} · 协议 {protocol} · 耗时 {monotonic() - started:.1f} 秒'
-                                  f' · 输出上限 {client.profile.max_output} Token · HTTP {evidence.status or "未收到"}'
+                                  f' · 输出上限：{limit_text} · HTTP {evidence.status or "未收到"}'
                                   f' · 正文字符 {evidence.text_chars} · 结束原因 {evidence.finish_reason or "未收到"}'))
         output = reply.history[len(messages):] or [dict(role='assistant', content=reply.text, calls=reply.calls)]
         estimate = usage

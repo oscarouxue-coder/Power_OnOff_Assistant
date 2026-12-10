@@ -101,7 +101,7 @@ Windows 原生示例覆盖相同项目在四个位置的状态一致性。左树
 
 ### Phase 2 只读工作台
 
-总览按已打开项目的完整 ID 去重，展示打开、运行、等待、最近任务已完成、需关注和状态待核实六项。每张统计卡与同名下拉筛选共用一个判断。一个项目即使有多个异常通道也只在「需关注项目」里计一次。执行期间出现异常可同时计入运行和关注。卡片和列表另列任务上报的成功与失败数，缺失值显示「—」。[总览](../Cheating_machine_execution_tool/src/ui/qt/dashboard.py) · [展示模型](../Cheating_machine_execution_tool/src/models/workbench_presentation.py)
+「项目运行情况」标题旁展示已打开项目总数、运行中和需关注数量，有排队项目时显示等待中。摘要按全部已打开项目的完整 ID 去重，搜索或筛选仅作用于下方视图。状态下拉框保留「最近任务已完成」和「状态待核实」等细分条件，和摘要共用状态判断。窄窗口下，搜索、筛选和视图切换整体移至摘要下方。一个项目即使有多个异常通道也只在「需关注项目」里计一次。执行期间出现异常可同时计入运行和关注。卡片和列表另列任务上报的成功与失败数，缺失值显示「—」。[总览](../Cheating_machine_execution_tool/src/ui/qt/dashboard.py) · [展示模型](../Cheating_machine_execution_tool/src/models/workbench_presentation.py)
 
 历史任务以本项目台账中的准入顺序识别最近一次结果。成功回执对应「最近任务已完成」，因此已完成任务的项目重开后可以处于空闲状态，同时出现在该筛选中。含未校验的预测试要与同一 Job 的原结果匹配。历史非终态需要核实；有活动任务时，排队、运行和安全停止可分别查看。项目级挂测结论继续按指导书验收。[工作区投影](../Cheating_machine_execution_tool/src/services/qt_workspace_adapter.py) · [任务历史](../Cheating_machine_execution_tool/src/services/qt_log_history.py)
 

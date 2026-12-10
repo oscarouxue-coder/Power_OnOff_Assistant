@@ -199,7 +199,7 @@ class AiChatController:
         if project is None:
             active = self.host.stack.currentWidget() if self.host else None
             if active is not None:
-                active.feedback.setText('项目已关闭，请先重新打开原项目。')
+                active.feedback.setText('项目已关闭，请先重新打开原项目。', state='warning')
             return
         return self._show_chat(project, reveal=reveal)
 
@@ -401,7 +401,7 @@ class AiChatController:
         if next_request is not None:
             self.power_requests[next_request] = context
         if current:
-            context[0].feedback.setText(message)
+            context[0].feedback.setText(message, state=state)
 
     def _dismiss_workspace_entry(self, _result):
         # A late scope selection may finish, but only a current open request may reveal the host.
@@ -432,7 +432,7 @@ class AiChatController:
             project = self.entry_project
             args = (project, self.entry_session) if project else ()
             if not self._submit_workspace(dialog, 'workspace_chat_open_scope', args, presentation_generation=generation):
-                self.workspace.window.statusBar().showMessage('无法打开全局会话，请重试', 5000)
+                self.workspace.window.statusBar().showMessage('无法打开全局会话，请重试', 5000, state='error')
 
     def open_reports(self, project):
         identifier = project.project_id
@@ -569,7 +569,7 @@ class AiChatController:
             if not panel or not dialog.view or dialog.view.workspace_turn != turn or turn in self.workspace_stop_sources:
                 return False
             if not self._submit_workspace(panel, operation, args):
-                dialog.feedback.setText('停止请求未能提交，请重试。')
+                dialog.feedback.setText('停止请求未能提交，请重试。', state='error')
                 return False
             self.workspace_stop_sources[turn] = dialog
             dialog.set_stop_preview(turn)
@@ -580,7 +580,7 @@ class AiChatController:
                 action = owner.view.session_approval
                 if args[:3] == (owner.view.selected, action['id'], action['fingerprint']):
                     return self.submit(owner, operation, args)
-            dialog.feedback.setText('这项版本查询的批准已失效，请核对当前会话。')
+            dialog.feedback.setText('这项版本查询的批准已失效，请核对当前会话。', state='warning')
             return False
         manager = getattr(dialog, 'manager', None)
         if manager is not None and manager.global_directory and panel:
@@ -611,8 +611,13 @@ class AiChatController:
             if operation == 'ai_chat_permissions':
                 from src.models.ai_permissions import PERMISSION_DESCRIPTIONS, PERMISSION_LABELS
                 mode = panel.view.project_permission
+                scope_note = ''
+                if dialog.view.global_read_scope == 'serial' and dialog.view.passive_serial:
+                    scope_note = '本会话实时取证：仅可读取已打开的本项目串口\n'
+                elif dialog.view.global_read_scope == 'pc':
+                    scope_note = '本次取证限于本机电脑，不连接样机。\n'
                 dialog.show_session_details(dialog.view.selected, '会话权限',
-                    f'当前会话权限：{PERMISSION_LABELS[mode]}\n{PERMISSION_DESCRIPTIONS[mode]}\n'
+                    scope_note + f'当前会话权限：{PERMISSION_LABELS[mode]}\n{PERMISSION_DESCRIPTIONS[mode]}\n'
                     + ('允许访问公开互联网：已开启' if panel.view.web_search_enabled else '允许访问公开互联网：已关闭'))
                 return True
             if operation == 'ai_chat_send' and not model_reviewed and dialog.project_id:
@@ -654,7 +659,7 @@ class AiChatController:
                 and dialog.view.ordinary_chat and not is_workspace_command(args[1])
                 and any(row.identifier == args[0] and row.engine == 'native' for row in dialog.view.sessions)):
             if dialog.view.running or dialog.view.routing or dialog.view.operator_review or dialog.view.session_approval:
-                dialog.feedback.setText('请先处理本轮回复或确认。')
+                dialog.feedback.setText('请先处理本轮回复或确认。', state='warning')
                 return False
             target = self.windows.get('') or self._show_chat(self._workspace_project(), activate=False)
             if target is None or self.workspace_link_input is not None:
@@ -679,7 +684,7 @@ class AiChatController:
                     return True
             if root and any(p.project_id != dialog.project_id and (p.project_id in args[1] or '项目' in args[1])
                             for p in project_match(args[1], self.workspace.window.projects)[1]):
-                dialog.feedback.setText('请先发送“切换项目 项目名称”，再继续提问。')
+                dialog.feedback.setText('请先发送“切换项目 项目名称”，再继续提问。', state='warning')
                 return False
         if operation == 'ai_chat_rename' and dialog.view is not None:
             root = self.workspace_links.get((dialog.project_id, args[0]))
@@ -744,7 +749,7 @@ class AiChatController:
                         raise ValueError('要查看哪个 DUT 的掉线证据？请回复 3 或 DUT03。' if historical else
                                          '要核对哪些通道？请回复 3、DUT03 或 DUT03、DUT04。')
                 except ValueError as error:
-                    dialog.feedback.setText(str(error))
+                    dialog.feedback.setText(str(error), state='error')
                     self._log_chat_evidence(dialog, 0, '未开始：' + str(error))
                     return True
                 if channels:
@@ -789,7 +794,7 @@ class AiChatController:
                 dialog.set_busy(True)
             dialog.feedback.clear()
             if operation == 'ai_chat_monitor_apply' and identifier in self.submitted_inputs:
-                dialog.feedback.setText('正在确认授权并继续原消息')
+                dialog.feedback.setText('正在确认授权并继续原消息', state='running')
         return True
 
     def handle_result(self, result):
@@ -818,14 +823,14 @@ class AiChatController:
                 if origin and self._is_open(origin) and origin.stop_preview and origin.stop_preview[0] == args[:2]:
                     origin.set_stop_preview(None)
                     if result.error and origin.view.workspace_turn == args[:2]:
-                        origin.feedback.setText(result.error + '，请重试。')
+                        origin.feedback.setText(result.error + '，请重试。', state='error')
             manager = self.management_requests.pop(result.identifier, None)
             if manager is not None and any(p.manager is manager for p in self.windows.values()):
                 manager.set_busy(False)
                 if result.error:
                     manager.feedback.show_result_error(result)
                 elif isinstance(result.payload, (WorkspaceChatDeletion, LegacyChatManagement)):
-                    manager.feedback.setText(result.payload.notice)
+                    manager.feedback.setText(result.payload.notice, state=result.payload.notice_state)
             present = generation == self.presentation_generation
             if operation == 'workspace_chat_open_scope':
                 present = present and generation != self.dismissed_entry_generation
@@ -859,7 +864,7 @@ class AiChatController:
                 if operation == 'workspace_chat_delete' and dialog.manager is not None:
                     dialog.manager.feedback.show_result_error(result)
                 if present and operation == 'workspace_chat_open_scope':
-                    self.workspace.window.statusBar().showMessage('打开全局会话失败：' + result.error, 5000)
+                    self.workspace.window.statusBar().showMessage('打开全局会话失败：' + result.error, 5000, state='error')
                 if operation in ('workspace_chat_link', 'workspace_chat_local', 'workspace_chat_unbind', 'workspace_chat_send', 'workspace_chat_project_send'):
                     submitted = getattr(self, 'workspace_link_input', None)
                     self.workspace_link_input = None
@@ -875,7 +880,8 @@ class AiChatController:
                 if self.pending_workspace_entry == self.presentation_generation:
                     if dialog.view is None:
                         self.pending_workspace_entry = None
-                        self.workspace.window.statusBar().showMessage('打开全局会话失败：' + result.error, 5000)
+                        self.workspace.window.statusBar().showMessage('打开全局会话失败：' + result.error, 5000,
+                                                                      state='error')
                     else:
                         self._finish_workspace_selection(dialog)
             elif result.payload is not None:
@@ -897,13 +903,13 @@ class AiChatController:
                             self.project_index[project, row.identifier] = (name, row)
                         if project in self.windows:
                             self.windows[project].show_view(view)
-                    dialog.feedback.setText(deletion.notice)
+                    dialog.feedback.setText(deletion.notice, state=deletion.notice_state)
                     if dialog.manager is not None:
-                        dialog.manager.feedback.setText(deletion.notice)
+                        dialog.manager.feedback.setText(deletion.notice, state=deletion.notice_state)
                     if present:
                         active = self.host.stack.currentWidget()
                         if active is not None:
-                            active.feedback.setText(deletion.notice)
+                            active.feedback.setText(deletion.notice, state=deletion.notice_state)
                         if restore:
                             self._request_scope(restore, self._advance_presentation())
                 elif isinstance(result.payload, LegacyChatManagement):
@@ -947,7 +953,7 @@ class AiChatController:
                                 request = self.workspace.prepare_project_test(project, 'aging.start', route.power_channels, inspect_blockers=True)
                                 if request is None:
                                     notice = '当前无法准备挂测，请核对项目配置、任务状态及环境配置。'
-                                    panel.feedback.setText(notice)
+                                    panel.feedback.setText(notice, state='warning')
                                     if route.operation_request_id:
                                         self.workspace.submit('workspace_chat_feedback', route.root, route.operation_request_id, notice, 'not_started')
                                 else:
@@ -959,7 +965,7 @@ class AiChatController:
                                                    model_reviewed=True, workspace_receipt=receipt, forward_profile=route.forward_profile)
                                 if not sent:
                                     notice = '项目会话暂不可发送，本次操作尚未提交。'
-                                    panel.feedback.setText(notice)
+                                    panel.feedback.setText(notice, state='warning')
                                     if receipt:
                                         self.workspace.submit('workspace_chat_feedback', *receipt, notice, 'not_started')
                                 elif receipt and receipt not in self.forwarded_requests.values():
@@ -1088,7 +1094,7 @@ class AiChatController:
             dialog.show_monitor(result.payload.settings, submitted=submitted)
         elif result.operation == 'ai_chat_cancel_authorization':
             dialog.show_view(result.payload)
-            dialog.feedback.setText('已取消授权，原消息仍可编辑或重新发送')
+            dialog.feedback.setText('已取消授权，原消息仍可编辑或重新发送', state='stopped')
         elif result.operation == 'ai_chat_send' and isinstance(result.payload, ChatOperationReview):
             dialog.review_input = submitted[1] if submitted else ''
             dialog.confirm_operator_action(result.payload)
@@ -1106,11 +1112,11 @@ class AiChatController:
             if isinstance(result.payload, ReportHandoffPreview):
                 dialog.confirm_handoff(result.payload)
             elif result.payload is None:
-                dialog.feedback.setText('已取消关联')
+                dialog.feedback.setText('已取消关联', state='stopped')
             else:
                 project = next((p for p in self.workspace.window.projects if p.project_id == dialog.project_id), None)
                 if project is not None:
-                    dialog.feedback.setText('已转入排查会话，可继续分析留存材料')
+                    dialog.feedback.setText('已转入排查会话，可继续分析留存材料', state='completed')
                     self._show_chat(project, result.payload, activate=report_generation == self.presentation_generation)
         else:
             if submitted:

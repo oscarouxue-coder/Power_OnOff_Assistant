@@ -17,7 +17,6 @@ class AiMonitorWindow:
         policy = self.service.store.setting("trigger_policy", {})
         self._legacy_deep_enabled = policy.get("deep_enabled", True)
         self.enabled = tk.BooleanVar(owner.window, value=False)
-        self.threshold = tk.StringVar(owner.window, value=str(policy.get("threshold", 3)))
         self.cooldown = tk.StringVar(owner.window, value=str(policy.get("cooldown", 60)))
         self.permission = tk.StringVar(owner.window, value=PERMISSION_LABELS[normalize_permission(self.service.monitor.mode)])
         self.permission_dirty = False
@@ -49,8 +48,6 @@ class AiMonitorWindow:
                   wraplength=720).pack(anchor="w", pady=8)
         row = ttk.Frame(parent)
         row.pack(fill="x", pady=6)
-        ttk.Label(row, text="连续异常次数").pack(side="left")
-        ttk.Spinbox(row, from_=1, to=20, width=5, textvariable=self.threshold).pack(side="left", padx=6)
         ttk.Label(row, text="冷却（秒）").pack(side="left", padx=(12, 0))
         ttk.Spinbox(row, from_=1, to=3600, width=6, textvariable=self.cooldown).pack(side="left", padx=6)
         self.permission_choice = ttk.Combobox(row, width=9, state="readonly", textvariable=self.permission,
@@ -95,11 +92,11 @@ class AiMonitorWindow:
     def policy(self):
         channels = tuple(int(x.strip()) for x in self.channels.get().split(",") if x.strip()) or tuple(
             t.channel for t in self.owner.targets)
-        threshold, cooldown = int(self.threshold.get()), int(self.cooldown.get())
-        if not 1 <= threshold <= 20 or not 1 <= cooldown <= 3600 or not set(channels) <= {
+        cooldown = int(self.cooldown.get())
+        if not 1 <= cooldown <= 3600 or not set(channels) <= {
                 t.channel for t in self.owner.targets}:
-            raise ValueError("请检查通道范围、异常阈值（1–20）和冷却（1–3600秒）")
-        return DebugTriggerPolicy(channels, tuple(k for k, v in self.features.items() if v.get()), threshold,
+            raise ValueError("请检查通道范围和冷却（1–3600秒）")
+        return DebugTriggerPolicy(channels, tuple(k for k, v in self.features.items() if v.get()),
             cooldown, tuple(x.strip() for x in self.keywords.get().split(";") if x.strip()),
             tuple(x.strip() for x in self.codes.get().split(";") if x.strip()), self._legacy_deep_enabled)
 

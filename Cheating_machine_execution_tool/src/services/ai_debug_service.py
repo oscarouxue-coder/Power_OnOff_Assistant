@@ -20,6 +20,7 @@ from src.utils.ai_output import decode_pc_output
 
 
 READ_COMMANDS = {
+    "pon": "/userfs/bin/ponmgr gpon get info",
     "system": "uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null",
     "network": "ip -s link; ip -4 addr; ip route; cat /proc/net/arp",
     "wifi": "iw dev; iwinfo 2>/dev/null",
@@ -34,7 +35,7 @@ def tool_schemas(deep=False):
     tools = [
         {"name": "read_pc_environment", "description": "读取PC系统、权限、目标网卡管理/链路/IPv4状态及路由、无线信息；源IP无效时优先查询，区分禁用、断线和地址问题；刷新后可重新尝试连接，不修改网络。", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
         {"name": "read_serial_log", "description": "被动读取本次目标已打开串口的近期输出，不发送命令。", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
-        {"name": "read_dut_state", "description": "Telnet优先、串口回退读取目标DUT状态。", "parameters": {"type": "object", "properties": {"category": {"type": "string", "enum": list(READ_COMMANDS)}}, "required": ["category"], "additionalProperties": False}},
+        {"name": "read_dut_state", "description": "读取目标DUT当前状态。pon 类别固定查询 GPON 注册状态，命令不支持时保留取证限制。", "parameters": {"type": "object", "properties": {"category": {"type": "string", "enum": list(READ_COMMANDS)}}, "required": ["category"], "additionalProperties": False}},
     ]
     if deep:
         for name, description in (("capture_packets", "在已有tcpdump上进行最多30秒、256包、96字节截断的有界抓包，保存原始文件到本地，只向AI返回摘要。"),

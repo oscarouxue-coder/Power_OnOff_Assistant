@@ -1,8 +1,11 @@
 """Browse and manage a single project's existing diagnostic reports."""
 from src.ui.qt.blocker_review import FeedbackText
+from src.ui.qt.ai_reply_text import ReportAnalysisText
+from src.ui.qt.typography import set_terminal_font
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.layout_preferences import SplitterLayout
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSplitter, QTabWidget, QVBoxLayout)
 
@@ -61,8 +64,9 @@ class AiReportDialog(QDialog):
         self.reports.itemSelectionChanged.connect(self._sync)
         splitter.addWidget(self.reports)
         tabs = QTabWidget()
-        self.analysis = QPlainTextEdit()
+        self.analysis = ReportAnalysisText()
         self.evidence = QPlainTextEdit()
+        set_terminal_font(self.evidence, 9)
         for name, editor in (('诊断分析', self.analysis), ('本地证据', self.evidence)):
             editor.setAccessibleName(name)
             editor.setReadOnly(True)
@@ -77,9 +81,7 @@ class AiReportDialog(QDialog):
         self.metadata = label('', 'muted')
         self.metadata.setTextFormat(Qt.TextFormat.PlainText)
         self.metadata.setWordWrap(True)
-        self.feedback = label('', 'muted')
-        self.feedback.setTextFormat(Qt.TextFormat.PlainText)
-        self.feedback.setWordWrap(True)
+        self.feedback = FeedbackText('', 'muted')
         layout.addWidget(self.metadata)
         layout.addWidget(self.feedback)
         self._sync()
@@ -145,7 +147,7 @@ class AiReportDialog(QDialog):
         prompt.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         prompt.setWindowTitle('关联旧报告材料')
         layout = QVBoxLayout(prompt)
-        message = FeedbackText()
+        message = FeedbackText(multiline=True)
         message.show_required(f'项目「{self.project_name}」的旧报告 {preview.report_id} 缺少完整目标快照。'
                         f'请选择 DUT{preview.channel:02d} 的当前目标，确认将报告作为历史材料关联。')
         layout.addWidget(message)
@@ -194,7 +196,7 @@ class AiReportDialog(QDialog):
         if prompt.exec() == QMessageBox.StandardButton.Yes:
             self._submit('ai_report_delete', current, identifiers)
         else:
-            self.feedback.setText('已取消删除')
+            self.feedback.setText('已取消删除', state='stopped')
         prompt.deleteLater()
 
     def show_view(self, view):
@@ -216,13 +218,28 @@ class AiReportDialog(QDialog):
                     self.reports.scrollToItem(item)
         self.show_detail(view.detail)
         if view.deleted is not None:
-            self.feedback.setText(f'已删除 {view.deleted} 份报告')
+            self.feedback.setText(f'已删除 {view.deleted} 份报告', state='completed')
         self._sync()
 
     def show_detail(self, detail):
         if detail != self.detail:
-            self.analysis.setPlainText(detail.analysis if detail else '')
-            self.evidence.setPlainText(detail.evidence if detail else '')
+            same_report = bool(detail and self.detail and detail.identifier == self.detail.identifier)
+            for field, editor, render in (('analysis', self.analysis, self.analysis.set_analysis),
+                                          ('evidence', self.evidence, self.evidence.setPlainText)):
+                value = getattr(detail, field, '')
+                if same_report and value == getattr(self.detail, field):
+                    continue
+                old = editor.textCursor()
+                anchor, position = (old.anchor(), old.position()) if same_report else (0, 0)
+                scroll = editor.verticalScrollBar()
+                offset = scroll.value() if same_report else 0
+                render(value)
+                cursor = QTextCursor(editor.document())
+                end = editor.document().characterCount() - 1
+                cursor.setPosition(min(anchor, end))
+                cursor.setPosition(min(position, end), QTextCursor.MoveMode.KeepAnchor)
+                editor.setTextCursor(cursor)
+                scroll.setValue(offset)
         self.detail = detail
         row = self.rows.get(detail.identifier) if detail else None
         parts = (row.title, row.provider, row.model, row.identifier) if row else ()

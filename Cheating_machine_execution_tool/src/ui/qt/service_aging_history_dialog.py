@@ -6,6 +6,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout,
                                QPlainTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from src.ui.qt.blocker_review import FeedbackText
 from src.models.project_profile import COLLECTOR_LABELS
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
@@ -81,8 +82,7 @@ class AgingHistoryDialog(QDialog):
         self.evidence.hide()
         body.addWidget(self.evidence)
         footer = QHBoxLayout()
-        self.feedback = label('', 'muted')
-        self.feedback.setWordWrap(True)
+        self.feedback = FeedbackText('', 'muted')
         footer.addWidget(self.feedback, 1)
         self.export = button('导出当前批次…', self.export_requested.emit)
         footer.addWidget(self.export)
@@ -191,7 +191,8 @@ class AgingHistoryController:
             return
         req = self.workspace.submit('aging_history_' + kind, dialog.project_id, *args)
         if req is None:
-            dialog.feedback.setText(self.workspace.window.statusBar().currentMessage())
+            dialog.feedback.setText(self.workspace.window.statusBar().currentMessage(),
+                                    state=self.workspace.window.statusBar().feedback.state)
             return
         dialog.requests[kind] = req
         self.pending[req] = (dialog.project_id, dialog, kind, args)
@@ -222,7 +223,8 @@ class AgingHistoryController:
         identifier, dialog, kind, args = request
         if kind == 'export':
             outcome = result.error or f'已导出批次 {args[0]} · {result.payload} 条证据 · {args[1]}'
-            self.workspace.window.statusBar().showMessage(outcome, 8000)
+            self.workspace.window.statusBar().showMessage(outcome, 8000,
+                                                          state='error' if result.error else 'completed')
         if self.windows.get(identifier) is not dialog or dialog.requests.get(kind) != result.identifier:
             return True
         dialog.requests.pop(kind)
@@ -232,14 +234,14 @@ class AgingHistoryController:
         if kind == 'export' and dialog.runs.currentData() != args[0]:
             return True
         if result.error:
-            dialog.feedback.setText(result.error)
+            dialog.feedback.setText(result.error, state='error')
         elif kind == 'runs':
             prefer = (dialog.wanted_job or dialog.runs.currentData()) if args[0] is None else None
             dialog.set_runs(result.payload, prefer)
         elif kind == 'page':
             dialog.set_page(result.payload)
         else:
-            dialog.feedback.setText(outcome)
+            dialog.feedback.setText(outcome, state='completed')
         return True
 
     def prune(self, opened):

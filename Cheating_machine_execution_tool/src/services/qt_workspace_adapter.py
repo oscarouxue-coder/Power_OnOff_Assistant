@@ -259,7 +259,7 @@ class QtWorkspaceAdapter:
                              *FEISHU_REPAIR_OPERATIONS,
                              *PLATFORM_CONFIG_OPERATIONS,
                              *EXTENSION_OPERATIONS,
-                             'job_stop_active',
+                             'job_stop_active', 'review_interruption',
                              *MODEL_OPERATIONS,
                              *POWER_SETUP_OPERATIONS,
                              *WORKSPACE_CHAT_OPERATIONS,
@@ -1390,6 +1390,21 @@ class QtWorkspaceAdapter:
         if operation == 'refresh':
             return ''
         context = self._context(args[0])
+        if operation == 'review_interruption':
+            from src.services.interrupted_task_review import save_task_review
+            _, target, note = args
+            if self._closing.is_set() or args[0] in self._project_closes:
+                raise ValueError('项目正在关闭，请重新打开后核对')
+            current, = self._project_rows((context,))
+            if (current.reviewed_interruption != target and
+                    not any(row.review_target == target for row in current.attention_records or ())):
+                raise ValueError('原任务已变化，请重新打开当前异常详情')
+            record = self._history_result_record(target.job_id)
+            changed = save_task_review(context, record, target, note)
+            message = '现场核对已保存' if changed else '该中断记录已核对'
+            self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', args[0], context.identity.name,
+                                 f'[当前异常] {message} · 原结果未知', run_id=target.run_id, job_id=target.job_id))
+            return args[0]
         if operation == 'service_aging_record':
             if self._closing.is_set() or args[0] in self._project_closes:
                 raise ValueError('项目正在关闭')
@@ -1590,6 +1605,9 @@ class QtWorkspaceAdapter:
             return 'stopping' if state == 'stopped' else 'finishing'
         if project.unresolved_tasks:
             return 'unknown'
+        if (project.reviewed_interruption and project.reviewed_interruption.job_id == latest.get('owner')
+                and state == 'unknown'):
+            return 'reviewed_unknown'
         if state == 'unknown' and latest.get('reconciled') is True:
             return 'reviewed_unknown'
         if state in ('succeeded', 'skipped') and latest.get('operation') == 'pretest.start':
@@ -1746,9 +1764,11 @@ class QtWorkspaceAdapter:
                     project = replace(project, channel_text=f'已选 {len(configured_sections)} 通道 · 上次任务快照')
                 if execution.push_trial is not None:
                     project = replace(project, push_trial=execution.push_trial.snapshot())
+            overview_error = False
             try:
                 project = self._typed_project(project, context, records, latest)
             except (OSError, ValueError, sqlite3.DatabaseError):
+                overview_error = True
                 project = replace(project, can_start=False, state='unknown', state_text='项目档案或历史读取失败',
                                   progress_text='请核对本项目的配置版本和历史文件', attention_count=max(1, project.attention_count))
             if project.run_id:
@@ -1773,6 +1793,13 @@ class QtWorkspaceAdapter:
                         except (OSError, ValueError, sqlite3.DatabaseError):
                             pass  # The task-level detail still reports readable original receipts.
                     project = project_power_attention(project, context, record, fallback)
+                    if project.reviewed_interruption:
+                        remaining = self._service.status.snapshot(context, reviewed_owner=record['owner'])
+                        pending = bool(remaining.unknown_task_count or unowned_active or notice or overview_error)
+                        text = project.state_text
+                        if not pending:
+                            text = '仍有通道异常' if project.attention_count else '已核对 · 结果未知'
+                        project = replace(project, unresolved_tasks=pending, state_text=text)
             active_jobs = sum(job['state'] in ('queued', 'running', 'stop_requested', 'stopping')
                               for job in runtime_jobs)
             project = replace(project, overview_state=self._overview_state(project, latest, runtime_jobs, execution),
@@ -2167,7 +2194,8 @@ class QtWorkspaceAdapter:
                         self._emit('[项目管理] ' + operation + '失败：' + detail, level='ERROR')
                     else:
                         self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'ERROR', project_id,
-                                             context.identity.name, '[项目管理] ' + operation + '失败：' + detail))
+                                             context.identity.name, ('[当前异常] 现场核对失败：' + error_text
+                                             if operation == 'review_interruption' else '[项目管理] ' + operation + '失败：' + detail)))
                 finally:
                     if operation == 'refresh':
                         with self.lock:

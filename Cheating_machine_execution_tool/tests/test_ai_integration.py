@@ -77,21 +77,45 @@ class ServiceTests(unittest.TestCase):
         self.finish()
         self.assertEqual(self.requests, [])
 
-    def test_monitor_triggers_third_attempt_and_not_credentials_or_duplicates(self):
+    def test_retries_and_recovery_do_not_start_analysis_final_failure_starts_once(self):
         self.service.enable_monitor(True)
         self.service.observe({"type": "diagnostic_start", "run_id": "r"})
-        for attempt in (1, 1, 2):
+        for attempt in (1, 1, 2, 3):
             self.service.observe({"type": "log", "run_id": "r", "channel": 1,
                 "message": f"[WiFi测试] 通道1 第1轮 5G 第{attempt}/4次扫描失败：错误码=123"})
         self.finish()
         self.assertEqual(self.requests, [])
-        self.service.observe({"type": "log", "run_id": "r", "channel": 1,
-            "message": "[WiFi测试] 通道1 第1轮 5G 第3/4次扫描失败：错误码=123"})
+        result = {"type": "channel_result", "run_id": "r", "channel": 1}
+        self.service.observe(dict(result, ok=True))
+        self.finish()
+        self.assertEqual(self.store.reports(), [])
+        self.service.observe({"type": "channel_started", "run_id": "r", "channel": 1, "attempt": 1})
+        for attempt in range(1, 5):
+            self.service.observe({"type": "log", "run_id": "r", "channel": 1,
+                "message": f"[WiFi测试] 通道1 第1轮 5G 第{attempt}/4次扫描失败：错误码=123"})
+        self.finish()
+        self.assertEqual(self.requests, [])
+        for kind in ("channel_result", "channel_result", "channel_ready"):
+            self.service.observe(dict(result, type=kind, ok=False, attempt=1))
         self.finish()
         self.assertEqual(len(self.requests), 1)
+        self.assertEqual(len(self.store.reports()), 1)
         self.assertEqual(self.store.reports()[0][2]["event"]["channel"], 1)
 
-    def test_old_run_and_resume_does_not_reuse_retry_counts(self):
+    def test_failed_dut_is_analyzed_while_other_dut_is_retrying(self):
+        targets = (TARGET, replace(TARGET, channel=2))
+        self.service.configure(self.profile, targets, DebugTriggerPolicy(channels=(1, 2)))
+        self.service.enable_monitor(True)
+        self.service.observe({"type": "diagnostic_start", "run_id": "r"})
+        self.service.observe({"type": "log", "run_id": "r", "channel": 2,
+            "message": "通道 2 第 3 次连接telnet 失败，等待10s再连接一次；"})
+        self.service.observe({"type": "channel_result", "run_id": "r", "channel": 1, "ok": False})
+        self.finish()
+        self.assertTrue(self.service.run_active)
+        self.assertEqual([report["channel"] for _, _, report in self.store.reports()], [1])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_old_run_and_resume_ignore_unmatched_retries(self):
         self.service.enable_monitor(True)
         self.service.observe({"type": "diagnostic_start", "run_id": "r"})
         for attempt in (1, 2):
@@ -103,6 +127,13 @@ class ServiceTests(unittest.TestCase):
         self.service.observe({"type": "channel_result", "run_id": "old", "channel": 1, "ok": False})
         self.finish()
         self.assertEqual(self.requests, [])
+
+    def test_late_failure_after_stop_does_not_start_analysis(self):
+        self.service.enable_monitor(True)
+        for kind in ("diagnostic_start", "diagnostic_stop", "channel_result"):
+            self.service.observe({"type": kind, "run_id": "r", "channel": 1, "ok": False})
+        self.finish()
+        self.assertEqual(self.store.reports(), [])
 
     def test_new_batch_requires_rearming_monitor(self):
         self.service.enable_monitor(True)
@@ -320,7 +351,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(self.dialog.vars["key"].get(), "")
         self.assertEqual(self.store.key(second), "other-secret")
 
-    def test_native_checkbuttons_default_monitor_off_and_threshold_three(self):
+    def test_native_checkbuttons_default_monitor_off_and_final_failure_policy(self):
         self.dialog.monitor_panel.open()
         widgets = []
         def visit(parent):
@@ -333,7 +364,8 @@ class UiTests(unittest.TestCase):
         self.assertEqual(tuple(self.dialog.monitor_panel.permission_choice["values"]), ("请求批准", "帮我批准", "完全访问"))
         self.assertFalse(any(w.winfo_class() == "TCheckbutton" for w in widgets))
         self.assertFalse(self.dialog.monitor_panel.enabled.get())
-        self.assertEqual(self.dialog.monitor_panel.threshold.get(), "3")
+        self.assertFalse(any(w.cget("text") == "连续异常次数" for w in widgets if w.winfo_class() == "TLabel"))
+        self.assertEqual(self.dialog.monitor_panel.cooldown.get(), "60")
 
     def test_background_matches_test_item_configuration_including_all_tabs_and_native_checks(self):
         self.dialog.monitor_panel.open()

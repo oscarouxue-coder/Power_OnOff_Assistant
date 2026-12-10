@@ -1,4 +1,4 @@
-DUTPilot V1.3.0 · PySide6 工作台
+DUTPilot V1.3.1 · PySide6 工作台
 
 完整解压 DUTPilot_portable.zip 后，从 DUTPilot_portable 目录启动 DUTPilot.exe。
 保留完整目录及 versions 中的运行文件。后续从「全局设置 → 检查更新」下载，空闲时选择「重启并更新」。原快捷方式和独立项目路径可继续使用。

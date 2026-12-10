@@ -13,6 +13,12 @@ PROVIDERS = {
     "自定义": ("", "chat_completions"),
 }
 
+UNLIMITED_OUTPUT_LABEL = "无限制"
+
+
+def parse_max_output(text):
+    return None if text == UNLIMITED_OUTPUT_LABEL else int(text)
+
 
 def diagnostic_progress_text(session):
     """Display only the progress retained with this conversation."""
@@ -21,7 +27,8 @@ def diagnostic_progress_text(session):
         lines = ["目标：" + memory.get("goal", "本会话尚未开始连续诊断"), "状态：" + session.get("status", "无")]
         labels = {"pending": "待检查", "in_progress": "检查中", "completed": "已检查"}
         lines += [labels.get(s["status"], s["status"]) + "：" + s["text"] for s in memory.get("steps", [])]
-        lines += ["取证：" + c["tool"] + " ｜ " + c["evidence_id"] + ("（失败/受阻）" if c["failed"] else "")
+        lines += [(c.get("direction") or "取证") + " ｜ " + c["tool"] + " " + c.get("arguments", "") + " ｜ " +
+                  c["evidence_id"] + " ｜ " + (c.get("outcome") or ("失败/受阻" if c["failed"] else "已返回结果"))
                   for c in memory.get("checks", [])]
         lines += ["观察笔记（须核对证据）：" + f["observation"] + " ｜ " + f["evidence_id"] for f in memory.get("findings", [])]
         if memory.get("reason"):
@@ -40,7 +47,7 @@ class ProviderProfile:
     protocol: str = "chat_completions"
     model: str = ""
     timeout: int = 60
-    max_output: int = 4096
+    max_output: int | None = 4096  # None 表示由模型接口决定输出上限。
     capability: str = "未验证"
     # 最近一次工具测试的配置身份。后台监控依此准入，Qt 本地聊天单独核对业务授权。
     tested_fingerprint: str = ""
@@ -75,7 +82,6 @@ MONITOR_FEATURES = ("power", "telnet", "wifi", "ping")
 class DebugTriggerPolicy:
     channels: tuple[int, ...] = ()
     features: tuple[str, ...] = MONITOR_FEATURES
-    threshold: int = 3
     cooldown: int = 60
     keywords: tuple[str, ...] = ()
     error_codes: tuple[str, ...] = ()

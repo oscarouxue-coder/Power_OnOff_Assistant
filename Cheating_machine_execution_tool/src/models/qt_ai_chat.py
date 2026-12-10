@@ -179,6 +179,7 @@ class ChatWorkspaceView:
     latest_status: Optional[ChatMessageView] = None
     pc_diagnosis: bool = False
     passive_serial: bool = False
+    global_read_scope: str = ''
     routing: bool = False
     retry_input: str = ''
     monitor_status: Optional[MonitorStatus] = None
@@ -215,6 +216,7 @@ class ChatWorkspaceView:
     has_skill_version: bool = False
     workspace_turn: Tuple[str, ...] = ()
     project_question: Optional[ProjectQuestion] = None
+    decision_state: str = 'info'
 
     def project_reply(self, project, view):
         """Overlay only the linked workstation request that this project panel displays."""
@@ -246,6 +248,7 @@ class WorkspaceChatDeletion:
     project_views: dict
     notice: str
     unavailable_links: tuple = ()
+    notice_state: str = 'completed'
 
 
 @dataclass(frozen=True)
@@ -253,6 +256,7 @@ class LegacyChatManagement:
     project: str
     view: ChatWorkspaceView
     notice: str
+    notice_state: str = 'completed'
 
 
 @dataclass(frozen=True)

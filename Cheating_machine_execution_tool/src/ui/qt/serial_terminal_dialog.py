@@ -1,18 +1,19 @@
 """Qt views only: serial ownership and all I/O live in the service adapter."""
 from PySide6.QtCore import QEvent, QPoint, QRegularExpression, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QFont, QKeySequence, QRegularExpressionValidator, QTextCursor
+from PySide6.QtGui import QAction, QKeySequence, QRegularExpressionValidator, QTextCursor
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QTabWidget,
     QWidget, QPlainTextEdit, QLineEdit, QFileDialog, QMessageBox, QMenu, QScrollBar,
     QLabel, QStyle, QStyleOptionSlider)
 
 from src.ui.qt.blocker_review import FeedbackText, focus_widget
 from src.ui.qt.showcase_components import ModuleHeader, PinnableDialog, apply_window_pin
+from src.ui.qt.typography import set_terminal_font
 from src.ui.qt.theme import BACKGROUND, assert_gui_thread, button, label
 
 
 class _SerialFeedback(FeedbackText):
-    def setText(self, text):
-        super().setText(text)
+    def setText(self, text, *, state='info'):
+        super().setText(text, state=state)
         self.setVisible(bool(text))
 
 
@@ -266,7 +267,6 @@ class SerialTerminalDialog(PinnableDialog):
         layout.addWidget(self.tabs, 1)
         self.feedback = _SerialFeedback(role='muted')
         self.feedback.hide()
-        self.feedback.setWordWrap(True)
         layout.addWidget(self.feedback)
         self.apply_snapshot(snapshot)
         self._display = snapshot.get('display')
@@ -352,13 +352,12 @@ class SerialTerminalDialog(PinnableDialog):
         page = QWidget()
         page.setProperty('moduleSurface', True)
         layout = QVBoxLayout(page)
-        status = label('', 'muted')
-        status.setWordWrap(True)
+        status = FeedbackText()
         layout.addWidget(status)
         command = _SerialCommandInput(self._command_histories[item['port'], 'input'])
         output = _SerialReceiveView(self._command_histories[item['port'], 'body'])
         output.setProperty('moduleSurface', True)
-        output.setFont(QFont('Consolas', 10))
+        set_terminal_font(output, 10)
         output.setVerticalScrollBar(_SerialLogScrollBar(Qt.Orientation.Vertical, output))
         output.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         output.document().setMaximumBlockCount(5000)
@@ -459,7 +458,7 @@ class SerialTerminalDialog(PinnableDialog):
         if answer == QMessageBox.StandardButton.Yes and self.views.get(target) is view:
             self.request('close_tab', dict(target=target))
         else:
-            self.feedback.setText('取消关闭 ' + target + ' / ' + view['port'])
+            self.feedback.setText('取消关闭 ' + target + ' / ' + view['port'], state='stopped')
             self.request('cancel', dict(target=target))
 
     def directory_menu(self, point):
@@ -543,16 +542,23 @@ class SerialTerminalDialog(PinnableDialog):
                     view[entry].bind_history(self._command_histories[item['port'], entry])
             view.update(port=item['port'], writable=item['writable'])
             self.tabs.setTabText(self.tabs.indexOf(view['page']), item['target'] + ' / ' + item['port'])
+            state = 'monitoring' if item.get('monitoring') else 'stopped'
+            if item.get('failed'):
+                state = 'error'
+            elif item.get('closing'):
+                state = 'stopping'
+            elif item['dropped']:
+                state = 'warning'
             view['status'].setText(item['state'] + (' · 日志：' + item['path'] if item['path'] else '') +
                 (' · 手动发送锁定' if not item['writable'] else '') +
-                (' · 显示已合并 ' + str(item['dropped']) + ' 字符' if item['dropped'] else ''))
+                (' · 显示已合并 ' + str(item['dropped']) + ' 字符' if item['dropped'] else ''), state=state)
             self.append_output(view['output'], item['text'])
         self.detaching = snapshot['closing']
         self._update_controls()
         if snapshot.get('failures'):
-            self.feedback.setText('部分串口打开失败：' + '、'.join(snapshot['failures']))
+            self.feedback.setText('部分串口打开失败：' + '、'.join(snapshot['failures']), state='error')
         elif snapshot['dropped_events'] and not self._send_pending:
-            self.feedback.setText('显示事件累计跳过 ' + str(snapshot['dropped_events']) + ' 条；原串口日志独立落盘')
+            self.feedback.setText('显示事件累计跳过 ' + str(snapshot['dropped_events']) + ' 条；原串口日志独立落盘', state='warning')
         if not snapshot['token']:
             self._allow_close = True
             self.close()
@@ -563,7 +569,7 @@ class SerialTerminalDialog(PinnableDialog):
         event.ignore()
         if not self.busy and not self.detaching:
             self.request('detach')
-            self.feedback.setText('正在等待串口停止并保存日志…')
+            self.feedback.setText('正在等待串口停止并保存日志…', state='stopping')
 
     def reject(self):
         # Escape follows the same safe cleanup handshake as the window X.

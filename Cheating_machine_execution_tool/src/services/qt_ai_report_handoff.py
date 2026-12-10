@@ -74,7 +74,7 @@ class QtAiReportHandoff:
             raise ValueError('报告已变化，请刷新报告后重试')
         if not profile or not profile.model.strip():
             raise ValueError('请先保存并选择模型配置')
-        if report.get('incident'):
+        if report.get('incident') or report.get('diagnostic_task'):
             for existing in self.conversation.store.chats():
                 if (existing.get('source_report_id') == report_id and not existing.get('batch_parent')
                         and source_identity(existing.get('source')) == source_identity(None)):

@@ -452,12 +452,16 @@ class ProjectWizardTests(unittest.TestCase):
         for field in (dialog.test_type, dialog.name, dialog.directory):
             dialog.forward.click()
             feedback = dialog.feedback
-            self.assertTrue(feedback.warning_icon.isVisible())
-            self.assertFalse(feedback.warning_icon.pixmap().isNull())
+            self.assertTrue(feedback.status_icon.isVisible())
+            self.assertFalse(feedback.status_icon.pixmap().isNull())
             self.assertEqual(feedback.message.palette().color(feedback.message.foregroundRole()).name(),
                              V13_PALETTE.error.text.lower())
             self.assertTrue(feedback.review_button.isVisible())
             self.assertLess(feedback.message.geometry().right(), feedback.review_button.geometry().left())
+            output = os.environ.get('DUTPILOT_QT_FEEDBACK_CAPTURE')
+            if output and field is dialog.test_type:
+                self.scope.app.processEvents()
+                self.assertTrue(dialog.grab().save(str(Path(output) / 'wizard-required.png')))
             feedback.review_button.click()
             self.assertIs(dialog.focusWidget(), field)
             if field is dialog.test_type:
@@ -469,10 +473,14 @@ class ProjectWizardTests(unittest.TestCase):
         feedback.show_review(long_message, feedback._review, required=True)
         dialog.layout().activate()
         self.scope.app.processEvents()
-        self.assertGreater(feedback.message.heightForWidth(feedback.message.width()),
-                           feedback.message.fontMetrics().height())
-        self.assertGreaterEqual(feedback.message.height(), feedback.message.heightForWidth(feedback.message.width()))
+        self.assertTrue(feedback.message.text().endswith('…'))
+        self.assertFalse(feedback.message.hasHeightForWidth())
+        self.assertEqual(feedback.text(), long_message)
+        self.assertIn(long_message, feedback.toolTip())
+        feedback.setText(long_message, state='required')
         self.assertTrue(feedback.review_button.isVisible())
+        feedback.review_button.click()
+        self.assertIs(dialog.focusWidget(), dialog.directory)
         dialog.directory.setText(str(self.root))
         self.assertEqual(dialog.platform.currentText(), '')
         self.assertGreaterEqual(dialog.platform.findText('openWRT'), 0)
@@ -481,7 +489,7 @@ class ProjectWizardTests(unittest.TestCase):
         dialog.platform.setCurrentText('自研系统')
         destination = self.root / '旧版草稿_全业务老化'
         self.reach_review(dialog)
-        self.assertTrue(dialog.feedback.warning_icon.isHidden())
+        self.assertNotEqual(dialog.feedback.state, 'required')
         self.assertFalse(dialog.feedback.message.property('requiredInput'))
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
             dialog.close_button.click()
@@ -571,8 +579,8 @@ class ProjectWizardTests(unittest.TestCase):
         for widget in (detail.summary, detail.channel_card, detail.pipeline_button, detail.test_type_panel.ring):
             self.assertFalse(widget.isHidden())
         self.assertTrue(detail.tabs.isTabVisible(1))
-        self.assertTrue(detail.test_type_panel.title.parentWidget().isHidden())
-        self.assertEqual(detail.test_type_panel.table.horizontalHeaderItem(4).text(), '完成轮')
+        self.assertTrue(detail.test_type_panel.isHidden())
+        self.assertFalse(detail.test_type_panel.table.isVisible())
 
     def test_qt_wizard_saves_selected_field_feed_sources_and_keeps_legacy_defaults(self):
         wizard = self.controller.project_wizard

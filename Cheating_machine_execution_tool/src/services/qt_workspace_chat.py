@@ -2090,7 +2090,7 @@ class WorkspaceChat:
         project_views = {key: self.host._ai_chats[key].snapshot(deleted=sum(p == key for p, _ in links))
                          for key in dict(links) if key in self.host._ai_chats}
         return WorkspaceChatDeletion(self.snapshot(deleted=len(removed)), tuple(removed), tuple(links), project_views,
-                                     notice, tuple(unavailable_links))
+                                     notice, tuple(unavailable_links), 'warning' if skipped or unavailable_links else 'completed')
 
     def execute(self, operation, args):
         if operation == 'workspace_chat_delete_selected':
@@ -2123,7 +2123,8 @@ class WorkspaceChat:
             notice = f'已删除 {count} 条，保留 {len(lines) - count} 条。\n' + '\n'.join(lines)
             self.host._emit('[AI助手] ' + notice)
             return WorkspaceChatDeletion(self.snapshot(deleted=count), tuple(removed), tuple(links), views, notice,
-                                         tuple(unavailable_links))
+                                         tuple(unavailable_links),
+                                         'warning' if count < len(lines) or unavailable_links else 'completed')
         if operation == 'workspace_chat_poll':
             route = self.poll(deliver=True, generation=args[0] if args else None)
             return route or self._project_pending_route() or self.snapshot()

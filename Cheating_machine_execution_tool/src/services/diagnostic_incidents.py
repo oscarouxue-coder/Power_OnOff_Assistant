@@ -177,7 +177,7 @@ class IncidentAnalysis:
         except Exception as error:
             return {'error': self.d.redactor.text(str(error)), 'dispatched': False}
 
-    def advance(self, snapshot, history, evidence, budget):
+    def advance(self, snapshot, history, evidence, budget, on_read=None):
         data = self.data()
         snapshot['applied_notes'] = data.get('notes_version', 0)
         method = data.get('method') or {'steps': ()}
@@ -191,6 +191,8 @@ class IncidentAnalysis:
             if self.data().get('recovered') or not self.d.run_active:
                 break
             result = self.read('read_dut_state', {'category': ACTIVE_READS[step]})
+            if on_read:
+                on_read(step, ACTIVE_READS[step], result)
             checked.append(step)
             used += 1
             evidence.append(result)
@@ -340,11 +342,8 @@ class DiagnosticIncidents:
                 markers[marker] = now
                 self.boot[channel] = signature, markers
             if CRASH.search(line) or reset or repeated:
-                identifier, first = self.record('reboot', channel, cycle, row)
-                if first and not d.monitor.pause_reason:
-                    event = DiagnosticEvent(d.run_id, channel, 'kernel_crash', 'error', line, cycle)
-                    d.submit('核对崩溃、启动序列及计划供电记录，判断重启证据和缺口。', channel,
-                             'deep', event, automatic=True, incident_id=identifier)
+                identifier, _ = self.record('reboot', channel, cycle, row)
+                return DiagnosticEvent(d.run_id, channel, 'kernel_crash', 'error', line, cycle, attempt=identifier)
             elif self.events.get((channel, 'reboot'), (None,))[0] == cycle:
                 self.record('reboot', channel, cycle, row)
             elif self.power.get(channel) and BOOT.search(line):
@@ -359,6 +358,10 @@ class DiagnosticIncidents:
             if current and current[0] == event.cycle and (
                     scenario == 'ra0' and event.stage.strip() == 'command:ifconfig ra0'
                     or scenario == 'reboot' and event.stage == 'kernel_crash'):
+                return current[1]
+        if event.status == 'failed' and event.attempt.endswith(':final'):
+            current = self.events.get((event.channel, 'reboot'))
+            if current and current[0] == event.cycle and not self.store.report(current[1])['incident'].get('recovered'):
                 return current[1]
         return None
 
