@@ -1,6 +1,6 @@
 # 项目交接状态
 
-2026-12-13，DUTPilot V1.3.2 Qt 便携版已从本地提交 `cf334b1d` 构建，产物位于主源码目录 `dist/qt-v1.3.2-cf334b1d/`，包含工作台、独立工具、AI 会话及报告、ONU 等更新。构建记录见 [开发日志](DEVELOPMENT_LOG.md)。本轮不变更 GitHub 发布或现场验收结论。
+2026-12-14，[DUTPilot V1.3.2 Qt 便携版](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.2) 已发布为 GitHub 唯一正式版，公开下载和源码更新客户端复验通过。本地产物位于主源码目录 `dist/qt-v1.3.2-cf334b1d/`。见[开发日志](DEVELOPMENT_LOG.md)和[现场复验清单](ACCEPTANCE_BASELINE.md#3-待确认--疑似过时内容)。
 
 2026-12-13，Qt 本地 AI 会话和诊断报告采用重点优先排版。报告把模型摘要、临时操作恢复和现场确认分开展示。参见[阅读 AI 回复与诊断报告](Cheating_machine_execution_tool/line_check_assistant_README.md#阅读-ai-回复与诊断报告)。真实模型输出和现场阅读体验待复验。
 
