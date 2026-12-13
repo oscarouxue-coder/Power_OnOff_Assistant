@@ -124,7 +124,8 @@ class ParameterWriterController:
         if action in ('preflight', 'preview', 'select_table'):
             if action == 'select_table':
                 dialog.path.setText(payload['path'])
-                dialog.saved['table_path'] = payload['path']
+                if identifier != 'independent-parameter':
+                    dialog.saved['table_path'] = payload['path']
             dialog.apply_preflight(payload)
             if payload.get('confirmation'):
                 answer = QMessageBox.question(dialog, '确认批量写样机参数', payload['summary'],

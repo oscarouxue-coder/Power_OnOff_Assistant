@@ -243,6 +243,12 @@ class WorkspaceEventWriter:
                         self._write_text(incident)
                 except (OSError, ValueError, RuntimeError, sqlite3.Error):
                     pass  # The original batch is already in the other sink. UI still reports this failure.
+            if any(item.project_id.startswith('independent-') for _, item in batch):
+                from src.services.independent_tools import archive_events
+                try:
+                    archive_events(self.directory, batch)
+                except (OSError, ValueError, RuntimeError) as error:
+                    errors.append('独立工具归档 ' + type(error).__name__)
             self.report(row, '；'.join(errors), size, dropped)
             with self.condition:
                 self.finished += size

@@ -5,6 +5,7 @@ import re
 from time import monotonic
 
 from src.services.model_reply_feedback import model_failure
+from src.services.ai_reply_guidance import CHAT_STYLE
 from src.services.ai_context_usage import reply_usage
 from src.models.ai_session_scope import DUT_REFERENCE
 from src.services.qt_power_setup import MODEL_RULES
@@ -74,7 +75,7 @@ cancel_choice 取消待选择请求。其他需要项目专属能力、设备信
 
 
 def system_prompt(context):
-    instructions = RULES + """
+    instructions = RULES + CHAT_STYLE + """
 循环开关机的具体离线、某轮检测、重试、历史对比、追问依据，选择 power_rounds 转交项目只读取证。
 也可用 project_request，fields.rounds 给同样的查询参数；空对象表示当前轮。
 即使上一条回复只讲了原理，也应结合 round_mention 和局部对话重新判断。fields 可省略。

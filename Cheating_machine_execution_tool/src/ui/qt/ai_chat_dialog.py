@@ -130,6 +130,7 @@ class AiSessionListDelegate(QStyledItemDelegate):
 
 
 class AiChatDialog(QDialog):
+    history_requested = Signal(str, str)
     action_requested = Signal(str, object)
     model_settings_requested = Signal()
     reports_requested = Signal()
@@ -314,6 +315,10 @@ class AiChatDialog(QDialog):
         self.composer.send_requested.connect(self._send)
         self.composer.setPlaceholderText('输入问题')
         self.composer.setMaximumHeight(self.composer.fontMetrics().lineSpacing() * 5)
+        self.analysis_button = button('插入通道排查问题')
+        self.analysis_button.hide()
+        self.analysis_button.clicked.connect(self._insert_analysis)
+        body.addWidget(self.analysis_button)
         body.addWidget(self.composer)
         self.commands = QListWidget()
         self.commands.setAccessibleName('匹配的聊天命令')
@@ -382,6 +387,11 @@ class AiChatDialog(QDialog):
             usage_layout.addWidget(widget)
         self.evidence_info = self._detail_card(stack, '证据与报告')
         self.request_info = self._detail_card(stack, '当前请求')
+        self.task_button = button('查看任务与日志')
+        self.task_button.hide()
+        self.task_links = ()
+        self.task_button.clicked.connect(self._open_task)
+        stack.addWidget(self.task_button)
         self.detail_menu = QToolButton()
         self.detail_menu.setObjectName('AiSessionActions')
         self.detail_menu.setText('会话操作')
@@ -847,6 +857,25 @@ class AiChatDialog(QDialog):
         self.local_activity = None
         self.local_target = None
 
+    def _open_task(self):
+        if len(self.task_links) == 1:
+            self.history_requested.emit(self.project_id, self.task_links[0][1])
+
+    def _insert_analysis(self):
+        if self.view and not self.view.selected and not self.busy:
+            self.feedback.setText('请先在本项目新建会话，再插入排查问题', state='warning')
+            return
+        if (not self.view or not self.view.writable or self.busy or self.view.running
+                or self.view.setup_view or self.composer.toPlainText().strip()):
+            self.feedback.setText('请先选择可输入的项目会话并保留当前草稿', state='warning')
+            return
+        self.composer.setPlainText(self.analysis_button.property('question'))
+        if not self._wide and self._compact_details:
+            self.detail_toggle.setChecked(False)
+            self._toggle_details()
+        self.analysis_button.hide()
+        self.composer.setFocus()
+
     def _show_activity(self):
         activity = self.local_activity if self.local_evidence else self.view.activity
         if self._stopping_reply() and activity:
@@ -867,6 +896,22 @@ class AiChatDialog(QDialog):
             status = self.view.latest_status
             detail = status.text if status else '暂无请求回执'
         self.latest_status.show_status(status, activity.headline if current else '')
+        links = self.view.task_links + (activity.task_links if current else ())
+        links = tuple(dict.fromkeys(links)) if self.project_id and not self.local_evidence else ()
+        if links != self.task_links:
+            self.task_links = links
+            menu = self.task_button.menu()
+            if menu:
+                self.task_button.setMenu(None)
+                menu.deleteLater()
+            if len(links) > 1:
+                menu = QMenu(self.task_button)
+                for title, job in links:
+                    menu.addAction(title.replace('&', '&&') + (' · 查看日志' if job else ' · 核对历史'),
+                                   lambda checked=False, key=job: self.history_requested.emit(self.project_id, key))
+                self.task_button.setMenu(menu)
+            self.task_button.setText('核对任务历史…' if links and not any(j for _, j in links) else '查看任务与日志…')
+            self.task_button.setVisible(bool(links))
         self.request_info.setText(detail)
         self.request_info.setToolTip(activity.technical if current else '')
         if self.local_evidence and self.local_target:

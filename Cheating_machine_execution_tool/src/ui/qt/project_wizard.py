@@ -4,10 +4,11 @@ from dataclasses import replace
 from uuid import uuid4
 
 from PySide6.QtCore import QRegularExpression, Qt, Signal
-from PySide6.QtGui import QRegularExpressionValidator, QTextOption
+from PySide6.QtGui import (QColor, QRegularExpressionValidator, QTextBlockFormat, QTextCharFormat,
+                           QTextCursor, QTextOption)
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
-    QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
+    QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QTextEdit, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from src.models.qt_configuration import ConfigurationDraft
@@ -18,7 +19,7 @@ from src.models.project_profile import COLLECTORS, COLLECTOR_LABELS, FEED_COLLEC
 from .showcase_components import semantic_icon, test_type_symbol
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.blocker_review import FeedbackText, ReviewFeedback, focus_widget
-from .theme import button, label
+from .theme import BRAND, button, label
 from .window_placement import restore_placement
 
 
@@ -49,6 +50,8 @@ class ProjectWizard(QDialog):
         self.setWindowTitle('项目向导' if project_id else '新建项目')
         self.resize(810, 560)
         self.presets = ()
+        self.plan_sources = {}
+        self.from_draft = False
         self.duts = []
         self.environment_managed = False
         self.legacy_optional_steps = []
@@ -67,6 +70,15 @@ class ProjectWizard(QDialog):
             options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             header.addWidget(options)
         layout.addWidget(self.header)
+        self.steps = []
+        if not project_id:
+            steps = QHBoxLayout()
+            steps.setSpacing(4)
+            for index, title in enumerate(('项目信息', '环境配置', '测试配置', '确认项目')):
+                step = button(title, lambda checked=False, page=index: self._return_to(page), 'link')
+                self.steps.append(step)
+                steps.addWidget(step, 1)
+            layout.addLayout(steps)
         self.pages = QStackedWidget()
         layout.addWidget(self.pages, 1)
         page = QWidget()
@@ -173,7 +185,9 @@ class ProjectWizard(QDialog):
             self.pages.addWidget(self._scrollable_page(self.type_settings))
             self.power_message = FeedbackText()
             self.power_layout.addWidget(self.power_message)
-        self.review = QPlainTextEdit()
+        self.review = QTextEdit()
+        self.review.document().setDocumentMargin(14)
+        self.review.setAcceptRichText(False)
         self.review.setReadOnly(True)
         self.review.setAccessibleName('创建或保存前核对')
         self.pages.addWidget(self.review)
@@ -278,6 +292,7 @@ class ProjectWizard(QDialog):
                                           buttons.Yes | buttons.No, buttons.No)
             if answer != buttons.Yes:
                 return
+        self.plan_sources[preset['test_type']] = title
         self.test_type.setCurrentIndex(self.test_type.findData(preset['test_type']))
         self.model.setText(preset['model'])
         if preset['test_type'] == 'service_aging':
@@ -401,6 +416,8 @@ class ProjectWizard(QDialog):
         return values
 
     def load(self, draft):
+        self.plan_sources.clear()
+        self.from_draft = bool(draft.get('configuration_steps') or draft.get('profile'))
         profile = draft.get('profile') or {}
         if not isinstance(profile, dict) or profile.get('schema_version', 1) != 1:
             raise ValueError('向导草稿档案格式或版本不受支持')
@@ -485,6 +502,26 @@ class ProjectWizard(QDialog):
             self.blank.hide()
             self.feedback.setText('已开始空白向导', state='info')
 
+    def _return_to(self, page):
+        # Backward navigation only. Forward still runs each original validation.
+        if not self.busy and page < self.pages.currentIndex():
+            self.feedback.clear()
+            self.pages.setCurrentIndex(page)
+
+    def _refresh_steps(self):
+        page = self.pages.currentIndex()
+        for index, step in enumerate(self.steps):
+            title = ('项目信息', '环境配置', '测试配置', '确认项目')[index]
+            done = index < page
+            skipped = done and index in (1, 2) and not self._step_applied(('environment', 'test_settings')[index - 1])
+            marker = '已跳过' if skipped else '✓' if done else str(index + 1)
+            step.setText(f'{marker}  {title}')
+            step.setAccessibleName(('修改' if done else '当前步骤' if index == page else '待填写') + title)
+            step.setToolTip('返回修改' + title if done else title)
+            step.setEnabled(done and not self.busy)
+            step.setStyleSheet(f'color: {BRAND}; font-weight: 700; border-bottom: 2px solid {BRAND}'
+                               if index == page else '')
+
     def _back(self):
         self.pages.setCurrentIndex(max(0, self.pages.currentIndex() - 1))
         self.feedback.clear()
@@ -559,6 +596,7 @@ class ProjectWizard(QDialog):
         if isinstance(current, QScrollArea):
             current.verticalScrollBar().setValue(0)
         self.header.set_caption(self.TITLES[page])
+        self._refresh_steps()
         self.skip.setVisible(not self.project_id and page in (1, 2))
         self.skip.setEnabled(not self.busy)
         if not self.project_id and page == 2:
@@ -568,16 +606,25 @@ class ProjectWizard(QDialog):
         self.forward.setEnabled(not self.busy)
         if page == self.REVIEW:
             p = self.profile() if self.project_id else self.effective_profile()
-            lines = [self.name.text(), self.test_type.currentText()]
+            lines = ['项目信息', '项目名称  ' + self.name.text(), '测试类型  ' + self.test_type.currentText()]
             if not self.project_id:
                 lines.append('最终路径  ' + (self.final_path.toPlainText() or '请核对保存位置和项目名称'))
-            lines.extend((p['model'], '软件平台  ' + (p.get('software_platform') or '未填写'), p['software_version'], p['requirements']))
+            lines.extend(('产品型号  ' + (p['model'] or '未填写'), '软件平台  ' + (p.get('software_platform') or '未填写'),
+                          '软件版本  ' + (p['software_version'] or '未填写'),
+                          '测试要求  ' + (p['requirements'] or '未填写')))
+            headings = {0}
             if not self.project_id:
-                env_status = '采用本页设置' if self._step_applied('environment') else '已跳过'
-                test_status = '采用本页设置' if self._step_applied('test_settings') else '已跳过，沿用建项设置'
-                lines.append(f'环境配置  {env_status}')
-                lines.extend(environment_summary(self.chosen_environment(), aging=p['test_type'] == 'service_aging'))
-                lines.append(f'测试配置  {test_status}')
+                env = self.chosen_environment()
+                env_status = ('采用本页设置' if self._step_applied('environment') else
+                              '已跳过，沿用旧草稿' if env is not None else '已跳过，沿用建项默认值')
+                source = self.plan_sources.get(p['test_type'])
+                fallback = '型号模板 ' + source if source else '已恢复的草稿方案' if self.from_draft else '建项默认值'
+                test_status = '采用本页设置' if self._step_applied('test_settings') else '已跳过，沿用' + fallback
+                headings.add(len(lines))
+                lines.append(f'环境配置    ·    {env_status}')
+                lines.extend(environment_summary(env, aging=p['test_type'] == 'service_aging'))
+                headings.add(len(lines))
+                lines.append(f'测试配置    ·    {test_status}')
             if p['test_type'] == 'power_cycle':
                 cycles = p['type_config'].get('target_cycles')
                 lines.append('测试循环次数  ' + (str(cycles) if cycles is not None else '请在测试项配置中设置'))
@@ -590,10 +637,35 @@ class ProjectWizard(QDialog):
                     lines.append('现场采集：' + '、'.join(COLLECTOR_LABELS[key] for key in feeds))
             if self.legacy_environment is not None and not self.project_id and self.chosen_environment() is self.legacy_environment:
                 lines.append('将沿用旧草稿中的通道设置。创建后可在项目主界面的「环境配置」核对。')
-            self.review.setPlainText('\n'.join(filter(None, lines)))
+            self._show_review(lines, headings)
+
+    def _show_review(self, lines, headings):
+        # Insert plain text only, including multi-line operator input and local paths.
+        self.review.clear()
+        cursor = self.review.textCursor()
+        cursor.beginEditBlock()
+        for index, text in enumerate(lines):
+            heading = index in headings
+            block = QTextBlockFormat()
+            block.setTopMargin(12 if heading and index else 0)
+            block.setBottomMargin(6 if heading else 3)
+            block.setLeftMargin(0 if heading else 12)
+            style = QTextCharFormat()
+            if heading:
+                style.setFontWeight(700)
+                style.setForeground(QColor(BRAND))
+            if index:
+                cursor.insertBlock(block)
+            else:
+                cursor.setBlockFormat(block)
+            cursor.insertText(text, style)
+        cursor.endEditBlock()
+        cursor.movePosition(QTextCursor.MoveOperation.Start)
+        self.review.setTextCursor(cursor)
 
     def set_busy(self, value):
         self.busy = value
+        self._refresh_steps()
         self.pages.setEnabled(not value)
         self.save_draft.setEnabled(not value)
         self.blank.setEnabled(not value)

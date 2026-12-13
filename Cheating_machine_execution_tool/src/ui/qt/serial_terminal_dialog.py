@@ -289,6 +289,13 @@ class SerialTerminalDialog(PinnableDialog):
         return next((key for key, view in self.views.items() if view['page'] is self.tabs.currentWidget()), '')
 
     def focus_review(self, target):
+        if target.field == 'channel':
+            view = self.views.get(target.reference)
+            if not view:
+                self.feedback.setText('该通道没有已打开的串口页，未连接设备', state='warning')
+                return False
+            self.tabs.setCurrentWidget(view['page'])
+            return True
         if target.reference:
             view = self.views.get(target.reference)
             return bool(view and focus_widget(view.get(target.field)))
@@ -488,6 +495,9 @@ class SerialTerminalDialog(PinnableDialog):
     def choose_directory(self):
         if self.busy or self.detaching:
             return
+        if self.project_id == 'independent-serial':
+            self.request('folder')
+            return
         path = QFileDialog.getExistingDirectory(self, '选择串口日志保存目录', self.path.text())
         if path:
             self.request('directory', dict(path=path))
@@ -540,7 +550,7 @@ class SerialTerminalDialog(PinnableDialog):
             if view['port'] != item['port']:
                 for entry in ('input', 'body'):
                     view[entry].bind_history(self._command_histories[item['port'], entry])
-            view.update(port=item['port'], writable=item['writable'])
+            view.update(port=item['port'], writable=item['writable'], monitoring=item.get('monitoring'), closing=item.get('closing'))
             self.tabs.setTabText(self.tabs.indexOf(view['page']), item['target'] + ' / ' + item['port'])
             state = 'monitoring' if item.get('monitoring') else 'stopped'
             if item.get('failed'):

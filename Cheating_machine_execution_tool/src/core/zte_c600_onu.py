@@ -15,6 +15,7 @@ from src.models.onu_registration_models import (
 )
 
 
+MAX_ONU_ID = 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 SN_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
 UNCONFIGURED_RE = re.compile(
@@ -147,8 +148,8 @@ class ZteC600OnuDriver:
             errors.append("所选 ONU 与 C600 驱动不匹配")
         if not re.fullmatch(r"gpon_olt-\d+/\d+/\d+", request.onu.pon_interface, re.I):
             errors.append("C600 PON 接口格式无效")
-        if request.onu_id is None or not 1 <= request.onu_id <= 1024:
-            errors.append("ONU ID 必须在 1-1024 之间")
+        if request.onu_id is None or not 1 <= request.onu_id <= MAX_ONU_ID:
+            errors.append(f"ONU ID 必须在 1-{MAX_ONU_ID} 之间")
         if not SAFE_NAME_RE.fullmatch(request.onu_type or ""):
             errors.append("ONU 类型模板名称只能包含字母、数字、点、下划线和连字符")
         if not SN_RE.fullmatch(request.onu.serial_number or ""):

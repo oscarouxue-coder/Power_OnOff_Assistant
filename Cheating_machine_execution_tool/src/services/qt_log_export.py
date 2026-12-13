@@ -7,7 +7,7 @@ from src.models.project_review import InputRequired
 from src.models.ai_session_scope import dut_label
 
 
-def export_log_snapshot(destination, scope, entries):
+def export_log_snapshot(destination, scope, entries, title='日志筛选记录'):
     path = Path(destination)
     if not path.is_absolute() or path.suffix.lower() != '.txt':
         raise InputRequired('请选择绝对路径下的新 .txt 日志文件')
@@ -20,7 +20,7 @@ def export_log_snapshot(destination, scope, entries):
     pending = Path(output.name)
     try:
         with output:
-            output.write('DUTPilot · 日志筛选记录\n' + scope + '\n\n')
+            output.write(f'DUTPilot · {title}\n' + scope + '\n\n')
             for row in entries:
                 if row.raw:
                     output.write(row.message + '\n')

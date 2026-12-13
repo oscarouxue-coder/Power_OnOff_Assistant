@@ -41,6 +41,7 @@ class HistoryEventFilter:
     keyword: str = ''
     level: str = ''
     channel: int | None = None
+    near: str = ''
 
 
 @dataclass(frozen=True)

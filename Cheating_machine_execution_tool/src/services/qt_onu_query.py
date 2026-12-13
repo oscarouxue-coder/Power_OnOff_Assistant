@@ -1,4 +1,5 @@
 """Local Qt profiles and read actions over the original OLT capabilities."""
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 import time
 from typing import Optional
@@ -36,6 +37,8 @@ class OnuQueryConfirmation:
     scope: dict
     cleanup_plan: Optional[OnuProvisionRequest] = None
     cleanup_selection: str = ''
+    read_scopes: tuple = ()
+    lookup_targets: tuple = ()
 
 
 class QtOnuQuery:
@@ -94,7 +97,7 @@ class QtOnuQuery:
             raise CapabilityError('session_expired', 'ONU 窗口已失效，请重新打开')
 
     def _configuration(self):
-        config = self.store.load()
+        config = self.execution.context.onu_settings() if self.execution.independent else self.store.load()
         return dict(family=config.olt_family, profiles={
             family: {name: getattr(config, family.lower() + '_' + name)
                      for name in (*CONNECTION_FIELDS, *DISCOVERY_FIELDS)}
@@ -137,6 +140,11 @@ class QtOnuQuery:
         self.service.resources.acquire(owner, ('device-business', 'configuration'))
         uncertain = False
         try:
+            if self.execution.independent:
+                context.save_settings(updates)
+                self.binding = self.execution._binding()
+                self.execution._log('[独立 ONU] 已保存设置')
+                return self._configuration()
             original = path.read_bytes() if path.exists() else None
             updated = replace(self.store.load(), **updates)
             self._check_binding(self.binding)
@@ -200,16 +208,17 @@ class QtOnuQuery:
         self.execution._prepare_guard()
         self._check_binding(self.binding)
         self._check_cleanup_selection(arguments)
-        plan, = self.registration.plans(arguments)
-        data = self.registration.pon_arguments(plan.request)
+        target, = self.registration.targets(arguments)
+        request = replace(target, onu_id=target.onu_id or arguments['business']['onu_id'])
+        data = self.registration.pon_arguments(request)
         scope = self.service.onu.scope(data, 'cleanup_query')
         self._check_binding(self.binding)
         token = uuid.uuid4().hex
         self.pending = OnuQueryConfirmation(token, time.monotonic(), self.binding,
-            'cleanup_query', data, scope, plan.request, fingerprint(self.registration.selection_data(arguments)))
+            'cleanup_query', data, scope, request, fingerprint(self.registration.selection_data(arguments)))
         details = (self.execution.context.identity.name, CLEANUP_TITLE,
                    f"OLT C300 · {scope['host']} · 源 IP {scope['source_ip']}",
-                   f"结果范围：{scope['target']} · 注册目标 SN {plan.request.onu.serial_number}",
+                   f"结果范围：{scope['target']} · 注册目标 SN {request.onu.serial_number}",
                    '确认本次只读查询？')
         return dict(confirmation=token, summary='\n'.join(details))
 
@@ -257,6 +266,15 @@ class QtOnuQuery:
                 return C300CleanupCandidate(**matches[0])
         raise CapabilityError('onu_identity_changed', '所选接口未在本次离线候选中唯一命中')
 
+    def prepare_id_lookup(self, data, scopes, targets):
+        token = uuid.uuid4().hex
+        self.pending = OnuQueryConfirmation(token, time.monotonic(), self.binding, 'preview_ids',
+            deepcopy(data), scopes[0], read_scopes=scopes, lookup_targets=targets)
+        details = [self.execution.context.identity.name, '查询注册目标的可用 ONU ID',
+                   f"OLT {data['family']} · {scopes[0]['host']} · 源 IP {scopes[0]['source_ip']}",
+                   *(scope['target'] for scope in scopes), '确认连接以上 PON 并只读核对编号？']
+        return dict(confirmation=token, summary='\n'.join(details))
+
     def execute(self, arguments, authority):
         self._check(arguments)
         pending, self.pending = self.pending, None
@@ -268,20 +286,26 @@ class QtOnuQuery:
                                 operation_id=pending.token)
         self.execution._admission_binding = pending.binding
         try:
-            scope = self.service.onu.scope(pending.arguments, pending.operation)
-            if scope != pending.scope or scope['access'] != 'read':
+            scopes = pending.read_scopes or (self.service.onu.scope(pending.arguments, pending.operation),)
+            if scopes[0] != pending.scope or any(scope['access'] != 'read' for scope in scopes):
                 raise ReviewRequired('olt_configuration_changed', 'OLT 或 PON 已变化，未连接设备', 'onu', 'pon')
-            self.service.scopes.grant(job_authority.principal, scope, authority.principal)
+            granted = []
             try:
-                if pending.cleanup_plan is not None:
+                for scope in scopes:
+                    self.service.scopes.grant(job_authority.principal, scope, authority.principal)
+                    granted.append(scope)
+                if pending.operation == 'preview_ids':
+                    result = self.registration.start_lookup(pending, job_authority)
+                elif pending.cleanup_plan is not None:
                     result = self._start_cleanup_query(pending, job_authority)
                 else:
                     result = self.service.execute('onu.' + pending.operation, pending.arguments, job_authority)
             finally:
-                try:
-                    self.service.scopes.revoke(job_authority.principal, scope['id'])
-                except Exception:
-                    self.execution._log('[Qt ONU] 任务专用授权回收记录失败，后续请求使用独立身份', 'WARN')
+                for scope in granted:
+                    try:
+                        self.service.scopes.revoke(job_authority.principal, scope['id'])
+                    except Exception:
+                        self.execution._log('[Qt ONU] 任务专用授权回收记录失败，后续请求使用独立身份', 'WARN')
         finally:
             self.execution._admission_binding = None
         job = result['job_id']
@@ -292,7 +316,10 @@ class QtOnuQuery:
             self.management.job, self.management.request = job, pending
         elif pending.operation == 'cleanup_query':
             self.cleanup_query = (job, pending)
-        title = CLEANUP_TITLE if pending.operation == 'cleanup_query' else OPERATIONS[action][1]
+        if pending.operation == 'preview_ids':
+            title = '查询空闲 ONU ID'
+        else:
+            title = CLEANUP_TITLE if pending.operation == 'cleanup_query' else OPERATIONS[action][1]
         return self._record_job(job, job_authority, pending, title, arguments['token'])
 
     def record_registration(self, job, authority, pending, token, reviewer):
@@ -300,6 +327,8 @@ class QtOnuQuery:
         request = OnuQueryConfirmation(pending.token, time.monotonic(), pending.binding, 'register',
                                       dict(family=pending.family), pending.scopes[0])
         self._track_job(job, authority, request, '注册 ONU')
+        self.execution.jobs[job]['original_discovery'] = self.discovery_request
+        self.discovery_request = None
         self.saving.arm(job, authority, pending, reviewer)
         return self.poll({'token': token}, authority)
 
@@ -336,6 +365,10 @@ class QtOnuQuery:
         pending = self.latest_request
         data = pending.arguments if pending else {}
         current = bool(pending and self.binding == pending.binding)
+        if current and pending.operation == 'register' and result.get('precheck_failed'):
+            original = self.execution.jobs[self.latest].pop('original_discovery', None)
+            if original is not None:
+                self.discovery_request = original
         discovery, discovery_family, discovered = self._discovery()
         registered_job, registered_family, registered_rows = self.management.snapshot()
         message = (result.get('message') or result.get('error') or '') if current else ''
@@ -345,8 +378,23 @@ class QtOnuQuery:
                 message = ' · '.join(filter(None, (message, notice)))
             elif pending.operation == 'register' and result.get('save_policy') == '':
                 message = ' · '.join(filter(None, (message, '本次未选择保存 OLT 启动配置')))
+        registration_preview = None
+        state = status.get('state', 'idle')
+        if current and pending.operation == 'preview_ids' and state == 'succeeded':
+            job = self.execution.jobs[self.latest]
+            if self.registration.lookup_job == self.latest:
+                self.registration.lookup_job = None
+                try:
+                    self.registration.finish_lookup(pending, result['ids'])
+                except (CapabilityError, ValueError) as error:
+                    self.registration.preview = None
+                    job['preview_error'] = str(error)
+            if job.get('preview_error'):
+                state, message = 'failed', job['preview_error']
+            elif self.registration.preview:
+                registration_preview = self.registration.preview_view
         active = not self.execution.idle
-        return dict(job=self.latest, state=status.get('state', 'idle'), active=active,
+        return dict(job=self.latest, registration_preview=registration_preview, state=state, active=active,
             stoppable=bool(self.latest and self.latest == self.execution.latest and active),
             family=data.get('family', ''), action=data.get('kind', pending.operation if pending else ''),
             target=pending.scope['target'] if pending else '', stale=bool(pending and not current),
@@ -361,12 +409,15 @@ class QtOnuQuery:
     def cancel(self, arguments, authority):
         self._check(arguments)
         self.pending = self.registration.preview = None
+        self.registration.lookup_job = None
         self.management.pending = None
         self.execution._log('[Qt ONU] 本机取消确认，未启动任务')
 
     def stop(self, arguments, authority):
         self._check(arguments)
         self.saving.cancel('操作员已停止')
+        if self.latest_request and self.latest_request.operation == 'preview_ids':
+            self.registration.lookup_job = self.registration.preview = None
         if self.latest and self.latest == self.execution.latest and not self.execution.idle:
             self.execution.stop(self.latest)
         return self.poll(arguments, authority)
@@ -378,6 +429,6 @@ class QtOnuQuery:
     def shutdown(self):
         self.saving.cancel('ONU 窗口或工作区已关闭')
         self.pending = self.registration.preview = self.discovery_request = None
-        self.cleanup_query = None
+        self.cleanup_query = self.registration.lookup_job = self.registration.preview_view = None
         self.management.clear()
         self.token = self.binding = ''

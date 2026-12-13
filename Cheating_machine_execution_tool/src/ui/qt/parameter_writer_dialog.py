@@ -205,7 +205,7 @@ class ParameterWriterDialog(QDialog):
         self.username.setText(self.username.text().strip())
         self.saved = self.settings()
         self._update_controls()
-        self.feedback.setText('已保存项目写参设置', state='completed')
+        self.feedback.setText(('已保存写参设置' if hasattr(self, 'remember_password') else '已保存项目写参设置'), state='completed')
         if self.close_after_save:
             self.close_after_save = False
             self.request('detach')
@@ -228,7 +228,7 @@ class ParameterWriterDialog(QDialog):
                                       lambda: focus_widget(self.results))
             return
         if self.settings() != self.saved:
-            choice = QMessageBox.question(self, '保存写参设置', '保存本项目的写参设置后关闭？',
+            choice = QMessageBox.question(self, '保存写参设置', ('保存写参设置后关闭？' if hasattr(self, 'remember_password') else '保存本项目的写参设置后关闭？'),
                 QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Save)
             if choice == QMessageBox.StandardButton.Save:

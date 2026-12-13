@@ -313,21 +313,6 @@ QPushButton[kind="danger"][busyGrace="true"]:disabled {{ background: #FDECEC; co
 QPushButton[viewMode="true"]:checked {{ color: {V13_PALETTE.selected}; background: {V13_PALETTE.selected_background};
                                           border: 1px solid #B8DCD6; }}
 QTabBar::tab {{ padding: 8px 12px; }}
-QTabBar#ProjectModuleTabs {{
-    background: {V13_PALETTE.surface}; border: 1px solid {V13_PALETTE.border}; border-radius: 6px;
-    font-size: 13px; font-weight: 600;
-}}
-QTabBar#ProjectModuleTabs::tab {{
-    color: {V13_PALETTE.text}; padding: 9px 12px; border-bottom: 3px solid transparent;
-}}
-QTabBar#ProjectModuleTabs::tab:enabled:hover:!selected {{
-    background: {V13_PALETTE.hover_background}; background-clip: padding;
-}}
-QTabBar#ProjectModuleTabs::tab:enabled:selected {{
-    color: {V13_PALETTE.selected}; background: {V13_PALETTE.selected_background};
-    border-bottom-color: {V13_PALETTE.brand};
-}}
-QTabBar#ProjectModuleTabs::tab:disabled {{ color: {V13_PALETTE.disabled}; }}
 QHeaderView::section {{ background: #EEF4F6; color: #41576A; font-weight: 600; padding: 5px 7px; }}
 QTableView {{ border: 1px solid {V13_PALETTE.border}; border-radius: 6px; alternate-background-color: #F8FAFC; }}
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{

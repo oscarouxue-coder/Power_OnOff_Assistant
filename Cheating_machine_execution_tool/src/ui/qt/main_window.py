@@ -3,18 +3,42 @@ from datetime import datetime
 
 from src.ui.qt.typography import set_sized_style
 from src.ui.qt.layout_preferences import SplitterLayout, layout_store
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QKeySequence, QShortcut, QStandardItem, QStandardItemModel
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QHBoxLayout, QLineEdit, QMainWindow, QMenu,
     QSplitter, QStackedWidget, QToolBar, QToolButton, QTreeView, QVBoxLayout, QWidget)
+from src.services.workbench_guidance import project_captions
 from src.models.workbench_presentation import LogView, matches_project_filter
 from src.ui.qt.blocker_review import FeedbackStatusBar
 from src.ui.qt.dashboard import Dashboard
 from src.ui.qt.log_panel import LogPanel
-from src.ui.qt.project_detail import ProjectDetail
+from src.ui.qt.project_detail import ProjectDetail, TOOL_ITEMS
 from src.ui.qt.project_templates_page import ProjectTemplatesPage
 from src.ui.qt.showcase_components import project_status_icon, semantic_icon
 from src.ui.qt.theme import BRAND, GAP, V13_PALETTE, WORKBENCH_QSS, TreeRowHighlight, assert_gui_thread, button, label
+
+
+class ProjectNavigationDelegate(TreeRowHighlight):
+    monitor_role = Qt.ItemDataRole.UserRole + 2
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if not index.data(self.monitor_role):
+            return
+        # Center the badge inside the existing project indentation, before the status icon.
+        badge = QRectF((option.rect.left() - 18) / 2, option.rect.y() + (option.rect.height() - 14) / 2, 18, 14)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor('#A8E9E1'))
+        painter.drawRoundedRect(badge, 3, 3)
+        font = QFont(option.font)
+        font.setBold(True)
+        font.setPixelSize(10)
+        painter.setFont(font)
+        painter.setPen(QColor(V13_PALETTE.navigation))
+        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, 'AI')
+        painter.restore()
 
 
 class MainWindow(QMainWindow):
@@ -88,6 +112,15 @@ class MainWindow(QMainWindow):
         self.resource_refresh_action.setToolTip('只读刷新本机串口和网卡候选')
         self.ai_chat_action = toolbar.addAction('Ai助手')
         self.ai_chat_action.setEnabled(False)
+        self.device_tools_menu = QMenu('独立工具', toolbar)
+        self.device_tool_actions = [self.device_tools_menu.addAction(semantic_icon(icon), title)
+                                    for title, icon in TOOL_ITEMS]
+        toolbar.addAction(self.device_tools_menu.menuAction())
+        self.device_tools_action = self.device_tools_menu.menuAction()
+        self.device_tools_action.setEnabled(False)
+        self.device_tools_button = toolbar.widgetForAction(self.device_tools_action)
+        self.device_tools_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.device_tools_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.devices_action = toolbar.addAction('设备管理')
         self.devices_action.setEnabled(False)
         settings = QMenu('全局设置', toolbar)
@@ -104,6 +137,7 @@ class MainWindow(QMainWindow):
             collapse.setIcon(semantic_icon('navigation', '#DDECEF', on_dark=True))
             for action, symbol in ((self.resource_refresh_action, 'refresh'),
                                    (self.ai_chat_action, 'chat'),
+                                   (self.device_tools_action, 'grid'),
                                    (self.devices_action, 'devices')):
                 action.setIcon(semantic_icon(symbol, '#DDECEF', on_dark=True))
                 control = toolbar.widgetForAction(action)
@@ -145,7 +179,7 @@ class MainWindow(QMainWindow):
         self.project_management_button.setEnabled(False)
         side_layout.addWidget(self.project_management_button)
         self.sidebar_search = QLineEdit()
-        self.sidebar_search.setPlaceholderText('搜索项目…')
+        self.sidebar_search.setPlaceholderText('筛选项目树…')
         self.sidebar_search.setClearButtonEnabled(True)
         side_layout.addWidget(self.sidebar_search)
         self.navigation = QTreeView()
@@ -154,7 +188,7 @@ class MainWindow(QMainWindow):
         self.navigation.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.navigation.setIndentation(12)
-        self.navigation.setItemDelegate(TreeRowHighlight(self.navigation, selected='#156761' if refreshed else BRAND,
+        self.navigation.setItemDelegate(ProjectNavigationDelegate(self.navigation, selected='#156761' if refreshed else BRAND,
             hover='#144E58' if refreshed else None, radius=5 if refreshed else 0))
         self.navigation_model = QStandardItemModel(self)
         self.navigation.setModel(self.navigation_model)
@@ -328,7 +362,7 @@ class MainWindow(QMainWindow):
 
     def set_projects(self, projects):
         assert_gui_thread()
-        projects = tuple({project.project_id: project for project in projects}.values())
+        projects = tuple(project_captions(tuple({p.project_id: p for p in projects}.values())))
         if projects == self.projects and self.navigation_model.rowCount():
             return
         self.projects = projects
@@ -348,6 +382,17 @@ class MainWindow(QMainWindow):
         if hasattr(self, '_layout_timer'):
             self._layout_timer.start(0)
 
+    @staticmethod
+    def _set_navigation_status(item, project):
+        description = project.state_text + ' · ' + project.test_type
+        if project.display_name:
+            description += ' · ' + project.directory
+        if project.ai_monitor_enabled:
+            description += ' · AI 自动诊断与监控已启用'
+        item.setData(project.ai_monitor_enabled, ProjectNavigationDelegate.monitor_role)
+        item.setToolTip(description)
+        item.setAccessibleDescription(description)
+
     def _sync_navigation(self, projects):
         running, other = [], []
         for project in projects:
@@ -355,7 +400,7 @@ class MainWindow(QMainWindow):
             group.append(project)
         groups = (running, other)
         structure = tuple(tuple(p.project_id for p in group) for group in groups)
-        attributes = {p.project_id: (p.name, p.state, p.state_text, p.test_type) for p in projects}
+        attributes = {p.project_id: (p.caption, p.state, p.state_text, p.test_type, p.ai_monitor_enabled, p.dut) for p in projects}
         if self._navigation_structure == structure:
             if attributes != self._navigation_attributes:
                 for group_index, group in enumerate(groups):
@@ -365,11 +410,17 @@ class MainWindow(QMainWindow):
                         if previous == attributes[project.project_id]:
                             continue
                         item = parent.child(index)
-                        item.setText(project.name)
+                        item.setText(project.caption)
+                        item.setData(project.dut, Qt.ItemDataRole.UserRole + 3)
                         if previous[1] != project.state:
                             item.setIcon(project_status_icon(project.state))
-                        item.setToolTip(project.state_text + ' · ' + project.test_type)
-                        item.setAccessibleDescription(item.toolTip())
+                        self._set_navigation_status(item, project)
+                        if previous[4] != project.ai_monitor_enabled:
+                            # Native item invalidation can exclude the indentation.
+                            rect = self.navigation.visualRect(item.index())
+                            if rect.isValid():
+                                rect.setLeft(0)
+                                self.navigation.viewport().update(rect)
                 self._filter_navigation(self.sidebar_search.text())
                 self._navigation_attributes = attributes
             return
@@ -387,10 +438,10 @@ class MainWindow(QMainWindow):
                 group.setToolTip('查看有活动任务的项目，包含等待及收尾中的任务')
             self.navigation_model.appendRow(group)
             for project in entries:
-                item = QStandardItem(project_status_icon(project.state), project.name)
+                item = QStandardItem(project_status_icon(project.state), project.caption)
+                item.setData(project.dut, Qt.ItemDataRole.UserRole + 3)
                 item.setData(project.project_id, Qt.ItemDataRole.UserRole)
-                item.setToolTip(project.state_text + ' · ' + project.test_type)
-                item.setAccessibleDescription(item.toolTip())
+                self._set_navigation_status(item, project)
                 group.appendRow(item)
         for row in range(self.navigation_model.rowCount()):
             group = self.navigation_model.item(row)
@@ -419,7 +470,8 @@ class MainWindow(QMainWindow):
         for group_row in range(self.navigation_model.rowCount()):
             group = self.navigation_model.item(group_row)
             for row in range(group.rowCount()):
-                self.navigation.setRowHidden(row, group.index(), text.casefold() not in group.child(row).text().casefold())
+                self.navigation.setRowHidden(row, group.index(), text.casefold() not in (
+                    group.child(row).text() + ' ' + (group.child(row).data(Qt.ItemDataRole.UserRole + 3) or '')).casefold())
 
     def _navigation_selected(self, index):
         identifier = index.data(Qt.ItemDataRole.UserRole)

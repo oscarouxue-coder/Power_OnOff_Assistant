@@ -332,6 +332,12 @@ def business_catalog():
                                                        else ['project', 'run']), risk=('dangerous' if identifier in ('ai.native_business', 'service_aging.start')
                                                        else 'modify' if identifier == 'ai.chat_targets' else 'read' if native else 'manual'), capability_id=capability,
                            status='connected' if native else 'manual_control', reason=reason, tests=tests))
+    result.append(dict(feature_id='independent_tools.configure', name='选择独立工具目标和加载已保存项目配置',
+        gui_file='src/ui/qt/independent_tools.py', gui_entry='apply', service='ToolContext / ToolPreferences / QtExecutionAdapter',
+        resources=['configuration', 'serial', 'adapter', 'power', 'olt'], risk='manual',
+        capability_id='local_confirmation', status='manual_control',
+        reason='本机操作员选择物理目标、项目来源及凭据留存。六项设备操作复用原业务服务和确认流程，独立配置不向模型或远端开放。',
+        tests=['test_qt_workspace_adapter.py', 'qt_workbench_probe.py']))
     result.append(dict(feature_id='projects.configuration', name='查询当前或指定项目的环境与测试配置',
         gui_file='src/ui/qt/workspace_controller.py', gui_entry='open_channels', service='ChatProjectConfiguration',
         resources=['project', 'configuration'], risk='read', capability_id='project.configuration.read',

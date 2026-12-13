@@ -1820,18 +1820,20 @@ class QtAiChat:
     def _reply_end_activity(self, sid, end):
         from src.services.qt_native_business import JOB_STATES
 
-        lines = []
+        lines, links = [], []
         for item in end.get('devices', ()):
             label, job = item['label'], item.get('job')
             if job:
                 state = self.conversation.execution.capabilities.jobs.chat_job_state(sid, job)
                 progress = JOB_STATES.get(state, '状态待核实')
+                links.append((label, job))
                 lines.append(f'{label}已受理（{progress}）。在原会话查看：/任务状态 {job}')
             elif item['state'] == 'not_started':
                 lines.append(f'{label}尚未启动。')
             else:
                 lines.append(f'{label}状态待核实，请先查看任务记录。')
-        return ChatActivityView.from_reply_end(sid, end, lines)
+                links.append((label, ''))
+        return replace(ChatActivityView.from_reply_end(sid, end, lines), task_links=tuple(links))
 
     def snapshot(self, *, deleted=None, decision_notice='', decision_state='info'):
         self._snapshot_generation = getattr(self, '_snapshot_generation', 0) + 1
@@ -2014,11 +2016,18 @@ class QtAiChat:
         usage = self._context_view(selected, running, members=usage_members, local_step=local_step)
         inputs = getattr(self.conversation, 'business_inputs', None)
         input_request = inputs.pending(root_id) if inputs else None
+        links = [(label, job) for job, label in (selected.get('qt_operator_jobs') or {}).items()]
+        previous_job = (selected.get('last_product_job') or {}).get('job')
+        if previous_job and not links and not selected.get('native_job_id') and not running:
+            links.append(('最近业务任务', previous_job))
+        if selected.get('native_job_id'):
+            links.append((selected.get('qt_job_label') or '业务任务', selected['native_job_id']))
         self._last_view = ChatWorkspaceView(view_rows, root_id, page, draft['text'] if draft else '',
             usage.detail, running, bool(mode), next_page, history_analysis=mode in ('report', 'archived') or (mode == 'channel' and not passive and not self.conversation.collection_status(self.selected)['enabled']),
             deleted=deleted, latest_status=latest_status, pc_diagnosis=(mode == 'pc'), passive_serial=passive,
             global_read_scope=global_access.read_scope(self.selected) if global_access else '',
             business_input_token=input_request.token if input_request else '',
+            task_links=tuple(links) if self.cursor is None else (),
             project_question=self.pending_project_question(selected),
             routing=self._intent is not None, retry_input=self._route_errors.get(self.selected, ('', ''))[0],
             monitor_status=monitor_status, monitor_approval=monitor_approval, session_approval=session_approval,

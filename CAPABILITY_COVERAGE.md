@@ -2,7 +2,7 @@
 
 本表由 scripts/verify_capability_coverage.py 生成；登记、自动化验证和现场验收分别判断。
 
-业务清单 132 项；已有接口 81 项；部分接入 16 项；待接入 5 项；人工控制面 30 项。
+业务清单 133 项；已有接口 81 项；部分接入 16 项；待接入 5 项；人工控制面 31 项。
 现有诊断/交互接口不代表该组所有管理动作已开放；部分接入见限制列，不将分组数字称为最终覆盖率。
 
 | 功能ID | GUI业务 | 真实入口 | 业务实现 | AI接口 | 状态/限制 | 资源/风险 | 自动化测试入口 |
@@ -138,11 +138,12 @@
 | history.material_summary | 汇总选定批次通道的本地留存结果文件 | _request_summary | summarize_history_materials / summarize_history_materials_batch / qt_power_logs | history.material_summary | manual_control：仅本机 GUI 从同一已核对历史批次选择一至十六个原通道，逐通道复用既有有界只读能力；原文正文不展开，不提供模型或远端能力 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | history.material_report_save | 保存当前已生成的本地历史报告 | _request_save_report | save_material_report / qt_power_logs | history.material_report_save | manual_control：仅本机 GUI 明确保存已核对批次的生成回执，不接受任意正文、路径或重跑，不提供模型或远端能力 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | history.material_reports | 查看选定历史批次已保存报告 | _request_saved_reports | read_material_reports / qt_power_logs | history.material_reports | manual_control：仅本机 GUI 在所选项目任务及原运行范围中查看保存的历史报告，不读取原资料或执行任务 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
+| independent_tools.configure | 选择独立工具目标和加载已保存项目配置 | apply | ToolContext / ToolPreferences / QtExecutionAdapter | local_confirmation | manual_control：本机操作员选择物理目标、项目来源及凭据留存。六项设备操作复用原业务服务和确认流程，独立配置不向模型或远端开放。 | configuration/serial/adapter/power/olt/manual | test_qt_workspace_adapter.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | projects.configuration | 查询当前或指定项目的环境与测试配置 | open_channels | ChatProjectConfiguration | project.configuration.read | connected：按项目 ID、类型及版本读取已保存配置、磁盘草稿或运行快照，直连读取受远程项目范围限制。 | project/configuration/read | test_qt_workspace_adapter.py；Windows/真实模型及设备待验收 |
 
 ## GUI动作审查
 
-当前审查快照包含 924 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
+当前审查快照包含 956 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
 界面辅助动作（窗口显隐/最小化/置顶/滚动/复制/显密/清屏等）不计业务覆盖；动态控件须结合运行测试复核。
 Qt 拦截提示的「前往确认」是本机定位动作，使用原请求项目与结构化目标打开配置、对象或任务视图。保存、执行和人工批准继续使用原业务入口及权限检查。
 
@@ -153,6 +154,10 @@ Qt 拦截提示的「前往确认」是本机定位动作，使用原请求项�
 
 ## Qt迁移入口审查
 
+独立工具和项目工具共用六项原业务入口。独立模式的目标选择、已保存版本读取、密码留存和更换配置由本机操作员确认，不新增远程能力或授权。
+工作台统计筛选、模板索引、交接摘要复制和新文件导出属于本机人工操作，依赖当前窗口选择和本地剪贴板或文件对话框。型号模板复用原项目向导与 ProjectModelPresets，项目复制仍用原独立项目服务。
+紧凑卡片、日志收起预览、任务详细信息和向导返回修改属于本机展示及草稿导航。异常详情快捷操作复用下述原项目入口，不直接执行设备操作。
+通道及异常快捷入口只定位原窗口、历史库或准备未发送的问题。任务回执按原项目和任务查询，不改变配置、审批、任务停止和资源准入。AI 业务继续使用原受控能力。
 界面字号属于本机显示偏好，由操作员从全局设置选择。两处菜单共享选择，只更新 Qt 排版与本机偏好。
 Qt 信号、菜单及子目录界面纳入动作快照。本机双引擎和项目直连的普通项目管理复用 WorkspaceService 与 ProjectStore。旧配置导入沿用原备份与转换，启用平台和授权远程项目仍由本机操作员确认。
 独立组件展示页（--showcase）中的控件只操作窗口内的示例数据。该预览没有项目上下文或业务绑定，属于本机展示交互。
@@ -208,7 +213,7 @@ Qt系统状态面板只读展示工作区响应、日志写入、显示积压、
 Qt DUT六页通过dut.editor.*仅gui来源接入原查询/配置服务和任务资源管理。本机确认、版本/NIC/查询绑定与安全停止统一；私有字段只供本机回填，任务结果和日志隐藏密码。WiFi原能力/SSID递增/双频/60秒等待、语音线路/编码顺序、TR069能力过滤和手动Inform均沿用原服务。真实设备验收另列。
 Qt样机升级通过firmware.editor.*本机界面控制，任务和执行仍使用firmware.upgrade和原四套引擎。项目升级选项沿用原配置文件和项目版本，编辑凭据仅在本机GUI回填。固件哈希、网卡、安全停止及只读串口观察使用原任务链。缺少程控电源时由Qt本机确认已手动重启；通用能力参数和原远程准入保持。
 Qt写样机参数通过parameters.editor.*本机入口，沿用原参数表预检、生成、受控parameters.write任务及停止。表格、目标及项目版本绑定于本机确认；本机选定路径另存和项目凭据保持本地，外部来源的文件输出与写参范围不扩大。DUT 和写参共用当前项目的本机登录草稿，凭据走原写参显式保存，仅本机显示。串口路径沿原回调，使用和升级共用的只读观察逻辑。Telnet仍使用任务文本日志。
-Qt ONU 通过onu.editor.*本机入口接入双型号配置、查询、注册、当前PON精确删除及独立保存OLT启动配置。C300单台注册的可选离线清理先只读查询，临时确认绑定本次候选接口和SN，执行由原服务复核仍离线及身份后仅重试一次。保存按原双型号策略，权限绑定原操作和整台OLT，任务结果可独立核对。
+Qt ONU 通过onu.editor.*本机入口接入双型号配置、查询、注册、当前PON精确删除及独立保存OLT启动配置。Qt 与 onu.preview 共用 C300/C600 只读查号，按 PON 从起始值避开占用和手填编号，注册复核预览中的编号。C300单台注册的可选离线清理先只读查询，临时确认绑定本次候选接口和SN，执行由原服务复核仍离线及身份后仅重试一次。保存按原双型号策略，权限绑定原操作和整台OLT，任务结果可独立核对。
 AI及其余未迁移控制面仍待实施；本表connected表示既有共享后端能力，不表示所有Qt页面已完成。独立Qt原生验证使用scripts/verify_qt_migration.py，原Tk完整基线不能代替该验证。
 
 
@@ -248,8 +253,8 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | channels.configure | channels.configure | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 环境配置 |
 | network.rename | network.project.rename | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 环境配置 |
 | network.line_check | network.line_check | network.line_check | network.line_check | network.line_check | 项目详情 → 环境配置 |
-| power.on | power.on | power.on | power.on | power.on | 项目详情 → 上下电 |
-| power.off | power.off | power.off | power.off | power.off | 项目详情 → 上下电 |
+| power.on | power.on | power.on | power.on | power.on | 项目详情 → 项目工具 → 自动上/下电 |
+| power.off | power.off | power.off | power.off | power.off | 项目详情 → 项目工具 → 自动上/下电 |
 | pipeline.start | pipeline.start | pipeline.start | pipeline.start | pipeline.start | 项目详情 → 全流程 |
 | aging.start | aging.start | aging.start | aging.start | aging.start | 项目详情 → 开关机测试 |
 | aging.stop | cancel_job | cancel_job | cancel_job | cancel_job | 项目详情 → 开关机测试 |
@@ -269,49 +274,49 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | config.reload_save | project.configuration.read / project.manage.save | project.configuration.read / project.manage.save | project.configuration.read / project.manage.save | project.configuration.read / project.manage.save | 项目详情 → 测试项配置 |
 | notifications.config | notifications.read / notifications.patch | 原入口办理 | 原入口办理 | 原入口办理 | 测试项配置 → 消息推送 |
 | notifications.test | notifications.test | 原入口办理 | 原入口办理 | 原入口办理 | 测试项配置 → 消息推送 |
-| firmware.full_command | firmware.upgrade | firmware.upgrade | firmware.upgrade | firmware.upgrade | 项目详情 → 样机升级 |
-| firmware.full_put | firmware.upgrade | firmware.upgrade | firmware.upgrade | firmware.upgrade | 项目详情 → 样机升级 |
-| firmware.full_web | firmware.upgrade | firmware.upgrade | firmware.upgrade | firmware.upgrade | 项目详情 → 样机升级 |
-| firmware.page | firmware.upgrade | firmware.upgrade | firmware.upgrade | firmware.upgrade | 项目详情 → 样机升级 |
-| firmware.stop | cancel_job | cancel_job | cancel_job | cancel_job | 项目详情 → 样机升级 |
-| firmware.settings | settings.read / firmware.settings.patch | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 样机升级 |
-| parameters.generate | parameters.generate | parameters.generate | parameters.generate | parameters.generate | 项目详情 → 写样机参数 |
-| parameters.preflight | parameters.preflight | parameters.preflight | parameters.preflight | parameters.preflight | 项目详情 → 写样机参数 |
-| parameters.write | parameters.write | parameters.write | parameters.write | parameters.write | 项目详情 → 写样机参数 |
-| parameters.stop | cancel_job | cancel_job | cancel_job | cancel_job | 项目详情 → 写样机参数 |
-| onu.connection | onu.connection | onu.connection | onu.connection | onu.connection | 项目详情 → ONU注册 |
-| onu.unregistered | onu.unregistered | onu.unregistered | onu.unregistered | onu.unregistered | 项目详情 → ONU注册 |
-| onu.templates | onu.templates | onu.templates | onu.templates | onu.templates | 项目详情 → ONU注册 |
-| onu.settings | settings.read / onu.settings.patch | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → ONU注册 |
-| onu.preview | onu.preview | onu.preview | onu.preview | onu.preview | 项目详情 → ONU注册 |
-| onu.register | onu.register | onu.register | onu.register | onu.register | 项目详情 → ONU注册 |
-| onu.cleanup_query | onu.cleanup_query | onu.cleanup_query | onu.cleanup_query | onu.cleanup_query | 项目详情 → ONU注册 |
-| onu.cleanup_retry | onu.register | onu.register | onu.register | onu.register | 项目详情 → ONU注册 |
-| onu.registered | onu.registered | onu.registered | onu.registered | onu.registered | 项目详情 → ONU注册 |
-| onu.delete | onu.delete | onu.delete | onu.delete | onu.delete | 项目详情 → ONU注册 |
-| onu.save | onu.save | onu.save | onu.save | onu.save | 项目详情 → ONU注册 |
-| onu.stop | cancel_job | cancel_job | cancel_job | cancel_job | 项目详情 → ONU注册 |
-| dut.telnet_query | dut.telnet.query | dut.telnet.query | dut.telnet.query | dut.telnet.query | 项目详情 → DUT配置 |
-| dut.telnet_enable | dut.telnet.enable | dut.telnet.enable | dut.telnet.enable | dut.telnet.enable | 项目详情 → DUT配置 |
-| dut.wan_query | dut.wan.query | dut.wan.query | dut.wan.query | dut.wan.query | 项目详情 → DUT配置 |
-| dut.wan_add | dut.wan.configure | dut.wan.configure | dut.wan.configure | dut.wan.configure | 项目详情 → DUT配置 |
-| dut.wan_modify | dut.wan.configure | dut.wan.configure | dut.wan.configure | dut.wan.configure | 项目详情 → DUT配置 |
-| dut.wan_delete | dut.wan.configure | dut.wan.configure | dut.wan.configure | dut.wan.configure | 项目详情 → DUT配置 |
-| dut.wifi2_query | dut.wifi_2g.query | dut.wifi_2g.query | dut.wifi_2g.query | dut.wifi_2g.query | 项目详情 → DUT配置 |
-| dut.wifi2_config | dut.wifi_2g.configure | dut.wifi_2g.configure | dut.wifi_2g.configure | dut.wifi_2g.configure | 项目详情 → DUT配置 |
-| dut.wifi5_query | dut.wifi_5g.query | dut.wifi_5g.query | dut.wifi_5g.query | dut.wifi_5g.query | 项目详情 → DUT配置 |
-| dut.wifi5_config | dut.wifi_5g.configure | dut.wifi_5g.configure | dut.wifi_5g.configure | dut.wifi_5g.configure | 项目详情 → DUT配置 |
-| dut.voice_query | dut.voice.query | dut.voice.query | dut.voice.query | dut.voice.query | 项目详情 → DUT配置 |
-| dut.voice_config | dut.voice.configure | dut.voice.configure | dut.voice.configure | dut.voice.configure | 项目详情 → DUT配置 |
-| dut.tr069_query | dut.tr069.query | dut.tr069.query | dut.tr069.query | dut.tr069.query | 项目详情 → DUT配置 |
-| dut.tr069_config | dut.tr069.configure | dut.tr069.configure | dut.tr069.configure | dut.tr069.configure | 项目详情 → DUT配置 |
-| dut.stop | cancel_job | cancel_job | cancel_job | cancel_job | 项目详情 → DUT配置 |
-| serial.open | serial.monitor.open | serial.monitor.open | serial.monitor.open | serial.monitor.open | 项目详情 → 串口日志 |
-| serial.close | serial.monitor.close | serial.monitor.close | serial.monitor.close | serial.monitor.close | 项目详情 → 串口日志 |
-| serial.send | /串口 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 串口日志 |
-| serial.read | read_serial_log | read_serial_log | read_serial_log | 原入口办理 | 项目详情 → 串口日志 |
-| serial.status | serial.status | serial.status | serial.status | serial.status | 项目详情 → 串口日志 |
-| serial.directory | /串口目录 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 串口日志 |
+| firmware.full_command | firmware.upgrade | firmware.upgrade | firmware.upgrade | firmware.upgrade | 项目详情 → 项目工具 → 样机升级 |
+| firmware.full_put | firmware.upgrade | firmware.upgrade | firmware.upgrade | firmware.upgrade | 项目详情 → 项目工具 → 样机升级 |
+| firmware.full_web | firmware.upgrade | firmware.upgrade | firmware.upgrade | firmware.upgrade | 项目详情 → 项目工具 → 样机升级 |
+| firmware.page | firmware.upgrade | firmware.upgrade | firmware.upgrade | firmware.upgrade | 项目详情 → 项目工具 → 样机升级 |
+| firmware.stop | cancel_job | cancel_job | cancel_job | cancel_job | 项目详情 → 项目工具 → 样机升级 |
+| firmware.settings | settings.read / firmware.settings.patch | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 项目工具 → 样机升级 |
+| parameters.generate | parameters.generate | parameters.generate | parameters.generate | parameters.generate | 项目详情 → 项目工具 → 写样机参数 |
+| parameters.preflight | parameters.preflight | parameters.preflight | parameters.preflight | parameters.preflight | 项目详情 → 项目工具 → 写样机参数 |
+| parameters.write | parameters.write | parameters.write | parameters.write | parameters.write | 项目详情 → 项目工具 → 写样机参数 |
+| parameters.stop | cancel_job | cancel_job | cancel_job | cancel_job | 项目详情 → 项目工具 → 写样机参数 |
+| onu.connection | onu.connection | onu.connection | onu.connection | onu.connection | 项目详情 → 项目工具 → ONU注册 |
+| onu.unregistered | onu.unregistered | onu.unregistered | onu.unregistered | onu.unregistered | 项目详情 → 项目工具 → ONU注册 |
+| onu.templates | onu.templates | onu.templates | onu.templates | onu.templates | 项目详情 → 项目工具 → ONU注册 |
+| onu.settings | settings.read / onu.settings.patch | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 项目工具 → ONU注册 |
+| onu.preview | onu.preview | onu.preview | onu.preview | onu.preview | 项目详情 → 项目工具 → ONU注册 |
+| onu.register | onu.register | onu.register | onu.register | onu.register | 项目详情 → 项目工具 → ONU注册 |
+| onu.cleanup_query | onu.cleanup_query | onu.cleanup_query | onu.cleanup_query | onu.cleanup_query | 项目详情 → 项目工具 → ONU注册 |
+| onu.cleanup_retry | onu.register | onu.register | onu.register | onu.register | 项目详情 → 项目工具 → ONU注册 |
+| onu.registered | onu.registered | onu.registered | onu.registered | onu.registered | 项目详情 → 项目工具 → ONU注册 |
+| onu.delete | onu.delete | onu.delete | onu.delete | onu.delete | 项目详情 → 项目工具 → ONU注册 |
+| onu.save | onu.save | onu.save | onu.save | onu.save | 项目详情 → 项目工具 → ONU注册 |
+| onu.stop | cancel_job | cancel_job | cancel_job | cancel_job | 项目详情 → 项目工具 → ONU注册 |
+| dut.telnet_query | dut.telnet.query | dut.telnet.query | dut.telnet.query | dut.telnet.query | 项目详情 → 项目工具 → DUT配置 |
+| dut.telnet_enable | dut.telnet.enable | dut.telnet.enable | dut.telnet.enable | dut.telnet.enable | 项目详情 → 项目工具 → DUT配置 |
+| dut.wan_query | dut.wan.query | dut.wan.query | dut.wan.query | dut.wan.query | 项目详情 → 项目工具 → DUT配置 |
+| dut.wan_add | dut.wan.configure | dut.wan.configure | dut.wan.configure | dut.wan.configure | 项目详情 → 项目工具 → DUT配置 |
+| dut.wan_modify | dut.wan.configure | dut.wan.configure | dut.wan.configure | dut.wan.configure | 项目详情 → 项目工具 → DUT配置 |
+| dut.wan_delete | dut.wan.configure | dut.wan.configure | dut.wan.configure | dut.wan.configure | 项目详情 → 项目工具 → DUT配置 |
+| dut.wifi2_query | dut.wifi_2g.query | dut.wifi_2g.query | dut.wifi_2g.query | dut.wifi_2g.query | 项目详情 → 项目工具 → DUT配置 |
+| dut.wifi2_config | dut.wifi_2g.configure | dut.wifi_2g.configure | dut.wifi_2g.configure | dut.wifi_2g.configure | 项目详情 → 项目工具 → DUT配置 |
+| dut.wifi5_query | dut.wifi_5g.query | dut.wifi_5g.query | dut.wifi_5g.query | dut.wifi_5g.query | 项目详情 → 项目工具 → DUT配置 |
+| dut.wifi5_config | dut.wifi_5g.configure | dut.wifi_5g.configure | dut.wifi_5g.configure | dut.wifi_5g.configure | 项目详情 → 项目工具 → DUT配置 |
+| dut.voice_query | dut.voice.query | dut.voice.query | dut.voice.query | dut.voice.query | 项目详情 → 项目工具 → DUT配置 |
+| dut.voice_config | dut.voice.configure | dut.voice.configure | dut.voice.configure | dut.voice.configure | 项目详情 → 项目工具 → DUT配置 |
+| dut.tr069_query | dut.tr069.query | dut.tr069.query | dut.tr069.query | dut.tr069.query | 项目详情 → 项目工具 → DUT配置 |
+| dut.tr069_config | dut.tr069.configure | dut.tr069.configure | dut.tr069.configure | dut.tr069.configure | 项目详情 → 项目工具 → DUT配置 |
+| dut.stop | cancel_job | cancel_job | cancel_job | cancel_job | 项目详情 → 项目工具 → DUT配置 |
+| serial.open | serial.monitor.open | serial.monitor.open | serial.monitor.open | serial.monitor.open | 项目详情 → 项目工具 → 串口日志 |
+| serial.close | serial.monitor.close | serial.monitor.close | serial.monitor.close | serial.monitor.close | 项目详情 → 项目工具 → 串口日志 |
+| serial.send | /串口 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 项目工具 → 串口日志 |
+| serial.read | read_serial_log | read_serial_log | read_serial_log | 原入口办理 | 项目详情 → 项目工具 → 串口日志 |
+| serial.status | serial.status | serial.status | serial.status | serial.status | 项目详情 → 项目工具 → 串口日志 |
+| serial.directory | /串口目录 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 项目工具 → 串口日志 |
 | ai.profiles | ai.profiles.list | 原入口办理 | 原入口办理 | 原入口办理 | Ai助手 → 模型连接… |
 | ai.source_ip | ai.source_ip.list / ai.profiles.list | 原入口办理 | 原入口办理 | 原入口办理 | Ai助手 → 模型连接… |
 | ai.models_test | ai.models.query / ai.models.test | 原入口办理 | 原入口办理 | 原入口办理 | Ai助手 → 模型连接… |
@@ -373,4 +378,5 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | history.material_summary | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
 | history.material_report_save | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
 | history.material_reports | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
+| independent_tools.configure | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 设备工具 |
 | projects.configuration | project.configuration.read | project.configuration.read | project.configuration.read | project.configuration.read | 工作台 → 项目 |

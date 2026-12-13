@@ -400,6 +400,21 @@ class QtLogHistoryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '运行快照'):
                 summarize_history_materials(self.project, record, target, Event())
 
+    def test_locate_exact_job_and_channel_around_original_event(self):
+        from datetime import datetime
+        jobs = self.open_jobs(self.project)
+        self.insert_job(jobs, 'job', 1)
+        for index in range(3):
+            jobs.event('job', 'aging', json.dumps(dict(channel=1 if index != 1 else 2, text=f'event-{index}')))
+        with jobs.db:
+            jobs.db.execute('UPDATE job_events SET created = 1000000 + id * 100')
+        near = datetime.fromtimestamp(1000100).strftime('%Y-%m-%d %H:%M:%S')
+        result = read_log_history(self.project, None, 'job', HistoryEventFilter(channel=1, near=near))
+        self.assertEqual(len(result.entries), 1)
+        self.assertIn('event-0', result.entries[0].message)
+        with self.assertRaises(ValueError):
+            read_log_history(self.project, None, target_job='no-such-job')
+
     def test_jobs_and_events_page_by_project_and_task_without_repeating_inserted_rows(self):
         jobs = self.open_jobs(self.project)
         other = self.open_jobs(self.other)

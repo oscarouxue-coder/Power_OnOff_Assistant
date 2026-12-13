@@ -223,7 +223,7 @@ class LogHistoryDialog(QDialog):
     def __init__(self, project, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle('任务历史 · ' + project.name)
+        self.setWindowTitle('任务历史 · ' + getattr(project, 'caption', project.name))
         self.project_id, self.project_name = project.project_id, project.name
         self.jobs_cursor = self.events_cursor = self.legacy_cursor = None
         self.source_generation = 0
@@ -264,6 +264,10 @@ class LogHistoryDialog(QDialog):
         self.result_files_action = self.job_menu.addAction('查看批次结果文件…', self._request_result_files)
         self.saved_reports_action = self.job_menu.addAction('查看已保存留存报告…', self._request_saved_reports)
         jobs_bar.addWidget(self.jobs, 1)
+        self.job_operations = button('任务操作')
+        self.job_operations.setMenu(self.job_menu)
+        jobs_bar.addWidget(self.job_operations)
+        self.location = None
         self.newest_jobs = button('最新任务', lambda: self.jobs_requested.emit(None))
         self.older_jobs = button('更早任务', lambda: self.jobs_requested.emit(self.jobs_cursor))
         jobs_bar.addWidget(self.newest_jobs)
@@ -403,6 +407,7 @@ class LogHistoryDialog(QDialog):
         job_menu_ready = not busy and self.source.currentData() == 'jobs' and self.source.isEnabled() and row is not None
         can_stop = job_menu_ready and row.state in ('queued', 'running')
         can_view_files = job_menu_ready and row.capability in POWER_HISTORY_CAPABILITIES
+        self.job_operations.setEnabled(can_stop or can_view_files)
         self.stop_action.setEnabled(can_stop)
         self.result_files_action.setEnabled(can_view_files)
         self.saved_reports_action.setEnabled(can_view_files)
@@ -412,6 +417,12 @@ class LogHistoryDialog(QDialog):
             self.feedback.setText('正在读取历史…', state='running')
 
     def show_jobs(self, page):
+        if self.location:
+            if not page.entries or page.entries[0].job_id != self.location[0]:
+                self.location = None
+                self.set_busy(False)
+                self.feedback.setText('找不到指定任务，未切换记录', state='warning')
+                return
         self.jobs_cursor = page.next_cursor
         with QSignalBlocker(self.jobs):
             self.jobs.clear()
@@ -430,7 +441,15 @@ class LogHistoryDialog(QDialog):
         self.logs.set_scope(self.project_id, self.project_name, job_id, tuple(range(1, 17)) if job_id else ())
         self.set_busy(False)
         if job_id:
-            self._request_events(None, HistoryEventFilter())
+            if self.location:
+                _, channel, near = self.location
+                self.location = None
+                self.logs.search.clear()
+                self.logs.level.setCurrentIndex(0)
+                self.logs.scope.setCurrentIndex(max(0, self.logs.scope.findData(channel)))
+                self._request_events(None, HistoryEventFilter(channel=channel, near=near))
+            else:
+                self._request_events(None, HistoryEventFilter())
         else:
             self.feedback.setText('该项目没有可读的业务任务记录')
 
@@ -439,6 +458,8 @@ class LogHistoryDialog(QDialog):
         if job_id and not self.busy:
             if filters is None:
                 filters = self._filters()
+            if before and self.page_filter.near and filters == replace(self.page_filter, near=''):
+                filters = self.page_filter
             self.events_requested.emit(job_id, before if filters == self.page_filter else None, filters)
 
     def _filters(self):
@@ -449,10 +470,12 @@ class LogHistoryDialog(QDialog):
     def _update_filter_feedback(self, *_):
         if self.busy or not self.jobs.currentData():
             return
-        changed = self._filters() != self.page_filter
+        changed = self._filters() != replace(self.page_filter, near='')
         self.older_logs.setEnabled(not changed and self.events_cursor is not None)
         if changed:
             self.feedback.setText('正在预筛本页。点击「查询任务日志」查找全部记录。')
+        elif self.page_filter.near:
+            self.feedback.setText(f'按异常时间 {self.page_filter.near} 定位 · 本页 {len(self.logs.entries)} 条，重新查询可回到最新记录')
         elif self.logs.entries:
             self.feedback.setText(f'本页 {len(self.logs.entries)} 条')
         else:
@@ -482,14 +505,38 @@ class LogHistoryController:
         self.report_requests = {}
         workspace.window.project_context_updated.connect(self._summary_context_changed)
 
+    def locate(self, identifier, job, channel=None, near=''):
+        if not job or self.workspace.closing or not self.workspace.ready:
+            return
+        project = next((p for p in self.workspace.window.projects if p.project_id == identifier), None)
+        if project is None:
+            self.workspace._feedback(identifier, '原项目已关闭，无法查看任务')
+            return
+        self._open(project, (job, channel, near))
+
     def open(self):
-        project = self.workspace._current()
+        self._open(self.workspace._current())
+
+    def _open(self, project, location=None):
         if project is None or not self.workspace.ready or self.workspace.closing:
             return
         dialog = self.windows.get(project.project_id)
         if dialog is not None:
             dialog.showNormal()
             dialog.raise_()
+            if location:
+                if dialog.busy or dialog.result_files_dialog or dialog.saved_reports_dialog:
+                    self.workspace._feedback(project.project_id, '无法切换，请先完成当前历史操作')
+                    return
+                with QSignalBlocker(dialog.source):
+                    dialog.source.setCurrentIndex(0)
+                dialog.pages.setCurrentIndex(0)
+                dialog.latest_legacy.hide()
+                dialog.older_legacy.hide()
+                dialog.newest_logs.show()
+                dialog.older_logs.show()
+                dialog.location = location
+                self._submit(dialog, 'history_jobs', None, location[0])
             return
         dialog = LogHistoryDialog(project, self.workspace.window)
         self.windows[project.project_id] = dialog
@@ -510,7 +557,11 @@ class LogHistoryController:
 
         dialog.finished.connect(finished)
         dialog.show()
-        self._submit(dialog, 'history_jobs', None)
+        dialog.location = location
+        if location:
+            self._submit(dialog, 'history_jobs', None, location[0])
+        else:
+            self._submit(dialog, 'history_jobs', None)
 
     def _submit(self, dialog, operation, *arguments):
         if self.workspace.closing or dialog.busy:
@@ -521,6 +572,8 @@ class LogHistoryController:
                                       arguments[-1] if operation == 'history_events' else None)
             dialog.set_busy(True, reading=operation in ('history_jobs', 'history_events', 'history_legacy_runs'))
             dialog.logs.set_export_enabled(False)
+        else:
+            dialog.location = None
 
     def handle_result(self, result):
         if result.operation in ('history_material_report_save', 'history_material_reports'):
@@ -587,6 +640,8 @@ class LogHistoryController:
         dialog, generation, filters = request
         if self.workspace.closing or self.windows.get(result.project_id or dialog.project_id) is not dialog:
             return True
+        if result.error or generation != dialog.source_generation:
+            dialog.location = None
         if generation != dialog.source_generation:
             # The source changed while this read was in flight. Keep one read
             # per dialog and load the most recently selected page when it ends.

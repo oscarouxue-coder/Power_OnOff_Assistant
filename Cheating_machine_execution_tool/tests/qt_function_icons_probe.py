@@ -49,7 +49,7 @@ class FunctionIconTests(unittest.TestCase):
         self.assertEqual(window.dashboard.summary.accessibleName(), '共 6 个项目 · 运行中 2 · 需关注 2 · 等待中 1')
         window.select_project(POWER)
         self.capture(window, 'detail')
-        self.assertEqual(window.detail.tabs.tabText(0), '运行概览')
+        self.assertEqual(window.detail.overview_title.text(), '运行概览')
         window.show_dashboard()
         window.resize(800, 520)
         self.capture(window, 'narrow')
@@ -437,63 +437,24 @@ class FunctionIconTests(unittest.TestCase):
         preceding_ink = max((x for x in ink_columns if x < left), default=image.width() - round(28 * scale) - 1)
         self.assertGreaterEqual(left - preceding_ink - 1, round(3 * scale), 'text must clear the chevron')
 
-    def test_project_module_tab_hover_preserves_bottom_border(self):
+    def test_project_tools_title_and_menu_at_both_widths(self):
         window = self.window
         window.show()
         window.select_project(POWER)
-        tabs = window.detail.tabs
-        indices = range(tabs.count() - 3, tabs.count())
-        for index in indices:
-            tabs.setTabEnabled(index, True)
-        blank = QPoint(tabs.width() - 10, tabs.height() // 2)
-        self.assertEqual(tabs.tabAt(blank), -1)
-        idle = tabs.grab().toImage()
-        scale = idle.devicePixelRatio()
-        divider_x = round(blank.x() * scale)
-        divider_rows = [y for y in range(idle.height() - round(3 * scale), idle.height())
-                        if idle.pixelColor(divider_x, y).name() != V13_PALETTE.surface.lower()]
-        self.assertTrue(divider_rows, 'the tab bar should have a bottom border')
-        selected_x = round(tabs.tabRect(tabs.currentIndex()).center().x() * scale)
-        selected_underline = [idle.pixelColor(selected_x, y).name() for y in divider_rows]
-        self.assertIn(V13_PALETTE.brand.lower(), selected_underline)
-
-        previous = blank
-        for index in indices:
-            with self.subTest(tab=tabs.tabText(index)):
-                rect = tabs.tabRect(index)
-                center = rect.center()
-                self.scope.app.sendEvent(tabs, QHoverEvent(QEvent.HoverMove, center, tabs.mapToGlobal(center), previous))
-                previous = center
-                hovered = tabs.grab().toImage()
-                sample_x = round((rect.left() + 5) * scale)
-                sample_y = round(rect.center().y() * scale)
-                self.assertEqual(hovered.pixelColor(sample_x, sample_y).name(), V13_PALETTE.hover_background.lower())
-                for y in divider_rows:
-                    self.assertEqual(hovered.pixelColor(sample_x, y), idle.pixelColor(divider_x, y),
-                                     'hover should leave the bottom border continuous')
-                self.assertEqual([hovered.pixelColor(selected_x, y).name() for y in divider_rows], selected_underline)
-
-        self.scope.app.setActiveWindow(window)
-        tabs.setFocus(Qt.FocusReason.TabFocusReason)
-        self.assertTrue(tabs.hasFocus())
-        serial_requests = []
-        window.detail.serial_requested.connect(lambda: serial_requests.append(True))
-        serial_index = tabs.count() - 2
-        QTest.mouseClick(tabs, Qt.LeftButton, pos=tabs.tabRect(serial_index).center())
-        self.assertEqual(serial_requests, [True])
-        self.assertEqual(tabs.currentIndex(), 0)
-        focused = tabs.grab().toImage()
-        self.assertEqual(focused.pixelColor(divider_x, 0).name(), V13_PALETTE.border.lower())
-
-        power_requests = []
-        tabs.setTabEnabled(1, True)
-        window.detail.single_power_requested.connect(lambda: power_requests.append(True))
-        QTest.keyClick(tabs, Qt.Key_Right)
-        self.assertEqual(power_requests, [True])
-        self.assertEqual(tabs.currentIndex(), 0)
-        focused = tabs.grab().toImage()
-        self.assertEqual(focused.pixelColor(divider_x, 0).name(), V13_PALETTE.border.lower())
-        self.assertEqual([focused.pixelColor(selected_x, y).name() for y in divider_rows], selected_underline)
+        detail = window.detail
+        for width in (920, 1760):
+            window.resize(width, 760)
+            self.scope.app.processEvents()
+            controls = (detail.overview_title, detail.tools, detail.quick_environment, detail.quick_config, detail.results)
+            for index, widget in enumerate(controls):
+                self.assertTrue(widget.isVisible())
+                self.assertTrue(detail.rect().contains(widget.geometry()))
+                for previous in controls[:index]:
+                    self.assertFalse(widget.geometry().intersects(previous.geometry()))
+            self.capture(detail, 'project-tools-' + str(width))
+            self.assertEqual([a.text().rstrip('…') for a in detail.tools.menu().actions()],
+                             [a.text() for a in window.device_tool_actions])
+            self.assertTrue(all(not a.icon().isNull() for a in window.device_tool_actions))
 
     def test_global_subtabs_share_hover_and_selection(self):
         from src.ui.qt.configuration_dialog import ConfigurationDialog

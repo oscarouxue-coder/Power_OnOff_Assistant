@@ -113,6 +113,33 @@ class AiChatController:
             raise ValueError('当前批次缺少目标的唯一通道映射，请核对运行快照。')
         return EvidenceTarget(project.project_id, *binding, dut, number)
 
+    def prepare_analysis(self, project, target):
+        self.new_chat_project = project.project_id
+        panel = self.select_workspace_project(project.project_id)
+        if not panel:
+            self.workspace._feedback(project.project_id, '无法打开项目会话')
+            return
+        question = (f'请只读分析当前项目的 {target}。任务或批次 {project.run_id or "未记录"}。'
+                    '请列出已有证据、可能原因和下一步检查，缺少原批次证据时请说明。')
+        panel.analysis_button.setProperty('question', question)
+        panel.analysis_button.setToolTip(question)
+        panel.analysis_button.show()
+        if not panel._wide and panel._compact_details:
+            panel.detail_toggle.setChecked(False)
+            panel._toggle_details()
+        if (panel.view and panel.view.writable and not panel.busy and not panel.view.running
+                and not panel.view.setup_view and not panel.composer.toPlainText().strip()):
+            panel._insert_analysis()
+        self.workspace._feedback(project.project_id, '已准备通道排查问题，请核对会话与目标后发送')
+
+    def _open_history(self, identifier, job):
+        if job:
+            self.workspace.log_history.locate(identifier, job)
+        elif any(p.project_id == identifier for p in self.workspace.window.projects):
+            self.workspace.window.select_project(identifier)
+            if self.workspace.window.selected_project == identifier:
+                self.workspace.log_history.open()
+
     def open(self):
         if not self.workspace.ready or self.workspace.closing:
             return
@@ -153,6 +180,7 @@ class AiChatController:
         if created:
             dialog = AiChatDialog(project, self.workspace.window)
             dialog.configure_workspace_panel()
+            dialog.history_requested.connect(self._open_history)
             self.host.add_panel(dialog)
             self.windows[identifier] = dialog
             dialog.action_requested.connect(lambda operation, args: self.submit(dialog, operation, args))
@@ -249,7 +277,7 @@ class AiChatController:
         return False
 
     def _update_workspace_index(self):
-        projects = tuple((p.project_id, p.name) for p in self.workspace.window.projects)
+        projects = tuple((p.project_id, p.caption) for p in self.workspace.window.projects)
         workspace_panel = self.windows.get('')
         workspace_view = workspace_panel.view if workspace_panel else None
         if workspace_view and workspace_view.workspace_links is not None:

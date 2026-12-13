@@ -105,7 +105,7 @@ def plain_conclusion(client, reply, history, snapshot, stop):
         raise
     except Exception:
         pass  # The report still contains the actual checks even when summarization fails.
-    return '模型未能生成可核对的文字结论。已保留上方实际取证过程，根因待核实；可继续排查。'
+    return '模型未能生成可核对的文字结论。已保留实际取证过程，根因待核实，可继续排查。'
 
 
 def investigate(service, job, snapshot, client, history, tools, context, executor, stop, incident, records, evidence):

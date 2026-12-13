@@ -1,21 +1,22 @@
 """Details and local review of an opened run overview metric."""
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QPlainTextEdit,
+from PySide6.QtWidgets import (QMenu, QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QPlainTextEdit,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from src.ui.qt.blocker_review import FeedbackText
 from src.services.power_run_overview import matching_power_overview, power_attention_records
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.column_widths import resizable_columns
-from src.ui.qt.theme import label
+from src.ui.qt.theme import button, label
 
 
-POWER_METRIC_LABELS = {'success': '成功', 'failure': '失败', 'attention': '当前异常'}
+POWER_METRIC_LABELS = {'success': '累计成功', 'failure': '历史失败', 'attention': '当前异常'}
 
 
 class PowerMetricDetailDialog(QDialog):
     review_requested = Signal(object, str)
+    related_requested = Signal(str, object)
     reread_requested = Signal(str, str)
 
     def __init__(self, project, metric, parent):
@@ -98,6 +99,25 @@ class PowerMetricDetailDialog(QDialog):
         layout.addWidget(self.empty, 1)
         self.empty.setVisible(not self.has_records)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        self.shortcuts = {}
+        if metric == 'attention':
+            actions = QHBoxLayout()
+            for key, title in (('logs', '查看相关日志…'), ('serial', '定位串口…'), ('ai', '准备 AI 分析…')):
+                control = button(title, lambda checked=False, action=key: self._related(action))
+                actions.addWidget(control)
+                self.shortcuts[key] = control
+            actions.addStretch()
+            layout.addLayout(actions)
+        self.related = button('异常操作')
+        menu = QMenu(self.related)
+        for key, title in (('copy', '复制异常摘要'), ('logs', '查看相关任务日志…'),
+                           ('serial', '查看串口日志…'), ('ai', '交给 AI 分析…')):
+            item = menu.addAction(title, lambda checked=False, action=key: self._related(action))
+            if key == 'serial':
+                self.serial_action = item
+        self.related.setMenu(menu)
+        close.addButton(self.related, QDialogButtonBox.ButtonRole.ActionRole)
+        self.related.setVisible(False)
         self.review_button = close.addButton('标记为已核对…', QDialogButtonBox.ButtonRole.ActionRole)
         self.review_button.clicked.connect(self._confirm_review)
         self.reread_button = close.addButton('重新读取', QDialogButtonBox.ButtonRole.ActionRole)
@@ -130,8 +150,18 @@ class PowerMetricDetailDialog(QDialog):
         if self.attention_records and 0 <= row < len(self.attention_records):
             return self.attention_records[row]
 
+    def _related(self, key):
+        record = self._selected_record()
+        if record:
+            self.related_requested.emit(key, record)
+
     def _update_review_controls(self):
         record = self._selected_record()
+        self.related.setVisible(bool(record))
+        self.serial_action.setEnabled(bool(record and record.channel is not None))
+        for key, control in self.shortcuts.items():
+            control.setVisible(bool(record))
+            control.setEnabled(key != 'serial' or self.serial_action.isEnabled())
         show = bool(record and record.channel is None and self.unknown_task)
         eligible = bool(show and record.review_target)
         self.review_button.setVisible(show)
@@ -251,9 +281,12 @@ class PowerMetricDetailDialog(QDialog):
             self._update_review_controls()
         if self.attention_records is not None and 0 <= row < len(self.attention_records):
             record = self.attention_records[row]
+            subject = ' · '.join(dict.fromkeys(filter(None, (
+                record.label, self._channel(record.channel) if record.channel is not None else ''))))
             lines = [f'异常事件：{record.event}', f'原因：{record.reason}']
             if record.time:
                 lines.insert(0, f'时间：{record.time}')
+            lines.insert(0, f'{subject} · 待核对')
             if record.stage:
                 lines.append(f'执行阶段：{record.stage}')
             if record.cycle:

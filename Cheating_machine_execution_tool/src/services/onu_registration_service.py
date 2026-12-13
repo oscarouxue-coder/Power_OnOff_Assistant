@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
+import re
 import threading
 import time
 from typing import Callable, Iterable, Optional, Sequence, Type
 
 from src.core.zte_c300_onu import ZteC300OnuDriver
+from src.core.zte_c600_onu import MAX_ONU_ID as C600_MAX_ONU_ID
 from src.core.zte_c600_onu import ZteC600OnuDriver
 from src.core.zte_olt_registered_query import RegisteredOnuQuerySession
 from src.core.zte_olt_telnet import (
@@ -41,6 +44,25 @@ def driver_for_family(family: str):
         raise ValueError(f"不支持的 OLT 型号：{family}") from exc
 
 
+def _preview_id_occupant(driver, session, request, number):
+    pon = request.onu.pon_interface
+    command = f"show gpon onu baseinfo {pon} {number}"
+    output = session.execute(command, timeout=30, fail_on_cli_error=False)
+    identities = driver.parse_baseinfo(output)
+    expected = f"{pon.casefold().replace('olt', 'onu')}:{number}"
+    if len(identities) == 1 and identities[0]['interface'].casefold() == expected and not CLI_ERROR_RE.search(output):
+        return identities[0]
+    # A known empty-record response must stand alone apart from the echo and prompt.
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    replies = [line for line in lines if line != command and not line.endswith(("#" + command, ">" + command)) and not re.fullmatch(r"[^\s#>]+[#>]", line)]
+    if len(replies) == 1 and driver.deleted_if_baseinfo_empty(replies[0]) and re.fullmatch(
+            r"(?:%(?:Error|Code)\s+[\w-]+\s*:\s*)?(?:ONU data is null|No related information to show)\.?",
+            replies[0], re.I):
+        return None
+    detail = " ".join(replies)[-240:] or "空回显"
+    raise ValueError(f"{pon} / {request.onu.serial_number}：无法确认 ONU ID {number} 是否空闲，OLT 回显：{detail}")
+
+
 class OnuRegistrationService:
     def __init__(
         self,
@@ -56,6 +78,68 @@ class OnuRegistrationService:
 
     def _log(self, family: str, message: str) -> None:
         self.logger(f"[ONU注册][{family}] {message}")
+
+    def resolve_preview_ids(self, connection, requests, starting_id, cancel_event):
+        """Resolve explicit and automatic IDs in one read-only OLT session."""
+        if not requests:
+            raise ValueError("请先选择要注册的 ONU")
+        family = requests[0].family
+        driver = driver_for_family(family)
+        reserved = {(r.onu.pon_interface.casefold(), r.onu_id) for r in requests if r.onu_id is not None}
+        if len(reserved) != sum(request.onu_id is not None for request in requests):
+            raise ValueError("同一 PON 内的手填 ONU ID 重复")
+        next_id = {}
+        resolved = []
+
+        def check_stop():
+            if cancel_event is not None and cancel_event.is_set():
+                raise OperationCancelled("已停止查询 ONU ID")
+
+        for request in requests:
+            candidate = replace(request, onu_id=starting_id) if request.onu_id is None else request
+            errors = driver.validate_request(candidate)
+            if family == OLT_FAMILY_C300 and candidate.onu.onu_interface.split(":")[0].casefold() != (
+                    candidate.onu.pon_interface.casefold().replace("gpon-olt_", "gpon-onu_")):
+                errors.append("C300 ONU 接口与所选 PON 不一致")
+            if errors:
+                raise ValueError(f"{request.onu.pon_interface} / {request.onu.serial_number}：" + "；".join(errors))
+        check_stop()
+        self._log(family, "开始只读核对注册预览的 ONU ID")
+        session_type = RegisteredOnuQuerySession if self.session_type is ZteOltTelnetSession else self.session_type
+        try:
+            with session_type(connection, logger=lambda line: self._log(family, line), cancel_event=cancel_event) as session:
+                for request in requests:
+                    pon = request.onu.pon_interface
+                    key = pon.casefold()
+                    serial = request.onu.serial_number
+                    auto = request.onu_id is None
+                    number = next_id.get(key, starting_id) if auto else request.onu_id
+                    while True:
+                        check_stop()
+                        if auto and family == OLT_FAMILY_C600 and number > C600_MAX_ONU_ID:
+                            raise ValueError(f"{pon} / {serial}：从起始 ONU ID {starting_id} 到 {C600_MAX_ONU_ID} 已无可分配空号")
+                        if auto and (key, number) in reserved:
+                            number += 1
+                            continue
+                        item = _preview_id_occupant(driver, session, request, number)
+                        check_stop()
+                        if item:
+                            occupied = f"{pon} / ONU ID {number} 已存在：type {item['type']} sn {item['serial_number']}"
+                            if not auto:
+                                raise ValueError(f"{serial} 手填编号冲突，{occupied}")
+                            self._log(family, "自动分配跳过 " + occupied)
+                            number += 1
+                            continue
+                        break
+                    if auto:
+                        next_id[key] = number + 1
+                    resolved.append(replace(request, onu_id=number))
+                    self._log(family, f"预览编号：{serial} · {pon} · ONU ID {number}")
+            check_stop()
+        except Exception as error:
+            self._log(family, f"预览查号未完成：{error}")
+            raise
+        return tuple(resolved)
 
     def test_connection(
         self,
@@ -339,7 +423,10 @@ class OnuRegistrationService:
                 all_outputs.extend(precheck_outputs)
                 precheck_errors = driver.validate_precheck(request, precheck_outputs)
                 if precheck_errors:
-                    raise RuntimeError("；".join(precheck_errors))
+                    self._log(family, "注册预检未通过：" + "；".join(precheck_errors))
+                    return OnuOperationResult(False, "注册预检未通过，请重新生成命令预览：" + "；".join(precheck_errors),
+                                              commands=tuple(all_commands), output="\n\n".join(all_outputs),
+                                              error_kind="precheck")
 
             # 预检全部通过后，才按固定顺序逐台配置、等待上线并回读。
             for index, request in enumerate(items, 1):

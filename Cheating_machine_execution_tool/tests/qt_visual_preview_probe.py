@@ -312,6 +312,33 @@ class ProjectOverviewTests(unittest.TestCase):
         self.window.show_dashboard()
         self.assertIsNone(detail._metric_dialog)
 
+    def test_project_overview_task_links_and_analysis_preserve_operator_input(self):
+        from src.models.qt_ai_chat import ChatSessionView, ChatWorkspaceView
+        from src.ui.qt.ai_chat_dialog import AiChatDialog
+        dialog = AiChatDialog(self.power, self.window)
+        dialog.show()
+        self.addCleanup(dialog.close)
+        session = ChatSessionView('s', '问题', 'DUT01', 'fixture', '已完成')
+        view = ChatWorkspaceView((session,), 's', (), writable=True, task_links=(('已受理', 'original'),))
+        dialog.show_view(view)
+        dialog.set_busy(False)
+        requests = []
+        dialog.history_requested.connect(lambda project, job: requests.append((project, job)))
+        dialog.task_button.click()
+        self.assertEqual(requests, [(self.power.project_id, 'original')])
+        dialog.show_view(replace(view, task_links=(('待核实', ''), ('另一任务', 'other'))))
+        dialog.task_button.menu().actions()[0].trigger()
+        self.assertEqual(requests[-1], (self.power.project_id, ''))
+        dialog.show_view(replace(view, task_links=()))
+        self.assertTrue(dialog.task_button.isHidden())
+        dialog.analysis_button.setProperty('question', '请分析 DUT01 的原批次')
+        dialog.composer.setPlainText('保留输入')
+        dialog.analysis_button.click()
+        self.assertEqual(dialog.composer.toPlainText(), '保留输入')
+        dialog.composer.clear()
+        dialog.analysis_button.click()
+        self.assertIn('DUT01', dialog.composer.toPlainText())
+
     def test_current_attention_shows_full_scoped_received_events(self):
         from src.models.workbench_presentation import AttentionView
         reason = '电源初始化失败：' + '模拟原始错误细节' * 100
@@ -329,7 +356,16 @@ class ProjectOverviewTests(unittest.TestCase):
         self.assertLessEqual(dialog.height(), dialog.screen().availableGeometry().height())
         self.assertIn(reason, dialog.record_text.toPlainText())
         self.assertIn('原回执', dialog.record_text.toPlainText())
+        self.assertFalse(dialog.serial_action.isEnabled())
+        self.assertFalse(dialog.shortcuts['serial'].isEnabled())
+        self.assertTrue(dialog.shortcuts['logs'].isVisible())
         dialog.table.setCurrentCell(1, 0)
+        self.assertTrue(dialog.serial_action.isEnabled())
+        self.assertTrue(dialog.shortcuts['serial'].isEnabled())
+        selected = []
+        dialog.related_requested.connect(lambda key, row: selected.append((key, row)))
+        dialog.shortcuts['ai'].click()
+        self.assertEqual(selected, [('ai', channel)])
         self.assertIn('轮次：8', dialog.record_text.toPlainText())
         self.assertIn('PON 注册超时', dialog.record_text.toPlainText())
         self.assertNotIn(reason, dialog.record_text.toPlainText())
@@ -369,6 +405,9 @@ class ProjectOverviewTests(unittest.TestCase):
                     self.assertEqual(caption.accessibleName(), self.power.progress_text)
                     self.assertIn('font-size: 20px', caption.text())
                     self.assertIn('DUT03 PON 注册超时', detail.stage.text())
+                    self.assertTrue(detail.issue.isVisible())
+                    self.assertIn('DUT03', detail.issue_text.text())
+                    self.assertIn('PON 注册超时', detail.issue_text.text())
                 else:
                     self.assertTrue(panel.title.isVisible())
                     self.assertIn('全业务老化 · 监测中', panel.title.text())
@@ -386,9 +425,17 @@ class ProjectOverviewTests(unittest.TestCase):
                     self.assertEqual(detail.test_type_panel.presence.rowCount(), 4)
                     self.assertEqual(detail.test_type_panel.table.rowCount(), 4)
                 metrics = detail.aging_metrics if name == 'aging-running' else detail.cycle_metrics
-                for first, second in combinations(metrics.cards, 2):
-                    self.assertFalse(first.geometry().intersects(second.geometry()))
-                self.assertTrue(all(metrics.rect().contains(frame.geometry()) for frame in metrics.cards))
+                if name == 'idle':
+                    self.assertTrue(metrics.isHidden())
+                    self.assertTrue(detail.progress_text.isVisible())
+                    self.assertEqual(detail.progress_text.text(), self.idle.progress_text)
+                    self.assertTrue(detail.summary.geometry().bottom() < detail.channel_card.geometry().top())
+                    self.assertTrue(detail.channel_title.text().startswith('通道配置'))
+                else:
+                    self.assertTrue(metrics.isVisible())
+                    for first, second in combinations(metrics.cards, 2):
+                        self.assertFalse(first.geometry().intersects(second.geometry()))
+                    self.assertTrue(all(metrics.rect().contains(frame.geometry()) for frame in metrics.cards))
                 self._capture_overview(name, evidence)
                 viewport = detail.execution_scroll.viewport()
                 if name == 'power-running':
@@ -475,7 +522,17 @@ class ProjectOverviewTests(unittest.TestCase):
         batch_entry = replace(entry, message='批次关联事件', run_id='job-receipt', batch_id=self.power.run_id)
         log.append_batch((batch_entry,))
         self.assertIn(batch_entry.message, log.text.toPlainText())
+        if log.expanded:
+            log.toggle_expanded()
+        self.assertIn(batch_entry.message, log.preview.text())
+        self.assertTrue(log.level.isHidden() and log.search.isHidden() and log.scope.isHidden())
+        log.append_batch((replace(entry, message='别的任务', run_id='old'),))
+        self.assertIn(batch_entry.message, log.preview.text())
         log.search.setText('无匹配')
+        self.assertIn('暂无日志', log.preview.text())
+        log.toggle_expanded()
+        self.assertEqual(log.search.text(), '无匹配')
+        self.assertFalse(log.scope.isHidden())
         self.assertEqual(log.text.toPlainText(), '')
         log.search.clear()
         self.window.select_project(AGING)
@@ -661,6 +718,17 @@ class DashboardPriorityTests(unittest.TestCase):
         self.assertEqual(self.board.summary.accessibleName(), caption)
         self.board.state_filter.setCurrentIndex(self.board.state_filter.findData(''))
         self.board.cards_button.click()
+        regular = self.board.cards.gridSize().height()
+        self.board.compact_button.click()
+        self.assertTrue(self.board.cards.compact)
+        self.assertLess(self.board.cards.gridSize().height(), regular)
+        if os.environ.get('DUTPILOT_QT_MONITOR_CAPTURE'):
+            self.board.clear_project_filter()
+            QTest.qWait(50)
+            self.assertTrue(self.window.grab().save(str(Path(os.environ['DUTPILOT_QT_MONITOR_CAPTURE']) / 'compact.png')))
+            self.board.search.setText(self.aging.name)
+        self.board.cards_button.click()
+        self.assertEqual(self.board.cards.gridSize().height(), regular)
         QTest.qWait(25)
         first_card = self._index_for(AGING)
         QTest.mouseClick(self.board.cards.viewport(), Qt.MouseButton.LeftButton,

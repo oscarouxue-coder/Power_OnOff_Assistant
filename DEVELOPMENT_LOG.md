@@ -1,5 +1,167 @@
 # 开发记录
 
+## 2026-12-13 - DUTPilot V1.3.2 本地构建候选
+
+- 纳入当前 Qt 工作台、独立工具、项目向导、AI 对话与报告、ONU 等已记录改动。本轮仅本地构建，不打标签、不推送、不发布。
+- 同步 Qt 应用版本、便携版本说明、Windows 文件和产品版本、VS Code 启动项、根 README、更新客户端单测及 Qt 同版检查。涉及主源码目录的 `src/ui/qt/application.py`、`line_check_assistant/packaging_assets/QT_VERSION_INFO.txt`、`QT_PE_VERSION.txt`、`tests/test_app_update.py`、`tests/qt_workbench_probe.py` 和 `scripts/capability_gui_actions.json`，以及根目录的 `.vscode/launch.json`、`README.md`、`PROJECT_STATUS.md` 和本记录。
+- 标准脚本 `-CheckOnly` 确认独立 Qt 构建环境和锁定依赖通过。首次专项发现版本变更导致应用文件摘要失效，比对 956 项动作后确认仅该文件摘要改变。用 `scripts/verify_capability_coverage.py --update` 同步，通过能力检查和 `scripts/run_tests.py test_app_update test_capability_coverage` 全部 51 项复测。Qt 三档专项、提交门禁与产物证据归档到 `validation/qt_v132_local_20261213/`，以实际报告为准。现场验收状态保持。
+- 首轮 Qt 100% 的 230 项中，报告切换用例因段落空行丢失而失败。`src/ui/qt/ai_reply_text.py` 恢复聊天和诊断报告中的段落换行，空行使用紧凑行高，保留原始报告、业务动作和测试断言。`src/ui/qt/independent_tools.py` 移除文件末尾额外空行。能力清单复核通过，Windows 私有桌面复测报告切换、对话与报告共用样式、摘要及表格 3 项均通过。修正前的验证批次不用于提交，修正后的三档验证单独记录到 `final/`。
+- 后续 Qt 125% 模拟停止回归发现任务已停止时可能读到更新前的运行记录，原用例独立运行 5 次复现 1 次。`src/services/qt_workspace_adapter.py` 在取得活动列表和任务记录前先轮询一次执行结果，`src/services/qt_execution_adapter.py` 复用该次结果生成界面，保留原 `present` 调用方式。设备命令、停止及资源释放逻辑保持。私有桌面 125% 原断言连续 10 次通过。首批 150% 会话刷新曾超时，单独复测 3 次通过。两个修正一并纳入 `verified/` 批次，前两批不作为交付依据。
+
+## 2026-12-13 - 优化 Qt 诊断报告和对话阅读体验
+
+- 类型为优化。长报告可能在分析前列出整批采样和排查记录，普通问答的标题也容易盖过实际答案。
+- 本地对话优先直接回答，批量查询先汇总。诊断使用原模型请求输出三行摘要，Qt 在浅色区域突出 AI 判断、关键依据与优先检查。实际恢复、人工确认、取证过程和原始证据分别展示。保留原存储、交接、审批、工具执行和设备操作流程。旧记录按已知程序段落重排，未识别的内容保留。Qt 使用可选中的原生表格，未完整的表格按文本显示。
+- 本轮改动文件如下，源码相对主源码目录，已有工作区改动保留。
+  - `src/services/ai_reply_guidance.py`
+  - `src/services/ai_conversation_service.py`
+  - `src/services/workspace_model_turn.py`
+  - `src/services/ai_diagnostic_service.py`
+  - `src/services/ai_investigation.py`
+  - `src/services/qt_ai_reports.py`
+  - `src/models/qt_ai_reports.py`
+  - `src/utils/ai_chat_markdown.py`
+  - `src/ui/qt/ai_reply_text.py`
+  - `src/ui/qt/ai_chat_transcript.py`
+  - `src/ui/qt/ai_report_dialog.py`
+  - `tests/test_ai_chat_markdown.py`
+  - `tests/test_goal_investigation.py`
+  - `tests/qt_workbench_probe.py`
+  - `scripts/verify_qt_migration.py`
+  - `scripts/verify_baseline.py`（仅补编译清单）
+  - `scripts/capability_gui_actions.json`
+  - `line_check_assistant_README.md`
+  - `../ACCEPTANCE_BASELINE.md`
+  - `../PROJECT_STATUS.md`
+  - `../DEVELOPMENT_LOG.md`
+- 验证方法为 `python -m py_compile` 检查上述 16 个 Python 文件，`python scripts/run_tests.py` 运行 Markdown、报告、聊天、监控、交接与迁移契约等 252 项，后续 `python scripts/run_tests.py test_goal_investigation test_ai_chat_markdown test_ai_report_presentation test_capability_coverage` 复测 35 项（部分重叠）。均通过。复核 956 项动作与回调不变，`python scripts/verify_capability_coverage.py --update` 仅刷新两个界面文件的摘要，矩阵内容未变，复跑覆盖检查及 `git diff --check` 通过。
+- 首轮修正缩进及选错的原生测试类名后复验。Qt 私有桌面 100%、125%、150% 各 10 项通过，包括 9、10、12 磅、窄窗、流式刷新、焦点、预览和网页引用。各档进程退出有 1 条 GC 未回收对象警告，隔离守卫无违规。本地对比报告在 `validation/qt_ai_reading_20261213/REPORT.md`。核对目录、Git 和引用后，19 张过程 PNG 已按回收站方式清理，保留报告引用的 10 张。
+- 后续需核对真实模型、现场设备和长时阅读体验，跟踪测试进程退出警告。未运行完整基线、全量 Qt 迁移专项或打包，既有完整验证记录保持。
+
+## 2026-12-13 - Qt 工作台状态展示与操作流程优化
+
+- 独立工具和项目工具分开标注。成功导入后显示来源并取消勾选「记住密码」，区分仅本次使用与保存为默认。批次统计依据同一任务、通道和完整回执，分开呈现累计成功、历史失败和当前异常。
+- 详情页按任务状态展示准备情况、执行进度、异常原因和结束时间。支持展开复制原批次信息、收起日志查看当前筛选的最新一行。总览增加紧凑卡片，建项向导支持返回已走过的步骤和分组复核。异常详情可直达日志、串口及 AI 草稿，不自动派发。
+- 变更文件以主源码目录为起点，保留工作区原有改动。
+  - `src/models/` 下的 `workbench_presentation.py`。
+  - `src/services/` 下的 `independent_tools.py`、`power_run_overview.py`、`qt_execution_adapter.py`、`qt_workspace_adapter.py`、`workbench_guidance.py`。
+  - `src/ui/qt/` 下的 `dashboard.py`、`independent_tools.py`、`log_panel.py`、`main_window.py`、`power_metric_detail.py`、`project_detail.py`、`project_wizard.py`、`showcase_components.py`。
+  - `tests/` 下的 `qt_project_wizard_probe.py`、`qt_visual_preview_probe.py`、`qt_workbench_probe.py`、`test_qt_execution_adapter.py`、`test_qt_workspace_adapter.py`、`test_workbench_status.py`。
+  - `scripts/` 下的 `verify_capability_coverage.py`。
+  - `scripts/capability_gui_actions.json`、`line_check_assistant_README.md`、根目录 `CAPABILITY_COVERAGE.md`、`GUI_DESIGN_GUIDELINES.md`、`ACCEPTANCE_BASELINE.md`、`PROJECT_STATUS.md`、`DEVELOPMENT_LOG.md` 和 `.claude/plans/qt-workbench-experience-20261213.md`。
+- 局部编译通过。执行 `python scripts/verify_capability_coverage.py --update` 并移除更新参数复查通过。`python scripts/run_tests.py test_workbench_status test_qt_execution_adapter test_qt_workspace_adapter test_power_run_overview test_capability_coverage test_qt_channel_evidence` 通过 220 项。`git diff --check` 通过。
+- 首轮发现旧标题、状态控件显隐、焦点和缩放像素对照问题。按状态核对显示和展开后的筛选导出，确认真实焦点并在尺寸校验后对照整张卡片。150% 下 AI 补充取消回执出现一次「派发未核实」，同档单项重复三次和整组复测均通过，原因待观察。未改 AI 取消逻辑或放宽该项断言。
+- 私有桌面三档重点场景各通过 23 项。执行 `python scripts/verify_qt_migration.py --output validation/workbench_experience_20261213/verified`，100%、125%、150% 各通过 229 项，无必测缺失或窗口隔离违规。补充旧快照异常摘要后另跑 100% 原生整组，229 项通过。相关专项有重叠，未合并计数。
+- 本机报告 `Cheating_machine_execution_tool/validation/workbench_experience_20261213/REPORT.md`。报告写入并确认路径、Git 状态、引用和失败场景复验后，通过 Windows 回收操作清理本批 1468 张过程 PNG，保留报告引用的 8 张和测试日志。未提交、运行完整基线、打包、操作真实设备或长期挂测，现场复验见验收清单。
+
+## 2026-12-13 - 合并开关机项目的测试配置入口
+
+- 类型：优化
+- 背景：顶部「测试配置…」与右侧「编辑配置…」打开同一项目编辑器，后者容易被误解为可以修改任务快照。
+- 完成内容：开关机项目统一从顶部编辑，右侧保留配置摘要和原批次查看入口。老化计划与完整测试项用途不同，保留各自入口。未改变配置保存和任务执行逻辑。
+- 修改文件：
+  - `Cheating_machine_execution_tool/src/ui/qt/project_detail.py`
+  - `Cheating_machine_execution_tool/tests/qt_workbench_probe.py`
+  - `Cheating_machine_execution_tool/scripts/capability_gui_actions.json`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法：在主源码目录执行 `python -m py_compile src/ui/qt/project_detail.py tests/qt_workbench_probe.py`、`python scripts/verify_capability_coverage.py --update` 及不带参数复查、`python scripts/run_tests.py test_capability_coverage` 和 `git diff --check`。用 `run_gui_child` 在 Windows 私有桌面运行项目刷新、宽窄工具栏、快捷操作、配置重开、属性配置与草稿恢复专项。
+- 验证结果：编译、能力检查、3 项能力测试及差异检查通过。100%、125%、150% 缩放各 6 项 Qt 专项通过，无窗口隔离违规。未生成过程 PNG，清理和保留均为 0 张。未运行完整基线、打包或操作真实设备。
+- 后续待办：无。
+
+## 2026-12-13 - Qt 顶栏设备工具和项目详情入口
+
+- 顶栏「设备工具」支持无项目使用六项工具。项目详情用「运行概览」标题和「项目工具」菜单。两类窗口分开复用，确认绑定原目标，保留原预检、资源准入、设备操作和停止流程。
+- 已打开项目、最近项目和本地文件只读取已保存版本。仅本次使用不覆盖独立设置。显式保存时保留账号，密码按选择使用 Windows 用户加密。独立工具执行记录同时进入工作台日志及各自的日期目录。独立电源按实际任务临时登记物理输出，异常退出遗留占用须重新取得全部相关系统锁。
+- 下列路径相对于 Cheating_machine_execution_tool。
+- `src/ui/qt/` 下的 `independent_tools.py`、`main_window.py`、`project_detail.py`、`theme.py`、`workspace_controller.py`、`blocker_review.py`、`parameter_writer_controller.py`、`onu_query_controller.py`、`serial_terminal_dialog.py`、`parameter_writer_dialog.py`、`onu_query_dialog.py`、`firmware_upgrade_dialog.py`。
+- `src/services/` 下的 `independent_tools.py`、`project_store.py`、`qt_workspace_adapter.py`、`qt_execution_adapter.py`、`qt_firmware_upgrade.py`、`qt_onu_query.py`、`qt_parameter_writer.py`、`qt_serial_terminal.py`、`workspace_event_log.py`、`workspace_resources.py`、`capability_catalog.py`、`chat_business_catalog.py`。
+- `scripts/` 下的 `verify_baseline.py`、`verify_capability_coverage.py`、`verify_qt_migration.py`。
+- `tests/` 下的 `qt_function_icons_probe.py`、`qt_project_wizard_probe.py`、`qt_workbench_probe.py`、`test_qt_workspace_adapter.py`、`test_capability_coverage.py`。
+- 同步 scripts/capability_gui_actions.json、line_check_assistant_README.md，以及根目录的 GUI_DESIGN_GUIDELINES.md、CAPABILITY_COVERAGE.md、PROJECT_STATUS.md、ACCEPTANCE_BASELINE.md 和本记录。目标、凭据留存及配置来源标为本机人工控制，未新增远程授权。
+- 过程复验发现串口当前标签误作运行状态、菜单对象生命周期、跨项目问答配置校验及工作台销毁引用计数问题，已修复并使用原有确认和隔离规则复测。异步审批状态曾返回「处理中」，保留原断言与业务行为，相关 32 项复测通过。
+- 局部 py_compile 32 个文件、verify_capability_coverage.py --update 与复查、git diff --check 通过。scripts/run_tests.py 业务及工作区专项 407 项通过。独立配置及日志等专项 16 项、150% 窗口释放和入口复测 3 项通过。私有桌面 100%、125%、150% 缩放各 6 项入口专项通过，scripts/verify_qt_migration.py 修正控制器释放断言后 100% 整组 229 项通过。125% 与 150% 整组出现会话刷新、模拟停止等待超时或通道卡片像素比较波动。按原断言直接复测分别 2 项与 4 项通过。再按同一清单分 5 个独立私有桌面进程顺序复验，125% 有会话管理与通道卡片像素两项失败，150% 会话管理刷新等待超时。两档各复测 5 项，停止、模块选择、菜单像素和引用释放均通过，会话管理仍超时。之后在全新私有桌面单独复验会话管理，两档均通过。未调整原有超时和断言，整组仍未通过。项目执行使用模拟设备，未连接真实硬件、打包或长时间挂测。未执行 Git 提交专用完整基线。
+- 报告位于 validation/independent_tools_20261213/REPORT.md。复验后核对 Git 范围和报告引用，将本轮共 1501 张过程 PNG 移入回收站，保留报告引用的 4 张工具截图和 2 张会话复验截图、各次测试结果和隔离证据。
+
+## 2026-12-12 - Qt 工作台常用操作、原任务定位与交接
+
+- 目标为减少重复选项目、打开配置区和重新查找异常的步骤，避免选错同名项目或批次。项目树与总览搜索分开，统计可点选，重复名加目录后缀，查看配置与进入编辑分开。按可用宽度调整工具入口，并提供已保存配置缺项提示和启动受限原因。
+- 通道右键、当前异常和 AI 任务详情按原项目和任务查询。异常可复制、按时间查日志、定位已有串口页签或准备未发送的排查问题。保留草稿、既有确认、资源准入和安全停止。模板索引复用型号版本、向导和原另存服务，测试结果支持复制快照和后台导出新文件。
+- 文件范围以 Cheating_machine_execution_tool 为基准。模型为 src/models 下的 qt_ai_chat、qt_log_history、workbench_presentation。服务为 src/services 下的 qt_ai_chat、qt_log_export、qt_log_history、qt_project_wizard_service、qt_workspace_adapter 和新增 workbench_guidance。界面为 src/ui/qt 下的 ai_chat_controller、ai_chat_dialog、dashboard、dut_configuration_dialog、log_history_dialog、log_panel、main_window、power_metric_detail、project_detail、project_templates_page、project_wizard_controller、serial_terminal_dialog、theme、workspace_controller。
+- 脚本及测试涉及 scripts 下的 verify_baseline（只登记新文件）、verify_capability_coverage、verify_qt_migration、capability_gui_actions.json，以及 tests 下的 qt_function_icons_probe、qt_project_wizard_probe、qt_visual_preview_probe、qt_workbench_probe、test_qt_log_history、test_qt_workspace_adapter、test_workbench_status。同步根目录 CAPABILITY_COVERAGE.md、PROJECT_STATUS.md、ACCEPTANCE_BASELINE.md、本记录和操作员说明 line_check_assistant_README.md。保留工作区已有 ONU 与监控改动。
+- 验证中修正了历史查询旧签名兼容、缺少 caption 的旧数据、导出语法和窄窗布局问题，更新同名来源和环境配置入口断言。工作区 ONU 两项模拟用例补充只读查号回执。曾出现会话刷新和模拟任务停止超时，原断言单独复测均通过。
+- Qt 开发环境局部编译 33 个 Python 文件通过。verify_capability_coverage.py --update 及复查通过。scripts/run_tests.py 运行日志历史、工作区、聊天、状态与能力清单共 205 项通过。私有桌面 100%、125%、150% 各 17 项工作台界面专项通过。scripts/verify_qt_migration.py 最终三档缩放各 228 项通过，每档 655 个受管窗口，无缺项或隔离违规。
+- 本机报告为 validation/workbench_ux_verified_20261212/REPORT.md。核对报告引用和 Git 状态后，将本轮 1148 张过程 PNG 移入回收站，保留报告引用的 8 张截图、各档结果和测试输出。未执行提交专用完整基线，未操作真实设备、发送外部请求、打包、运行发行程序或进行现场长稳验收。
+
+## 2026-12-12 - 项目侧栏显示 AI 自动监控徽标
+
+- 确认启用后，浅青色「AI」徽标显示在对应项目的运行图标左侧。启用和关闭均随工作区快照刷新，等待测试、搜索、切换项目和分组时按项目身份显示。悬停提示和无障碍描述同步。
+- 修改文件（主源码目录内）：`src/services/ai_diagnostic_service.py`、`src/services/qt_workspace_adapter.py`、`src/models/workbench_presentation.py`、`src/ui/qt/main_window.py`、`tests/test_qt_workspace_adapter.py`、`tests/qt_workbench_probe.py`、`scripts/verify_qt_migration.py`、`scripts/capability_gui_actions.json`、`line_check_assistant_README.md`，并更新本记录。项目快照读取现有诊断开关，不创建会话或查询审批队列。核对 925 条 GUI 动作，仅侧栏主窗口的 15 处文件指纹更新。
+- 专项结果：`scripts/run_tests.py` 的双项目启停与监控模型切换 2 项通过。Windows 原生 Qt 非输入桌面在 100%、125%、150% 各通过 4 项，覆盖徽标位置与消失、分组迁移、选中与悬停、原树行高亮和监控确认。局部编译、GUI 能力覆盖与差异格式检查通过。本轮未运行完整基线。
+- 侧栏原生截图按缩放保留 6 张，供人工比对：[100%](Cheating_machine_execution_tool/validation/project_monitor_badge_20261212/scale-1)、[125%](Cheating_machine_execution_tool/validation/project_monitor_badge_20261212/scale-1.25)、[150%](Cheating_machine_execution_tool/validation/project_monitor_badge_20261212/scale-1.5)。其余 6 张由关联专项生成的过程截图已移入回收站。
+
+## 2026-12-12 - 修复已注册 ONU 查询遇到缩进提示符时超时
+
+- 类型：BUG 修复。
+- 背景：C600 在 PON 1/1/5 的三次查询中均返回了 ONU 定义，末行 `ZXAN#` 前有 10 个空格，程序持续等待直至查询超时。
+- 完成内容：只读查询会话记录登录提示符时去除缩进，匹配回包末行时接受前导空格或制表符，仍核对完整的本机会话提示符。补充登录与命令缩进不同、现场配置块分包和继续批量读取状态的回归。
+- 修改文件（相对仓库根）：
+  - `Cheating_machine_execution_tool/src/core/zte_olt_registered_query.py`
+  - `Cheating_machine_execution_tool/tests/test_onu_registered_query.py`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法：从主源码目录运行 `python scripts/run_tests.py test_onu_registered_query test_onu_registration_service test_onu_batch_registration_service`，对两个 Python 文件执行 `py_compile`，检查本轮差异格式，并离线回放本机工作区日志中三段失败回包的末尾。
+- 验证结果：新增两项回归在修复前均失败，修复后 96 项专项全部通过。三段现场回包均识别到末行，脱敏服务用例取得 ONU 100、101 的状态。局部编译及差异格式检查通过。本轮未运行完整基线。
+- 后续待办：现场使用更新后的源码复验 C600 已注册 ONU 列表。
+
+## 2026-12-12 - 预览时查询并分配空闲 ONU ID
+
+- 类型：功能。
+- 背景：批量注册从 10 起号时，现场 PON 已有 ONU 占用 10，原预览直到注册预检才发现冲突。
+- 完成内容：Qt 确认查询范围后，在可停止的只读任务中逐个核对编号。C300、C600 各 PON 从起始值向上找，为手填项留位，跳过在线及离线占用。受控 ONU 预览共用查号服务，执行前从当前操作身份的预览回执恢复编号并核实摘要。旧版能力预览需重新生成。整批写前复核发现冲突后可重新预览；下发后的不确定结果保留待核实状态。
+- 修改文件（`src/`、`scripts/`、`tests/` 相对主源码目录）：
+
+  - `src/core/zte_c600_onu.py`
+  - `src/services/onu_batch_registration_service.py`
+  - `src/services/onu_registration_service.py`
+  - `src/services/qt_onu_query.py`
+  - `src/services/qt_onu_registration.py`
+  - `src/services/capability_jobs.py`
+  - `src/services/capability_onu_services.py`
+  - `src/ui/qt/onu_query_controller.py`
+  - `src/ui/qt/onu_query_dialog.py`
+  - `tests/test_capability_onu.py`
+  - `tests/test_onu_registration_service.py`
+  - `tests/test_qt_onu_query.py`
+  - `tests/qt_workbench_probe.py`
+  - `scripts/verify_capability_coverage.py`
+  - `scripts/capability_gui_actions.json`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `CAPABILITY_COVERAGE.md`
+  - `PROJECT_STATUS.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `DEVELOPMENT_LOG.md`
+
+- 验证方法：运行 `python scripts/run_tests.py test_qt_onu_query test_capability_onu test_onu_registration_service test_onu_batch_registration_service test_onu_command_edit_service`。通过 `run_gui_child` 在 Windows 私有桌面执行 `qt_workbench_probe.QtProjectWorkspaceTests` 中的批量注册预览、C300 离线清理和双型号保存策略三项，分别设置 100%、125%、150% 缩放。执行修改文件局部编译、能力覆盖更新与复核、差异格式检查。
+- 验证结果：132 项专项通过，受控 ONU 接口 12 项另行复验通过。Qt 三档各 3 项通过，每档 6 个受管窗口，隔离违规 0 项。模拟验证起始 10 且 10、12 被占时分配 11、13，以及手填冲突、跨 PON、边界、异常回显、停止与抢占后的整批写前拦截。局部编译、能力覆盖及差异检查通过。未运行完整基线。本轮未生成过程 PNG，清理 0 张。
+- 后续待办：C300、C600 真实 OLT 复验见验收基线 §2.10、§3。
+
+## 2026-12-11 - 记住 ONU 注册连接配置的展开状态
+
+- 类型：优化。
+- 背景：每次重开 ONU 注册窗口都会展开连接配置，操作员需要再次收起才能给查询结果腾出空间。
+- 完成内容：首次打开沿用展开布局。窗口实际关闭时，将展开或收起状态保存到当前 Windows 用户的 Qt 布局偏好。各项目共用，取消关闭时保留上次记录，定位校验字段仍可自动展开。
+- 修改文件：
+  - `Cheating_machine_execution_tool/src/ui/qt/onu_query_dialog.py`
+  - `Cheating_machine_execution_tool/src/ui/qt/column_widths.py`
+  - `Cheating_machine_execution_tool/tests/qt_onu_selection_probe.py`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `Cheating_machine_execution_tool/scripts/capability_gui_actions.json`
+  - `CAPABILITY_COVERAGE.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法：通过 `run_gui_child` 在 Windows 私有桌面执行 `python scripts/run_tests.py qt_onu_selection_probe -v`，分别设置 100%、125%、150% 缩放。另用独立 Qt 进程对临时偏好文件执行退出写盘、启动读取，并运行局部编译、`python scripts/verify_gui_test_coverage.py`、`python scripts/verify_capability_coverage.py` 和 `git diff --check`。
+- 验证结果：三档各 10 项通过，每档 13 个受管窗口，无隔离违规。跨进程分别读回收起和展开状态。局部编译、两项覆盖检查和差异格式检查通过。未运行完整基线。
+- 后续待办：无。
+
 ## 2026-12-10 - 发布 DUTPilot V1.3.1 Qt 便携版
 
 - 从干净的 main 提交 `f815da7d3f1faf6b765f33052eba19ad984f607c` 构建，发布标签 `v1.3.1` 指向该提交。八类门禁通过，3,856 项测试、9 项跳过，286 项指定回归全部命中。Qt 私有桌面 100%、125%、150% 各 226 项通过，每档 663 个受管窗口，无隔离违规。

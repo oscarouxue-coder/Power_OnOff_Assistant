@@ -8,7 +8,7 @@ from src.core.zte_c600_onu import parse_service_mappings
 from src.models.capabilities import CapabilityError, fingerprint, object_schema
 from src.models.project_review import ReviewRequired
 from src.models.onu_registration_models import C300CleanupCandidate, OnuProvisionRequest
-from src.services.onu_batch_registration_service import build_batch_requests
+from src.services.onu_batch_registration_service import preview_requests
 from src.services.onu_command_edit_service import OnuCommandEditService
 
 
@@ -56,6 +56,8 @@ class QtOnuRegistration:
         self.execution = query.execution
         self.service = query.service
         self.preview = None
+        self.lookup_job = None
+        self.preview_view = None
 
     @staticmethod
     def settings(config):
@@ -71,7 +73,7 @@ class QtOnuRegistration:
 
     def save(self, arguments, authority):
         self.query._check(arguments)
-        self.preview = self.query.pending = None
+        self.lookup_job = self.preview = self.query.pending = None
         family = arguments['family']
         values = self._business(arguments)
         updates = {family.lower() + '_' + key: value for key, value in values.items()}
@@ -100,14 +102,14 @@ class QtOnuRegistration:
         shelf, slot, port = map(int, parts.groups())
         return dict(family=family, shelf=shelf, slot=slot, pon=port)
 
-    def _scopes(self, plans):
+    def _scopes(self, requests, operation):
         scopes = {}
-        for plan in plans:
-            scope = self.service.onu.scope(self.pon_arguments(plan.request), 'register')
+        for request in requests:
+            scope = self.service.onu.scope(self.pon_arguments(request), operation)
             scopes[scope['id']] = scope
         return tuple(scopes.values())
 
-    def plans(self, arguments):
+    def targets(self, arguments):
         family = arguments['family']
         business = self._business(arguments)
         rows = self.query.discovery_rows(arguments['discovery'], family)
@@ -125,23 +127,73 @@ class QtOnuRegistration:
         try:
             options['services'] = tuple(parse_service_mappings(business['services'], allow_translation=family == 'C600'))
             base = OnuProvisionRequest(family=family, onu=targets[0], **options)
-            requests = build_batch_requests(targets, base, ids)
+            requests = preview_requests(targets, base, ids)
             editor = OnuCommandEditService()
-            return tuple(editor.build_default(request) for request in requests)
+            for request in requests:
+                editor.build_default(replace(request, onu_id=request.onu_id or base.onu_id))
+            return requests
         except ValueError as error:
             raise CapabilityError('invalid_onu_plan', str(error)) from None
 
     def prepare(self, arguments, authority):
         self.query._check(arguments)
-        self.preview = self.query.pending = None
+        self.lookup_job = self.preview = self.query.pending = None
         self.execution._prepare_guard()
         self.query._check_binding(self.query.binding)
         family = arguments['family']
         write = arguments.get('write_after_success', False)
         if write and family != 'C600':
             raise CapabilityError('invalid_parameters', 'C300 仅在注册成功后单独确认是否保存')
-        plans = self.plans(arguments)
-        scopes = self._scopes(plans)
+        targets = self.targets(arguments)
+        if arguments.get('cleanup'):
+            self.query.selected_cleanup(arguments)
+        scopes = self._scopes(targets, 'preview')
+        return self.query.prepare_id_lookup(self._data(arguments), scopes, targets)
+
+    def start_lookup(self, pending, operator):
+        arguments = pending.arguments
+        self.query.discovery_rows(arguments['discovery'], arguments['family'])
+        targets = pending.lookup_targets
+        scopes = pending.read_scopes
+        _, connection, _, _ = self.service.onu.connection(self.pon_arguments(targets[0]))
+
+        def recheck():
+            self.query._check_binding(pending.binding)
+            if self._scopes(targets, 'preview') != scopes:
+                raise ReviewRequired('olt_configuration_changed', 'OLT 或 PON 已变化，请重新预览', 'onu', 'pon')
+            for scope in scopes:
+                self.service.scopes.require(operator, scope)
+
+        def runner(context):
+            registration = self.service.onu.registration_factory(logger=lambda line: context.event('onu', line))
+            try:
+                resolved = registration.resolve_preview_ids(connection, targets, arguments['business']['onu_id'],
+                                                            context.stop.event)
+            finally:
+                context.stop.checkpoint()
+            return dict(ok=True, ids=[r.onu_id for r in resolved], message='已核对所选 ONU ID')
+
+        resources = ['device-business', 'olt:' + connection.host,
+                     *('pon:' + connection.host + ':' + scope['target'] for scope in scopes)]
+        result = self.service.jobs.start('onu.preview', dict(scopes=scopes, selection=fingerprint(arguments)),
+            operator, resources, runner, recheck=recheck, observational=True)
+        self.preview_view = None
+        self.lookup_job = result['job_id']
+        return result
+
+    def finish_lookup(self, pending, numbers):
+        arguments = pending.arguments
+        self.query._check_binding(pending.binding)
+        self.query.discovery_rows(arguments['discovery'], arguments['family'])
+        targets = pending.lookup_targets
+        if len(numbers) != len(targets):
+            raise CapabilityError('invalid_onu_plan', '空号查询结果不完整，请重新生成命令预览')
+        editor = OnuCommandEditService()
+        plans = tuple(editor.build_default(replace(target, onu_id=number))
+                      for target, number in zip(targets, numbers))
+        scopes = self._scopes((plan.request for plan in plans), 'register')
+        family = arguments['family']
+        write = arguments.get('write_after_success', False)
         cleanup = self.query.selected_cleanup(arguments) if arguments.get('cleanup') else None
         save_policy = 'prompt' if family == 'C300' else 'automatic' if write else ''
         save_scope = self.service.onu.scope(dict(family=family, shelf=0, slot=0, pon=0), 'save') if save_policy else {}
@@ -149,6 +201,7 @@ class QtOnuRegistration:
         token = uuid.uuid4().hex
         self.preview = RegistrationPreview(token, self.query.binding, arguments['discovery'],
             fingerprint(self._data(arguments)), family, scopes, plans, save_policy, save_scope, cleanup)
+
         summary = [self.execution.context.identity.name, f"OLT {family} · {scopes[0]['host']}",
                    f"源 IP {scopes[0]['source_ip']}"]
         sections = []
@@ -168,7 +221,7 @@ class QtOnuRegistration:
             sections.append(note + cleanup.display_text)
         summary.extend((policy_note, '确认修改以上 ONU 的运行配置？'))
         sections.append(policy_note)
-        return dict(confirmation=token, summary='\n'.join(summary), commands='\n\n'.join(sections))
+        self.preview_view = dict(confirmation=token, summary='\n'.join(summary), commands='\n\n'.join(sections))
 
     def execute(self, arguments, authority):
         self.query._check(arguments)
@@ -190,7 +243,7 @@ class QtOnuRegistration:
 
         def recheck():
             self.query._check_binding(pending.binding)
-            if self._scopes(pending.plans) != scopes:
+            if self._scopes((plan.request for plan in pending.plans), 'register') != scopes:
                 raise ReviewRequired('olt_configuration_changed', 'OLT 或 PON 发生变化，未执行注册', 'onu', 'pon')
             for scope in scopes:
                 self.service.scopes.require(operator, scope)
@@ -208,10 +261,13 @@ class QtOnuRegistration:
             # The original register result does not say which configuration
             # commands were applied before a failure or cooperative stop.
             state = 'succeeded' if result.ok and not result.outcome_uncertain else 'unknown'
+            if result.error_kind == 'precheck':
+                state = 'failed'
             save_ready = state == 'succeeded' and not context.stop.is_set()
             if save_ready and not pending.save_policy:
                 context.event('onu', '注册验证完成，操作员未选择保存 OLT 启动配置')
-            return dict(ok=result.ok, message=result.message, state=state, save_ready=save_ready,
+            return dict(ok=result.ok, message=result.message, state=state, precheck_failed=result.error_kind == 'precheck',
+                        save_ready=save_ready,
                         save_policy=pending.save_policy)
 
         self.execution._admission_binding = pending.binding
@@ -233,6 +289,5 @@ class QtOnuRegistration:
                     self.service.scopes.revoke(operator.principal, scope['id'])
                 except Exception:
                     self.execution._log('[Qt ONU] 注册任务专用授权回收记录失败', 'WARN')
-        self.query.discovery_request = None
         self.query.cleanup_query = None
         return self.query.record_registration(result['job_id'], operator, pending, arguments['token'], authority.principal)

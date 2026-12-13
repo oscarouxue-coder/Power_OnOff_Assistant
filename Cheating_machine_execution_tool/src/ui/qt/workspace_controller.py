@@ -10,6 +10,7 @@ from PySide6.QtGui import QActionGroup, QKeySequence
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QMessageBox, QToolBar, QToolButton
 from shiboken6 import isValid
 from src.models.workbench_presentation import LogView
+from src.services.workbench_guidance import named_paths, start_reason, review_channels
 from src.models.project_review import ReviewTarget
 from src.services.qt_single_power import CAPABILITY as SINGLE_POWER
 from src.services.qt_controlled_extensions import EXTENSION_OPERATIONS
@@ -29,7 +30,7 @@ from src.ui.qt.window_placement import current_placement, restore_placement
 class WorkspaceController(QObject):
     closing_changed = Signal(bool)
     serial_input_ready = Signal(object)
-    _WORKSPACE_OWNERS = ('blocker_review', 'project_wizard', 'parameter_writer', 'onu_query', 'power_setup',
+    _WORKSPACE_OWNERS = ('blocker_review', 'independent', 'project_wizard', 'parameter_writer', 'onu_query', 'power_setup',
                          'log_history', 'aging_history', 'channel_history', 'archived_logs',
                          'model_settings', 'ai_chat', 'app_update', 'feishu_repair')
 
@@ -68,8 +69,8 @@ class WorkspaceController(QObject):
         self.platform_configuration_dialog = None
         self.extensions_dialog = None
         self._log_export_pending = False
-        self._single_power_request = None
-        self._single_power_dialog = None
+        self._power_options = {}
+        self.power_windows = {}
         self.serial_windows = {}
         self._serial_command_histories = defaultdict(lambda: defaultdict(lambda: deque(maxlen=100)))
         self._serial_requests = {}
@@ -82,10 +83,16 @@ class WorkspaceController(QObject):
         self.upgrade_windows = {}
         self.job_serial_windows = {}
         self._job_serial_seen = {}
+        self._independent_observations = {}
         self._job_serial_requests = {}
         self._upgrade_requests = {}
         self._upgrade_next_poll = time.monotonic()
         self.window._close_coordinator = self.request_close
+        window.detail.feedback_requested.connect(self._feedback)
+        window.detail.handover_requested.connect(self._export_handover)
+        self._handover_export = None
+        window.detail.shortcut_requested.connect(self._shortcut)
+        window.detail.pipeline_button.setToolTip('选择全流程任务，预检并确认后执行设备操作')
         window.detail.resume_requested.connect(self.resume_channel)
         window.detail.review_requested.connect(self._review_interruption)
         window.detail.receipt_reread_requested.connect(self._reread_task_receipt)
@@ -115,6 +122,8 @@ class WorkspaceController(QObject):
         self.parameter_writer = ParameterWriterController(self)
         from src.ui.qt.onu_query_controller import OnuQueryController
         self.onu_query = OnuQueryController(self)
+        from src.ui.qt.independent_tools import IndependentTools
+        self.independent = IndependentTools(self)
         from src.ui.qt.log_history_dialog import LogHistoryController
         self.log_history = LogHistoryController(self)
         from src.ui.qt.service_aging_history_dialog import AgingHistoryController
@@ -156,7 +165,7 @@ class WorkspaceController(QObject):
         menu = QMenu(window)
         self.new_action = menu.addAction('新建项目…', self.new_project)
         self.open_action = menu.addAction('打开项目…', self.open_project)
-        self.setup_action = menu.addAction('项目向导…', self.open_project_setup)
+        self.setup_action = menu.addAction('项目设置…', self.open_project_setup)
         self.recent_menu = menu.addMenu('最近项目')
         self.recent_menu.setToolTipsVisible(True)
         self.recent_menu.aboutToShow.connect(self._populate_recent_menu)
@@ -306,6 +315,7 @@ class WorkspaceController(QObject):
         self.imported_connection_action.setEnabled(allowed and self._imported_connection_request is None)
         self.remote_scope_action.setEnabled(allowed)
         self.window.resource_refresh_action.setEnabled(allowed and self._inventory_request is None)
+        self.window.device_tools_action.setEnabled(allowed)
         self.window.devices_action.setEnabled(allowed)
         self.window.sidebar_devices_button.setEnabled(allowed)
         self.window.settings_action.setEnabled(allowed)
@@ -326,16 +336,16 @@ class WorkspaceController(QObject):
         self.directory_action.setEnabled(allowed and project is not None)
         for action in self.window.detail.power_log_actions.values():
             action.setEnabled(bool(allowed and project))
-        self.window.detail.tabs.setTabEnabled(2, bool(allowed and project))
-        self.window.detail.tabs.setTabToolTip(2, '本项目样机升级与固件预检')
-        self.window.detail.tabs.setTabEnabled(3, bool(allowed and project))
-        self.window.detail.tabs.setTabToolTip(3, '本项目参数表预检与批量写样机参数')
-        self.window.detail.tabs.setTabEnabled(4, bool(allowed and project))
-        self.window.detail.tabs.setTabToolTip(4, 'C300/C600 项目配置与 ONU 查询')
-        self.window.detail.tabs.setTabEnabled(5, bool(allowed and project))
-        self.window.detail.tabs.setTabToolTip(5, '当前项目串口监控；打开窗口不自动打开COM')
-        self.window.detail.tabs.setTabEnabled(6, bool(allowed and project))
-        self.window.detail.tabs.setTabToolTip(6, 'DUT Telnet、WAN、2.4G/5G WiFi、语音和TR069配置/查询')
+        self.window.detail.tool_actions[2].setEnabled(bool(allowed and project))
+        self.window.detail.tool_actions[2].setToolTip('本项目样机升级与固件预检')
+        self.window.detail.tool_actions[3].setEnabled(bool(allowed and project))
+        self.window.detail.tool_actions[3].setToolTip('本项目参数表预检与批量写样机参数')
+        self.window.detail.tool_actions[4].setEnabled(bool(allowed and project))
+        self.window.detail.tool_actions[4].setToolTip('C300/C600 项目配置与 ONU 查询')
+        self.window.detail.tool_actions[5].setEnabled(bool(allowed and project))
+        self.window.detail.tool_actions[5].setToolTip('当前项目串口监控；打开窗口不自动打开COM')
+        self.window.detail.tool_actions[6].setEnabled(bool(allowed and project))
+        self.window.detail.tool_actions[6].setToolTip('DUT Telnet、WAN、2.4G/5G WiFi、语音和TR069配置/查询')
         self.window.ai_chat_action.setEnabled(bool(allowed))
         idle = project is not None and not project.active_task_count and not project.editor_open
         for action in (self.save_action, self.rename_action, self.duplicate_action):
@@ -343,9 +353,17 @@ class WorkspaceController(QObject):
         ready_to_start = bool(allowed and project and project.project_id not in self._preparing
             and project.project_id not in self._configuration_pending)
         can_start = bool(ready_to_start and project.can_start)
-        self.window.detail.tabs.setTabEnabled(1, can_start and self._single_power_request is None)
-        self.window.detail.tabs.setTabToolTip(1, '选择电源端口和动作，执行一次上电或下电')
+        self.window.detail.tool_actions[1].setEnabled(bool(can_start and project.project_id not in self._power_options.values()))
+        self.window.detail.tool_actions[1].setToolTip('选择电源端口和动作，执行一次上电或下电')
         self.window.detail.start_button.setEnabled(bool(ready_to_start and (project.can_start or project.parallel_power_available)))
+        detail = self.window.detail
+        detail.results.setEnabled(bool(allowed and project))
+        detail.tools.setEnabled(bool(allowed and project))
+        if project:
+            detail.quick_config.setEnabled(bool(allowed and project.can_configure and project.editor_kind != 'channels'))
+            reason = start_reason(project) if ready_to_start else '工作区或配置正在处理中，请等待完成'
+            detail.start_button.setToolTip('核对已保存的目标和配置，确认后启动' if detail.start_button.isEnabled() else reason)
+            detail.environment_button.setToolTip('检查当前项目测试环境' if can_start else reason)
         self.window.detail.environment_button.setEnabled(can_start)
         self.window.detail.pipeline_button.setEnabled(bool(allowed and project))
         for identifier, dialog in self.pipeline_windows.items():
@@ -367,6 +385,56 @@ class WorkspaceController(QObject):
                 dialog.show_version_query(row.version_query)
                 dialog.show_property_capture(row.property_capture)
                 dialog.show_push_trial(row.push_trial)
+
+    def _feedback(self, identifier, message):
+        error = '失败' in message or '无法' in message
+        self.adapter.record_review(identifier, message, 'ERROR' if error else 'INFO')
+        self.window.statusBar().showMessage(message, 6000, state='error' if error else 'info')
+
+    def _shortcut(self, action, origin, number, record):
+        project = self._current()
+        key = origin.project_id
+        if (not self.ready or self.closing or project is None or
+                (project.project_id, project.run_id, project.saved_revision) !=
+                (key, origin.run_id, origin.saved_revision)):
+            self._feedback(key, '无法定位，项目、版本或任务已变化，请重新选择')
+            return
+        if action == 'history':
+            self.log_history.open()
+            return
+        if action == 'aging':
+            self.blocker_review.open(key, ReviewTarget('wizard', 'hours'))
+            return
+        if action == 'prepare':
+            numbers = tuple(dict.fromkeys(review_channels(project)))
+            self.blocker_review.open(key, ReviewTarget('channels', 'enabled', numbers))
+            return
+        if action == 'settings':
+            self.open_project_setup()
+            return
+        target = f'DUT{number:02d}' if number is not None else '任务'
+        if record:
+            target = ' · '.join(filter(None, (target, record.time, record.stage,
+                f'第 {record.cycle} 轮' if record.cycle else '', record.event, record.reason)))
+        if action == 'copy':
+            QApplication.clipboard().setText(f'{origin.caption} · {origin.run_id} · {target}')
+            self._feedback(key, '已复制异常摘要')
+        elif action == 'logs':
+            if not origin.history_job:
+                self._feedback(key, '无法确认原任务，请从任务历史核对')
+                return
+            self.log_history.locate(key, origin.history_job, number, record.time if record else '')
+        elif action == 'ai':
+            self.ai_chat.prepare_analysis(project, target)
+        elif number is not None:
+            channel = next((c for c in project.channels if c.number == number), None)
+            previous = next((c for c in origin.channels if c.number == number), None)
+            if (not channel or not previous or (action == 'serial' and not channel.vlan)
+                    or (channel.vlan, channel.port) != (previous.vlan, previous.port)):
+                self._feedback(key, '无法确认通道映射，请核对环境配置')
+                return
+            self.blocker_review.open(key, ReviewTarget(action, 'enabled' if action == 'channels' else 'channel',
+                                                       (number,), channel.vlan if action == 'serial' else ''))
 
     def open_upgrade(self):
         project = self._current()
@@ -467,14 +535,18 @@ class WorkspaceController(QObject):
                 dialog.close()
             return
         project = next((item for item in self.window.projects if item.project_id == identifier), None)
-        if project is None or project.serial_observation != (kind, batch):
+        if identifier in self.independent.identifiers:
+            if self._independent_observations.get(identifier) != (kind, batch):
+                return
+            name = '独立模式'
+        elif project is None or project.serial_observation != (kind, batch):
             return
         if dialog is None:
             if self._job_serial_seen.get(identifier) == batch:
                 return
             from src.ui.qt.serial_observation_dialog import SerialObservationDialog
             title = {'upgrade': '升级', 'parameter': '写参'}[kind]
-            dialog = SerialObservationDialog(project.name, batch, title, self.window)
+            dialog = SerialObservationDialog(project.name if project else name, batch, title, self.window)
             self.job_serial_windows[identifier] = dialog
             self._job_serial_seen[identifier] = batch
             def finished(_):
@@ -489,9 +561,9 @@ class WorkspaceController(QObject):
 
     def _poll_job_serial(self, projects):
         pending = {key for key, _, _ in self._job_serial_requests.values()}
-        for project in projects:
-            key = project.project_id
-            kind, batch = project.serial_observation
+        observations = {project.project_id: project.serial_observation for project in projects}
+        observations.update(self._independent_observations)
+        for key, (kind, batch) in observations.items():
             dialog = self.job_serial_windows.get(key)
             if batch and key not in pending and (dialog or self._job_serial_seen.get(key) != batch):
                 fields = dict(batch=batch, active=dialog.active if dialog else '')
@@ -527,6 +599,7 @@ class WorkspaceController(QObject):
             self.adapter.remember_window_placement(identifier, 'power_test_channel_history', current_placement(history))
 
     def _place_project_window(self, dialog, identifier, module, placement):
+        self.independent.bind(identifier, dialog)
         dialog.setProperty('layoutRole', f'projects/{identifier}/{module}')
         reference = self.window if module == 'serial' else None
         restore_placement(dialog, placement, reference_window=reference, ratios=window_ratios(dialog))
@@ -773,18 +846,29 @@ class WorkspaceController(QObject):
         self._sync_actions()
         self._show_device_inventory()
 
-    def export_logs(self, entries, description, parent=None):
+    def _export_handover(self, project, text):
+        if self.closing or not self.ready or self._log_export_pending:
+            self._feedback(project.project_id, '无法导出，请等待当前操作完成')
+            return
+        entry = LogView('', 'INFO', project.project_id, project.name, text, raw=True)
+        self.export_logs((entry,), project.caption, handover=True)
+
+    def export_logs(self, entries, description, parent=None, *, handover=False):
         if not self.ready or self.closing or self._log_export_pending:
             return
         self._log_export_pending = True
         self._sync_actions()
-        name = 'DUTPilot-日志-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '.txt'
-        path, _ = QFileDialog.getSaveFileName(parent or self.window, '导出当前筛选日志', name, '文本日志 (*.txt)',
+        name = ('DUTPilot-交接摘要-' if handover else 'DUTPilot-日志-') + datetime.now().strftime('%Y%m%d-%H%M%S') + '.txt'
+        path, _ = QFileDialog.getSaveFileName(parent or self.window, '导出交接摘要' if handover else '导出当前筛选日志', name, '文本日志 (*.txt)',
             options=QFileDialog.Option.DontConfirmOverwrite)
         if path and not self.closing:
             if not Path(path).suffix:
                 path += '.txt'
-            if self.submit('export_logs', path, description, entries) is not None:
+            args = (path, description, entries, '交接摘要') if handover else (path, description, entries)
+            request = self.submit('export_logs', *args)
+            if request is not None:
+                if handover:
+                    self._handover_export = request
                 return
         self._log_export_pending = False
         self._sync_actions()
@@ -807,8 +891,10 @@ class WorkspaceController(QObject):
             errors = result.payload['errors']
             message = '；'.join(errors) or '串口/网卡候选已更新'
             state = 'error' if errors else 'completed'
-            if self._single_power_dialog is not None:
-                self._single_power_dialog.update_inventory(result.payload['ports'])
+            for editor in self.independent.editors.values():
+                editor.refresh_choices()
+            for dialog in self.power_windows.values():
+                dialog.update_inventory(result.payload['ports'])
         self.window.statusBar().showMessage(message, 7000, state=state)
 
     def open_configuration(self):
@@ -1094,37 +1180,43 @@ class WorkspaceController(QObject):
 
     def open_single_power(self):
         project = self._current()
-        if (not self.ready or self.closing or project is None or not project.can_start
-                or project.project_id in self._preparing or self._single_power_request is not None):
+        if project and project.can_start and project.project_type != 'service_aging':
+            self.open_power_for(project.project_id)
+
+    def open_power_for(self, identifier):
+        if not self.ready or self.closing or identifier in self._preparing or identifier in self._power_options.values():
             return
-        if self._single_power_dialog is not None:
-            if self._single_power_dialog.project_id == project.project_id:
-                self._single_power_dialog.raise_()
-                return
-            self._single_power_dialog.close()
-        self._single_power_request = self.submit('single_power_options', project.project_id)
+        dialog = self.power_windows.get(identifier)
+        if dialog is not None:
+            dialog.showNormal()
+            dialog.raise_()
+            dialog.activateWindow()
+            return
+        request = self.submit('single_power_options', identifier)
+        if request is not None:
+            self._power_options[request] = identifier
         self._sync_actions()
 
+    def _power_scope(self, identifier):
+        if identifier == 'independent-power':
+            from types import SimpleNamespace
+            return SimpleNamespace(project_id=identifier, name='独立模式', can_start=True)
+        return next((p for p in self.window.projects if p.project_id == identifier), None)
+
     def _show_single_power(self, result):
-        self._single_power_request = None
-        project = self._current()
-        if self.closing or project is None or project.project_id != result.project_id:
+        project = self._power_scope(result.project_id)
+        if self.closing or project is None:
             return
         from src.ui.qt.single_power_dialog import SinglePowerDialog
         dialog = SinglePowerDialog(project, result.payload, self.window)
-        self._single_power_dialog = dialog
-        dialog.review_requested.connect(lambda target: self._review_single_power(dialog.project_id, target))
+        self.power_windows[result.project_id] = dialog
+        self.independent.bind(result.project_id, dialog)
+        dialog.review_requested.connect(lambda target: self.prepare_project_test(
+            self._power_scope(dialog.project_id), SINGLE_POWER, target))
         dialog.inventory_requested.connect(self.refresh_resources)
-        dialog.finished.connect(lambda _: setattr(self, '_single_power_dialog', None))
+        dialog.finished.connect(lambda _: self.power_windows.pop(result.project_id, None))
         dialog.show()
         self.blocker_review.finish(project.project_id, 'single_power', dialog)
-
-    def _review_single_power(self, identifier, target):
-        if identifier != self.window.selected_project:
-            self.blocker_review.status('项目已切换，请在目标项目重新核对单次上/下电', identifier,
-                                       ReviewTarget('single_power', 'port'))
-            return
-        self._prepare_test(SINGLE_POWER, target)
 
     def resume_channel(self, identifier, number):
         project = self._current()
@@ -1197,7 +1289,7 @@ class WorkspaceController(QObject):
         queued = ('\n取消等待续跑的通道：' + '、'.join(f'DUT{number:02d}' for number in project.resume_waiting)
             if project.resume_waiting else '')
         answer = QMessageBox.question(self.window, '停止测试',
-            '请求项目“' + project.name + '”的当前任务安全停止？\n任务：' + project.run_id + queued + '\n将等待原业务收尾完成。',
+            '请求项目“' + project.caption + '”的当前任务安全停止？\n任务：' + project.run_id + queued + '\n将等待原业务收尾完成。',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if answer == QMessageBox.StandardButton.Yes:
             self.submit('stop_execution', project.project_id, project.run_id)
@@ -1207,6 +1299,10 @@ class WorkspaceController(QObject):
         if self.feishu_repair.dialog is not None and operation != 'feishu_repair_release':
             return None
         try:
+            if operation in ('upgrade_save', 'parameter_save', 'onu_save_profile', 'onu_save_business') and args[0] in self.independent.identifiers:
+                dialog = self.independent.window(args[0])
+                if dialog:
+                    args = (*args, dialog.remember_password.isChecked())
             return self.adapter.submit(operation, *args, **options)
         except (ValueError, RuntimeError) as error:
             self.window.statusBar().showMessage(str(error), state='error')
@@ -1269,7 +1365,7 @@ class WorkspaceController(QObject):
 
     def _populate_recent_menu(self):
         self.recent_menu.clear()
-        for name, path in self._recent_projects:
+        for name, path in named_paths(self._recent_projects):
             action = self.recent_menu.addAction(str(name).replace('&', '&&'), lambda checked=False, path=path: self.open_project(path))
             action.setToolTip(path)
         missing = self.adapter.missing_projects.copy()
@@ -1388,7 +1484,7 @@ class WorkspaceController(QObject):
     def _close_choice(self, project):
         if not project.dirty:
             return ''
-        answer = QMessageBox.question(self.window, '保存项目配置', '项目“' + project.name + '”有未保存草稿，是否保存？',
+        answer = QMessageBox.question(self.window, '保存项目配置', '项目“' + project.caption + '”有未保存草稿，是否保存？',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel)
         return ('save' if answer == QMessageBox.StandardButton.Yes else
@@ -1408,7 +1504,7 @@ class WorkspaceController(QObject):
             operation = 'close'
             if project.active_task_count:
                 answer = QMessageBox.question(self.window, '停止并关闭项目',
-                    '项目“' + project.name + '”仍有任务。请求安全停止，收尾完成后关闭项目？',
+                    '项目“' + project.caption + '”仍有任务。请求安全停止，收尾完成后关闭项目？',
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
                 if answer != QMessageBox.StandardButton.Yes:
                     return
@@ -1453,6 +1549,8 @@ class WorkspaceController(QObject):
         if logs:
             self.window.logs.append_batch(logs)
         for result in results:
+            if self.independent.handle(result):
+                continue
             scope = self._receipt_reads.pop(result.identifier, None)
             if scope:
                 self._receipt_read_finished(scope, projects, result.error)
@@ -1493,7 +1591,9 @@ class WorkspaceController(QObject):
                 continue
             if result.operation == 'export_logs':
                 self._log_export_pending = False
-                message = result.error or f'已导出 {result.payload} 项筛选日志'
+                is_handover = result.identifier == self._handover_export
+                self._handover_export = None
+                message = result.error or ('已导出交接摘要' if is_handover else f'已导出 {result.payload} 项筛选日志')
                 self.window.statusBar().showMessage(message, 7000,
                                                     state='required' if result.input_required else 'error' if result.error else 'completed')
                 continue
@@ -1501,7 +1601,7 @@ class WorkspaceController(QObject):
                 self._inventory_finished(result)
                 continue
             if result.operation == 'single_power_options':
-                self._single_power_request = None
+                self._power_options.pop(result.identifier, None)
                 if not result.error:
                     self._show_single_power(result)
                     continue
@@ -1590,7 +1690,12 @@ class WorkspaceController(QObject):
                     '工作区', 'Qt工作区已就绪；测试须核对已保存配置并明确确认'),))
             elif result.operation == 'prepare_execution':
                 confirmation = result.payload
-                if (self.closing or confirmation.project_id != self.window.selected_project
+                def still_targeted():
+                    if confirmation.operation == SINGLE_POWER:
+                        return self._power_scope(confirmation.project_id) is not None
+                    return confirmation.project_id == self.window.selected_project
+
+                if (self.closing or not still_targeted()
                         or not self.ai_chat.power_request_current(result.identifier)):
                     self.ai_chat.power_request_feedback(result.identifier, '原请求上下文已变化，本次未启动。', state='not_started')
                     if not self.closing:
@@ -1604,7 +1709,7 @@ class WorkspaceController(QObject):
                 answer = QMessageBox.question(self.window, title, confirmation.summary,
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
                 if (answer == QMessageBox.StandardButton.Yes and not self.closing
-                        and confirmation.project_id == self.window.selected_project
+                        and still_targeted()
                         and self.ai_chat.power_request_current(result.identifier)):
                     request = self.submit('confirm_execution', confirmation.project_id, confirmation.token)
                     self.ai_chat.power_request_feedback(result.identifier, '正在等待原挂测任务受理回执。' if request is not None else '挂测请求未提交。',
@@ -1639,8 +1744,9 @@ class WorkspaceController(QObject):
                         and not any(entry[0] == identifier for entry in self._serial_requests.values())):
                     self._pipeline_serial_seen[identifier] = run
                     self._serial_submit(identifier, 'show', {})
-        self.parameter_writer.prune(opened, self.closing and self.adapter.closed.is_set())
-        self.onu_query.prune(opened, self.closing and self.adapter.closed.is_set())
+        tools_open = opened.union(self.independent.identifiers)
+        self.parameter_writer.prune(tools_open, self.closing and self.adapter.closed.is_set())
+        self.onu_query.prune(tools_open, self.closing and self.adapter.closed.is_set())
         self.log_history.prune(opened)
         self.aging_history.prune(opened)
         self.feishu_repair.poll()
@@ -1648,24 +1754,30 @@ class WorkspaceController(QObject):
         self.archived_logs.prune(opened)
         self.model_settings.prune(opened)
         self.ai_chat.poll(opened)
-        if self._single_power_dialog is not None and (self.closing or self._single_power_dialog.project_id not in opened):
-            self._single_power_dialog.close()
+        for key, dialog in tuple(self.power_windows.items()):
+            if self.closing or key not in tools_open:
+                dialog.close()
+        if self.closing:
+            self.independent.close()
+        if self.independent.active:
+            self._independent_observations = self.adapter.tool_observations()
         current_batches = {project.project_id: project.serial_observation[1] for project in projects}
+        current_batches.update({key: value[1] for key, value in self._independent_observations.items()})
         for identifier, dialog in tuple(self.job_serial_windows.items()):
             if current_batches.get(identifier) != dialog.batch or self.closing and self.adapter.closed.is_set():
                 dialog.close()
-        for identifier in self._job_serial_seen.keys() - opened:
+        for identifier in self._job_serial_seen.keys() - tools_open:
             self._job_serial_seen.pop(identifier)
         for identifier, dialog in tuple(self.upgrade_windows.items()):
-            if identifier not in opened or self.closing and self.adapter.closed.is_set():
+            if identifier not in tools_open or self.closing and self.adapter.closed.is_set():
                 dialog.allow_close = True
                 dialog.close()
         for identifier, dialog in tuple(self.dut_windows.items()):
-            if identifier not in opened or self.closing and self.adapter.closed.is_set():
+            if identifier not in tools_open or self.closing and self.adapter.closed.is_set():
                 dialog._allow_close = True
                 dialog.close()
         for identifier, dialog in tuple(self.serial_windows.items()):
-            if identifier not in opened or self.closing and self.adapter.closed.is_set():
+            if identifier not in tools_open or self.closing and self.adapter.closed.is_set():
                 dialog._allow_close = True
                 dialog.close()
         if (self.closing and self.adapter.closed.is_set() and self.app_update.worker.finish_close()
@@ -1716,13 +1828,15 @@ class WorkspaceController(QObject):
             return
         if any(not self._close_editor(project.project_id) for project in self.window.projects):
             return
-        active = [project for project in self.window.projects if project.active_task_count]
+        active = [project.name for project in self.window.projects if project.active_task_count]
+        if self.independent.active:
+            active.extend(self.adapter.active_tool_names())
         if active and update_version:
             self.app_update.worker.log('[检查更新] 检测到活动测试，已推迟重启。')
             return
         if active:
             answer = QMessageBox.question(self.window, '停止任务并退出',
-                '仍有测试任务运行。请求安全停止所有当前Qt任务，收尾完成后退出？\n' + '\n'.join(p.name for p in active),
+                '仍有测试任务运行。请求安全停止所有当前Qt任务，收尾完成后退出？\n' + '\n'.join(active),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
                 return

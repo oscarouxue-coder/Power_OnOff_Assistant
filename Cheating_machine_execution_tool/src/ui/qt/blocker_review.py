@@ -232,6 +232,17 @@ class BlockerReview:
         if target is None:
             return None
         identifier = target.project_id or result.project_id or identifier
+        if identifier in self.workspace.independent.identifiers:
+            dialog = self.workspace.independent.window(identifier)
+            if dialog is None:
+                return None
+            if target.page in ('channels', 'configuration', 'editor'):
+                return lambda: self.workspace.independent.change(identifier, dialog)
+            if target.page == 'inventory':
+                return self.workspace.open_device_inventory
+            if target.page in ('dut', 'parameter', 'upgrade', 'serial', 'onu', 'single_power'):
+                return lambda: self._show_dialog(identifier, dialog, target)
+            return None
         return lambda: self.open(identifier, target)
 
     def warning(self, result, title, parent=None, identifier=''):
@@ -336,7 +347,7 @@ class BlockerReview:
                 self._unavailable(identifier)
                 return
         elif page == 'single_power':
-            dialog = workspace._single_power_dialog
+            dialog = workspace.power_windows.get(identifier)
             if dialog is not None and dialog.project_id != identifier:
                 self._unavailable(identifier)
                 return

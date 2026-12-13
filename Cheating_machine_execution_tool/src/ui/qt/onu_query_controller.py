@@ -84,12 +84,13 @@ class OnuQueryController:
             return True
         payload = result.payload
         if action == 'show':
-            if dialog is None and any(p.project_id == identifier for p in self.workspace.window.projects):
+            if dialog is None and (identifier in self.workspace.independent.identifiers or any(
+                    p.project_id == identifier for p in self.workspace.window.projects)):
                 self._present(identifier, payload)
             return True
         if dialog is None:
             return True
-        if action in ('preview', 'prepare_cleanup'):
+        if action in ('preview', 'prepare_cleanup', 'prepare_registration'):
             self._confirm(identifier, dialog, payload)
             return True
         if action == 'prepare_delete':
@@ -112,9 +113,6 @@ class OnuQueryController:
             dialog.saved(payload)
         elif action == 'save_business':
             dialog.business_saved(payload)
-        elif action == 'prepare_registration':
-            dialog.show_registration_preview(payload)
-            dialog.set_busy(False)
         elif action == 'cancel':
             dialog.invalidate_registration()
             dialog.set_busy(False)

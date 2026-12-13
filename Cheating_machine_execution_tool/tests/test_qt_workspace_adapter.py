@@ -64,6 +64,235 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.wait_for(lambda: (0, 'ready') in self.results)
         return self.results[0, 'ready'].project_id
 
+    def test_independent_load_is_read_only_and_protected(self):
+        from line_check_assistant.config_store import ChannelConfigStore, ChannelConfig
+        from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettingsStore, SampleUpgradeSettings
+        from src.services.project_store import ProjectStore
+        from src.services.independent_tools import ToolPreferences
+        store = ProjectStore(SOURCE)
+        context = store.create(self.root / 'source', '同名项目')
+        self.addCleanup(store.close, context)
+        ChannelConfigStore(context.config_dir / 'network_card_ip.ini').save(
+            [ChannelConfig('channel_7', vlan_name='vlan107', serial_port='COM107')], 'COM100')
+        config = SampleUpgradeSettingsStore(context.config_dir / 'sample_upgrade_settings.ini')
+        config.save(SampleUpgradeSettings(username='saved', password='test-import-credential'))
+        store.save(context)
+        config.save(SampleUpgradeSettings(username='draft', password='test-draft-credential'))
+        def contents():
+            return {f: f.read_bytes() for f in context.root.rglob('*') if f.is_file()}
+        original = contents()
+        key = 'independent-upgrade'
+        previous = self.command('tool_read', key).payload
+        previous.update(rows=[dict(number=2, adapter_alias='vlan102')], settings=dict(username='before'))
+        self.command('tool_apply', key, previous, True)
+        data = self.command('tool_import', key, context.root / 'project.linecheck.json', context.identity.project_id).payload
+        self.assertEqual(data['import_source'], f'同名项目 · 版本 {context.identity.revision}')
+        self.assertEqual(data['settings']['username'], 'saved')
+        self.assertEqual(data['settings']['password'], 'test-import-credential')
+        self.assertEqual(data['rows'][0]['power_channel'], '7')
+        self.command('tool_apply', key, data, False)
+        self.assertEqual(self.command('tool_read', key).payload, previous)
+        self.command('tool_import', key, context.root, 'different', expected_error=True)
+        self.assertEqual(self.command('tool_read', key).payload, previous)
+        data['remember'] = True
+        self.command('tool_apply', key, data, True)
+        preferences = ToolPreferences(self.root / 'workspace', 'upgrade')
+        self.assertNotIn('import_source', preferences.read())
+        self.assertNotIn(b'test-import-credential', preferences.path.read_bytes())
+        self.assertEqual(self.command('tool_read', key).payload['settings']['password'], 'test-import-credential')
+        data['remember'] = False
+        self.command('tool_apply', key, data, True)
+        self.assertNotIn('password', self.command('tool_read', key).payload['settings'])
+        self.assertEqual(contents(), original)
+        self.assertFalse(self.projects)
+        self.assertFalse(self.adapter._service.recent)
+
+    def test_independent_power_conflict_and_dispatch(self):
+        from src.services.qt_single_power import SinglePowerTarget, CAPABILITY
+        from src.services.workspace_resources import power_registration_owner
+        from line_check_assistant.network_ops import CommandResult
+        key = 'independent-power'
+        data = self.command('tool_read', key).payload
+        data['rows'] = [dict(number=4, power_com='COM901', power_channel='3')]
+        self.command('tool_apply', key, data, False)
+        def prepare():
+            choice = self.command('single_power_options', key).payload
+            target = SinglePowerTarget(choice.configured_port, 'down', choice.binding)
+            return self.command('prepare_execution', key, CAPABILITY, target).payload.token
+        resources = self.adapter._service.resources
+        physical = 'power-channel:com901:3'
+        held = power_registration_owner('peer', physical)
+        resources.acquire(held, 'peer', '占用项目', (physical,))
+        with patch('src.services.qt_single_power.set_mapped_channels_power',
+                   return_value=CommandResult(True, '模拟成功')) as device:
+            try:
+                self.command('confirm_execution', key, prepare(), expected_error=True)
+                device.assert_not_called()
+            finally:
+                resources.release(held)
+            self.command('confirm_execution', key, prepare())
+            execution = self.adapter._executions[key]
+            self.wait_for(lambda: execution.idle)
+            self.command('refresh')
+            device.assert_called_once()
+            self.assertEqual(device.call_args.args[0][0].physical_channel, 3)
+            self.assertFalse(device.call_args.kwargs['powered_on'])
+            self.assertEqual(execution.jobs[execution.latest]['status']['state'], 'succeeded')
+            self.assertFalse(resources.registrations)
+            self.assertFalse(resources.owners)
+            self.assertTrue(list(execution.context.root.glob('runs/*/run.json')))
+
+    def test_independent_original_jobs_use_isolated_targets(self):
+        from qt_dut_fakes import DutHarness
+        from qt_execution_fakes import mock_power_interfaces
+        from test_qt_firmware_upgrade import UpgradeHarness
+        from test_qt_onu_query import OnuHarness
+        from test_qt_parameter_writer import make_table, ParameterHarness
+        from line_check_assistant.onu_registration_store import OnuRegistrationConfig
+        from dataclasses import asdict
+
+        firmware = self.root / 'test.bin'
+        firmware.write_bytes(b'simulated firmware')
+        table = make_table(self.root / 'test.xlsx')
+        dut, upgrade, parameter, olt = DutHarness(), UpgradeHarness(), ParameterHarness(), OnuHarness()
+        credentials = dict(parameter_initial_username='fixture', parameter_initial_password='fixture-secret')
+        cases = (
+            ('upgrade', dict(username='fixture', password='fixture-secret'),
+                dict(upgrade=dict(channel_ids=[7], firmware_path=str(firmware), upgrade_type='页面升级',
+                                  restore_factory=False)), upgrade),
+            ('parameter', credentials, dict(selection=dict(channel_ids=[7], table_path=str(table),
+                 clear_parameters=False, exit_aging=False, parallel_count=1)), parameter),
+            ('dut', credentials, dict(action='enable', channel_ids=[7], username='fixture',
+                 password='fixture-secret', parallel_count=1), dut),
+            ('onu', asdict(OnuRegistrationConfig(olt_ip='192.0.2.153', source_ip='192.0.2.30',
+                 username='fixture', password='fixture-secret', c300_username='fixture',
+                 c300_password='fixture-secret', c300_olt_ip='192.0.2.153', c300_source_ip='192.0.2.30')),
+                 dict(family='C300', action='connection'), olt))
+        for kind, settings, fields, harness in cases:
+            with self.subTest(kind=kind):
+                key = 'independent-' + kind
+                data = self.command('tool_read', key).payload
+                data.update(settings=settings, rows=[dict(number=7, vlan_name='vlan107',
+                    adapter_alias='vlan107', serial_port='COM7', network_card_ip='192.0.2.7',
+                    device_manage_ip='192.0.2.200', power_com='COM102', power_channel='7')])
+                self.command('tool_apply', key, data, False)
+                execution = self.adapter._executions[key]
+                execution.capabilities.upgrade_dispatch = upgrade.dispatch
+                execution.capabilities.parameters.runner = parameter.run
+                execution.capabilities.onu.registration_factory = olt.factory
+                with mock_power_interfaces(execution.context), \
+                        patch('src.services.qt_firmware_upgrade.inspect_upgrade_network', return_value=[]), \
+                        patch('src.services.qt_dut_configuration.run_dut_telnet_enable_batch', dut.enable_batch), \
+                        patch('serial.Serial', side_effect=AssertionError('hardware not allowed')), \
+                        patch('socket.create_connection', side_effect=AssertionError('network not allowed')):
+                    token = self.command(kind + '_show', key, {}).payload['token']
+                    pending = self.command(kind + '_preview', key, dict(fields, token=token)).payload
+                    self.assertNotIn('fixture-secret', str(pending))
+                    self.assertFalse(harness.calls)
+                    self.command(kind + '_execute', key, dict(token=token, confirmation=pending['confirmation']))
+                    self.wait_for(lambda: execution.idle)
+                    self.command('refresh')
+                    self.assertTrue(harness.calls)
+                    self.assertEqual(execution.jobs[execution.latest]['status']['state'], 'succeeded')
+                    self.assertFalse(self.projects)
+
+    def test_independent_serial_settings_and_replacement_guard(self):
+        from qt_serial_fakes import SerialHarness
+        harness = SerialHarness().start()
+        self.addCleanup(harness.stop)
+        key = 'independent-serial'
+        data = self.command('tool_read', key).payload
+        data['rows'] = [dict(number=2, serial_port='COM911')]
+        data['serial']['baudrate'] = 57600
+        self.command('tool_apply', key, data, True)
+        token = self.command('serial_show', key, {}).payload['token']
+        self.assertFalse(harness.sessions)
+        self.command('serial_open_all', key, dict(token=token))
+        self.assertEqual(harness.sessions['COM911'].settings.baudrate, 57600)
+        preview = self.command('serial_preview_send', key, dict(token=token, target='dut02', text='serial-private')).payload
+        self.command('serial_send', key, dict(token=token, confirmation=preview['confirmation']))
+        self.assertEqual(harness.drivers['COM911'].writes, [b'serial-private\r'])
+        self.assertFalse(any('serial-private' in log.message for log in self.logs))
+        self.command('tool_apply', key, data, True, expected_error=True)
+        self.assertFalse(harness.drivers['COM911'].closed)
+        self.command('serial_detach', key, dict(token=token))
+        self.wait_for(lambda: harness.drivers['COM911'].closed)
+        self.command('serial_poll', key, dict(token=token, active=''))
+
+    def test_independent_invalid_preferences_preserved_until_explicit_save(self):
+        import json
+        from src.services.independent_tools import ToolPreferences
+        prefs = ToolPreferences(self.root / 'workspace', 'dut')
+        prefs.path.parent.mkdir(parents=True, exist_ok=True)
+        for changes in (dict(settings={'parameter_initial_password': 'invalid'}),
+                        dict(rows=[dict(number='2', adapter_alias='vlan102')]),
+                        dict(settings={'parameter_initial_username': []})):
+            data = dict(rows=[dict(number=2, adapter_alias='vlan102')], settings={}, remember=False)
+            data.update(changes)
+            previous = json.dumps(data)
+            prefs.path.write_text(previous, encoding='utf-8')
+            result = self.command('tool_read', 'independent-dut').payload
+            self.assertIn('warning', result)
+            self.assertFalse(result['settings'])
+            self.assertEqual(prefs.path.read_text(encoding='utf-8'), previous)
+
+    def test_independent_recovery_requires_all_original_hardware_locks(self):
+        from src.services.workspace_resources import HostResourceLock
+        from src.models.capabilities import CapabilityError
+        resources = self.adapter._service.resources
+        group = 'a' * 32 + ':independent-serial'
+        port = 'serial:com912'
+        with resources.fence.db:
+            resources.fence.db.execute("INSERT INTO fence(resource, owner, state) VALUES(?,?,'active')", (port, group))
+        with HostResourceLock([port], reentrant=False):
+            with self.assertRaises(CapabilityError):
+                resources.recover_stale('other', (port,), strict=True)
+        resources.recover_stale('other', (port,), strict=True)
+        self.assertFalse(resources.fence.db.execute('SELECT 1 FROM fence WHERE owner=?', (group,)).fetchone())
+
+    def test_independent_tools_empty_workspace(self):
+        from src.services.independent_tools import IDS
+        for key, kind in IDS.items():
+            with self.subTest(kind=kind):
+                data = self.command('tool_read', key).payload
+                if kind != 'onu':
+                    data['rows'] = [dict(number=1, power_com='COM99', power_channel='2',
+                        serial_port='COM101', vlan_name='vlan101', adapter_alias='vlan101',
+                        network_card_ip='192.168.1.2', device_manage_ip='192.168.1.1')]
+                self.command('tool_apply', key, data, True)
+                self.assertEqual(self.projects, ())
+                if kind == 'power':
+                    from src.services.qt_single_power import SinglePowerTarget, CAPABILITY
+                    choice = self.command('single_power_options', key).payload
+                    self.assertEqual(choice.power_bindings[0].physical_channel, 2)
+                    target = SinglePowerTarget(choice.configured_port, 'down', choice.binding)
+                    request = self.command('prepare_execution', key, CAPABILITY, target).payload
+                    self.assertIn('COM99/CH2', request.summary)
+                    self.command('cancel_confirmation', key, request.token)
+                else:
+                    snapshot = self.command(kind + '_show', key, {}).payload
+                    self.assertEqual(snapshot.get('project', snapshot.get('project_name')), '独立模式')
+                    if kind == 'serial':
+                        self.assertEqual(snapshot['tabs'][0]['port'], 'COM101')
+                    if kind == 'upgrade':
+                        settings = dict(snapshot['defaults'], username='operator', password='sample-secret')
+                        self.command('upgrade_save', key, dict(token=snapshot['token'], settings=settings))
+                    if kind == 'parameter':
+                        self.command('parameter_save', key, dict(token=snapshot['token'], settings=snapshot['settings']))
+                    if kind == 'onu':
+                        self.command('onu_save_profile', key, dict(token=snapshot['token'],
+                                     profiles=snapshot['profiles'], family=snapshot['family']))
+                    if kind == 'dut':
+                        self.command('tool_login', key, snapshot['token'], 'test', 'sample-secret', False)
+                self.assertEqual(self.adapter._service.projects.opened, {})
+        self.assertEqual(self.restart_workspace(), '')
+        self.assertEqual(self.projects, ())
+        root = self.root / 'workspace' / 'independent_tools'
+        self.assertEqual(len(list(root.glob('*/logs/*/execution.log'))), 6)
+        self.assertFalse(any(b'sample-secret' in p.read_bytes() for p in root.rglob('*') if p.is_file()))
+        self.assertEqual(self.command('tool_read', 'independent-dut').payload['settings'],
+                         dict(parameter_initial_username='test'))
+
     def test_chat_restores_firmware_confirmation_from_existing_history(self):
         from src.models.ai_diagnostics import ProviderProfile
         project = self.command('create', self.root / 'firmware-history', '升级记录').project_id
@@ -142,6 +371,9 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         execution = chat.conversation.execution
         execution.instance_registry()
         fake = Mock()
+        from dataclasses import replace as with_id
+        fake.resolve_preview_ids.side_effect = lambda connection, targets, start, stop: tuple(
+            with_id(target, onu_id=target.onu_id or start) for target in targets)
         fake.build_preview.side_effect = OnuRegistrationService().build_preview
         fake.query_unregistered.return_value = OnuOperationResult(True, '发现', onus=(
             DiscoveredOnu('C300', 'gpon-olt_1/2/1', 'GPONA62D6F78', onu_interface='gpon-onu_1/2/1:3',
@@ -809,6 +1041,41 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
                 self.command('ai_chat_send', project, sid, command)
             view = self.command('ai_report_handoff', project, rid, detail.revision).payload
             self.assertEqual(sid, view.selected)
+
+    def test_project_snapshot_follows_confirmed_monitor_without_creating_an_assistant(self):
+        from dataclasses import replace
+        from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
+        from src.models.ai_diagnostics import ProviderProfile
+        from src.services.ai_store import profile_fingerprint
+
+        first, second = (self.command('create', self.root / key, key).project_id for key in ('first', 'second'))
+
+        def assert_monitored(*expected):
+            self.command('refresh')
+            self.assertEqual({p.project_id for p in self.projects if p.ai_monitor_enabled}, set(expected))
+
+        assert_monitored()
+        self.assertFalse(self.adapter._ai_chats)
+        models = self.adapter._service.models
+        profile = models.save_profile(ProviderProfile(model='fixture'), 'fixture-key')
+        profile = models.save_profile(replace(profile, capability='可自动诊断', tested_fingerprint=profile_fingerprint(profile)))
+        self.command('ai_model_select', '', profile.id)
+        enabled_projects = []
+        for project in (first, second):
+            context = self.adapter._context(project)
+            ChannelConfigStore(context.config_dir / 'network_card_ip.ini').save([
+                ChannelConfig('channel_1', enabled=True, serial_port='COM791', vlan_name='vlan101',
+                              network_card_ip='192.0.2.1', device_manage_ip='192.0.2.2')])
+            self.command('ai_chat_open', project)
+            settings = self.command('ai_chat_monitor_settings', project).payload
+            assert_monitored(*enabled_projects)
+            self.command('ai_chat_monitor_apply', project, settings['token'], (1,), ('ping',), 60, (), (), True, 'ask')
+            enabled_projects.append(project)
+        assert_monitored(first, second)
+        self.command('ai_chat_monitor_off', first)
+        assert_monitored(second)
+        self.command('ai_chat_monitor_off', second)
+        assert_monitored()
 
     def test_armed_monitor_uses_verified_global_model_for_each_new_job(self):
         from dataclasses import replace
@@ -1545,6 +1812,9 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.assertEqual(1, len(chat.capabilities.jobs.runtime_states()))
             query.assert_called_once()
             fake = Mock()
+            from dataclasses import replace as with_id
+            fake.resolve_preview_ids.side_effect = lambda connection, targets, start, stop: tuple(
+                with_id(target, onu_id=target.onu_id or start) for target in targets)
             fake.build_preview.side_effect = OnuRegistrationService().build_preview
             fake.query_unregistered.return_value = OnuOperationResult(True, '发现', onus=(
                 DiscoveredOnu('C600', 'gpon_olt-1/1/5', 'GPONA62D6F78', onu_interface='gpon_onu-1/1/5:3',

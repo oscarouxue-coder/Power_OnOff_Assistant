@@ -138,7 +138,7 @@ def _history_review(context, job, updated):
         return '现场核对记录暂时无法读取'
 
 
-def read_log_history(context, before, job_id=None, filters=HistoryEventFilter(), *, closing_event=None):
+def read_log_history(context, before, job_id=None, filters=HistoryEventFilter(), *, closing_event=None, target_job=None):
     def check_cancelled():
         if closing_event is not None and closing_event.is_set():
             raise ValueError('已取消任务历史读取')
@@ -155,6 +155,11 @@ def read_log_history(context, before, job_id=None, filters=HistoryEventFilter(),
             if closing_event is not None:
                 connection.set_progress_handler(closing_event.is_set, 1000)
             if job_id is None:
+                if target_job:
+                    cursor = connection.execute('SELECT rowid FROM jobs WHERE id = ?', (target_job,)).fetchone()
+                    if not cursor:
+                        raise ValueError('此任务不属于当前项目的历史库')
+                    boundary = cursor[0] + 1
                 rows = connection.execute('SELECT rowid,id,capability,state,created,stage,updated FROM jobs '
                     'WHERE rowid < ? ORDER BY rowid DESC LIMIT ?', (boundary, JOBS_PER_PAGE + 1)).fetchall()
                 entries = tuple(HistoryJob(identifier, capability, state,
@@ -176,6 +181,15 @@ def read_log_history(context, before, job_id=None, filters=HistoryEventFilter(),
                         (filters.channel is None or job_event_channel(stage, message) == filters.channel) and
                         (not keyword or keyword in (job_event_message(job_id, stage, message) + project_name).casefold()))
 
+            if filters.near and before is None:
+                try:
+                    stamp = datetime.strptime(filters.near, '%Y-%m-%d %H:%M:%S').timestamp()
+                except (ValueError, OverflowError, OSError):
+                    raise ValueError('异常时间不完整，无法定位日志') from None
+                # Start just after the event and allow ordinary paging towards earlier records.
+                marker = connection.execute('SELECT MAX(id) FROM job_events WHERE job_id = ? AND created < ?',
+                                            (job_id, stamp + 31)).fetchone()[0]
+                boundary = (marker or 0) + 1
             condition = ''
             if keyword or filters.level or filters.channel is not None:
                 connection.create_function('matches_history_event', 2, matches)

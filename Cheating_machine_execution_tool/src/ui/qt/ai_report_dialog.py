@@ -227,13 +227,17 @@ class AiReportDialog(QDialog):
             for field, editor, render in (('analysis', self.analysis, self.analysis.set_analysis),
                                           ('evidence', self.evidence, self.evidence.setPlainText)):
                 value = getattr(detail, field, '')
-                if same_report and value == getattr(self.detail, field):
+                if same_report and value == getattr(self.detail, field) and (
+                        field != 'analysis' or detail.reading == self.detail.reading):
                     continue
                 old = editor.textCursor()
                 anchor, position = (old.anchor(), old.position()) if same_report else (0, 0)
                 scroll = editor.verticalScrollBar()
                 offset = scroll.value() if same_report else 0
-                render(value)
+                if field == 'analysis':
+                    render(value, detail.reading if detail else None)
+                else:
+                    render(value)
                 cursor = QTextCursor(editor.document())
                 end = editor.document().characterCount() - 1
                 cursor.setPosition(min(anchor, end))

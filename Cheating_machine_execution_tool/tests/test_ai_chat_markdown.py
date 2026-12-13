@@ -16,6 +16,17 @@ def visible(text):
 
 
 class MarkdownContentTests(unittest.TestCase):
+    def test_opt_in_tables_preserve_literals_and_reject_partial_grids(self):
+        table = '| 样机 | 状态 |\n|:---|---:|\n|**DUT01**|`O2|O5`|'
+        row, = parse_markdown(table, tables=True)
+        self.assertEqual(row.kind, 'table')
+        self.assertEqual(row.rows[1][1], (('O2|O5', ('md_inline_code',)),))
+        self.assertEqual(row.rows[1][0], (('DUT01', ('md_bold',)),))
+        self.assertEqual(visible(table), table + '\n')
+        for incomplete in (table + '\n| 尚未完成', table + '\n| x | y | z |',
+                           '```\n' + table, '```\n' + table + '\n```'):
+            self.assertNotIn('table', [line.kind for line in parse_markdown(incomplete, tables=True)])
+
     def test_headings_bold_lists_quote_and_inline_code(self):
         source = "# 修改结果\n## **配置内容**\n- **位置**：`C:\\配置\\test.ini`\n2. 重新加载\n> 请确认"
         self.assertEqual(visible(source),

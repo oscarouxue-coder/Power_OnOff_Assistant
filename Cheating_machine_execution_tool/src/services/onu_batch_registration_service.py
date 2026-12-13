@@ -27,38 +27,7 @@ def build_batch_requests(
     service validates every generated PON/ID against the live OLT before it
     sends any provisioning command.
     """
-    targets = tuple(selected_onus)
-    if not targets:
-        raise ValueError("请先选择要注册的 ONU")
-    if any(target.family != base_request.family for target in targets):
-        raise ValueError("一次批量注册不能混合 C300 和 C600 ONU")
-
-    serials: set[str] = set()
-    for target in targets:
-        serial = (target.serial_number or "").strip().upper()
-        if not serial:
-            raise ValueError("未注册 ONU 缺少 SN，拒绝加入批次")
-        if serial in serials:
-            raise ValueError(f"批量目标 SN 重复：{serial}")
-        serials.add(serial)
-
-    explicit: dict[DiscoveredOnu, int] = {}
-    reserved: dict[str, set[int]] = {}
-    for target in targets:
-        if target_ids is None or target not in target_ids:
-            continue
-        try:
-            assigned = int(target_ids[target])
-        except (ValueError, TypeError) as exc:
-            raise ValueError(f"ONU {target.serial_number} 的目标 ONU ID 必须是正整数") from exc
-        if assigned < 1:
-            raise ValueError(f"ONU {target.serial_number} 的目标 ONU ID 必须是正整数")
-        occupied = reserved.setdefault(target.pon_interface.lower(), set())
-        if assigned in occupied:
-            raise ValueError(f"批量目标 ONU ID 重复：{target.pon_interface} / {assigned}；请修改手填 ID")
-        occupied.add(assigned)
-        explicit[target] = assigned
-
+    targets, explicit, reserved = _batch_targets(selected_onus, base_request, target_ids)
     if len(targets) == 1:
         return (replace(base_request, onu=targets[0], onu_id=explicit.get(targets[0], base_request.onu_id)),)
 
@@ -91,3 +60,45 @@ def build_batch_requests(
         occupied.add(assigned)
         requests.append(replace(base_request, onu=target, onu_id=assigned))
     return tuple(requests)
+
+
+def preview_requests(selected_onus, base_request, target_ids):
+    """Keep explicit IDs and leave automatic rows unresolved until the live lookup."""
+    targets, explicit, _ = _batch_targets(selected_onus, base_request, target_ids)
+    return tuple(replace(base_request, onu=target, onu_id=explicit.get(target)) for target in targets)
+
+
+def _batch_targets(selected_onus, base_request, target_ids):
+    targets = tuple(selected_onus)
+    if not targets:
+        raise ValueError("请先选择要注册的 ONU")
+    if any(target.family != base_request.family for target in targets):
+        raise ValueError("一次批量注册不能混合 C300 和 C600 ONU")
+
+    serials: set[str] = set()
+    for target in targets:
+        serial = (target.serial_number or "").strip().upper()
+        if not serial:
+            raise ValueError("未注册 ONU 缺少 SN，拒绝加入批次")
+        if serial in serials:
+            raise ValueError(f"批量目标 SN 重复：{serial}")
+        serials.add(serial)
+
+    explicit: dict[DiscoveredOnu, int] = {}
+    reserved: dict[str, set[int]] = {}
+    for target in targets:
+        if target_ids is None or target not in target_ids:
+            continue
+        try:
+            assigned = int(target_ids[target])
+        except (ValueError, TypeError) as exc:
+            raise ValueError(f"ONU {target.serial_number} 的目标 ONU ID 必须是正整数") from exc
+        if assigned < 1:
+            raise ValueError(f"ONU {target.serial_number} 的目标 ONU ID 必须是正整数")
+        occupied = reserved.setdefault(target.pon_interface.lower(), set())
+        if assigned in occupied:
+            raise ValueError(f"批量目标 ONU ID 重复：{target.pon_interface} / {assigned}；请修改手填 ID")
+        occupied.add(assigned)
+        explicit[target] = assigned
+
+    return targets, explicit, reserved

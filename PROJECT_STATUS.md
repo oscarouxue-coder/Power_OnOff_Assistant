@@ -1,5 +1,17 @@
 # 项目交接状态
 
+2026-12-13，DUTPilot V1.3.2 本地构建候选包含工作台、独立工具、AI 会话及报告、ONU 等更新。构建记录见 [开发日志](DEVELOPMENT_LOG.md)。本轮不变更 GitHub 发布或现场验收结论。
+
+2026-12-13，Qt 本地 AI 会话和诊断报告采用重点优先排版。报告把模型摘要、临时操作恢复和现场确认分开展示。参见[阅读 AI 回复与诊断报告](Cheating_machine_execution_tool/line_check_assistant_README.md#阅读-ai-回复与诊断报告)。真实模型输出和现场阅读体验待复验。
+
+2026-12-13，Qt 已加入紧凑卡片、按状态展示的开关机摘要、日志预览、建项步骤回退和异常快捷操作。独立工具每次从项目导入成功后重置密码留存选择。见[工作台说明](Cheating_machine_execution_tool/line_check_assistant_README.md#Windows-Qt-候选版与源码工作台)和[复验清单](ACCEPTANCE_BASELINE.md#3-待确认--疑似过时内容)。
+
+2026-12-13，Qt 顶栏「独立工具」可无项目使用六项工具，详情「项目工具」沿用项目配置。独立设置、凭据和日志见[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md#独立工具和项目工具)。真实设备与长期挂测待[现场复验](ACCEPTANCE_BASELINE.md#3-待确认--疑似过时内容)。
+
+2026-12-12，Qt 工作台已补齐同名项目区分、准备提示、按原任务追查异常、模板复用与交接摘要。入口见[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md#Windows-Qt-候选版与源码工作台)，现场待核对项见[验收基线](ACCEPTANCE_BASELINE.md#3-待确认--疑似过时内容)。
+
+2026-12-12，Qt 与受控 ONU 注册预览支持 C300/C600 在线查找空闲 ID，按 PON 编号并在执行前复核。现场复验见[验收基线 §2.10、§3](ACCEPTANCE_BASELINE.md)。
+
 2026-12-10，[DUTPilot V1.3.1](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.1) 已发布为 GitHub Latest。已验证公开 ZIP 和校验文件、V1.3.0 更新与同版本检查。全局会话转交项目后的本机诊断和被动串口取证已通过软件回归，异机启动和现场复验待确认。详见[开发记录](DEVELOPMENT_LOG.md)。
 
 2026-12-10，实时诊断与监控启用后默认等所选 DUT 业务最终失败再分析。关键词和错误码可选，可提前触发轻量诊断。旧连续异常阈值已停用。现场复验见[验收基线 §2.16 和 §3](ACCEPTANCE_BASELINE.md)。

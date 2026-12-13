@@ -1,5 +1,5 @@
 """OLT adapter tests use original plan validators with fake network executors."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -31,6 +31,8 @@ class OnuCapabilityTests(unittest.TestCase):
             DiscoveredOnu("C300", "gpon-olt_1/2/1", "GPONA62D6F78", onu_interface="gpon-onu_1/2/1:3", suggested_onu_id=3),))
         self.registration.query_registered_candidates.return_value = OnuOperationResult(True, "fake registered", registered_onus=(
             RegisteredOnu("C300", "gpon-olt_1/2/1", "gpon-onu_1/2/1:3", 3, "OffLine", "GPONA62D6F78", "SD-41"),))
+        self.registration.resolve_preview_ids.side_effect = lambda connection, targets, start, stop: tuple(
+            replace(target, onu_id=target.onu_id or start) for target in targets)
         self.registration.register.return_value = OnuOperationResult(True, "fake registered")
         self.registration.save_configuration.return_value = OnuOperationResult(True, "fake write")
         self.registration.query_templates.return_value = OnuOperationResult(True, "fake templates")
@@ -93,6 +95,7 @@ class OnuCapabilityTests(unittest.TestCase):
         plans = self.registration.register.call_args.kwargs["command_plans"]
         self.assertEqual("GPONA62D6F78", request.onu.serial_number)
         self.assertTrue(plans[0].commands)
+        self.registration.resolve_preview_ids.assert_not_called()
         self.registration.save_configuration.assert_not_called()
 
     def test_sn_missing_from_current_discovery_cannot_be_registered(self):
@@ -110,6 +113,19 @@ class OnuCapabilityTests(unittest.TestCase):
         self.assertEqual('failed', result['state'])
         self.assertIn('预览已变化', result['result']['error'])
         self.registration.register.assert_not_called()
+
+    def test_confirmed_registration_keeps_allocated_id_when_an_earlier_slot_frees_up(self):
+        targets = dict(serial_numbers=['GPONA62D6F78'], onu_id=10)
+        self.approve('preview', **targets)
+        self.registration.resolve_preview_ids.side_effect = lambda _, rows, start, stop: tuple(
+            replace(row, onu_id=12) for row in rows)
+        preview = self.run_job('preview', **targets)['result']
+        self.assertEqual(preview['plans'][0]['onu_id'], 12)
+        self.registration.resolve_preview_ids.side_effect = AssertionError('confirmed IDs must stay frozen')
+        self.approve('register', **targets)
+        result = self.run_job('register', **targets, preview_digest=preview['preview_digest'])
+        self.assertEqual(result['state'], 'succeeded', result['result'])
+        self.assertEqual(self.registration.register.call_args[0][1][0].onu_id, 12)
 
     def test_whole_olt_discovery_does_not_allow_whole_olt_registration(self):
         with self.assertRaises(CapabilityError) as caught:

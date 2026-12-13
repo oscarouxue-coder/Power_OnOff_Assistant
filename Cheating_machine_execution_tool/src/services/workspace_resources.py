@@ -275,9 +275,10 @@ class WorkspaceResources:
     def _recover_group(self, group, project_id, entries, fenced, requested, foreign):
         from src.services.power_worker_lifetime import power_worker_notice
 
-        if project_id.startswith('public-chat-'):
-            # These ephemeral transports have no project directory or descendant
-            # task. Only retire a former process's fence after taking every OS lock.
+        from src.services.independent_tools import IDS
+        if project_id.startswith('public-chat-') or project_id in IDS:
+            # Local tools and temporary chat transports have no project lease or
+            # power worker. Only retire a former process's fence with every OS lock.
             if not foreign:
                 return '当前进程的临时连接尚未确认关闭'
             try:

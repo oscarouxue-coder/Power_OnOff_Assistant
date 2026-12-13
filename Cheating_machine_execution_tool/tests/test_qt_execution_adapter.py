@@ -1200,7 +1200,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         context.app._set_power_test_channel_progress(7, 68, 100, '等待重试')
         context.app._set_power_test_channel_state(7, 'retry', '连接超时')
         view = self.resume_view((1, 7, 8))
-        self.assertEqual(view.progress_text, '已完成 68 / 100 轮')
+        self.assertEqual(view.progress_text, '各 DUT 至少完成 68 / 100 轮')
         first, retry, absent = view.channels
         self.assertEqual((first.stage, first.cycle), ('fixture stage', 68))
         self.assertEqual((retry.stage, retry.cycle, retry.total, retry.detail),

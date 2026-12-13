@@ -13,7 +13,7 @@ from src.models.onu_registration_models import OLT_FAMILIES, OnuTemplate
 from src.services.qt_onu_query import CONNECTION_FIELDS, DISCOVERY_FIELDS
 from src.ui.qt.onu_provision_page import OnuProvisionPage
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
-from src.ui.qt.column_widths import resizable_columns
+from src.ui.qt.column_widths import column_width_preferences, resizable_columns
 from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
 from src.ui.qt.theme import V13_PALETTE, button, label
 from src.ui.qt.typography import set_sized_style
@@ -119,14 +119,18 @@ class OnuQueryDialog(QDialog):
         self.buttons = {}
         row = QHBoxLayout()
         self._add_action(row, 'connection', '测试连接…')
-        self.save_button = button('保存项目设置', self.save)
+        self.save_button = button(('保存设置' if snapshot.get('independent') else '保存项目设置'), self.save)
         self.save_button.setAutoDefault(False)
         row.addWidget(self.save_button)
         row.addStretch()
         fields.addRow(row)
         body.addWidget(self.profile)
         self.profile_toggle.toggled.connect(self.profile.setVisible)
-        self.profile_toggle.setChecked(True)
+        self._preferences = column_width_preferences()
+        expanded = self._preferences.onu_connection_expanded()
+        self.profile_toggle.setChecked(expanded)
+        self.profile.setVisible(expanded)
+        self.finished.connect(self._remember_connection_layout)
 
         self.tabs = QTabWidget()
         self.tables = {}
@@ -170,6 +174,9 @@ class OnuQueryDialog(QDialog):
         self.family.currentTextChanged.connect(self._switch_family)
         self._load_profile()
         self.apply_job(snapshot)
+
+    def _remember_connection_layout(self):
+        self._preferences.remember_onu_connection_expanded(self.profile_toggle.isChecked())
 
     def _add_action(self, row, key, text):
         trigger = button(text, lambda: self.request('preview', action=key, family=self._shown_family),
@@ -254,7 +261,7 @@ class OnuQueryDialog(QDialog):
         query = enabled and profile == self._saved['profiles'][self._shown_family]
         for action, control in self.buttons.items():
             control.setEnabled(query)
-            control.setToolTip('请先保存这组项目设置' if not query and enabled else '')
+            control.setToolTip(('请先保存这组设置' if hasattr(self, 'remember_password') else '请先保存这组项目设置') if not query and enabled else '')
         self.provision.setEnabled(enabled)
         selection = self.provision.selection()
         cleanup = self._shown_family == 'C300' and self.provision.allow_cleanup.isChecked()
@@ -287,7 +294,7 @@ class OnuQueryDialog(QDialog):
         self._saved = dict(family=payload['family'], profiles=deepcopy(self._profiles))
         self._load_profile()
         self._changed()
-        self.feedback.setText('已保存本项目设置', state='completed')
+        self.feedback.setText(('已保存当前设置' if hasattr(self, 'remember_password') else '已保存本项目设置'), state='completed')
         if self.close_after_save:
             self.close_after_save = False
             self.request('detach')
@@ -377,7 +384,8 @@ class OnuQueryDialog(QDialog):
             self._fill('registered', ((row['onu_interface'], row['serial_number'], row['onu_type'], row['state'])
                                      for row in rows))
         target_job = snapshot['discovery'] if profile_saved and snapshot['discovery_family'] == self._shown_family else ''
-        if target_job != self.provision.discovery:
+        checking_registration = (snapshot['action'] == 'register' and snapshot['active'] and not target_job)
+        if target_job != self.provision.discovery and not checking_registration:
             self.provision.set_discovery(target_job, snapshot['discovered'] if target_job else [])
             if snapshot['action'] != 'register':
                 self.invalidate_registration()
@@ -403,6 +411,8 @@ class OnuQueryDialog(QDialog):
             if action == 'unregistered':
                 self._fill('unregistered', ((r['pon_interface'], r['serial_number'],
                     r['model'] or r['registration_type'], r['pon_type'], r['state']) for r in snapshot['onus']))
+            elif action == 'preview_ids' and snapshot.get('registration_preview'):
+                self.show_registration_preview(snapshot['registration_preview'])
             elif action == 'cleanup_query':
                 rows = snapshot['cleanup_candidates'] if self.provision.allow_cleanup.isChecked() else []
                 self.provision.set_cleanup(snapshot['job'] if rows else '', rows)
@@ -451,7 +461,7 @@ class OnuQueryDialog(QDialog):
             return
         self._remember_profile()
         if self._saved != dict(family=self._shown_family, profiles=self._profiles):
-            choice = QMessageBox.question(self, '保存 ONU 项目设置', '保存当前配置后关闭窗口？',
+            choice = QMessageBox.question(self, ('保存 ONU 设置' if hasattr(self, 'remember_password') else '保存 ONU 项目设置'), '保存当前配置后关闭窗口？',
                 QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Save)
             if choice == QMessageBox.StandardButton.Save:

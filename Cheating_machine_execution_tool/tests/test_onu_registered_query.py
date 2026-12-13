@@ -323,6 +323,30 @@ class RegisteredQuerySessionTests(unittest.TestCase):
         self.assertNotIn("--More--", output)
         self.assertIn("onu 8 type TEST sn TEST0008", output)
 
+    def test_login_and_command_prompt_can_have_different_padding(self):
+        session = self.session([b"response\r\n \tSITE-OLT# \t\r\n"], prompt=b"\tSITE-OLT# ")
+        with patch("src.core.zte_olt_registered_query.time.monotonic", side_effect=[0, 0, 2]):
+            self.assertIn("response", session.execute("show gpon onu state", timeout=1))
+
+    def test_c600_indented_prompt_completes_config_before_bulk_state(self):
+        pon = "gpon_olt-1/1/5"
+        session = self.session([
+            b"onu 100 type NP7287XGS sn TEST0100\r\nonu 101 type TZW-01 sn TEST0101\r\n"
+            b"!</xpon>\r\n!<MSAN>\r\ninterface gpon_olt-1/1/5\r\n no shutdown\r\n$\r\n!</MSAN>\r\n",
+            b"          ZXAN#",
+            b"1/1/5:100 enable enable working XGS-PON\r\n"
+            b"1/1/5:101 enable disable OffLine N/A\r\nZXAN#",
+        ], prompt=b"ZXAN#")
+        with patch.object(RegisteredOnuQuerySession, "__enter__", return_value=session):
+            result = OnuRegistrationService().query_registered_candidates("C600", CONNECTION, pon)
+
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(result.commands, (f"show running-config-interface {pon}", f"show gpon onu state {pon}"))
+        self.assertEqual(
+            [(onu.onu_id, onu.serial_number, onu.state) for onu in result.registered_onus],
+            [(100, "TEST0100", "working"), (101, "TEST0101", "OffLine")],
+        )
+
     def test_cli_rejection_is_reported_only_after_full_prompt(self):
         session = self.session([b"%Error Invalid input\nSITE-OLT#"])
         with self.assertRaises(OltCommandError) as caught:

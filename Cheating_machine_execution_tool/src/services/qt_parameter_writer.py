@@ -142,7 +142,8 @@ class QtParameterWriter:
     def select_table(self, arguments, authority):
         self.execution._prepare_guard()
         selection, *_, result = self._checked_table(arguments, authority)
-        self._save_changes({'parameter_table_path': selection['table_path']})
+        if not self.execution.independent:
+            self._save_changes({'parameter_table_path': selection['table_path']})
         self.execution._log('[Qt写参] 已加载参数表，原预检' + ('通过' if result['ok'] else '未通过'))
         return dict(result, path=selection['table_path'])
 
@@ -228,6 +229,11 @@ class QtParameterWriter:
         uncertain = False
         try:
             context = self.execution.context
+            if self.execution.independent:
+                context.save_settings(changes)
+                self.binding = self.execution._binding()
+                self.execution._log('[独立写参] 已保存设置')
+                return
             path = context.config_dir / 'sample_upgrade_settings.ini'
             store = SampleUpgradeSettingsStore(path)
             previous = path.read_bytes() if path.exists() else None

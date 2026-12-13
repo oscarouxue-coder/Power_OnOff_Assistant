@@ -112,6 +112,17 @@ class ProjectView:
     attention_recovered: bool = False
     reviewed_interruption: Optional[InterruptedTaskTarget] = None
     saved_channel_bindings: Optional[Tuple[SavedChannelBinding, ...]] = ()  # None on read failure
+    ai_monitor_enabled: bool = False
+    directory: str = ''
+    display_name: str = ''
+    other_project_busy: bool = False
+    history_job: str = ''
+    mapped_channels: Optional[Tuple[int, ...]] = None
+    finished_text: str = ''
+
+    @property
+    def caption(self):
+        return self.display_name or self.name
 
     @property
     def overview_task_count(self):

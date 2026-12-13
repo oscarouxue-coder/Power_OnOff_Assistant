@@ -25,10 +25,10 @@ class RegisteredOnuQuerySession(ZteOltTelnetSession):
         compiled = tuple(patterns)
         text = super()._read_until_patterns(compiled, timeout)
         if PROMPT_RE in compiled and PROMPT_RE.search(text):
-            prompt = text.rstrip().rsplit("\n", 1)[-1]
+            prompt = text.rstrip().rsplit("\n", 1)[-1].lstrip(" \t")
             if not prompt or not prompt.endswith(("#", ">")):
                 raise OltTelnetError("登录后无法确认完整 OLT 提示符")
-            self._query_prompt_re = re.compile(r"(?:^|\n)" + re.escape(prompt) + r"\s*\Z")
+            self._query_prompt_re = re.compile(r"(?:^|\n)[ \t]*" + re.escape(prompt) + r"\s*\Z")
         return text
 
     def execute(self, command: str, timeout: float = 20, fail_on_cli_error: bool = True) -> str:

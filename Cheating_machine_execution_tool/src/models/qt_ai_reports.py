@@ -20,12 +20,25 @@ class ReportRow:
 
 
 @dataclass(frozen=True)
+class ReportReading:
+    title: str
+    summary: Tuple[str, ...]
+    body: str
+    records: str
+    recovery: str
+    status: str
+    confirmed: str = ''
+    recovered: bool = False
+
+
+@dataclass(frozen=True)
 class ReportDetail:
     identifier: str
     analysis: str
     evidence: str
     revision: str
     incident: bool = False
+    reading: Optional[ReportReading] = None
 
 
 @dataclass(frozen=True)

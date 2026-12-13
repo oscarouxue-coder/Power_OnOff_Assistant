@@ -542,7 +542,7 @@ class SymbolView(QWidget):
         painter.end()
 
 
-class _BadgeCaption(QLabel):
+class ElidedCaption(QLabel):
     """Retain the complete plain text, eliding only the painted caption."""
     def minimumSizeHint(self):
         return QSize(0, super().minimumSizeHint().height())
@@ -616,7 +616,7 @@ class ModuleHeader(QFrame):
         identity.addWidget(icon)
         self.name = label('', 'title', self)
         identity.addWidget(self.name)
-        self.scope = _BadgeCaption(self)
+        self.scope = ElidedCaption(self)
         self.scope.setObjectName('ModuleScope')
         self.scope.setTextFormat(Qt.TextFormat.PlainText)
         self.scope.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -665,7 +665,7 @@ class StatusBadge(QFrame):
         row.setContentsMargins(8, 3, 8, 3)
         row.setSpacing(5)
         self._symbol = SymbolView(self)
-        self._caption = _BadgeCaption(self)
+        self._caption = ElidedCaption(self)
         self._caption.setTextFormat(Qt.TextFormat.PlainText)
         row.addWidget(self._symbol)
         row.addWidget(self._caption)

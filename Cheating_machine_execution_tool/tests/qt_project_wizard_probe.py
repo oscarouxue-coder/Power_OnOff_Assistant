@@ -546,7 +546,7 @@ class ProjectWizardTests(unittest.TestCase):
         detail = self.window.detail
         for widget in (detail.summary, detail.channel_card, detail.pipeline_button, detail.test_type_panel.ring):
             self.assertTrue(widget.isHidden())
-        self.assertFalse(detail.tabs.isTabVisible(1))
+        self.assertFalse(detail.tool_actions[1].isVisible())
         self.assertIn('尚无运行', detail.test_type_panel.title.text())
         self.assertNotIn('监测时长', detail.test_type_panel.title.text())
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as confirm, \
@@ -576,9 +576,13 @@ class ProjectWizardTests(unittest.TestCase):
         self.wait_for(lambda: wizard.dialog is None)
         saved = {p.project_id: p.project_type for p in self.window.projects}
         self.assertEqual(saved, {project.project_id: 'service_aging', old_id: 'power_cycle'})
-        for widget in (detail.summary, detail.channel_card, detail.pipeline_button, detail.test_type_panel.ring):
+        for widget in (detail.summary, detail.channel_card, detail.pipeline_button, detail.progress_text):
             self.assertFalse(widget.isHidden())
-        self.assertTrue(detail.tabs.isTabVisible(1))
+        self.assertTrue(detail.test_type_panel.ring.isHidden())
+        self.assertIsNone(detail.test_type_panel.ring.value)
+        self.assertTrue(detail.cycle_metrics.isHidden())
+        self.assertIn('配置', detail.progress_text.text())
+        self.assertTrue(detail.tool_actions[1].isVisible())
         self.assertTrue(detail.test_type_panel.isHidden())
         self.assertFalse(detail.test_type_panel.table.isVisible())
 
@@ -754,6 +758,18 @@ class ProjectWizardTests(unittest.TestCase):
         self.assertEqual(dialog.power_editor.fields['runtime']['number_of_tests'].text(), '17')
         dialog.skip.click()
         self.assertIn('测试循环次数  9', dialog.review.toPlainText())
+        self.assertIn('已跳过', dialog.steps[2].text())
+        self.assertIn('环境配置    ·    采用本页设置', dialog.review.toPlainText())
+        if os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY'):
+            self.scope.app.processEvents()
+            self.assertTrue(dialog.grab().save(str(Path(os.environ['DUTPILOT_QT_CAPTURE_DIRECTORY']) / 'wizard-review.png')))
+        dialog.steps[1].click()
+        self.assertEqual(dialog.pages.currentIndex(), 1)
+        dialog.forward.click()
+        self.wait_for(lambda: not dialog.busy)
+        self.assertEqual(dialog.power_editor.fields['runtime']['number_of_tests'].text(), '17')
+        dialog.skip.click()
+        self.assertEqual(dialog.pages.currentIndex(), dialog.REVIEW)
         dialog.back.click()
         dialog.forward.click()
         self.wait_for(lambda: not dialog.busy)
@@ -796,10 +812,12 @@ class ProjectWizardTests(unittest.TestCase):
         self.wait_for(lambda: self.window.projects[0].saved_revision != project.saved_revision)
         detail = self.window.detail
         self.assertEqual(self.window.selected_project, project.project_id)
-        if not detail.config_scroll.isVisible():
+        if detail.config_scroll.isVisible():
             detail.config_toggle.click()
-        entry = next(button for button in detail.configuration.findChildren(QPushButton)
-                     if button.text() == '环境配置' and button.isVisible())
+        self.assertFalse(detail.config_scroll.isVisible())
+        entry = next(button for button in detail.findChildren(QPushButton)
+                     if button.text() == '环境配置…' and button.isVisible())
+        self.assertIs(entry, detail.channel_edit_button)
         entry.click()
         self.wait_for(lambda: project.project_id in controller.configuration_editors)
         dialog = controller.configuration_editors[project.project_id]

@@ -214,7 +214,8 @@ class QtSerialTerminal:
         # Reject an unwritable destination before touching the serial driver.
         with path.open('a', encoding='utf-8'):
             pass
-        settings = SerialSettings(item['port'])
+        options = self.context.data['serial'] if getattr(self.context, 'kind', '') == 'serial' else {}
+        settings = SerialSettings(item['port'], **options)
         # The original manager reuses an existing session with its actual
         # settings; a monitor must never reconfigure another owner's port.
         session = self.manager.acquire_monitor(owner, settings, path)
@@ -388,7 +389,10 @@ class QtSerialTerminal:
         owner = 'qt-manual:' + uuid.uuid4().hex
         session = self.manager.acquire_existing_control(owner, item['session'].settings)
         try:
-            self._log('实际发送 ' + pending['target'] + ' / ' + item['port'] + '：' + repr(pending['text']) + ' + 回车')
+            # Free-form input can be a login secret. Do not copy it into tool archives.
+            content = ('本机输入（内容省略）' if getattr(self.context, 'kind', '') == 'serial'
+                       else repr(pending['text']))
+            self._log('实际发送 ' + pending['target'] + ' / ' + item['port'] + '：' + content + ' + 回车')
             session.send_line(pending['text'])
         except Exception:
             self._log('发送失败 ' + item['port'] + '；不自动重发')
@@ -452,6 +456,8 @@ class QtSerialTerminal:
 
     def directory(self, arguments, authority):
         self._guard(arguments)
+        if getattr(self.context, 'kind', '') == 'serial':
+            raise ValueError('独立串口日志按日期统一归档')
         directory = Path(arguments['path']).resolve()
         if directory.name != self.context.identity.project_id:
             directory /= self.context.identity.project_id

@@ -225,6 +225,13 @@ class DutConfigurationDialog(QDialog):
         return DUT_STATUS_FEATURES[index] if index >= 0 else DUT_STATUS_FEATURES[0]
 
     def focus_review(self, target):
+        if target.field == 'channel' and target.channels:
+            row = self.targets.get(target.channels[0])
+            if row:
+                self.scroll.ensureWidgetVisible(row['card'])
+                self.feedback.setText('已定位目标，请核对实际勾选范围后再执行', state='info')
+                return focus_widget(row['selected'])
+            return False
         if target.field in DUT_STATUS_FEATURES:
             self.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index(target.field))
             return focus_widget(self.query_button)

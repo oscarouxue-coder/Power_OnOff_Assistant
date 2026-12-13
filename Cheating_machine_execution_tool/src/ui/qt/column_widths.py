@@ -46,6 +46,12 @@ class ColumnWidthPreferences(QObject):
     def remember_font_points(self, points):
         self._store('appearance/fontPoints', points)
 
+    def onu_connection_expanded(self):
+        return self._value('onu/connectionPanel') != 'collapsed'
+
+    def remember_onu_connection_expanded(self, expanded):
+        self._store('onu/connectionPanel', 'expanded' if expanded else 'collapsed')
+
     def sort_preference(self, key):
         return self._value(key)
 
@@ -96,13 +102,16 @@ def install_column_width_preferences(app, filename=None):
     return preferences
 
 
+def column_width_preferences():
+    app = QApplication.instance()
+    preferences = getattr(app, 'dutpilot_column_widths', None)
+    return preferences if preferences is not None else install_column_width_preferences(app)
+
+
 class ResizableColumns(QObject):
     def __init__(self, view, key):
         super().__init__(view)
-        app = QApplication.instance()
-        self._preferences = getattr(app, 'dutpilot_column_widths', None)
-        if self._preferences is None:
-            self._preferences = install_column_width_preferences(app)
+        self._preferences = column_width_preferences()
         self._view = view
         self._key = key
         self._header = view.horizontalHeader() if hasattr(view, 'horizontalHeader') else view.header()

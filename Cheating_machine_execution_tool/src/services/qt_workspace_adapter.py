@@ -66,16 +66,19 @@ MODEL_OPERATIONS = MODEL_PROBES | {'ai_model_open', 'ai_model_save', 'ai_model_b
 AI_WORKSPACE_OPERATIONS = CHAT_OPERATIONS | CASE_OPERATIONS | REPORT_OPERATIONS | REPORT_HANDOFF_OPERATIONS
 
 
-def _started_text(record):
-    value = record.get('started_at')
+def _started_text(record, *, finished=False):
+    value = record.get('finished_at' if finished else 'started_at')
+    if finished and value is None:
+        return ''
+    prefix = '结束' if finished else '开始'
     if value is None:
         return '尚无开始时间'
     if type(value) not in (int, float):
-        return '开始时间待核实'
+        return prefix + '时间待核实'
     try:
-        return datetime.fromtimestamp(value).strftime('开始于 %Y-%m-%d %H:%M:%S')
+        return datetime.fromtimestamp(value).strftime(prefix + '于 %Y-%m-%d %H:%M:%S')
     except (ValueError, OverflowError, OSError):
-        return '开始时间待核实'
+        return prefix + '时间待核实'
 
 
 def _task_order(record):
@@ -216,6 +219,9 @@ class QtWorkspaceAdapter:
         self._workspace_chat = None
         self._ai_chats = {}
         self._executions = {}
+        self._tools = {}
+        self._tool_observations = {}
+        self._active_tools = ()
         self._wizard = None
         self._historical_pretests = {}
         self._power_worker_checks = {}
@@ -251,7 +257,7 @@ class QtWorkspaceAdapter:
             raise ValueError('即时发送回执仅适用于串口输入')
         if operation not in ('create', 'open', 'import_legacy', 'save', 'rename', 'duplicate', 'close', 'refresh', 'refresh_inventory', 'export_logs',
                              'history_jobs', 'history_events', 'open_power_log', 'open_history_result', 'open_project_directory',
-                             'single_power_options', 'forget_recent', 'remote_scope_read', 'remote_scope_save',
+                             'single_power_options', 'tool_read', 'tool_import', 'tool_apply', 'tool_login', 'forget_recent', 'remote_scope_read', 'remote_scope_save',
                              'imported_connection_choices', 'imported_connection_select',
                              *WIZARD_COMMANDS,
                              'service_aging_record', 'channel_evidence', 'history_material_summary', 'history_material_batch_summary',
@@ -292,7 +298,7 @@ class QtWorkspaceAdapter:
                              'onu_prepare_delete', 'onu_delete', 'onu_save_olt', 'onu_prepare_cleanup'):
             raise ValueError('不支持的项目操作')
         command_args = deepcopy(args) if operation in WIZARD_COMMANDS or operation in MODEL_OPERATIONS or operation in PLATFORM_CONFIG_OPERATIONS or operation == 'prepare_execution' or operation.startswith(
-            ('configuration_', 'channels_editor_', 'serial_', 'dut_', 'upgrade_', 'parameter_', 'onu_', 'service_aging_')) else args
+            ('tool_', 'configuration_', 'channels_editor_', 'serial_', 'dut_', 'upgrade_', 'parameter_', 'onu_', 'service_aging_')) else args
         with self.lock:
             if not self._accepting:
                 raise RuntimeError('工作区正在关闭，不再接受项目操作')
@@ -338,6 +344,14 @@ class QtWorkspaceAdapter:
                 self._logs_omitted, self._log_write_failures, self._last_log_write,
                 self._last_task_log, self._last_inventory_check, self._resource_sample,
                 *self._log_writer.pending_snapshot())
+
+    def active_tool_names(self):
+        with self.lock:
+            return self._active_tools
+
+    def tool_observations(self):
+        with self.lock:
+            return self._tool_observations.copy()
 
     def device_inventory_snapshot(self):
         with self.lock:
@@ -552,7 +566,7 @@ class QtWorkspaceAdapter:
         with self.lock:
             pending, self._window_placements = self._window_placements, {}
         for (identifier, window), preferences in pending.items():
-            context = self._service.projects.opened.get(identifier)
+            context = self._service.projects.opened.get(identifier) or self._tools.get(identifier)
             if context is None:
                 continue
             module = MODULE_WINDOW_NAMES.get(window, '串口终端' if window == 'serial' else 'DUT 配置')
@@ -566,6 +580,11 @@ class QtWorkspaceAdapter:
                 identifier, context.identity.name, '[' + module + '] ' + detail))
 
     def _record(self, entry):
+        from src.services.independent_tools import IDS, TOOLS
+        if entry.project_id in IDS:
+            from dataclasses import replace
+            name = TOOLS[IDS[entry.project_id]] + ' · 独立模式'
+            entry = replace(entry, project_name=name)
         display = self._display_log(entry) if self._display_log is not None else entry
         if entry.message.startswith('[ZCode 阶段]'):
             display = None
@@ -828,7 +847,8 @@ class QtWorkspaceAdapter:
                 other_power_blocked=lambda: not self._parallel_test_allowed(context, 'aging.resume', self._other_active(identifier)),
                 workspace_close_requested=self._closing.is_set, adapter_rename=self._adapter_rename)
             self._executions[identifier].feishu_notifications.set_auto_blocked(self._feishu_auto_blocked)
-            self._executions[identifier].chat_workspace_command = partial(self._chat_workspace_command, identifier)
+            if identifier not in self._tools:
+                self._executions[identifier].chat_workspace_command = partial(self._chat_workspace_command, identifier)
         return self._executions[identifier]
 
     def _chat_workspace_command(self, project, operation, args, authority):
@@ -1081,7 +1101,9 @@ class QtWorkspaceAdapter:
                 job, path = options
                 future = self._history_reader.submit(service.export_history, job, path)
         else:
-            future = self._history_reader.submit(read_log_history, context, *options, closing_event=cancel)
+            target = options.pop() if operation == 'history_jobs' and len(options) == 2 else None
+            lookup = {'target_job': target} if target else {}
+            future = self._history_reader.submit(read_log_history, context, *options, closing_event=cancel, **lookup)
         self._history_reads[identifier] = (operation, context.identity, cancel, future)
 
     def _cancel_history(self, project_id=None):
@@ -1286,8 +1308,57 @@ class QtWorkspaceAdapter:
         from src.services.project_peer_runtime import ProjectPeerRuntime
         self._service.peer_runtime = ProjectPeerRuntime(self._service, peer_file)
 
+    def _tool_command(self, operation, identifier, *args):
+        from src.services.independent_tools import IDS, ToolContext, ToolPreferences, import_saved
+        if self._closing.is_set() or identifier not in IDS:
+            raise ValueError('工具不可用或工作区正在关闭')
+        kind = IDS[identifier]
+        service = self._service
+        current = self._executions.get(identifier)
+        if operation == 'tool_login':
+            if kind != 'dut' or not current or current.dut.token != args[0]:
+                raise ValueError('DUT 窗口已变化，请重新核对')
+            current._prepare_guard()
+            current.context.save_settings(dict(parameter_initial_username=args[1],
+                                               parameter_initial_password=args[2]), args[3])
+            return None
+        if current and (not current.ready_to_close or current.pending or
+                        any(getattr(item, 'pending', None) for item in
+                            (current.dut, current.parameter_writer, current.upgrade, current.onu))):
+            if operation == 'tool_read' and kind != 'power' and not current.ready_to_close:
+                return dict(resume=True)
+            raise ValueError('当前工具还有任务或待确认操作，不能更换目标')
+        if operation == 'tool_read':
+            return ToolPreferences(service.directory, kind).read()
+        if operation == 'tool_import':
+            path, expected = args
+            if not expected:
+                expected = next((item.get('project_id') for item in service.recent
+                                 if item.get('path') == path), None)
+            return import_saved(service.projects, kind, path, expected)
+        if operation != 'tool_apply':
+            raise ValueError('未知独立工具操作')
+        data, persist = args
+        if current and current.terminal and current.terminal.tabs:
+            raise ValueError('串口仍在使用或收尾，无法更换目标')
+        scope = ToolContext(service, kind, data)
+        if current:
+            current.begin_close()
+            current.close()
+            self._executions.pop(identifier)
+        if persist:
+            scope.save_settings({})
+        self._tools[identifier] = scope
+        self._load_project_state(scope)
+        execution = self._execution(scope)
+        execution._ensure_runtime()
+        execution._log('[独立工具] ' + ('已保存并载入目标' if persist else '本次临时载入目标') + '，未连接设备')
+        return None
+
     def _execute(self, operation, args):
         store = self._service.projects
+        if operation.startswith('tool_'):
+            return self._tool_command(operation, *args)
         if operation in PLATFORM_CONFIG_OPERATIONS:
             project_id, kind = args[:2]
             if self._closing.is_set() or project_id in self._project_closes:
@@ -1313,6 +1384,8 @@ class QtWorkspaceAdapter:
                 return self._remember(self._wizard.create(*args))
             if operation == 'wizard_create':
                 return self._remember(self._wizard.create_in_parent(*args))
+            if operation == 'wizard_draft_presets':
+                return self._wizard.with_presets({})
             if operation == 'wizard_draft_get':
                 return self._wizard.draft()
             if operation == 'wizard_draft_validate':
@@ -1355,9 +1428,10 @@ class QtWorkspaceAdapter:
             return review
         if operation == 'export_logs':
             from src.services.qt_log_export import export_log_snapshot
-            self._emit('[日志] 开始导出当前筛选记录')
+            handover = len(args) == 4 and args[-1] == '交接摘要'
+            self._emit('[交接] 开始导出摘要' if handover else '[日志] 开始导出当前筛选记录')
             count = export_log_snapshot(*args)
-            self._emit(f'[日志] 已导出 {count} 项筛选记录')
+            self._emit('[交接] 已导出交接摘要' if handover else f'[日志] 已导出 {count} 项筛选记录')
             return count
         if operation == 'create':
             path, name = args
@@ -1389,7 +1463,17 @@ class QtWorkspaceAdapter:
             return self._remember(self._service.import_project(source, destination, name))
         if operation == 'refresh':
             return ''
-        context = self._context(args[0])
+        context = self._tools.get(args[0])
+        if context is None:
+            context = self._context(args[0])
+        elif context.kind == 'power':
+            if (operation not in ('single_power_options', 'prepare_execution', 'confirm_execution', 'cancel_confirmation')
+                    or operation == 'prepare_execution' and args[1] != 'power.qt_single'):
+                raise ValueError('独立电源窗口只允许单次上/下电')
+        elif not operation.startswith(context.kind + '_'):
+            raise ValueError('独立工具与操作范围不一致')
+        if args[0] in self._tools and operation in ('upgrade_save', 'parameter_save', 'onu_save_profile', 'onu_save_business') and len(args) == 3:
+            context.remember_on_save = bool(args[2])
         if operation == 'review_interruption':
             from src.services.interrupted_task_review import save_task_review
             _, target, note = args
@@ -1674,12 +1758,27 @@ class QtWorkspaceAdapter:
                                       attention_count=max(project.attention_count, len(abnormal)),
                                       channel_text=f"{len(active_project_duts(profile, directory))} 台 DUT · 持续供电监测")
             project = replace(project, project_type=kind, test_type=TEST_TYPES[kind],
-                              dut=profile['model'] or '—', test_overview=details)
+                              dut=profile['model'] or '—', test_overview=details,
+                              mapped_channels=tuple(d['channel'] for d in profile['duts'] if d.get('channel'))
+                              if profile.get('environment_channels') else None)
         return project
 
     def _publish(self):
+        from src.services.independent_tools import TOOLS
+        observations, active = {}, []
+        for key in self._tools:
+            execution = self._executions.get(key)
+            if execution is not None and not execution.closed:
+                execution.poll()
+                if not execution.idle:
+                    active.append(TOOLS[execution.context.kind] + ' · 独立模式')
+                kind, batch = execution.serial_observation()
+                if batch:
+                    observations[key] = kind, batch
         rows = self._project_rows(tuple(self._service.projects.opened.values()))
         with self.lock:
+            self._active_tools = tuple(active)
+            self._tool_observations = observations
             self._snapshot = tuple(rows)
 
     def _project_rows(self, contexts):
@@ -1689,6 +1788,10 @@ class QtWorkspaceAdapter:
         for context in contexts:
             self._service.refresh_status(context)
             execution = self._executions.get(context.identity.project_id)
+            if execution is not None:
+                # The job writes its finish time before publishing its terminal state.
+                # Poll once before reading the ledger so a stopped row includes that receipt.
+                execution.poll()
             if execution is not None and execution.capabilities is not None:
                 self._service.status.set_activity(context.identity.project_id, jobs=execution.capabilities.jobs.runtime_states(),
                     unknown_owners=self._service.resources.unknown_for(context.identity.project_id))
@@ -1750,6 +1853,7 @@ class QtWorkspaceAdapter:
                                         power_output=(monitor_outputs.get(int(c.section.rsplit('_', 1)[1]), '')
                                                       if not latest or frozen_dir == config_dir else ''))
                             for c in channels)
+            chat = self._ai_chats.get(context.identity.project_id)
             project = ProjectView(context.identity.project_id, context.identity.name,
                 TASK_NAMES.get(latest.get('operation'), '尚无已知测试类型'), '—', state, state_text,
                 '结果未知' if state == 'unknown' else '—', '尚无实时轮次数据', None,
@@ -1757,9 +1861,11 @@ class QtWorkspaceAdapter:
                 run_id=latest.get('run_id', ''), channels=display, configuration=config, configuration_identity=config_identity,
                 active_task_count=0, dirty=self._service.projects.dirty(context), can_start=not notice and not status.active_task_count and state != 'stopping',
                 unresolved_tasks=bool(status.unknown_task_count or unowned_active), saved_revision=context.identity.revision,
-                saved_channel_bindings=_saved_channel_bindings(context))
+                saved_channel_bindings=_saved_channel_bindings(context),
+                ai_monitor_enabled=chat is not None and chat.diagnostic.monitor_enabled,
+                directory=str(context.root))
             if execution is not None:
-                project = execution.present(project)
+                project = execution.present_polled(project)
                 if configured_sections != snapshot_sections:
                     project = replace(project, channel_text=f'已选 {len(configured_sections)} 通道 · 上次任务快照')
                 if execution.push_trial is not None:
@@ -1776,9 +1882,12 @@ class QtWorkspaceAdapter:
                 # a post-run resume) use the owner ID from the same project ledger.
                 record = (next((row for row in records if row.get('owner') == project.run_id), {})
                           if execution and project.run_id in execution.jobs else latest)
-                project = replace(project, started_text=_started_text(record))
+                project = replace(project, started_text=_started_text(record),
+                                  finished_text=_started_text(record, finished=True),
+                                  history_job=record.get('owner', '') if project.run_id in
+                                  (record.get('owner'), record.get('run_id')) else '')
                 if project.project_type != 'service_aging':
-                    from src.services.power_run_overview import PowerRunOverview, project_power_attention
+                    from src.services.power_run_overview import PowerRunOverview, project_power_attention, with_round_totals
                     fallback = None
                     power_record = record
                     if record.get('operation') == 'aging.resume' and project.resume_detail:
@@ -1792,7 +1901,7 @@ class QtWorkspaceAdapter:
                             fallback = overview.snapshot(context, power_record, None, attention_only=True)
                         except (OSError, ValueError, sqlite3.DatabaseError):
                             pass  # The task-level detail still reports readable original receipts.
-                    project = project_power_attention(project, context, record, fallback)
+                    project = project_power_attention(with_round_totals(project), context, record, fallback)
                     if project.reviewed_interruption:
                         remaining = self._service.status.snapshot(context, reviewed_owner=record['owner'])
                         pending = bool(remaining.unknown_task_count or unowned_active or notice or overview_error)
@@ -1812,7 +1921,7 @@ class QtWorkspaceAdapter:
             others = self._other_active(context.identity.project_id)
             if others:
                 start = 'service_aging.start' if project.project_type == 'service_aging' else 'aging.start'
-                project = replace(project, can_start=False, parallel_power_available=project.can_start
+                project = replace(project, can_start=False, other_project_busy=True, parallel_power_available=project.can_start
                                   and self._parallel_test_allowed(context, start, others))
             rows.append(project)
         return rows
@@ -1850,6 +1959,9 @@ class QtWorkspaceAdapter:
             self._session_at_exit = self._exit_snapshot()
         for context in contexts:
             self._close_project(context, self._close_choices.get(context.identity.project_id, ''))
+        for key in self._tools:
+            if key in self._executions:
+                self._executions[key].close()
         if self._service.projects.opened:
             return False
         self._complete_inventory()
@@ -2009,6 +2121,8 @@ class QtWorkspaceAdapter:
                 review = None
                 input_required = False
                 deferred = False
+                if args and isinstance(args[0], str) and (args[0] in self._tools or operation.startswith('tool_')):
+                    project_id = args[0]
                 previous_ids = set(self._service.projects.opened)
                 try:
                     if operation in ('channel_evidence', 'history_material_summary', 'history_material_batch_summary',
@@ -2142,7 +2256,7 @@ class QtWorkspaceAdapter:
                         payload, project_id = value, value.project_id
                     elif operation == 'job_stop_active':
                         payload, project_id = value, args[0]
-                    elif operation in ('pipeline_status', 'single_power_options') or operation.startswith(('configuration_', 'channels_editor_', 'serial_', 'dut_', 'upgrade_', 'parameter_', 'onu_')):
+                    elif operation in ('pipeline_status', 'single_power_options') or operation.startswith(('tool_', 'configuration_', 'channels_editor_', 'serial_', 'dut_', 'upgrade_', 'parameter_', 'onu_')):
                         payload, project_id = value, args[0]
                     else:
                         project_id = value
@@ -2153,9 +2267,17 @@ class QtWorkspaceAdapter:
                         self._publish()
                     if operation not in ('refresh', 'configuration_checkpoint', 'serial_poll', 'dut_poll', 'upgrade_poll', 'upgrade_logs', 'parameter_poll', 'parameter_logs', 'onu_poll'):
                         context = self._service.projects.opened.get(project_id)
+                        if operation.startswith('tool_'):
+                            detail = dict(tool_read='已读取独立工具设置', tool_import='已临时加载项目已保存配置，未修改原项目',
+                                          tool_apply='已核对独立工具目标', tool_login='已保存独立 DUT 登录设置')[operation]
+                            if operation == 'tool_import':
+                                detail += '，已重置密码留存选择' if project_id not in ('independent-power', 'independent-serial') else ''
+                            elif operation == 'tool_apply':
+                                detail += '，已保存为默认设置' if args[2] else '，仅本次使用'
+                        else:
+                            detail = ('独立工具操作已完成：' if project_id in self._tools else '项目操作已完成：') + operation
                         self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', project_id,
-                            context.identity.name if context is not None else '项目管理',
-                            '项目操作已完成：' + operation))
+                            context.identity.name if context is not None else '项目管理', detail))
                 except Exception as error:
                     if not project_id and args and isinstance(args[0], str) and args[0] in previous_ids:
                         project_id = args[0]
@@ -2189,14 +2311,19 @@ class QtWorkspaceAdapter:
                             type(error).__name__ + '：项目操作未完成，原文件和当前草稿保留，请核对输入与目录')
                     if operation == 'ai_chat_send' and isinstance(error, ValueError):
                         detail = error_text
-                    context = self._service.projects.opened.get(project_id)
-                    if context is None:
+                    context = self._service.projects.opened.get(project_id) or self._tools.get(project_id)
+                    if project_id in self._tools or operation.startswith('tool_'):
+                        self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'ERROR', project_id,
+                                             '独立模式', '独立工具操作失败 · ' + error_text))
+                    elif context is None:
                         self._emit('[项目管理] ' + operation + '失败：' + detail, level='ERROR')
                     else:
                         self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'ERROR', project_id,
                                              context.identity.name, ('[当前异常] 现场核对失败：' + error_text
                                              if operation == 'review_interruption' else '[项目管理] ' + operation + '失败：' + detail)))
                 finally:
+                    if isinstance(project_id, str) and project_id in self._tools:
+                        self._tools[project_id].remember_on_save = None
                     if operation == 'refresh':
                         with self.lock:
                             self._refresh_pending = False

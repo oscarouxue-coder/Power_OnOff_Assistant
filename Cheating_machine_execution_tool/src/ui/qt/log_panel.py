@@ -5,7 +5,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QBoxLayout, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QSizePolicy, QVBoxLayout, QWidget
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 from src.models.ai_session_scope import dut_label
-from src.ui.qt.showcase_components import ElidedProjectCombo
+from src.ui.qt.showcase_components import ElidedCaption, ElidedProjectCombo
 from src.ui.qt.typography import set_terminal_font
 from src.ui.qt.theme import DANGER, SUCCESS, WARNING, assert_gui_thread, button, label
 
@@ -78,7 +78,13 @@ class LogPanel(QFrame):
         self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.title.setToolTip('原批次历史记录 · 当前页' if history else '全局实时日志 · 当前显示缓冲')
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        header.addWidget(self.title, 1)
+        header.addWidget(self.title)
+        self.preview = ElidedCaption(self)
+        self.preview.setTextFormat(Qt.TextFormat.PlainText)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.preview.hide()
+        header.addWidget(self.preview, 1)
+        header.setStretch(0, 1)
         self.project_filter = None
         self._open_project_names = {}
         if global_project_filter:
@@ -116,7 +122,7 @@ class LogPanel(QFrame):
         self.auto_scroll.setChecked(True)
         header.addWidget(self.auto_scroll)
         if not history:
-            clear = button('清空显示', self.clear_display)
+            clear = self.clear_button = button('清空显示', self.clear_display)
             clear.setToolTip('清空此窗口的实时显示缓冲，原始日志和结果文件保留')
             header.addWidget(clear)
         self.export_button = button('导出', self.request_export)
@@ -145,6 +151,8 @@ class LogPanel(QFrame):
                  + self.action_row.sizeHint().width() + self.toolbar_rows.spacing())
         available = self.width() - self.layout().contentsMargins().left() - self.layout().contentsMargins().right()
         direction = QBoxLayout.Direction.TopToBottom if available < width else QBoxLayout.Direction.LeftToRight
+        if not self.expanded:
+            direction = QBoxLayout.Direction.LeftToRight
         if self.toolbar_rows.direction() != direction:
             self.toolbar_rows.setDirection(direction)
             self.toolbar_rows.activate()
@@ -198,12 +206,13 @@ class LogPanel(QFrame):
             separator = '\n' if self._selected else ''
             cursor.insertText(separator + '\n'.join(map(self._display_text, added)))
         self._selected.extend(added)
+        self._update_preview()
         self.export_button.setEnabled(self._export_enabled and bool(self._selected))
         scrollbar.setValue(scrollbar.maximum() if self.auto_scroll.isChecked() else min(position, scrollbar.maximum()))
 
     def set_global_projects(self, projects):
         assert_gui_thread()
-        names = {project.project_id: project.name for project in projects}
+        names = {project.project_id: getattr(project, 'caption', project.name) for project in projects}
         if self.project_filter is not None and names != self._open_project_names:
             self._open_project_names = names
             self._refresh_project_choices()
@@ -250,9 +259,9 @@ class LogPanel(QFrame):
             for number in channels:
                 self.scope.addItem(dut_label(number), number)
             self.scope.setCurrentIndex(max(0, self.scope.findData(previous)))
-        self.scope.setVisible(bool(project_id and (run_id or channels)))
+        self.scope.setVisible(self.expanded and bool(project_id and (run_id or channels)))
         if self.project_filter is not None:
-            self.project_filter.setVisible(not bool(project_id))
+            self.project_filter.setVisible(self.expanded and not project_id)
         self.render()
         self.refresh_typography()
 
@@ -291,6 +300,7 @@ class LogPanel(QFrame):
         if selected == self._selected:
             return
         self._selected = selected
+        self._update_preview()
         self.export_button.setEnabled(self._export_enabled and bool(selected))
         scroll = self.text.verticalScrollBar()
         position = scroll.value()
@@ -328,8 +338,37 @@ class LogPanel(QFrame):
             self._refresh_project_choices()
         self.render()
 
+    def _update_preview(self):
+        if self.expanded:
+            return
+        entry = self._selected[-1] if self._selected else None
+        text = '当前筛选范围暂无日志'
+        if entry is not None:
+            # Bound formatting independently of the retained log and its export.
+            text = ' '.join(self._display_text(entry)[:512].split())
+        self.preview.setText(text)
+        self.preview.setAccessibleName(text)
+        color = {'ERROR': DANGER, 'WARN': WARNING, 'SUCCESS': SUCCESS}.get(entry.level) if entry else None
+        style = f'color: {color}' if color else ''
+        if style != self.preview.styleSheet():
+            self.preview.setStyleSheet(style)
+
     def toggle_expanded(self):
+        if self.history:
+            return
         self.expanded = not self.expanded
+        for widget in (self.search, self.auto_scroll, self.clear_button, self.export_button):
+            widget.setVisible(self.expanded)
+        self.scope.setVisible(self.expanded and bool(self.scope_id and (self.run_id or self.channels)))
+        if self.project_filter is not None:
+            self.project_filter.setVisible(self.expanded and not self.scope_id)
+        self.level.setVisible(self.expanded and not self.raw)
+        self.preview.setVisible(not self.expanded)
+        self.filter_row.setStretch(0, int(self.expanded))
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored if self.expanded else QSizePolicy.Policy.Preferred,
+                                 QSizePolicy.Policy.Preferred)
+        self._update_preview()
         self.text.setVisible(self.expanded)
         self.fold_button.setText('收起' if self.expanded else '展开')
+        self.refresh_typography()
         self.expanded_changed.emit(self.expanded)

@@ -89,6 +89,22 @@ class RegistrationHarness(OnuHarness):
         super().__init__()
         self.cross_pon = cross_pon
         self.registrations = []
+        self.occupied = {}
+        self.probes = []
+        self.lookup_entered = threading.Event()
+        self.hold_lookup = False
+
+    def resolve_preview_ids(self, connection, requests, starting_id, cancel_event):
+        session = FakeSession()
+        def execute(command, **kwargs):
+            self.probes.append(command)
+            self.lookup_entered.set()
+            if self.hold_lookup and not cancel_event.wait(10):
+                raise AssertionError('preview lookup was not stopped')
+            _, pon, number = command.rsplit(' ', 2)
+            return self.occupied.get((pon, int(number)), '%Error 222331: ONU data is null.')
+        session.execute = execute
+        return OnuRegistrationService(session_type=session).resolve_preview_ids(connection, requests, starting_id, cancel_event)
 
     def query_unregistered(self, family, connection, discovery, cancel):
         if family == 'C300':
@@ -148,6 +164,8 @@ class CleanupHarness(RegistrationHarness):
     def __init__(self, **arguments):
         super().__init__(**arguments)
         responses = c300_register_responses()
+        baseinfo = responses['show gpon onu baseinfo gpon-olt_1/2/1 3']
+        baseinfo.insert(0, baseinfo[0])
         responses['show gpon onu state'] = ('1/2/1:8 enable disable DyingGasp 1(GPON)\n'
                                             '1/2/1:9 enable disable LOS 1(GPON)\n'
                                             '1/2/5:7 enable disable LOS 1(GPON)\nZXAN#')
@@ -340,6 +358,16 @@ class QtOnuQueryTests(unittest.TestCase):
         self.assertEqual([row['status'] for row in result['deleted']], ['failed', 'not_executed'])
         self.assertFalse(self.workspace.resources.unknown_for(self.context.identity.project_id))
 
+    def registration_preview(self, data):
+        prompt = self.command('prepare_registration', **data)
+        self.assertNotIn('commands', prompt)
+        self.command('execute', confirmation=prompt['confirmation'])
+        self.wait(lambda: self.execution.idle)
+        result = self.command('poll')
+        self.assertEqual(result['state'], 'succeeded', result['message'])
+        self.assertIsNotNone(result['registration_preview'], result['message'])
+        return result['registration_preview']
+
     def registration_fixture(self, *, family='C600', cross_pon=False, harness=RegistrationHarness):
         self.store = configure_registration(self.workspace, self.context, whole_olt=cross_pon)
         self.open()
@@ -356,7 +384,7 @@ class QtOnuQueryTests(unittest.TestCase):
 
     def test_registration_dispatches_exact_confirmed_plan_and_keeps_per_pon_scopes(self):
         data = self.registration_fixture(cross_pon=True)
-        preview = self.command('prepare_registration', **data)
+        preview = self.registration_preview(data)
         self.assertIn('FIXT00000001 · gpon_olt-1/1/5 · ONU ID 3', preview['summary'])
         self.assertIn('FIXT00000002 · gpon_olt-1/1/6 · ONU ID 4', preview['summary'])
         self.assertFalse(self.harness.registrations)
@@ -373,19 +401,67 @@ class QtOnuQueryTests(unittest.TestCase):
             self.assertNotIn('write', plan.commands)
         self.assertEqual(self.command('poll')['discovery'], '')
 
+    def test_preview_reserves_manual_ids_and_probes_each_pon_id_once(self):
+        data = self.registration_fixture()
+        pon = data['selection'][0]['pon']
+        del data['selection'][0]['id']
+        data['business']['onu_id'] = 10
+        data['selection'][1]['id'] = 11
+        self.harness.occupied[pon, 10] = 'gpon_onu-1/1/5:10 CXYG-04 sn SN:GPONE42D6A58 offline'
+        preview = self.registration_preview(data)
+        self.assertIn(pon + ' · ONU ID 12', preview['commands'])
+        self.assertIn(pon + ' · ONU ID 11', preview['commands'])
+        self.assertEqual([c.split()[-1] for c in self.harness.probes], ['10', '12', '11'])
+        self.assertFalse(self.harness.registrations)
+
+    def test_precheck_conflict_restores_discovery_and_requires_a_fresh_preview(self):
+        data = self.registration_fixture()
+        for target in data['selection']:
+            target.pop('id')
+        data['business']['onu_id'] = 10
+        preview = self.registration_preview(data)
+        conflict = OnuOperationResult(False, 'ONU ID 10 已存在，请重新生成命令预览', error_kind='precheck')
+        with patch.object(self.harness, 'register', return_value=conflict):
+            self.command('register', confirmation=preview['confirmation'], **data)
+            self.wait(lambda: self.execution.idle)
+        status = self.command('poll')
+        self.assertEqual((status['state'], status['discovery']), ('failed', data['discovery']))
+        self.assertIsNone(status['save_confirmation'])
+        with self.assertRaisesRegex(CapabilityError, '重新生成'):
+            self.command('register', confirmation=preview['confirmation'], **data)
+        pon = data['selection'][0]['pon']
+        self.harness.occupied[pon, 10] = 'gpon_onu-1/1/5:10 CXYG-04 sn SN:GPONE42D6A58 ready'
+        self.assertIn(pon + ' · ONU ID 12', self.registration_preview(data)['commands'])
+
+    def test_stop_during_preview_discards_all_ids_and_preserves_discovery(self):
+        data = self.registration_fixture()
+        self.harness.hold_lookup = True
+        prompt = self.command('prepare_registration', **data)
+        self.assertIn(data['selection'][0]['pon'], prompt['summary'])
+        self.assertFalse(self.harness.probes)
+        self.command('execute', confirmation=prompt['confirmation'])
+        self.assertTrue(self.harness.lookup_entered.wait(5))
+        self.command('stop')
+        self.wait(lambda: self.execution.idle)
+        snapshot = self.command('poll')
+        self.assertEqual(snapshot['state'], 'stopped')
+        self.assertIsNone(snapshot['registration_preview'])
+        self.assertEqual(snapshot['discovery'], data['discovery'])
+        self.assertFalse(self.harness.registrations)
+
     def test_registration_rejects_changed_selection_and_duplicate_ids(self):
         data = self.registration_fixture()
-        original = self.command('prepare_registration', **data)
+        original = self.registration_preview(data)
         data['selection'][1]['id'] = 3
         with self.assertRaisesRegex(CapabilityError, '已变化'):
             self.command('register', confirmation=original['confirmation'], **data)
         with self.assertRaisesRegex(CapabilityError, 'ID 重复'):
-            self.command('prepare_registration', **data)
+            self.registration_preview(data)
         self.assertFalse(self.harness.registrations)
 
     def test_c300_plan_uses_original_service_and_cancel_invalidates_preview(self):
         data = self.registration_fixture(family='C300')
-        preview = self.command('prepare_registration', **data)
+        preview = self.registration_preview(data)
         self.assertIn('gpon-olt_1/2/1', preview['commands'])
         self.command('cancel')
         with self.assertRaisesRegex(CapabilityError, '重新生成'):
@@ -393,7 +469,7 @@ class QtOnuQueryTests(unittest.TestCase):
         self.assertFalse(self.harness.registrations)
         self.harness.finished.clear()
         self.harness.entered.clear()
-        preview = self.command('prepare_registration', **data)
+        preview = self.registration_preview(data)
         self.command('register', confirmation=preview['confirmation'], **data)
         self.assertTrue(self.harness.entered.wait(5))
         self.command('stop')
@@ -406,17 +482,17 @@ class QtOnuQueryTests(unittest.TestCase):
 
     def test_business_save_preserves_connection_and_invalidates_preview(self):
         data = self.registration_fixture()
-        preview = self.command('prepare_registration', **data)
+        preview = self.registration_preview(data)
         data['business']['onu_id'] = 7
         self.command('save_business', family='C600', business=data['business'])
         self.assertEqual(self.store.load().c600_onu_id, 7)
         self.assertEqual(self.store.load().c600_source_ip, '192.0.2.60')
         with self.assertRaisesRegex(CapabilityError, '重新生成'):
             self.command('register', confirmation=preview['confirmation'], **data)
-        self.assertTrue(self.command('prepare_registration', **data)['confirmation'])
+        self.assertTrue(self.registration_preview(data)['confirmation'])
 
     def register_for_save(self, data):
-        prompt = self.command('prepare_registration', **data)
+        prompt = self.registration_preview(data)
         self.command('register', confirmation=prompt['confirmation'], **data)
         return prompt
 
@@ -462,7 +538,7 @@ class QtOnuQueryTests(unittest.TestCase):
 
     def test_c600_save_option_is_frozen_and_runs_once_after_validated_registration(self):
         data = self.registration_fixture(harness=SaveHarness)
-        prompt = self.command('prepare_registration', **data)
+        prompt = self.registration_preview(data)
         self.assertIn('未选择保存', prompt['commands'])
         with self.assertRaisesRegex(CapabilityError, '已变化'):
             self.command('register', confirmation=prompt['confirmation'], **dict(data, write_after_success=True))
@@ -608,7 +684,7 @@ class QtOnuQueryTests(unittest.TestCase):
             self.command('prepare_registration', **dict(prepared, cleanup=dict(prepared['cleanup'], interface='gpon-onu_1/2/1:9')))
         with self.assertRaisesRegex(CapabilityError, '重新查询离线候选'):
             self.command('prepare_registration', **dict(prepared, business=dict(data['business'], onu_id=5)))
-        preview = self.command('prepare_registration', **prepared)
+        preview = self.registration_preview(prepared)
         with self.assertRaisesRegex(CapabilityError, '请重新生成'):
             self.command('register', confirmation=preview['confirmation'], **data)
         self.assertNotIn('configure terminal', self.harness.session.commands)

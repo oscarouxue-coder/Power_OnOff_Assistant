@@ -2,11 +2,13 @@
 import os
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QPushButton, QStyle, QStyleOptionButton
+from PySide6.QtWidgets import QMessageBox, QPushButton, QStyle, QStyleOptionButton
 
 from qt_test_guard import install_qt_test_scope
 from src.ui.qt.column_widths import install_column_width_preferences
@@ -74,6 +76,35 @@ class OnuTargetSelectionTests(unittest.TestCase):
             self.assertEqual(dialog.tabs.currentIndex(), 1)
             self.assertEqual(dialog._selected_registered(), ['demo-1'])
             self.assert_checked('DEMO003')
+
+    def test_connection_layout_is_shared_and_restored_only_after_close(self):
+        with TemporaryDirectory() as directory:
+            filename = Path(directory) / 'layout.ini'
+            preferences = install_column_width_preferences(self.app, filename)
+            first = OnuQueryDialog(self.snapshot, None)
+            first.show()
+            self.assertTrue(first.profile.isVisible())
+            first.profile_toggle.click()
+            first.scope['pon'].setValue(7)
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel):
+                self.assertFalse(first.close())
+            self.assertTrue(first.isVisible())
+            self.assertTrue(preferences.onu_connection_expanded())
+
+            first.allow_close = True
+            self.assertTrue(first.close())
+            self.assertFalse(preferences.onu_connection_expanded())
+            for expanded in (False, True):
+                preferences.flush()
+                preferences = install_column_width_preferences(self.app, filename)
+                reopened = OnuQueryDialog(dict(self.snapshot, project='另一项目'), None)
+                reopened.show()
+                self.assertEqual(reopened.profile_toggle.isChecked(), expanded)
+                self.assertEqual(reopened.profile.isVisible(), expanded)
+                reopened.profile_toggle.setChecked(True)
+                reopened.allow_close = True
+                self.assertTrue(reopened.close())
+            preferences.flush()
 
     def test_connection_header_paints_right_chevron_at_each_font_size(self):
         dialog = self.dialog

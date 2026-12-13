@@ -29,6 +29,7 @@ from src.services.ai_pc_conversation import PcConversationExecutor
 from src.services.ai_batch_service import AiBatchService
 from src.models.ai_batch import READ_ONLY_TOOLS
 from src.services.ai_diagnostic_task import DiagnosticTask, TASK_INSTRUCTIONS, diagnostic_tools
+from src.services.ai_reply_guidance import CHAT_STYLE
 from src.services.ai_version_query_service import AiVersionQueryService
 
 
@@ -977,7 +978,8 @@ class AiConversationService:
                                "remaining_calls": max(0, task.max_calls - task.calls) if task else max(0, 10 - used) if turn < 4 else 0}
                     batch_rules = ("\n这是多样机任务的独立子阶段。用户原始任务：" + session.get("batch_original", "") +
                                    "\n本阶段仅允许只读检查，不得扩大为修复。" if session.get("batch_read_only") else "")
-                    budget.prefix[0] = {"role": "system", "content": CHAT_INSTRUCTIONS + "\n" + DUT_DISPLAY_INSTRUCTIONS + batch_rules + (TASK_INSTRUCTIONS if task else "") +
+                    style = "" if remote_source.get('kind') in ('dingtalk', 'feishu') else CHAT_STYLE
+                    budget.prefix[0] = {"role": "system", "content": CHAT_INSTRUCTIONS + style + "\n" + DUT_DISPLAY_INSTRUCTIONS + batch_rules + (TASK_INSTRUCTIONS if task else "") +
                                         ("\n当前项目业务执行可按需衔接多个已注册工具。实际目标与权限由本机确定。"
                                          + "本次可操作 DUT：" + str(state.get('global_channels', ())) if global_project else
                                          "\n本会话只排查本机电脑，不绑定样机；不得通过本机命令连接或操作其它设备/串口。"

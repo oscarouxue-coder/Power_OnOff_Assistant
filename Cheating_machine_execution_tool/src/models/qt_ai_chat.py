@@ -77,6 +77,7 @@ class ChatActivityView:
     detail: str = ''
     headline: str = ''
     technical: str = ''
+    task_links: Tuple[Tuple[str, str], ...] = ()
 
     @classmethod
     def from_reply_end(cls, session_id, end, device_lines=()):
@@ -211,6 +212,7 @@ class ChatWorkspaceView:
     web_search_enabled: bool = False
     web_search_revision: str = ''
     business_input_token: str = ''
+    task_links: Tuple[Tuple[str, str], ...] = ()
     native_skill_aliases: Tuple[str, ...] = ()
     has_skill_review: bool = False
     has_skill_version: bool = False

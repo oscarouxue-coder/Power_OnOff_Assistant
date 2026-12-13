@@ -43,4 +43,5 @@ class CapabilityCoverageTests(unittest.TestCase):
         self.assertEqual("pending", rows["serial.send"]["status"])
         self.assertEqual("connected", rows["aging.start"]["status"])
         self.assertEqual("manual_control", rows["ai.permissions"]["status"])
+        self.assertEqual("manual_control", rows["independent_tools.configure"]["status"])
         self.assertTrue(all(row["reason"] for row in rows.values()))

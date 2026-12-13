@@ -59,6 +59,8 @@ class QtExecutionAdapter:
 
     def __init__(self, workspace, context, record, other_jobs_active=lambda: False, *,
                  workspace_close_requested=lambda: False, adapter_rename=None, other_power_blocked=None):
+        from src.services.independent_tools import ToolContext
+        self.independent = isinstance(context, ToolContext)
         self.workspace, self.context, self.record = workspace, context, record
         self.workspace.enable_automatic_resource_recovery()
         self.ai_evidence = AiEvidenceContext()
@@ -158,6 +160,9 @@ class QtExecutionAdapter:
         from src.services.project_store import ProjectStore
         ProjectStore(self.context.source_root)._validate_paths(self.context)
         digest = hashlib.sha256(self.context.identity.revision.encode())
+        from src.services.independent_tools import ToolContext
+        if isinstance(self.context, ToolContext):
+            digest.update(str(self.context.version).encode())
         for root in (self.context.config_dir, self.context.saved_root / 'Auto_power_on_off_tool/config'):
             for path in sorted(root.rglob('*')):
                 if path.is_file():
@@ -173,7 +178,7 @@ class QtExecutionAdapter:
         data = self.channel_editor.snapshot() if self.channel_editor is not None else channel_environment(store.config_path.parent)
         channels = [ChannelConfig(**c) for c in data['channels']]
         return dict(channels=[asdict(c) for c in channels],
-            upgrade_settings=asdict(SampleUpgradeSettingsStore(self.context.config_dir / 'sample_upgrade_settings.ini').load()),
+            upgrade_settings=self.context.upgrade_settings if self.independent else asdict(SampleUpgradeSettingsStore(self.context.config_dir / 'sample_upgrade_settings.ini').load()),
             power_serial_port=data['power_serial_port'],
             device_ip=data['device_ip'],
             serial_log_dir=str(self.terminal.log_directory() if self.terminal else self.context.root / 'logs/serial'),
@@ -209,33 +214,40 @@ class QtExecutionAdapter:
         if os.environ.get('LINECHECK_DISABLE_CAPABILITIES') != '1' and (
                 configured is None or 'extensions' in {item.strip() for item in configured.split(',')}):
             modules.add('extensions')
+        coordinator = self.workspace.resources
+        if self.independent:
+            from src.services.independent_tools import ToolResources
+            coordinator = ToolResources(self.workspace, self.context)
+            modules = {'devices', 'channels', 'parameters', 'onu'}
         self.capabilities = CapabilityService(self.context.history / 'ai/business', self.manager,
             self._snapshot, admissible=self._admissible_job,
             emit=self._log, tool_root=self.context.working_root, enabled_modules=modules,
             onu_configuration=self._onu_configuration,
             settings_commit=self._commit_chat_settings,
-            resource_coordinator=self.workspace.resources, project_context=self.context,
+            resource_coordinator=coordinator, project_context=self.context,
             status_service=self.workspace.status, require_job_review=False)
         self.capabilities.jobs.event_output = self._log_job_event
         self.capabilities.devices.gui_batch_workspace = self.workspace
         self.capabilities.devices.gui_batch_feishu_blocked = (
             lambda: self.feishu_notifications.auto_blocked or self.feishu_notifications.closing)
-        from src.services.chat_project_configuration import ChatProjectConfiguration
-        ChatProjectConfiguration(self)
-        from src.services.chat_business_catalog import register_help
-        register_help(self)
-        if hasattr(self, 'chat_workspace_command'):
-            from src.services.chat_project_management import ChatProjectManagement
-            ChatProjectManagement(self)
+        if not self.independent:
+            from src.services.chat_project_configuration import ChatProjectConfiguration
+            ChatProjectConfiguration(self)
+            from src.services.chat_business_catalog import register_help
+            register_help(self)
+            if hasattr(self, 'chat_workspace_command'):
+                from src.services.chat_project_management import ChatProjectManagement
+                ChatProjectManagement(self)
         self.capabilities.jobs.structured_event_output = self._log_job_event
         self.single_power.register()
         self.capabilities.maintenance = self.workspace.maintenance
-        from src.services.qt_configuration_service import QtConfigurationService
-        self.configuration = QtConfigurationService(self.workspace, self.context, self.capabilities,
-            other_editor_open=lambda: bool(self.channel_editor and self.channel_editor.opened))
-        from src.services.qt_channel_configuration import QtChannelConfiguration
-        self.channel_editor = QtChannelConfiguration(self.workspace, self.context, self.capabilities,
-            other_editor_open=lambda: self.configuration.opened, adapter_rename=self.adapter_rename)
+        if not self.independent:
+            from src.services.qt_configuration_service import QtConfigurationService
+            self.configuration = QtConfigurationService(self.workspace, self.context, self.capabilities,
+                other_editor_open=lambda: bool(self.channel_editor and self.channel_editor.opened))
+            from src.services.qt_channel_configuration import QtChannelConfiguration
+            self.channel_editor = QtChannelConfiguration(self.workspace, self.context, self.capabilities,
+                other_editor_open=lambda: self.configuration.opened, adapter_rename=self.adapter_rename)
         from src.services.qt_serial_terminal import QtSerialTerminal
         self.terminal = QtSerialTerminal(self.capabilities, self.context)
         self.capabilities.devices.gui_pipeline_serial_prestart = self.pipeline_serial.request
@@ -305,7 +317,10 @@ class QtExecutionAdapter:
         if suffix in ('poll', 'logs'):
             self.capabilities.validate(identifier, arguments, authority)
             return getattr(self.upgrade, suffix)(arguments, authority)
-        return self.capabilities.execute(identifier, arguments, authority)
+        result = self.capabilities.execute(identifier, arguments, authority)
+        if self.independent and suffix == 'show':
+            result['independent'] = True
+        return result
 
     def parameter_command(self, suffix, arguments):
         self._ensure_runtime()
@@ -324,6 +339,8 @@ class QtExecutionAdapter:
     def _onu_configuration(self):
         if self._admission_binding is not None and self._binding() != self._admission_binding:
             raise CapabilityError('configuration_changed', 'ONU 任务准入期间项目配置变化，未连接设备')
+        if self.independent:
+            return asdict(self.context.onu_settings())
         return asdict(OnuRegistrationStore(self.context.config_dir / 'onu_registration.ini').load())
 
     def onu_command(self, suffix, arguments):
@@ -338,7 +355,10 @@ class QtExecutionAdapter:
         if suffix == 'poll':
             self.capabilities.validate(identifier, arguments, authority)
             return self.onu.poll(arguments, authority)
-        return self.capabilities.execute(identifier, arguments, authority)
+        result = self.capabilities.execute(identifier, arguments, authority)
+        if self.independent and suffix == 'show':
+            result['independent'] = True
+        return result
 
     def serial_command(self, suffix, arguments):
         self._ensure_runtime()
@@ -817,8 +837,20 @@ class QtExecutionAdapter:
         if self.onu is not None:
             self.onu.saving.advance()
 
+    def serial_observation(self):
+        for kind, editor in (('upgrade', self.upgrade), ('parameter', self.parameter_writer)):
+            if editor is not None and editor.latest == self.latest:
+                serial = editor.observation.serial if kind == 'upgrade' else editor.serial
+                batch = serial.log_id
+                if batch:
+                    return kind, batch
+        return '', ''
+
     def present(self, project):
         self.poll()
+        return self.present_polled(project)
+
+    def present_polled(self, project):
         if self.power_log_job:
             power = self.jobs[self.power_log_job]
             events = power.get('history_events', {})
@@ -857,14 +889,7 @@ class QtExecutionAdapter:
         stages = {'preparing': '准备执行', 'pipeline': '自动开关机流程执行中', 'aging': '开关机测试',
                   'history': '记录通道事件', 'succeeded': '执行完成', 'failed': '执行失败',
                   'stopped': '安全停止完成', 'unknown': '结果未知', 'skipped': '未执行', 'power': '单次电源控制'}
-        serial_observation = ('', '')
-        for kind, editor in (('upgrade', self.upgrade), ('parameter', self.parameter_writer)):
-            if editor is not None and editor.latest == self.latest:
-                serial = editor.observation.serial if kind == 'upgrade' else editor.serial
-                batch = serial.log_id
-                if batch:
-                    serial_observation = (kind, batch)
-                break
+        serial_observation = self.serial_observation()
         pipeline_detail = ''
         pretest_run = self.pretest.snapshot() if self.pretest is not None else ('', '', False, '')
         passed = failed = None
@@ -899,7 +924,7 @@ class QtExecutionAdapter:
             configuration += ((section, self.parameters),)
         view = replace(project, test_type=item.get('title') or self.OPERATIONS[status['capability_id']][1], state=display_state,
             state_text=state_text, elapsed=f'{hours:02d}:{minutes:02d}:{seconds:02d}',
-            progress=percentage, progress_text=(f'已完成 {progress[0]} / {progress[1]} 轮' if progress else
+            progress=percentage, progress_text=(f'各 DUT 至少完成 {progress[0]} / {progress[1]} 轮' if progress else
                 item.get('result_view') or ('逐台结果见DUT配置窗口' if item.get('title') else '等待原业务进度事件')),
             channels=tuple(channels), attention_count=max(failures, int(state in ('failed', 'unknown'))),
             success_count=passed, failure_count=failed, count_unit=count_unit,

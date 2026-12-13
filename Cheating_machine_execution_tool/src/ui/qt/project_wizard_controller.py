@@ -7,11 +7,45 @@ from .project_wizard import ProjectWizard
 class ProjectWizardController:
     def __init__(self, workspace):
         self.workspace = workspace
+        self.catalog_request = None
+        page = workspace.window.templates_page
+        page.catalog_requested.connect(self._catalog)
+        page.reuse_requested.connect(self._reuse)
+        page.source_action.connect(self._source)
         self.dialog = None
         self.pending = None
         self.token = ''
         self.final_save = False
         self.loaded_revision = ''
+
+    def _catalog(self):
+        if self.workspace.ready and not self.workspace.closing and self.catalog_request is None:
+            self.catalog_request = self.workspace.submit('wizard_draft_presets')
+
+    def _source(self, key, action):
+        workspace = self.workspace
+        workspace.window.select_project(key)
+        if workspace.window.selected_project != key:
+            return
+        if action == 'duplicate':
+            if workspace.duplicate_action.isEnabled():
+                workspace.duplicate_project()
+            else:
+                workspace._feedback(key, '无法另存，请先结束任务并关闭配置窗口')
+        elif action == 'preset':
+            self.open(workspace._current(), save_model=True)
+
+    def _reuse(self, preset):
+        self.open(preset=preset)
+
+    @staticmethod
+    def _apply(dialog, preset):
+        if preset not in dialog.presets or dialog.busy:
+            dialog.feedback.setText('模板已变化或向导正忙，请重新核对模板版本', state='warning')
+            return
+        dialog.pages.setCurrentIndex(0)
+        dialog.preset_choice.setCurrentIndex(dialog.presets.index(preset) + 1)
+        dialog._apply_preset()
 
     def _send(self, operation, *args):
         dialog = self.dialog
@@ -25,7 +59,7 @@ class ProjectWizardController:
         self.pending = request
         dialog.set_busy(True)
 
-    def open(self, project=None):
+    def open(self, project=None, *, preset=None, save_model=False):
         if not self.workspace.ready or self.workspace.closing:
             return
         identifier = project.project_id if project else ''
@@ -33,6 +67,10 @@ class ProjectWizardController:
             if self.dialog.project_id == identifier:
                 self.dialog.showNormal()
                 self.dialog.raise_()
+                if preset:
+                    self._apply(self.dialog, preset)
+                if save_model:
+                    self._save_preset()
                 return
             if not self.dialog.close():
                 return
@@ -54,6 +92,8 @@ class ProjectWizardController:
             dialog.environment.finish_resources(dict(adapters=[row.alias for row in inventory.adapters],
                 ports=inventory.ports, errors=[]))
             dialog.environment.set_power_claims(leases.entries)
+        dialog.requested_preset = preset
+        dialog.save_model = save_model
         dialog.show()
         if identifier:
             self._send('wizard_profile_get', identifier)
@@ -125,6 +165,12 @@ class ProjectWizardController:
             self._send('wizard_preset_save', dialog.project_id, self.loaded_revision, version)
 
     def handle_result(self, result):
+        if self.catalog_request is not None and result.identifier == self.catalog_request:
+            self.catalog_request = None
+            payload = result.payload or {}
+            self.workspace.window.templates_page.set_presets(payload.get('presets', ()),
+                                                            result.error or payload.get('preset_error', ''))
+            return True
         dialog = self.dialog
         if dialog is None or result.identifier != self.pending:
             return False
@@ -173,6 +219,9 @@ class ProjectWizardController:
                             dialog.feedback.setText('已恢复向导草稿', state='completed')
                 else:
                     dialog.remember()
+                if dialog.requested_preset and dialog.pages.isEnabled():
+                    self._apply(dialog, dialog.requested_preset)
+                    dialog.requested_preset = None
             else:
                 dialog.remember()
                 dialog.feedback.setText('向导草稿已保存', state='completed')
@@ -204,7 +253,11 @@ class ProjectWizardController:
             window = self.workspace.window
             window.select_project(result.project_id)
         elif operation == 'wizard_preset_save':
+            self.workspace.window.templates_page.set_presets(payload['presets'])
             dialog.feedback.setText('已保存型号模板', state='completed')
+        if operation == 'wizard_profile_get' and dialog.save_model:
+            dialog.save_model = False
+            self._save_preset()
         return True
 
     def prune(self, opened):

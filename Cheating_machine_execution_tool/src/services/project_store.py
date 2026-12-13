@@ -360,7 +360,8 @@ class ProjectStore:
             if expected.resolve() != expected:
                 raise ValueError('项目数据目录不能通过链接重定向：' + str(expected.relative_to(context.root)))
 
-    def open(self, directory, *, expected_project_id=None):
+    def read_saved_context(self, directory, *, expected_project_id=None):
+        """Validate the manifest without registering, opening or repairing the project."""
         root = Path(directory).resolve()
         if root.is_file():
             root = root.parent
@@ -378,6 +379,13 @@ class ProjectStore:
             raise ValueError("该目录的项目身份已变化")
         if not re.fullmatch(r'[0-9a-f]{32}', identity.revision):
             raise ValueError("项目配置版本无效")
+        context = ProjectContext(root, identity, self.source_root)
+        self._validate_paths(context)
+        return context
+
+    def open(self, directory, *, expected_project_id=None):
+        descriptor = self.read_saved_context(directory, expected_project_id=expected_project_id)
+        root, identity = descriptor.root, descriptor.identity
         with self.lock:
             existing = self.opened.get(identity.project_id)
             if existing is not None:

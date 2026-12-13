@@ -100,6 +100,19 @@ class CapabilityJobs:
             row = self.db.execute("SELECT id FROM jobs WHERE request_key=?", (request_key,)).fetchone()
         return self.status(row[0], authority) if row else None
 
+    def onu_preview_plans(self, digest, authority):
+        """Retrieve this operator's confirmed numbering from the durable preview receipt."""
+        authority.check()
+        with self.lock:
+            row = self.db.execute(
+                "SELECT result FROM jobs WHERE principal=? AND capability='onu.preview' AND state='succeeded' "
+                "AND json_extract(result, '$.preview_digest')=? ORDER BY created DESC LIMIT 1",
+                (authority.principal, digest)).fetchone()
+        plans = json.loads(row[0]).get("plans", []) if row else []
+        if not plans or any("onu_id" not in plan for plan in plans):
+            raise CapabilityError("onu_preview_changed", "注册预览已失效，请重新预览。")
+        return plans
+
     def version_readback_history(self, principal, session_id):
         """Original upgrade and read receipts owned by one bound local conversation."""
         with self.lock:

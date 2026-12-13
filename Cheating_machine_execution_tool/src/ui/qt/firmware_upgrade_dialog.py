@@ -99,8 +99,8 @@ class FirmwareUpgradeDialog(QDialog):
         self.password = QLineEdit(snapshot['password'])
         configure_password_field(self.password)
         self.saved_credentials = (snapshot['username'], snapshot['password'])
-        form.addRow('项目升级账号', self.username)
-        form.addRow('项目升级密码', self.password)
+        form.addRow(('升级账号' if snapshot.get('independent') else '项目升级账号'), self.username)
+        form.addRow(('升级密码' if snapshot.get('independent') else '项目升级密码'), self.password)
         form.addRow(self.restore)
         for group in (form, full):
             for row in range(group.rowCount()):
@@ -142,7 +142,7 @@ class FirmwareUpgradeDialog(QDialog):
         actions.setContentsMargins(9, 5, 9, 5)
         actions.addStretch(1)
         self.preview_button = button('预检并确认…', self._preview, kind='primary')
-        self.save_button = button('保存项目设置', self._save)
+        self.save_button = button(('保存设置' if snapshot.get('independent') else '保存项目设置'), self._save)
         self.stop_button = button('安全停止…', lambda: self.request('stop'), kind='danger')
         self.close_button = button('关闭窗口', self.close)
         for control in (self.save_button, self.preview_button, self.stop_button, self.close_button):
@@ -216,7 +216,7 @@ class FirmwareUpgradeDialog(QDialog):
 
     def saved(self):
         self.saved_credentials = (self.username.text(), self.password.text())
-        self.feedback.setText('已保存项目升级设置', state='completed')
+        self.feedback.setText(('已保存升级设置' if hasattr(self, 'remember_password') else '已保存项目升级设置'), state='completed')
         self._update_controls()
 
     def request(self, operation, **fields):

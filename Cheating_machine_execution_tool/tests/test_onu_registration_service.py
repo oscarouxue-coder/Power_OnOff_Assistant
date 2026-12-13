@@ -717,6 +717,87 @@ class DriverTests(unittest.TestCase):
         self.assertTrue(driver.deleted_if_baseinfo_empty("%Error 222331: ONU data is null.\nZXAN#"))
 
 
+class LivePreviewIdTests(unittest.TestCase):
+    def resolve(self, requests, start, responses):
+        self.session = FakeSession(responses)
+        self.service = OnuRegistrationService(session_type=self.session)
+        return self.service.resolve_preview_ids(make_connection(), requests, start, threading.Event())
+
+    def test_auto_skips_occupied_offline_and_uses_gaps_for_both_families(self):
+        for base in (make_c300_request(), make_c600_request()):
+            with self.subTest(family=base.family):
+                first = replace(base, onu_id=None)
+                second = replace(first, onu=replace(first.onu, serial_number='ZTEG00000002'))
+                pon = first.onu.pon_interface
+                command = 'show gpon onu baseinfo ' + pon + ' '
+                occupied = pon.replace('olt', 'onu') + ':{} SD-41 sn SN:GPON00000010 offline'
+                responses = {command + str(n): occupied.format(n) for n in (10, 11, 13)}
+                responses.update({command + str(n): '%Error 222331: ONU data is null.' for n in (12, 14)})
+                result = self.resolve([first, second], 10, responses)
+                self.assertEqual([r.onu_id for r in result], [12, 14])
+                self.assertEqual(self.session.commands, [command + str(n) for n in range(10, 15)])
+                self.assertTrue(self.session.closed)
+
+    def test_cross_pon_reuses_starting_id_and_explicit_conflict_reports_owner(self):
+        first = replace(make_c600_request(), onu_id=None)
+        second = replace(first, onu=replace(first.onu, pon_interface='gpon_olt-1/1/6', serial_number='ZTEG00000002'))
+        responses = {f'show gpon onu baseinfo {r.onu.pon_interface} 10': 'ONU data is null.' for r in (first, second)}
+        self.assertEqual([r.onu_id for r in self.resolve([first, second], 10, responses)], [10, 10])
+        responses['show gpon onu baseinfo gpon_olt-1/1/5 10'] = 'gpon_onu-1/1/5:10 CXYG-04 sn SN:GPONE42D6A58 offline'
+        with self.assertRaisesRegex(ValueError, '手填编号冲突.+CXYG-04.+GPONE42D6A58'):
+            self.resolve([replace(first, onu_id=10)], 1, responses)
+
+    def test_exhaustion_unrecognized_or_ambiguous_reply_fails_closed(self):
+        request = replace(make_c600_request(), onu_id=None)
+        command = 'show gpon onu baseinfo gpon_olt-1/1/5 1024'
+        for output, message in [('gpon_onu-1/1/5:1024 SD-41 sn SN:GPON00000010 offline', '无可分配'),
+                                ('gpon_onu-1/1/6:1024 SD-41 sn SN:GPON00000010 ready', '无法确认'),
+                                ('%Error 230285: No related information to show.', '无法确认'),
+                                ('%Error permission denied\nONU data is null.', '无法确认'), ('ZXAN#', '无法确认')]:
+            with self.subTest(output=output), self.assertRaisesRegex(ValueError, message):
+                self.resolve([request], 1024, {command: output})
+            self.assertEqual(self.session.commands, [command])
+
+    def test_c300_stops_at_the_limit_reported_by_the_olt(self):
+        request = make_c300_request()
+        prefix = 'show gpon onu baseinfo gpon-olt_1/2/1 '
+        responses = {prefix + '128': 'gpon-onu_1/2/1:128 SD-41 sn SN:GPON00000010 offline',
+                     prefix + '129': '%Error: ONU ID out of range (1-128).'}
+        with self.assertRaisesRegex(ValueError, 'gpon-olt_1/2/1 / GPONA62D6F78.+129.+1-128'):
+            self.resolve([request], 128, responses)
+        self.assertEqual(self.session.commands, [prefix + '128', prefix + '129'])
+
+    def test_lost_connection_or_timeout_yields_no_partial_preview(self):
+        for failure in (ConnectionError('连接断开'), TimeoutError('查询超时')):
+            with self.subTest(failure=failure):
+                first = replace(make_c600_request(), onu_id=None)
+                second = replace(first, onu=replace(first.onu, serial_number='ZTEG00000002'))
+                session = FakeSession()
+                with patch.object(session, 'execute', side_effect=['ONU data is null.', failure]) as probe:
+                    service = OnuRegistrationService(session_type=session)
+                    with self.assertRaises(type(failure)):
+                        service.resolve_preview_ids(make_connection(), [first, second], 10, threading.Event())
+                self.assertEqual(probe.call_count, 2)
+                self.assertTrue(session.closed)
+
+    def test_competing_registration_after_preview_stops_entire_batch_before_write(self):
+        first = replace(make_c600_request(), onu_id=None)
+        second = replace(first, onu=replace(first.onu, serial_number='ZTEG00000002'))
+        responses = c600_precheck_responses()
+        discovery = 'show pon onu uncfg gpon_olt-1/1/5 sn model speed-mode'
+        responses[discovery] = responses[discovery].replace('ZXAN#', 'gpon_olt-1/1/5 CXP-55 ZTEG00000002 XGS-PON\nZXAN#')
+        responses['show gpon onu by sn ZTEG00000002'] = '%Error 230285: No related information to show.'
+        command = 'show gpon onu baseinfo gpon_olt-1/1/5 56'
+        responses[command] = ['ONU data is null.', 'gpon_onu-1/1/5:56 CXYG-04 sn SN:GPONE42D6A58 ready']
+        resolved = self.resolve([first, second], 55, responses)
+        plans = tuple(OnuCommandEditService().build_default(r) for r in resolved)
+        result = self.service.register(make_connection(), resolved, command_plans=plans)
+        self.assertEqual(result.error_kind, 'precheck')
+        self.assertIn('重新生成命令预览', result.message)
+        self.assertIn('ONU ID 56 已存在', result.message)
+        self.assertNotIn('configure terminal', self.session.commands)
+
+
 class ServiceTests(unittest.TestCase):
     def test_template_query_runs_only_the_verified_read_only_command(self):
         output = (

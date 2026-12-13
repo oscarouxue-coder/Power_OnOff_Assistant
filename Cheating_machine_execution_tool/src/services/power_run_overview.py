@@ -198,6 +198,20 @@ def _failed_channels_recovered(overview):
         row.get('resumed_after_failure') and row.get('current_status') == 'success' for row in failed))
 
 
+def with_round_totals(project):
+    """Use only complete, same-run evidence. Command counts have their own unit."""
+    overview = matching_power_overview(project)
+    rows = overview.get('rows', ())
+    if (project.count_unit == '条命令' or not rows or not overview.get('caught_up')
+            or sorted(row['channel'] for row in rows) != sorted(overview.get('selected', ()))
+            or any(type(row.get(key)) is not int or row[key] < 0
+                   for row in rows for key in ('success', 'failure'))
+            or any(row.get('completed') is not None and row['completed'] > row['success'] for row in rows)):
+        return project
+    return replace(project, count_unit='轮', success_count=sum(row['success'] for row in rows),
+                   failure_count=sum(row['failure'] for row in rows))
+
+
 def project_power_attention(project, context, record, fallback_overview=None):
     """Project the count and its evidence together for this exact task."""
     overview = _attention_overview(project, fallback_overview)
@@ -451,4 +465,5 @@ class PowerRunOverview:
                 target = configured_power_cycles(directory) if plan.get('environment_channels') else plan['type_config']['target_cycles']
             except (KeyError, ValueError):
                 pass
-        return dict(job_id=job, run_id=record.get('run_id', ''), target=target, rows=rows, caught_up=self.caught_up)
+        return dict(job_id=job, run_id=record.get('run_id', ''), target=target, rows=rows,
+                    selected=tuple(self.selected), caught_up=self.caught_up)

@@ -1,17 +1,20 @@
 """Project presentation: run metrics, channels and configuration."""
 from collections import Counter
+from datetime import datetime
+from src.services.workbench_guidance import preparation, handover, power_activity, power_alert, setup_summary, snapshot_summary
+from src.ui.qt.blocker_review import ReviewFeedback
 from functools import partial
 from html import escape
 import re
 
 from src.ui.qt.typography import scaled, set_row_height, set_sized_style
-from src.ui.qt.showcase_components import ModuleHeader
+from src.ui.qt.showcase_components import ModuleHeader, ElidedCaption
 from src.ui.qt.layout_preferences import SplitterLayout
 from PySide6.QtGui import QColor, QFont, QIcon
-from PySide6.QtCore import QRect, QEvent, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtCore import QRect, QEvent, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QBoxLayout, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
-    QAbstractItemView, QComboBox, QHBoxLayout, QMenu, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
-    QSplitter, QStackedWidget, QStyle, QStyleOptionButton, QStylePainter, QTabBar, QTableView, QVBoxLayout, QWidget)
+    QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QMenu, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
+    QSplitter, QStackedWidget, QStyle, QStyleOptionButton, QStylePainter, QTableView, QVBoxLayout, QWidget)
 from src.ui.qt.channel_table_model import ChannelTableModel
 from src.ui.qt.power_metric_detail import POWER_METRIC_LABELS, PowerMetricDetailDialog
 from src.models.project_profile import COLLECTOR_LABELS
@@ -23,8 +26,8 @@ from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.theme import (BRAND, GAP, MUTED, V13_PALETTE, assert_gui_thread, button, card, label)
 
 
-_MODULE_TABS = (
-    ('运行概览', 'grid'), ('自动上/下电', 'power-cycle'), ('样机升级', 'upload'),
+TOOL_ITEMS = (
+    ('自动上/下电', 'power-cycle'), ('样机升级', 'upload'),
     ('写样机参数', 'edit'), ('ONU注册', 'network-unit'), ('串口日志', 'terminal'),
     ('DUT配置', 'devices'),
 )
@@ -282,6 +285,7 @@ class OverviewMetrics(QWidget):
             frame.layout().setSpacing(2)
             frame.value_label.setProperty('role', 'section')
             frame.value_label.setWordWrap(True)
+            frame.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self._reflow()
 
     def refresh_typography(self):
@@ -314,6 +318,9 @@ class OverviewMetrics(QWidget):
 
 class ProjectDetail(QWidget):
     back_requested = Signal()
+    shortcut_requested = Signal(str, object, object, object)
+    feedback_requested = Signal(str, str)
+    handover_requested = Signal(object, str)
     configuration_requested = Signal()
     snapshot_directory_requested = Signal(str, str, str, str)
     channels_configuration_requested = Signal()
@@ -331,6 +338,7 @@ class ProjectDetail(QWidget):
     receipt_reread_requested = Signal(str, str)
 
     def refresh_typography(self):
+        self._fit_tools()
         if self._progress_parts:
             completed, target = self._progress_parts
             self.progress_text.setText(
@@ -395,20 +403,29 @@ class ProjectDetail(QWidget):
             control.setToolTip('迁移原型：尚未接入真实任务控制，不发送设备命令')
             actions.addWidget(control)
         layout.addWidget(header)
-        self.tabs = QTabBar()
-        self.tabs.setObjectName('ProjectModuleTabs')
-        self.tabs.setExpanding(False)
-        self.tabs.setUsesScrollButtons(True)
-        self.tabs.setIconSize(QSize(16, 16))
-        for index, (name, symbol) in enumerate(_MODULE_TABS):
-            self.tabs.addTab(name)
-            if refreshed:
-                self.tabs.setTabIcon(index, semantic_icon(symbol, MUTED if index else BRAND))
-            if index > 0:
-                self.tabs.setTabEnabled(index, False)
-                self.tabs.setTabToolTip(index, '原Tk功能保留，此Qt页面尚未迁移')
-        layout.addWidget(self.tabs)
-        self.tabs.currentChanged.connect(self._module_clicked)
+        self.tool_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.overview_title = label('运行概览', 'title')
+        self.tool_row.addWidget(self.overview_title, 1)
+        self.tools = button('项目工具')
+        self.tools.setMenu(QMenu(self.tools))
+        self.tool_actions = {}
+        for index, (title, symbol) in enumerate(TOOL_ITEMS, 1):
+            action = self.tools.menu().addAction(semantic_icon(symbol, MUTED), title + '…',
+                                                 partial(self._module_clicked, index))
+            action.setEnabled(False)
+            self.tool_actions[index] = action
+        self.quick_config = button('测试配置…', self._quick_config)
+        self.quick_environment = button('环境配置…', self.channels_configuration_requested.emit)
+        self.results = button('测试结果')
+        self.results.setMenu(QMenu(self.results))
+        self.results.menu().addAction('任务历史…', partial(self._shortcut, 'history'))
+        self.results.menu().addAction('复制交接摘要', partial(self._handover, False))
+        self.results.menu().addAction('导出交接摘要…', partial(self._handover, True))
+        controls = QHBoxLayout()
+        for control in (self.tools, self.quick_environment, self.quick_config, self.results):
+            controls.addWidget(control)
+        self.tool_row.addLayout(controls)
+        layout.addLayout(self.tool_row)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.execution_scroll = QScrollArea()
@@ -422,6 +439,9 @@ class ProjectDetail(QWidget):
         self.execution_layout = QVBoxLayout(self.execution)
         self.execution_layout.setContentsMargins(0, 0, 2, 0)
         self.execution_layout.setSpacing(GAP)
+        self.preparation = ReviewFeedback()
+        self.preparation.hide()
+        self.execution_layout.addWidget(self.preparation)
         self.test_type_panel = TestTypePanel(refreshed=refreshed)
         self.test_type_panel.hide()
         if refreshed:
@@ -481,7 +501,10 @@ class ProjectDetail(QWidget):
             self.receipt = label('', 'muted')
             self.receipt.setAlignment(Qt.AlignmentFlag.AlignRight)
             identity = QHBoxLayout()
-            identity.addWidget(self.run_id, 1)
+            self.activity = label('', 'muted')
+            self.activity.setWordWrap(True)
+            identity.addWidget(self.activity, 1)
+            self.run_id.hide()
             identity.addWidget(self.receipt)
             summary_layout.addLayout(identity)
             summary_layout.addWidget(self.cycle_metrics)
@@ -490,6 +513,17 @@ class ProjectDetail(QWidget):
         self.execution_layout.addWidget(self.summary)
         if refreshed:
             self.execution_layout.addWidget(self.stage)
+            self.issue = card()
+            issue_layout = QHBoxLayout(self.issue)
+            issue_layout.setContentsMargins(12, 5, 12, 5)
+            self.issue_text = ElidedCaption()
+            self.issue_text.setTextFormat(Qt.TextFormat.PlainText)
+            self.issue_text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self.issue_text.setStyleSheet(f'color: {V13_PALETTE.error.text}; font-weight: 600;')
+            issue_layout.addWidget(self.issue_text, 1)
+            issue_layout.addWidget(button('查看异常', self.focus_attention))
+            self.issue.hide()
+            self.execution_layout.addWidget(self.issue)
         self.channel_card = card()
         channels_layout = QVBoxLayout(self.channel_card)
         channels_layout.setContentsMargins(12, 10, 12, 12)
@@ -506,11 +540,10 @@ class ProjectDetail(QWidget):
         self.channel_scope.currentIndexChanged.connect(self._channel_scope_changed)
         self.channel_scope.hide()
         controls.addWidget(self.channel_scope)
-        self.channel_edit_button = button('环境配置', self.channels_configuration_requested.emit)
-        self.channel_edit_button.setEnabled(False)
+        self.channel_edit_button = self.quick_environment
         self.matrix_button = button('矩阵', lambda: self.set_channel_mode(0))
         self.table_button = button('列表', lambda: self.set_channel_mode(1))
-        for control in (self.channel_edit_button, self.matrix_button, self.table_button):
+        for control in (self.matrix_button, self.table_button):
             controls.addWidget(control)
         self.matrix_button.setCheckable(True)
         self.table_button.setCheckable(True)
@@ -524,6 +557,10 @@ class ProjectDetail(QWidget):
         self.channels.selected.connect(self.open_channel)
         self.channels.context_requested.connect(self.channel_context_menu)
         self.recovery_menu = QMenu(self)
+        for key, title in (('logs', '本次任务日志…'), ('serial', '串口日志…'), ('ai', 'AI 分析此通道…'),
+                           ('channels', '环境配置…'), ('dut', 'DUT 配置…')):
+            self.recovery_menu.addAction(title, partial(self._channel_action, key))
+        self.recovery_menu.addSeparator()
         self.recovery_action = self.recovery_menu.addAction('重新开始（从失败轮次继续）', self._resume_menu_selected)
         self.recovery_menu.addSeparator()
         self.channel_history_action = self.recovery_menu.addAction('查看本次重试/失败历史…', self._channel_history_menu_selected)
@@ -687,15 +724,47 @@ class ProjectDetail(QWidget):
                 self.aging_status_layout.setDirection(direction)
         return super().eventFilter(watched, event)
 
+    def _review_preparation(self):
+        if self.project.unresolved_tasks:
+            self._shortcut('history')
+        elif self.project.editor_kind == 'configuration':
+            self.configuration_requested.emit()
+        elif self.project.dirty and not self.project.editor_open:
+            self._shortcut('settings')
+        else:
+            self._shortcut('prepare')
+
+    def _quick_config(self):
+        if self.project and self.project.project_type == 'service_aging':
+            self._shortcut('aging')
+        else:
+            self.configuration_requested.emit()
+
+    def _shortcut(self, key, channel=None, record=None):
+        if self.project:
+            self.shortcut_requested.emit(key, self.project, channel, record)
+
+    def _channel_action(self, key):
+        project, number = self._channel_target
+        self.shortcut_requested.emit(key, project, number, None)
+
+    def _handover(self, export):
+        if not self.project:
+            return
+        project = self.project
+        text = handover(project, datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+        if export:
+            self.handover_requested.emit(project, text)
+            return
+        QApplication.clipboard().setText(text)
+        self.feedback_requested.emit(project.project_id, '交接摘要已复制')
+
     def _module_clicked(self, index):
         requests = (self.single_power_requested, self.upgrade_requested, self.parameter_requested,
                     self.onu_requested, self.serial_requested, self.dut_requested)
-        if not 1 <= index <= len(requests):
+        action = self.tool_actions.get(index)
+        if action is None or not action.isEnabled() or not action.isVisible():
             return
-        # A request may synchronously disable its tab. Keep the overview selected
-        # so Qt cannot select a neighbouring module while its slot is running.
-        with QSignalBlocker(self.tabs):
-            self.tabs.setCurrentIndex(0)
         requests[index - 1].emit()
 
     def set_project(self, project):
@@ -713,7 +782,18 @@ class ProjectDetail(QWidget):
         self.test_type_panel.set_project(project)
         self.inspection_entry.set_project(project)
         cycles_visible = project.project_type != 'service_aging'
-        self.tabs.setTabVisible(1, cycles_visible)
+        setup = setup_summary(project) if self._refreshed and cycles_visible else ''
+        self.tool_actions[1].setVisible(cycles_visible)
+        self.quick_config.setText('测试配置…' if cycles_visible else '老化计划…')
+        edit_hint = '编辑当前项目的测试配置，不会修改已有任务快照。任务运行或收尾时不可编辑'
+        self.quick_config.setToolTip(edit_hint if cycles_visible else '调整当前项目的老化时长')
+        self._fit_tools()
+        self.quick_config.setEnabled(project.can_configure and project.editor_kind != 'channels')
+        self.quick_environment.setEnabled(project.can_configure and project.editor_kind != 'configuration')
+        note = preparation(project) if not project.can_stop and project.directory else ''
+        self.preparation.setVisible(bool(note))
+        if note:
+            self.preparation.show_review(note, self._review_preparation)
         if new_scope and self._refreshed and not self._user_config_visibility:
             self._set_configuration_visible(cycles_visible and self.width() >= 1100)
         self.summary.setVisible(cycles_visible)
@@ -722,7 +802,16 @@ class ProjectDetail(QWidget):
         start_label = '开始测试' if cycles_visible else '开始监测'
         self.start_button.setText(start_label if self._refreshed else '▷ ' + start_label)
         if self._refreshed:
-            self.cycle_metrics.setVisible(cycles_visible)
+            self.cycle_metrics.setVisible(cycles_visible and not setup)
+            self.issue.setVisible(cycles_visible and bool(project.attention_count or project.attention_records))
+            if cycles_visible:
+                alert = power_alert(project)
+                self.issue_text.setText(' · '.join(filter(None, (f'当前异常 {project.attention_text} 项', alert))))
+                self.issue_text.setToolTip('<qt>' + escape(alert) + '</qt>')
+                self.activity.setText(power_activity(project))
+                self.activity.setVisible(bool(self.activity.text()))
+                if setup:
+                    self.test_type_panel.ring.hide()
             self.aging_metrics.setVisible(not cycles_visible)
             self.aging_status.setVisible(not cycles_visible)
             if cycles_visible:
@@ -740,9 +829,9 @@ class ProjectDetail(QWidget):
                 if overview.get('job_id') and not same_batch:
                     self.aging_alert.hide()
             self.stop_button.setText('停止测试' if cycles_visible else '停止监测')
-            self.percent.setVisible(project.project_type != 'power_cycle')
+            self.percent.setVisible(not setup and project.project_type != 'power_cycle')
         self.name.setText(project.name)
-        metadata = (f'类型：{project.test_type}', f'DUT：{project.dut}', project.started_text)
+        metadata = (project.directory if project.display_name else '', f'类型：{project.test_type}', f'DUT：{project.dut}', project.started_text)
         self.metadata.setText('   |   '.join(filter(None, metadata)))
         if self._refreshed:
             symbol = test_type_symbol(project.project_type, project.test_type)
@@ -750,7 +839,7 @@ class ProjectDetail(QWidget):
             if symbol:
                 self.type_symbol.icon = semantic_icon(symbol)
                 self.type_symbol.update()
-            self.name.setToolTip(project.name)
+            self.name.setToolTip(project.caption)
             self.metadata.setToolTip(self.metadata.text())
         self.state.set_project_state(project.state, project.state_text)
         self.start_button.setEnabled(project.can_start or project.parallel_power_available)
@@ -763,9 +852,9 @@ class ProjectDetail(QWidget):
         self.percent.setText(f'{project.progress}%' if project.progress is not None else '—')
         self.percent.ensurePolished()
         self.percent.setMinimumWidth(self.percent.fontMetrics().horizontalAdvance(self.percent.text()))
-        self.progress.setVisible(project.progress is not None)
+        self.progress.setVisible(not setup and project.progress is not None)
         self.progress.setValue(project.progress or 0)
-        caption = project.progress_text
+        caption = setup or project.progress_text
         target = re.search(r'(?<=\d)(\s*/\s*\d+\s*轮)$', caption) if self._refreshed and cycles_visible else None
         if target:
             self.progress_text.setTextFormat(Qt.TextFormat.RichText)
@@ -781,6 +870,8 @@ class ProjectDetail(QWidget):
             self.success.setText('✓ 成功  ' + project.success_text)
             self.failure.setText('异常  ' + project.attention_text)
         self.run_id.setText(project.run_id or '尚无任务编号')
+        if self._refreshed:
+            self.progress_text.setToolTip('任务或批次：' + self.run_id.text())
         self.run_id.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         stage = '当前阶段：' + project.task_stage if project.task_stage else ''
         self.stage.setText(' · '.join(filter(None, (stage, project.resume_detail))))
@@ -797,19 +888,24 @@ class ProjectDetail(QWidget):
             self.receipt.setText('最近通道回执  ' + stamp.strftime('%m-%d %H:%M:%S') if stamp else '')
             self.receipt.setVisible(stamp is not None)
         self.stage.setVisible(cycles_visible and bool(stage or project.resume_detail))
-        self.channel_title.setText('通道运行状态   ' + project.channel_text)
+        title = '通道配置' if setup else '通道运行状态'
+        channel_text = project.channel_text.removesuffix(' · 尚无执行快照') if setup else project.channel_text
+        self.channel_title.setText(title + '   ' + channel_text)
         self.channel_title.setToolTip(project.channel_snapshot_label or '当前项目配置；未收到实际任务事件时不推定运行')
-        self.channel_edit_button.setEnabled(project.can_configure and project.editor_kind != 'configuration')
         if new_scope:
             with QSignalBlocker(self.channel_scope):
                 self.channel_scope.setCurrentIndex(0)
         self.channel_scope.setVisible(self._refreshed and any(not c.selected for c in project.channels))
         self._show_channels(project, new_scope)
         snapshot = (project.project_id, project.configuration, project.channel_snapshot_label, cycles_visible,
-                    project.can_configure, project.editor_kind, project.run_id, project.configuration_identity)
+                    project.can_configure, project.editor_kind, project.run_id, project.configuration_identity,
+                    project.started_text, project.test_type, project.saved_revision, project.dirty)
         if snapshot == self._configuration_snapshot:
             self.project = project
             return
+        expanded = (not new_scope and getattr(self, '_technical_key', None) == (project.project_id, project.run_id)
+                    and self.technical_button.isChecked())
+        self._technical_key = None
         self._configuration_snapshot = None
         while self.config_layout.count():
             widget = self.config_layout.takeAt(0).widget()
@@ -822,15 +918,14 @@ class ProjectDetail(QWidget):
         row.addWidget(label('任务配置快照' if project.configuration_identity or project.channel_snapshot_label
                             else '测试配置', 'section'))
         row.addStretch()
-        if not cycles_visible:
-            environment = button('环境配置', self.channels_configuration_requested.emit)
-            environment.setEnabled(project.can_configure and project.editor_kind != 'configuration')
-            row.addWidget(environment)
-        edit = button('测试配置', self.configuration_requested.emit)
-        self.edit_button = edit
-        edit.setEnabled(project.can_configure)
-        edit.setToolTip('编辑当前项目配置；已有任务执行或收尾时不可修改，运行快照保持')
-        row.addWidget(edit)
+        if cycles_visible:
+            self.edit_button = self.quick_config
+        else:
+            # 老化计划只调整时长，完整测试项仍需单独入口。
+            self.edit_button = button('编辑配置…', self.configuration_requested.emit)
+            self.edit_button.setEnabled(project.can_configure and project.editor_kind != 'channels')
+            self.edit_button.setToolTip(edit_hint)
+            row.addWidget(self.edit_button)
         self.config_layout.addWidget(title_row)
         if self._refreshed and project.run_id:
             identity = project.configuration_identity
@@ -839,16 +934,37 @@ class ProjectDetail(QWidget):
                 scope_text = f'原任务  {job_id}\n批次  {run_id}'
             else:
                 scope_text = '任务  ' + project.run_id + '\n原批次完整配置目录不可用'
+            overview = label(' · '.join(filter(None, (project.test_type, project.started_text,
+                                                       snapshot_summary(project)))), 'muted')
+            overview.setTextFormat(Qt.TextFormat.PlainText)
+            overview.setWordWrap(True)
+            self.config_layout.addWidget(overview)
+            if identity and identity[2]:
+                scope_text += '\n配置版本  ' + identity[2]
+            self._technical_key = (project.project_id, project.run_id)
+            self.technical_button = button('任务详细信息 ▸')
+            self.technical_button.setCheckable(True)
+            self.config_layout.addWidget(self.technical_button)
             batch = label(scope_text, 'muted')
             batch.setTextFormat(Qt.TextFormat.PlainText)
             batch.setWordWrap(True)
-            batch.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            batch.setMinimumWidth(0)
+            batch.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            batch.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
+                                          Qt.TextInteractionFlag.TextSelectableByKeyboard)
             self.config_layout.addWidget(batch)
+            batch.hide()
+            self.technical_button.toggled.connect(batch.setVisible)
+            self.technical_button.toggled.connect(lambda checked, control=self.technical_button:
+                                                 control.setText('任务详细信息 ▾' if checked else '任务详细信息 ▸'))
+            self.technical_button.setChecked(expanded)
             if identity:
                 def show_snapshot():
                     self.snapshot_directory_requested.emit(project.project_id, *identity)
                 self.config_layout.addWidget(button('查看完整批次配置…', show_snapshot))
         for name, fields in project.configuration:
+            if self._refreshed and project.configuration_identity and name == '项目版本':
+                fields = tuple((key, value) for key, value in fields if key != '配置版本')
             group = QWidget()
             section = QVBoxLayout(group)
             section.setContentsMargins(0, 6, 0, 6)
@@ -896,6 +1012,8 @@ class ProjectDetail(QWidget):
             self._metric_dialog.close()
         dialog = PowerMetricDetailDialog(project, metric, self)
         dialog.review_requested.connect(self.review_requested)
+        dialog.related_requested.connect(lambda key, record: self.shortcut_requested.emit(
+            key, project, record.channel, record))
         dialog.reread_requested.connect(self.receipt_reread_requested)
         self._metric_dialog = dialog
         dialog.finished.connect(self._metric_detail_closed)
@@ -921,7 +1039,7 @@ class ProjectDetail(QWidget):
 
     def _set_configuration_visible(self, visible):
         self.config_scroll.setVisible(visible)
-        self.config_toggle.setText('收起配置' if visible else '测试配置')
+        self.config_toggle.setText('收起配置' if visible else '查看配置')
 
     def set_channel_mode(self, mode):
         assert_gui_thread()
@@ -938,6 +1056,7 @@ class ProjectDetail(QWidget):
     def channel_context_menu(self, number, point):
         channel = next((c for c in self.project.channels if c.number == number), None)
         if channel is not None:
+            self._channel_target = self.project, number
             self.recovery_action.setData((self.project.project_id, number))
             self.recovery_action.setEnabled(channel.can_resume and channel.selected)
             target = self._channel_history_target(number)
@@ -1012,6 +1131,17 @@ class ProjectDetail(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._fit_tools()
+        self._fit_header()
+        if self._refreshed:
+            self.run_id.setVisible(self.height() >= scaled(700) and bool(self.project and self.project.run_id))
+
+    def _fit_tools(self):
+        controls = (self.tools, self.quick_environment, self.quick_config, self.results, self.overview_title)
+        compact = self.width() < sum(w.sizeHint().width() for w in controls) + scaled(82)
+        self.tool_row.setDirection(QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight)
+
+    def _fit_header(self):
         narrow = self.width() < 850
         if narrow != self._narrow:
             self._narrow = narrow

@@ -110,6 +110,11 @@ class QtFirmwareUpgrade:
         uncertain = False
         try:
             context = self.execution.context
+            if self.execution.independent:
+                context.save_settings(arguments['settings'])
+                self.settings_binding = self.execution._binding()
+                self.execution._log('[独立升级] 已保存升级设置')
+                return self.poll(arguments, authority)
             path = context.config_dir / 'sample_upgrade_settings.ini'
             store = SampleUpgradeSettingsStore(path)
             previous = path.read_bytes() if path.exists() else None

@@ -8,7 +8,7 @@ from src.models.capabilities import CapabilitySpec, CapabilityError, fingerprint
 from src.models.onu_registration_models import OltConnection, OnuDiscoveryScope, OnuProvisionRequest
 from src.core.zte_c600_onu import parse_service_mappings
 from src.services.onu_registration_service import OnuRegistrationService
-from src.services.onu_batch_registration_service import build_batch_requests
+from src.services.onu_batch_registration_service import build_batch_requests, preview_requests
 from src.services.onu_command_edit_service import OnuCommandEditService
 from src.services.onu_batch_delete_service import OnuBatchDeleteService
 
@@ -81,7 +81,7 @@ class OnuCapabilities:
             connection_revision=fingerprint(asdict(connection)),
             notice="查询可能读取OLT模板元数据；设备修改限明确PON，保存配置write为独立整OLT操作")
 
-    def _requests(self, operation, arguments, config, connection, discovery, registration, context):
+    def _requests(self, operation, arguments, config, connection, discovery, registration, context, frozen_ids):
         discovered = registration.query_unregistered(arguments["family"], connection, discovery, context.stop.event)
         if not discovered.ok:
             raise CapabilityError("onu_discovery_failed", discovered.message)
@@ -108,7 +108,20 @@ class OnuCapabilities:
         if set(supplied) - set(serials):
             raise CapabilityError("invalid_parameters", "手动ONU ID包含未选择的SN")
         target_ids = {o: str(supplied[o.serial_number.upper()]) for o in selected if o.serial_number.upper() in supplied}
-        requests = build_batch_requests(selected, base, target_ids)
+        if frozen_ids is not None:
+            if set(frozen_ids) != set(serials) or any(str(frozen_ids[o.serial_number.upper()]) != number
+                                                      for o, number in target_ids.items()):
+                raise CapabilityError("onu_preview_changed", "ONU 目标或编号与预览已变化，请重新预览。")
+            requests = build_batch_requests(selected, base, {o: str(frozen_ids[o.serial_number.upper()]) for o in selected})
+        elif operation != "preview":
+            # A direct registration without a preview receipt must keep its original target IDs.
+            requests = build_batch_requests(selected, base, target_ids)
+        else:
+            targets = preview_requests(selected, base, target_ids)
+            try:
+                requests = registration.resolve_preview_ids(connection, targets, base.onu_id, context.stop.event)
+            finally:
+                context.stop.checkpoint()
         registration.build_preview(requests)  # The original family drivers validate business parameters.
         plans = tuple(OnuCommandEditService().build_default(request) for request in requests)
         return requests, plans
@@ -148,13 +161,21 @@ class OnuCapabilities:
                 value = self.delete_factory(logger=lambda line: context.event("onu", line), registration_service=registration).delete(
                     arguments["family"], connection, pon, chosen, context.stop.event)
             else:
-                requests, plans = self._requests(operation, arguments, config, connection, discovery, registration, context)
+                receipt = arguments.get("preview_digest")
+                frozen_ids = None
+                if receipt:
+                    saved_plans = self.service.jobs.onu_preview_plans(receipt, authority)
+                    frozen_ids = {row["serial_number"].upper(): row["onu_id"] for row in saved_plans}
+                requests, plans = self._requests(operation, arguments, config, connection, discovery,
+                                                 registration, context, frozen_ids)
                 rendered = [dict(serial_number=p.request.onu.serial_number, pon=p.request.onu.pon_interface,
-                                 commands=list(p.commands)) for p in plans]
-                digest = fingerprint(dict(connection=asdict(connection), family=arguments["family"], plans=rendered))
+                                 onu_id=p.request.onu_id, commands=list(p.commands)) for p in plans]
+                inputs = {key: value for key, value in arguments.items() if key not in ("preview_digest", "cleanup_onu_interface")}
+                start = arguments.get("onu_id", getattr(config, arguments["family"].lower() + "_onu_id"))
+                digest = fingerprint(dict(connection=asdict(connection), inputs=inputs, starting_id=start, plans=rendered))
                 if operation == "preview":
                     return dict(ok=True, plans=rendered, preview_digest=digest)
-                if "preview_digest" in arguments and arguments["preview_digest"] != digest:
+                if receipt and (receipt != digest or saved_plans != rendered):
                     raise CapabilityError("onu_preview_changed", "ONU 身份、连接或命令预览已变化，请重新预览。")
                 if operation == "cleanup_query":
                     if arguments["family"] != "C300" or len(requests) != 1:
@@ -174,8 +195,10 @@ class OnuCapabilities:
                     context.event("onu", "执行不可变注册计划，保留原注册/验证及单台清理边界", dispatched=True)
                     value = registration.register(connection, requests, cleanup, context.stop.event, command_plans=plans)
             result = asdict(value)
+            precheck_failed = operation == "register" and value.error_kind == "precheck"
+            uncertain = context.dispatched and not precheck_failed
             result.update(ok=value.ok, state="stopped" if context.stop.is_set() else "succeeded" if value.ok else
-                          "unknown" if context.dispatched else "failed")
+                          "unknown" if uncertain else "failed")
             return result
         return self.service.jobs.start("onu." + operation, dict(arguments, resource_scope=scope), authority,
             ["device-business", "olt:" + connection.host, "pon:" + connection.host + ":" + pon], runner, recheck=recheck,

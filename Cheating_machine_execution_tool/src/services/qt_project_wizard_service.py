@@ -20,7 +20,7 @@ from src.services.qt_configuration_service import QtConfigurationService
 
 
 WIZARD_CREATION_COMMANDS = frozenset(('create_typed', 'wizard_create'))
-WIZARD_COMMANDS = WIZARD_CREATION_COMMANDS | frozenset(('wizard_draft_get', 'wizard_draft_save',
+WIZARD_COMMANDS = WIZARD_CREATION_COMMANDS | frozenset(('wizard_draft_presets', 'wizard_draft_get', 'wizard_draft_save',
     'wizard_profile_get', 'wizard_profile_save', 'wizard_preset_save', 'wizard_draft_validate'))
 
 

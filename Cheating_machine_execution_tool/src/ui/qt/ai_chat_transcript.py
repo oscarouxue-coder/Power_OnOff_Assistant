@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QRectF, Signal, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat, QTextOption
 from PySide6.QtWidgets import QLabel, QPlainTextEdit, QSizePolicy
 
-from src.ui.qt.ai_reply_text import AiReplyTextEdit
+from src.ui.qt.ai_reply_text import AiReplyTextEdit, TABLE_CELL, TABLE_START
 from src.ui.qt.theme import BRAND, DANGER, MUTED, TEXT, V13_PALETTE
 from src.core.ai_web_search import public_url
 
@@ -21,7 +21,7 @@ _MESSAGE_START = _MESSAGE_ROLE + 3
 def _message_margins(role, width, indent=0, natural_width=0):
     """Leave the opposite side empty; the text inside both bubbles is left aligned."""
     width = max(1, int(width))
-    edge_limit = 8
+    edge_limit = 12
     edge = min(edge_limit, width // 20)
     available = width - edge * 2
     # Preserve the last compact-width limit until the normal wide ratio catches
@@ -68,10 +68,10 @@ def _bubble_regions(document, viewport_width):
 
     def region(role, first, last):
         style = first.blockFormat()
-        left = max(0, margin + style.leftMargin() - 5)
-        right = min(width, width - margin - style.rightMargin() + 5)
-        top = max(0, layout.blockBoundingRect(first).top() - 3)
-        bottom = layout.blockBoundingRect(last).bottom() + 3
+        left = max(0, margin + style.leftMargin() - 10)
+        right = min(width, width - margin - style.rightMargin() + 10)
+        top = max(0, layout.blockBoundingRect(first).top() - 6)
+        bottom = layout.blockBoundingRect(last).bottom() + 6
         return role, QRectF(left, top, max(0, right - left), max(0, bottom - top))
 
     first = last = None
@@ -79,6 +79,9 @@ def _bubble_regions(document, viewport_width):
     block = document.begin()
     while block.isValid():
         style = block.blockFormat()
+        if style.property(TABLE_CELL):
+            block = block.next()
+            continue
         role = style.property(_MESSAGE_ROLE)
         start = style.property(_MESSAGE_START) is True
         if start or role != active_role:
@@ -352,7 +355,17 @@ class AiChatTranscript(AiReplyTextEdit):
             while block.isValid():
                 style = block.blockFormat()
                 role = style.property(_MESSAGE_ROLE)
-                if role is not None:
+                if style.property(TABLE_START):
+                    cursor.setPosition(block.position())
+                    table = cursor.currentTable()
+                    outer = self.document().findBlock(table.lastPosition() + 1).blockFormat()
+                    left, right = _message_margins(outer.property(_MESSAGE_ROLE), width, 0,
+                                                   outer.property(_MESSAGE_WIDTH) or 0)
+                    fmt = table.format()
+                    fmt.setLeftMargin(left)
+                    fmt.setRightMargin(right)
+                    table.setFormat(fmt)
+                elif role is not None:
                     left, right = _message_margins(role, width, style.property(_MESSAGE_INDENT) or 0,
                                                   style.property(_MESSAGE_WIDTH) or 0)
                     if (style.leftMargin(), style.rightMargin()) != (left, right):
@@ -418,8 +431,8 @@ class AiChatTranscript(AiReplyTextEdit):
             max((metrics.horizontalAdvance(line[:300]) for line in text.splitlines()), default=0))
         title = _message_block(role, self._layout_width, natural_width=natural_width)
         title.setProperty(_MESSAGE_START, True)
-        title.setTopMargin(12 if cursor.position() else 0)
-        title.setBottomMargin(2)
+        title.setTopMargin(22 if cursor.position() else 0)
+        title.setBottomMargin(4)
         if cursor.position():
             cursor.insertBlock(title, heading)
         else:
@@ -470,4 +483,5 @@ class AiChatTranscript(AiReplyTextEdit):
             cursor.insertText(text, body)
             return
         self.insert_reply(cursor, text, body,
-                          lambda indent: _message_block(role, self._layout_width, indent, natural_width))
+                          lambda indent: _message_block(role, self._layout_width, indent, natural_width),
+                          lead=kind == 'text')
