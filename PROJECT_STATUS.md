@@ -1,10 +1,10 @@
 # 项目交接状态
 
-2026-12-14，V1.3.3 Windows 当前用户安装版候选已接入[标准构建](README.md#在另一台-windows-电脑打包)。首次从便携版手动迁移，后续使用[安装版更新](Cheating_machine_execution_tool/line_check_assistant_README.md#安装版更新)。包含 C600 注册修复和本地旧构建清理，待标准构建与发布，异机安装、更新回退和卸载待验收，详见验收基线 §2.15 和 §3。
+2026-12-14，[V1.3.3 Windows 安装版](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.3) 已发布为 GitHub 唯一正式版，包含 C600 注册回读与预览修复。公开下载和源码更新客户端复验通过。首次从便携版手动迁移，后续使用[安装版更新](Cheating_machine_execution_tool/line_check_assistant_README.md#安装版更新)。异机安装、回退、卸载与现场 ONU 复验待确认。
 
-2026-12-14，已清理三处工作树的 51 项旧构建，保留 v1.3.2。旧记录中的本地构建链接仅作历史参考。主工作树的 `dist/LineCheckAssistant.exe` 仍在运行，已登记 SHA256，后续成功构建会在它退出后复核清理。标准构建以后只在当前工作树清理已登记且未变动的低版本产物，详见[构建说明](README.md)。
+2026-12-14，已清理三处工作树的 51 项旧构建，当时保留的本地 v1.3.2 构建已在 V1.3.3 验包后按登记清理。旧记录中的本地构建链接仅作历史参考。主工作树的 `dist/LineCheckAssistant.exe` 仍在运行，已登记 SHA256，后续成功构建会在它退出后复核清理。标准构建以后只在当前工作树清理已登记且未变动的低版本产物，详见[构建说明](README.md)。
 
-2026-12-14，[DUTPilot V1.3.2 Qt 便携版](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.2) 已发布为 GitHub 唯一正式版，公开下载和源码更新客户端复验通过。本地产物位于主源码目录 `dist/qt-v1.3.2-cf334b1d/`。见[开发日志](DEVELOPMENT_LOG.md)和[现场复验清单](ACCEPTANCE_BASELINE.md#3-待确认--疑似过时内容)。
+本地 V1.3.3 成品位于主源码目录 `dist/qt-v1.3.3-4b1ff69b/`。见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)及[现场复验清单](ACCEPTANCE_BASELINE.md#3-待确认--疑似过时内容)。
 
 2026-12-13，Qt 本地 AI 会话和诊断报告采用重点优先排版。报告把模型摘要、临时操作恢复和现场确认分开展示。参见[阅读 AI 回复与诊断报告](Cheating_machine_execution_tool/line_check_assistant_README.md#阅读-ai-回复与诊断报告)。真实模型输出和现场阅读体验待复验。
 
