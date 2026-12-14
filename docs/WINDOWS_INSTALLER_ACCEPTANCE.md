@@ -57,6 +57,18 @@ git diff --check
 | 本地 `DUTPilot_portable.zip` | 63,572,009 | `88a4b6f4d4e7fddc64d32da4a66efed1d5679e4a3734738e7cf8b557ad23d40d` |
 | 本地 `DUTPilot_portable/DUTPilot.exe` | 7,006,066 | `ef0763b7f7f359988e05bd5573016fcd6900f10a156a99fab3a956b00eb9ae2a` |
 
+## V1.3.5 正式构建与发布
+
+- 2026-12-14，构建提交 `4f3c1e39`。负责人批准本次代码提交及发布豁免完整基线。15 个 Python 文件编译、能力覆盖、业务专项 132 项、安装打包专项 3 项通过。Qt 更新相关 3 项在非输入桌面三档缩放各通过一次。未执行整套 Qt 迁移验证。
+- 标准脚本使用锁定的 CPython 3.9.10 x64 与 NSIS 3.13。第一批移动工作台目录时访问被拒，未登记。第二批以进程内临时断点在移动前等待 30 秒，通过 `PACKAGE_ARCHIVE_OK` 和 `SETUP_STATIC_OK`。目录 `dist/qt-v1.3.5-4f3c1e39-r2/`，便携 ZIP 63,577,808 字节。安装包 60.81 MiB，比 V1.3.4 增加 5,636 字节，超过 60 MiB 仅告警。
+- [初始化](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/actions/runs/49310396861)写入 V1.3.4 清单，提交 `5aa050ba`。草稿附件大小及摘要匹配后发布 [V1.3.5](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.5)。[发布工作流](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/actions/runs/49311463496)返回 `UPDATE_MANIFEST_VERIFIED v1.3.5 6aaae200ee116f74e949e0001d6bb4c664c06294`，与 updates 分支头相符。两份 JSON 与 Latest 元数据一致。随后删除 V1.3.4 Release 及附件，复核唯一 Latest 与历史标签。
+- 未重新下载附件或运行源码更新客户端。构建机未启动新程序、安装器或卸载器。
+
+| 附件 | 字节 | SHA256 |
+| --- | ---: | --- |
+| DUTPilot_Setup.exe | 63,759,031 | `2a9f47e1bbd3cd9bca21d4cdc715548c09cd51fe83a72234116c45f7073ac75f` |
+| DUTPilot_Setup.exe.sha256.txt | 86 | `2c7b4d189741bb8e3066679d3a969910be11f8b66e9e085952d6f0748ccf76de` |
+
 ## 待正式包异机验收
 
 瘦身后的首个正式包还要在另一台电脑验证从 V1.3.3 更新、离线安装和修复。确认无需补装飞书 SDK，联网后复验飞书和钉钉；备份用户数据并移走原安装包，验证卸载入口不依赖下载文件。
