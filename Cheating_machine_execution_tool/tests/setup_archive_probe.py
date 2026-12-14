@@ -1,12 +1,15 @@
 """Opt-in NSIS archive probe in the locked packaging environment. No EXE launch."""
 from pathlib import Path
+import os
 import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from scripts.build_setup import PROJECT, compile_setup, compiler
-from src.core.setup_package import SETUP_NAME
+from scripts.build_setup import PROJECT, compile_setup, compiler, verify_uninstaller
+from scripts.packaging_layout import stage_launcher, write_portable_zip
+from scripts.package_size import check_launcher, size_report
+from src.core.setup_package import SETUP_NAME, read_setup
 from src.services import windows_install
 from src.services.app_update_service import AppUpdateService
 from src.services.portable_update import PortableUpdate
@@ -15,6 +18,52 @@ from test_windows_install import resources
 
 
 class SetupArchiveProbe(unittest.TestCase):
+    def test_isolated_launcher_dependency_graph(self):
+        from PyInstaller.config import CONF
+        from PyInstaller.depend.analysis import initialize_modgraph
+        with tempfile.TemporaryDirectory() as temp:
+            entry = stage_launcher(PROJECT, Path(temp))
+            with patch.dict(CONF, workpath=temp, pathex=[str(entry.parent)]):
+                graph = initialize_modgraph(excludes=['numpy', 'lxml', 'PyQt5', 'PySide6', 'tkinter'],
+                                            user_hook_dirs=[])
+                graph.path = [str(entry.parent), str(PROJECT)] + graph.path
+                graph.add_script(str(entry))
+                names = [node.identifier for node in graph.flatten()
+                         if type(node).__name__ not in ('MissingModule', 'ExcludedModule')]
+                check_launcher(names, [])
+
+    def test_each_stub_has_only_the_verified_zip_manager(self):
+        with tempfile.TemporaryDirectory(prefix='安装验证 ') as temp:
+            folder = Path(temp).resolve()
+            tool = compiler(folder)
+            portable = folder / 'DUTPilot_portable'
+            payload = portable / 'versions/1.4.0'
+            payload.mkdir(parents=True)
+            (payload / 'DUTPilot.exe').write_bytes(b'fixture')
+            launcher = portable / 'DUTPilot.exe'
+            manager = os.urandom(2 * 1024 * 1024)
+            launcher.write_bytes(manager)
+            archive = folder / 'test.zip'
+            write_portable_zip(portable, archive)
+            result = compile_setup(tool, folder, folder, '1.4.0', archive, launcher,
+                                   PROJECT / 'assets/icons/DUTPilot-01.ico')
+            result.update(zip_bytes=archive.stat().st_size, product_version='1.4.0', exe_bytes=len(manager))
+            report = size_report(archive, result, None)
+            self.assertLess(report['installer_overhead_bytes'], len(manager))
+            setup = folder / SETUP_NAME
+            for path in (setup, folder / 'uninstaller.bin'):
+                stream, meta = read_setup(path, '1.4.0', automatic=True)
+                stream.seek(result['manager_offset'])
+                self.assertEqual(stream.read(result['manager_bytes']), manager)
+                self.assertEqual(path.read_bytes().count(manager), 1)
+            with setup.open('r+b') as out:
+                out.seek(-4, 2)
+                byte = out.read(1)[0]
+                out.seek(-1, 1)
+                out.write(bytes([byte ^ 1]))
+            with self.assertRaisesRegex(ValueError, 'CRC'):
+                verify_uninstaller(setup, folder / 'bad.bin', '1.4.0', archive, meta, launcher)
+
     def test_compile_archives_and_read_real_resources_without_running_installers(self):
         with tempfile.TemporaryDirectory(prefix='安装验证 ') as temp:
             folder = Path(temp).resolve()

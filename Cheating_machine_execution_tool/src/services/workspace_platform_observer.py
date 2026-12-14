@@ -5,6 +5,7 @@ import time
 
 from src.models.remote_gateway import RemotePrincipal
 from src.services.remote_endpoint_grants import external_serial_text, permits_endpoint
+from src.services.remote_reply_output import EMPTY_REPLY, sanitize_reply
 
 
 class WorkspacePlatformObserver:
@@ -77,10 +78,8 @@ class WorkspacePlatformObserver:
                 self.outbox.task_done()
 
     def _send(self, message, text):
-        text = external_serial_text(text)
-        for key in ('app_secret', 'client_secret', 'secret', 'webhook'):
-            if self.config.get(key):
-                text = text.replace(self.config[key], '<凭据已隐藏>')
+        secrets = (self.config.get(key) for key in ('app_secret', 'client_secret', 'secret', 'webhook'))
+        text = sanitize_reply(external_serial_text(text), secrets=secrets) or EMPTY_REPLY
         if self.pool.kind == 'feishu':
             from src.services.feishu_output import reply_posts
             for post in reply_posts(message.group, 'DUTPilot · ' + self.pool.computer, text):

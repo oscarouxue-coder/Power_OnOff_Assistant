@@ -491,6 +491,7 @@ class ConversationTests(unittest.TestCase):
         with patch.object(self.service.router, "_resolve", return_value=decision):
             identifier = self.dispatch("只查这台电脑网络")
         self.assertEqual(self.store.chat(identifier)["scope"], "pc")
+        self.assertEqual(sum("已接收" in str(post) for _, post, _ in self.remote.outbox.queue), 1)
         self.remote._dispatch(replace(self.message, text="状态", generation=self.remote.generations[self.message.chat_type]))
         self.remote._publish()
         replies = [str(item) for item in list(self.remote.outbox.queue)]
@@ -509,12 +510,38 @@ class ConversationTests(unittest.TestCase):
         finally:
             self.service.running.pop(first, None)
 
+    def test_business_consultation_publishes_once_per_question(self):
+        question = "你可以教我一下开关机挂测怎么执行吗？"
+        answer = "先核对待测 DUT 与电源的对应关系。本次仅说明步骤，未启动测试。"
+        decision = dict(workflow="business", business_action="consult", clarification=answer)
+        with patch.object(self.service, "remote_configuration_reply", create=True), \
+                patch.object(self.service, "project_business_authorized", return_value=True, create=True), \
+                patch.object(self.service, "execution", create=True), \
+                patch("src.services.qt_business_intent.available_operations", return_value={}), \
+                patch.object(self.service.router, "_resolve", return_value=decision), \
+                patch.object(self.service, "send") as submit:
+            for message in (self.message, replace(self.message, chat_type="p2p", group="direct1")):
+                for turn in (1, 2):
+                    sid = self.dispatch(question, replace(message, id=f"{message.group}-{turn}"))
+                    if turn == 1:
+                        self.assertFalse(any(dest.group == message.group and answer in str(post)
+                                             for dest, post, _ in self.remote.outbox.queue))
+                    self.remote._publish()
+                    self.remote._publish()
+                    replies = [post for dest, post, _ in self.remote.outbox.queue
+                               if dest.group == message.group and answer in str(post)]
+                    self.assertEqual(len(replies), turn)
+                    self.assertEqual(sum(item["text"] == answer for item in self.store.chat_items(sid)), turn)
+            submit.assert_not_called()
+
     def test_multiple_targets_require_explicit_channel(self):
         self.diag.configure(self.profile, (TARGET, replace(TARGET, channel=2)))
         self.remote._dispatch(self.message)
         identifier = self.remote._existing(self.message, None)
         self.assertEqual(self.store.chat(identifier)["scope"], "general")
         self.assertIn("指定通道", self.store.chat_items(identifier)[-1]["text"])
+        self.remote._publish()
+        self.assertEqual(sum("指定通道" in str(post) for _, post, _ in self.remote.outbox.queue), 1)
 
     def test_other_group_tenant_and_duplicates_are_not_admitted(self):
         self.remote.receive(incoming(chat="other"), "bot1")
@@ -634,6 +661,86 @@ class ConversationTests(unittest.TestCase):
         self.service.actions.decide(identifier, action["id"], action["fingerprint"], True)
         with self.assertRaises(ValueError):
             self.remote._decide(self.message, token, True)
+
+    def test_missing_spare_key_does_not_block_project_prompt_or_expose_other_keys(self):
+        spare = self.store.save_profile(replace(self.profile, id='empty', name='新接入配置'))
+        self.store.save_profile(replace(self.profile, id='third'), 'another-secret')
+        with self.assertRaisesRegex(ValueError, '尚未配置密钥'):
+            self.store.key(spare)
+        for kind in ('group', 'p2p'):
+            message = replace(self.message, chat_type=kind, nickname='another-secret')
+            self.assertTrue(self.remote.reply(message, '请选择项目 model-secret another-secret app-secret'))
+            _, post, _ = self.remote.outbox.get_nowait()
+            self.assertIn('请选择项目', post_text(post))
+            for secret in ('model-secret', 'another-secret', 'app-secret'):
+                self.assertNotIn(secret, json.dumps(post, ensure_ascii=False))
+
+    def test_corrupt_or_unreadable_credential_blocks_reply_without_logging_secrets(self):
+        spare = self.store.save_profile(replace(self.profile, id='broken'), 'another-secret')
+        with patch.object(self.remote, 'emit') as log:
+            for column, value in (('credential', b'bad-ciphertext'), ('credential', b''), ('binding', 'wrong')):
+                with self.store.lock, self.store.db:
+                    self.store.db.execute(f'UPDATE profiles SET {column}=? WHERE id=?', (value, spare.id))
+                self.assertFalse(self.remote.reply(self.message, 'private-body'))
+                self.assertTrue(self.remote.outbox.empty())
+                self.assertIn('检查失败', log.call_args.args[0])
+            with patch.object(self.store, 'key', side_effect=RuntimeError('private-cipher-failure')):
+                self.assertFalse(self.remote.reply(self.message, 'private-body'))
+            for secret in ('private-body', 'private-cipher-failure', 'another-secret'):
+                self.assertNotIn(secret, str(log.call_args_list))
+
+    def test_unconfigured_selected_key_still_blocks_model_call_and_explains_failure(self):
+        from src.services.ai_store import UnconfiguredModelKey
+        spare = self.store.save_profile(replace(self.profile, id='empty', name='新接入配置'))
+        self.diag.configure(spare, (TARGET,))
+        with self.assertRaises(UnconfiguredModelKey):
+            self.dispatch('你好')
+        self.assertFalse(self.requests)
+        self.assertTrue(any('当前模型未配置 API 密钥' in line for line in self.logs))
+
+    def test_bound_group_greeting_routes_once_with_an_empty_spare_profile(self):
+        from src.services.workspace_platforms import PooledLease, WorkspacePlatformPool
+        projects = SimpleNamespace(lock=threading.RLock(), opened={
+            'authorized': SimpleNamespace(identity=SimpleNamespace(name='开关机项目')),
+            'other': SimpleNamespace(identity=SimpleNamespace(name='其他项目'))})
+        pool = WorkspacePlatformPool('feishu', Path(self.temp.name) / 'pool', projects,
+            transport_factory=lambda *args: self.transport, lease_factory=PooledLease, allowed=lambda: {'authorized'})
+        self.addCleanup(pool.close)
+        self.addCleanup(pool.begin_close)
+        self.store.save_profile(replace(self.profile, id='empty'))
+        self.store.save_profile(replace(self.profile, id='spare'), 'spare-secret')
+        self.remote.transport = pool.factory('authorized')('cli_app1', 'app-secret', self.remote.receive, self.remote.status)
+        self.remote.transport.start()
+        self.remote.send_interval = .001
+        self.remote.worker.start()
+        self.remote.sender_thread.start()
+        pool.receive(incoming('你好'), 'bot1')
+        pool.receive(incoming('你好'), 'bot1')
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not any('根据已有证据' in str(c) for c in self.api.send_post.call_args_list):
+            time.sleep(.02)
+        answers = [call for call in self.api.send_post.call_args_list if '根据已有证据' in str(call)]
+        self.assertEqual(len(answers), 1)
+        self.assertEqual(answers[0].args[0], 'group1')
+        self.assertEqual(len(self.requests), 2)
+        self.assertTrue(any('自动匹配唯一可用项目' in line for line in self.logs))
+        self.assertTrue(any('已提交 AI 对话' in line for line in self.logs))
+        self.assertNotIn('spare-secret', str(self.logs))
+
+    def test_group_and_direct_keep_business_numbers_and_omit_credentials(self):
+        (self.project.parent / "sample_upgrade_settings.ini").write_text(
+            "[sample_upgrade]\npassword=1\n", encoding="utf-8")
+        self.remote.workspace_project_label = "项目1 · sdmc-32180"
+        body = "**DUT01**\n- 软件版本：`S1.58.01.001`\n- 内部软件版本：T1.58.01.003\n- 编译时间：2026-06-08 10:16:25"
+        for kind in ("p2p", "group"):
+            message = replace(self.message, chat_type=kind, nickname="成员1")
+            self.assertTrue(self.remote.reply(message, body + "\npassword=1\napp-secret", 1))
+            _, post, _ = self.remote.outbox.get_nowait()
+            self.assertEqual(post["zh_cn"]["title"], "项目：项目1 · sdmc-32180 | DUT01 | 成员1")
+            self.assertEqual(post_text(post), body)
+            self.assertTrue(self.remote.reply(message, "app-secret model-secret <凭据已隐藏>"))
+            _, post, _ = self.remote.outbox.get_nowait()
+            self.assertEqual(post_text(post), "没有可显示的业务信息")
 
     def test_reply_destination_and_external_credential_filter(self):
         config = self.project.parent / "config.ini"

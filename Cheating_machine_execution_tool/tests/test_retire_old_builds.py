@@ -51,20 +51,28 @@ class BuildRetentionTests(unittest.TestCase):
             return cleanup.retire(self.project, *current, release)
 
     def test_setup_must_match_verified_report_and_checksum_before_registration(self):
+        from scripts.package_size import previous_build
         work, dist = self.package("setup", "1.4.0", register=False)
         setup = dist / 'DUTPilot_Setup.exe'
         setup.write_bytes(b'setup')
         report = dist / 'PACKAGING_REPORT.json'
         data = json.loads(report.read_text(encoding='utf-8'))
-        data.update(setup_sha256=cleanup.digest(setup), setup_archive_verified=True)
+        data.update(setup_sha256=cleanup.digest(setup), setup_archive_verified=True, setup_bytes=5)
         report.write_text(json.dumps(data), encoding='utf-8')
         checksum = dist / 'DUTPilot_Setup.exe.sha256.txt'
         checksum.write_text('invalid', encoding='ascii')
         with self.assertRaisesRegex(ValueError, 'installer'):
             cleanup.register(self.project, work, dist)
         self.assertFalse((work / cleanup.RECEIPT).exists())
+        self.assertIsNone(previous_build(self.project))
         checksum.write_text(data['setup_sha256'] + ' *' + setup.name, encoding='ascii')
         self.assertEqual(cleanup.register(self.project, work, dist), '1.4.0')
+        self.assertEqual(previous_build(self.project), dict(batch='setup', version='1.4.0', setup_bytes=5))
+        setup.write_bytes(b'other')
+        self.assertIsNone(previous_build(self.project))
+        setup.write_bytes(b'setup')
+        report.write_text('{}', encoding='utf-8')
+        self.assertIsNone(previous_build(self.project))
 
     def test_entry_removes_only_lower_numeric_versions_with_verified_receipts(self):
         lower = self.package("qt-20261213-123456-aabbccdd", "1.3.2")

@@ -47,6 +47,10 @@ REQUIRED_FILES = (
     "_ssl.pyd", "_ctypes.pyd", "tcl86t.dll", "tk86t.dll", "certifi/cacert.pem",
 )
 REQUIRED_QT_MODULES = (
+    'src.services.dingtalk_remote_service', 'src.core.dingtalk_stream',
+    'src.services.feishu_remote_service', 'src.core.feishu_stream', 'src.core.feishu_client',
+    'lark_oapi.ws.client', 'lark_oapi.ws.pb.pbbp2_pb2', 'lark_oapi.api.im.v1',
+    'httpx', 'Crypto.Cipher.AES', 'websockets.sync.client',
     'src.ui.qt.application', 'src.ui.qt.workspace_controller', 'src.ui.qt.project_detail',
     'src.services.qt_workspace_adapter', 'src.services.qt_execution_adapter',
     'src.services.qt_app_update', 'src.services.app_update_service', 'src.core.setup_package',
@@ -214,9 +218,8 @@ def inspect_qt_directory(exe: Path, portable_zip: Path, excluded: list[str]) -> 
         raise ValueError('Stable update launcher is missing')
     launcher_pyz, = [name for name in launcher.toc if name.lower().endswith('.pyz')]
     launcher_modules = launcher.open_embedded_archive(launcher_pyz).toc
-    if not {'src.services.portable_update', 'src.core.host_resource_lock',
-            'src.services.windows_install', 'src.core.setup_package'}.issubset(launcher_modules):
-        raise ValueError('Stable launcher modules are missing')
+    from scripts.package_size import check_launcher, python_sizes
+    check_launcher(launcher_modules, launcher.toc)
     executable = directory / 'DUTPilot.exe'
     archive = CArchiveReader(str(executable))
     modules = archive.open_embedded_archive('PYZ-00.pyz').toc
@@ -259,6 +262,7 @@ def inspect_qt_directory(exe: Path, portable_zip: Path, excluded: list[str]) -> 
                 raise ValueError('Qt ZIP entry differs from the portable file: ' + name)
     return dict(exe_bytes=exe.stat().st_size, exe_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
                 archive_entries=len(archive.toc), python_modules=len(modules), windows_gui_x64=True,
+                launcher_modules=len(launcher_modules), main_pyz_top_bytes=python_sizes(modules),
                 product_version=release, directory_files=len(all_files), qt_zip_files_match=True,
                 qt_libraries=sorted(name for name in files if name.startswith('PySide6/') and name.endswith('.dll')),
                 required_modules=list(REQUIRED_QT_MODULES), required_files=list(REQUIRED_QT_FILES), qt_imports=qt_imports,

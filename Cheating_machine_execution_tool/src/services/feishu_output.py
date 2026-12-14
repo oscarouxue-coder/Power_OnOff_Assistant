@@ -1,11 +1,9 @@
 """飞书外发边界：仅清理输出，不改变本地日志和模型上下文。"""
-import configparser
 import json
 import re
-from pathlib import Path
 
 from src.core.feishu_client import post_payload
-from src.utils.ai_redaction import hold_secret_prefix
+from src.services.remote_reply_output import sanitize_reply
 
 
 POST_BYTE_LIMIT = 28000
@@ -101,26 +99,5 @@ def reply_posts(chat_id, title, text, *, markdown=True):
 
 
 def sanitize(text, project_path, secrets=(), conversation=None, *, streaming=False):
-    hidden = list(secrets)
-    if conversation is not None:
-        text = (conversation.redactor.stream_text(text) if streaming else conversation.redactor.text(text))
-        with conversation.diagnostic.lock:
-            hidden.extend(t.password for t in conversation.diagnostic.targets.values())
-        for profile in conversation.store.profiles():
-            hidden.append(conversation.store.key(profile))
-    for path in Path(project_path).parent.glob("*.ini"):
-        parser = configparser.RawConfigParser()
-        with path.open(encoding="utf-8-sig") as stream:
-            parser.read_file(stream)
-        for section in parser.sections():
-            for key, value in parser.items(section):
-                if (re.search(r"password|passwd|secret|token|psk|verification_code|^key$|webhook", key, re.I)
-                        and not re.search(r"_(flag|enable|enabled|mode|length|timeout|retry)$", key, re.I)):
-                    hidden.append(value.strip())
-    if streaming:
-        text = hold_secret_prefix(text, hidden)
-    for value in sorted(set(filter(None, hidden)), key=len, reverse=True):
-        text = text.replace(value, "<凭据已隐藏>")
-    text = re.sub(r"(?i)(access_token|tenant_access_token|session|ticket|app_secret)=([^\s&]+)",
-                  r"\1=<凭据已隐藏>", text)
+    text = sanitize_reply(text, project_path, secrets, conversation, streaming=streaming)
     return re.sub(r"<at\b", "[at", text, flags=re.I)

@@ -50,6 +50,15 @@ class GatewayAgentTests(unittest.TestCase):
         self.wait_for(lambda: receipt not in self.service.running)
         return receipt
 
+    def test_export_omits_credential_only_answers_but_keeps_empty_pending_receipts(self):
+        values = {"pending": {"answer": ""}, "only": {"answer": "密码：1234"},
+                  "mixed": {"answer": "DUT01\n<凭据已隐藏>\n版本 S1.01.001"}}
+        with patch.object(self.bridge, "correlations", return_value=values):
+            receipts = self.bridge.export_receipts()
+        self.assertEqual(receipts["pending"]["answer"], "")
+        self.assertEqual(receipts["only"]["answer"], "没有可显示的业务信息")
+        self.assertEqual(receipts["mixed"]["answer"], "DUT01\n版本 S1.01.001")
+
     def test_new_remote_session_does_not_inherit_local_full_grant(self):
         remote = self.remote_session()
         self.assertEqual("full_access", self.service.permissions.status(self.id)["mode"])

@@ -1,4 +1,6 @@
 import configparser
+from contextlib import redirect_stdout
+import io
 import os
 import runpy
 import subprocess
@@ -7,6 +9,7 @@ import tempfile
 import textwrap
 import types
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -195,6 +198,82 @@ onu_compile_time = current-compile-time
             self.assertEqual(marker.read_text(encoding="utf-8"), "existing")
 
 
+class PackageSizeTests(unittest.TestCase):
+    def test_only_launcher_is_stored_and_threshold_is_advisory(self):
+        from scripts.packaging_layout import write_portable_zip, launcher_slice, LAUNCHER_ENTRY
+        from scripts.package_size import TARGET, size_report, print_sizes, python_sizes
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / 'DUTPilot_portable'
+            payload = directory / 'versions/1.5.0'
+            (payload / 'PySide6').mkdir(parents=True)
+            (payload / 'PySide6/Qt6Core.dll').write_bytes(b'qt' * 100)
+            launcher = directory / 'DUTPilot.exe'
+            launcher.write_bytes(b'manager')
+            (payload / 'DUTPilot.exe').write_bytes(b'main' * 100)
+            for i in range(12):
+                (payload / f'{i}.txt').write_text('file')
+            archive = directory.with_suffix('.zip.pending')
+            write_portable_zip(directory, archive)
+            offset, length = launcher_slice(archive, launcher)
+            self.assertEqual(archive.read_bytes()[offset:offset+length], b'manager')
+            with zipfile.ZipFile(archive) as bundle:
+                self.assertEqual([info.filename for info in bundle.infolist()
+                                  if not info.is_dir() and info.compress_type == zipfile.ZIP_STORED],
+                                 [LAUNCHER_ENTRY])
+                qt = bundle.getinfo('DUTPilot_portable/versions/1.5.0/PySide6/Qt6Core.dll')
+            data = dict(product_version='1.5.0', manager_bytes=length, exe_bytes=length,
+                        zip_bytes=archive.stat().st_size, setup_bytes=TARGET,
+                        setup_archive_verified=True, uninstall_archive_verified=True)
+            self.assertFalse(size_report(archive, data, None)['over_target'])
+            data['setup_bytes'] += 1
+            report = size_report(archive, data, dict(version='1.4.0', setup_bytes=TARGET + 10))
+            self.assertTrue(report['over_target'])
+            self.assertEqual(report['delta_bytes'], -9)
+            self.assertEqual(report['pyside6_bytes'], qt.compress_size)
+            self.assertEqual(len(report['largest_zip_entries']), 10)
+            packages = python_sizes({'lark_oapi.ws': (0, 0, 20), 'lark_oapi.api': (0, 20, 70)})
+            self.assertEqual(packages, {'lark_oapi': 90})
+            with redirect_stdout(io.StringIO()) as output:
+                print_sizes(report, packages)
+            self.assertIn('WARNING', output.getvalue())
+            self.assertIn('lark_oapi', output.getvalue())
+            data['uninstall_archive_verified'] = False
+            with self.assertRaises(ValueError):
+                size_report(archive, data, None)
+
+    def test_refuses_ambiguous_compressed_or_mismatched_launcher(self):
+        from scripts.packaging_layout import launcher_slice, LAUNCHER_ENTRY
+        with tempfile.TemporaryDirectory() as temp:
+            launcher = Path(temp) / 'manager'
+            launcher.write_bytes(b'manager')
+            archive = Path(temp) / 'test.zip'
+            for case in ('duplicate', 'compressed', 'different', 'header'):
+                with self.subTest(case=case):
+                    with zipfile.ZipFile(archive, 'w') as bundle:
+                        bundle.writestr(LAUNCHER_ENTRY, b'other' if case == 'different' else b'manager',
+                                        zipfile.ZIP_DEFLATED if case == 'compressed' else zipfile.ZIP_STORED)
+                        if case == 'duplicate':
+                            bundle.writestr(LAUNCHER_ENTRY.lower(), b'manager')
+                    if case == 'header':
+                        with archive.open('r+b') as stream:
+                            stream.seek(8)
+                            stream.write(b'\x08')
+                    with self.assertRaises(ValueError):
+                        launcher_slice(archive, launcher)
+
+    def test_forbid_launcher_dependency_regressions(self):
+        from scripts.packaging_layout import LAUNCHER_MODULES
+        from scripts.package_size import check_launcher
+        check_launcher(LAUNCHER_MODULES, ['python39.dll', 'libcrypto-1_1.dll'])
+        for name in ('paramiko', 'openpyxl.reader', 'lark_oapi', 'src.services.serial_upgrade_service'):
+            with self.assertRaisesRegex(ValueError, 'Unexpected'):
+                check_launcher([*LAUNCHER_MODULES, name], [])
+        with self.assertRaisesRegex(ValueError, 'Unexpected'):
+            check_launcher(LAUNCHER_MODULES, ['cryptography/hazmat/bindings/_rust.pyd'])
+        with self.assertRaisesRegex(ValueError, 'missing'):
+            check_launcher(LAUNCHER_MODULES[:-1], [])
+
+
 class PortableReleaseBuildScriptTests(unittest.TestCase):
     def test_standard_environment_rejects_global_python_or_wrong_platform(self):
         from scripts import check_build_environment as checker
@@ -254,6 +333,13 @@ class PortableReleaseBuildScriptTests(unittest.TestCase):
             relocated = relocated.resolve()
             spec_dir = spec_dir.resolve()
             work = relocated / "build/check/DUTPilotQt"
+            from scripts.packaging_layout import LAUNCHER_MODULES
+            (relocated / 'run_dutpilot_launcher.py').write_text('# entry', encoding='utf-8')
+            for module in LAUNCHER_MODULES:
+                path = relocated.joinpath(*module.split('.')).with_suffix('.py')
+                path.parent.mkdir(parents=True, exist_ok=True)
+                (path.parent / '__init__.py').write_text('import paramiko', encoding='utf-8')
+                path.write_text('# ' + module, encoding='utf-8')
             spec = spec_dir / "DUTPilotQt.spec"
             spec.write_bytes((PROJECT_ROOT / "line_check_assistant/packaging_specs/DUTPilotQt.spec").read_bytes())
             assets = relocated / "line_check_assistant/packaging_assets"
@@ -286,7 +372,13 @@ class PortableReleaseBuildScriptTests(unittest.TestCase):
                 self.assertFalse(exe["upx"])
             self.assertEqual(executables[0]["name"], "DUTPilot")
             self.assertEqual(collections[0]["name"], "workbench")
-            self.assertEqual(analyses[1][0][0], [str(relocated / "run_dutpilot_launcher.py")])
+            isolated = work / 'launcher_input'
+            self.assertEqual(analyses[1][0][0], [str(isolated / "run_dutpilot_launcher.py")])
+            self.assertEqual(analyses[1][1]['pathex'], [str(isolated)])
+            for module in LAUNCHER_MODULES:
+                path = isolated.joinpath(*module.split('.')).with_suffix('.py')
+                self.assertEqual(path.read_text(), '# ' + module)
+                self.assertEqual((path.parent / '__init__.py').read_bytes(), b'')
             self.assertEqual(analyses[1][1]["excludes"], ["numpy", "lxml", "PyQt5", "PySide6", "tkinter"])
             self.assertEqual(executables[1]["name"], "DUTPilotLauncher")
             self.assertIn("requirements-qt.txt", (work / "BUILD_INFO.txt").read_text(encoding="utf-8"))
@@ -500,7 +592,7 @@ class PortableReleaseBuildScriptTests(unittest.TestCase):
         self.assertLess(script.index("$buildCommit = Assert-CommittedBuildSource"), script.index("-m PyInstaller"))
         self.assertIn("DUTPilot_portable", script)
         self.assertIn("create_portable_config.py", script)
-        self.assertIn("-m zipfile -c $pendingZip $portableDir", script)
+        self.assertIn("$setupBuilder --portable $portableDir --archive $pendingZip", script)
         self.assertIn("DUTPilot.exe.sha256.txt", script)
         self.assertIn("DUTPilot_portable.zip.sha256.txt", script)
         self.assertIn("DUTPilot_Setup.exe.sha256.txt", script)

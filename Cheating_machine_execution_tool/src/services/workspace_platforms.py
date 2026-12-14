@@ -1,8 +1,9 @@
-"""One authenticated platform connection routes to explicitly selected projects.
+"""One authenticated platform connection routes to authorized open projects.
 
 Per-project remote services retain their original inboxes, permissions, approvals,
 reply correlation and jobs. The pool does not manufacture device authority.
 """
+from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
 import json
@@ -17,6 +18,24 @@ from src.services.project_route_selection import computer_name, match_project, p
 from src.models.remote_gateway import RemotePrincipal
 from src.services.platform_chat_permissions import PlatformChatPermissions
 from src.services.remote_endpoint_grants import DeviceReadApprovals, permits_endpoint, query_key
+
+
+def _project_prompt(catalog, reason):
+    counts = Counter(project['name'] for project in catalog)
+    rows = [reason]
+    for number, project in enumerate(catalog, 1):
+        name = project['name']
+        if counts[name] > 1:
+            # An ambiguous name cannot be used as a switch command. Keep ID compatibility.
+            folder = project.get('folder')
+            hint = f"文件夹 {folder}" if folder and folder != name else '同名'
+            rows.append(f"{number}. {project_label(project)}（{hint}）\n切换项目 {project['id']}")
+        else:
+            rows.append(f"{number}. {name}")
+    example = next((p['name'] for p in catalog if counts[p['name']] == 1), None)
+    if example:
+        rows.append(f'发送“切换项目 {example}”即可选择。')
+    return '\n'.join(rows)
 
 
 class PooledLease:
@@ -305,7 +324,13 @@ class WorkspacePlatformPool:
             if service.binding_code and message.text == '绑定 ' + service.binding_code:
                 self._deliver(member, data, bot_id)
                 return
-        eligible = [m for m in members if m.project_id in self.allowed() and self._allowed(m.receive.__self__, message, self.kind)
+        with self.projects.lock:
+            opened = [dict(id=k, name=c.identity.name, computer=self.computer,
+                           folder=c.root.name if hasattr(c, 'root') else '')
+                      for k, c in self.projects.opened.items()]
+        open_ids = {p['id'] for p in opened}
+        eligible = [m for m in members if m.project_id in open_ids and m.project_id in self.allowed()
+                    and self._allowed(m.receive.__self__, message, self.kind)
                     and (current is None or m.receive.__self__.config == current)]
         observer = machine.receive.__self__ if machine and machine.receive.__self__._allowed(message) else None
         if not eligible and not observer:
@@ -350,9 +375,7 @@ class WorkspacePlatformPool:
             recipient.reply(message, '本机电脑已接入。可发送“电脑 本机 查看网卡和串口”或明确指定临时只读目标。')
             return
         by_id = {m.project_id: m for m in eligible}
-        with self.projects.lock:
-            catalog = [dict(id=k, name=c.identity.name, computer=self.computer)
-                       for k, c in self.projects.opened.items() if k in by_id]
+        catalog = [p for p in opened if p['id'] in by_id]
         if text == '查我上一条请求':
             with self.lock:
                 row = self.db.execute('SELECT project_id,message_id FROM latest WHERE identity=?', (key,)).fetchone()
@@ -368,25 +391,45 @@ class WorkspacePlatformPool:
             return
         chosen = None
         direct_text = text
+        automatic = False
+        reason = '当前有多个可用项目，请选择项目。'
         with self.lock:
             previous = self.db.execute('SELECT project_id,state FROM received WHERE id=?', (message.id,)).fetchone()
             if previous:
                 return  # Routing/unknown receipt never implies safe replay.
-            if text.startswith(('批准 ', '拒绝 ')):
-                token = text.split(maxsplit=1)[1]
-                matches = [m for m in eligible if token in m.receive.__self__.tokens]
-                if len(matches) == 1:
-                    chosen = matches[0]
-            explicit, candidates, question = match_project(text, catalog)
+            control = text.split(maxsplit=1)
+            decision = bool(control and control[0] in ('批准', '拒绝'))
+            if decision and len(control) == 2:
+                token = control[1].upper()
+                owners = [m for m in eligible if token in m.receive.__self__.tokens]
+                if len(owners) == 1:
+                    chosen = owners[0]
+            # Recognize a named but inaccessible target without listing it or falling back.
+            explicit, matches, question = match_project(text, opened)
+            candidates = [p for p in matches if p['id'] in by_id]
             selection_only = False
-            if explicit or candidates:
+            if text == '项目列表':
+                reason = '当前可用项目如下，请选择项目。'
+            elif chosen is None and (explicit or matches or text == '项目' or text.startswith('切换项目')):
                 if len(candidates) == 1:
                     chosen = by_id[candidates[0]['id']]
                     direct_text = question
                     selection_only = not question
+                else:
+                    reason = '指定项目不可用或存在同名项目，请重新选择项目。'
             elif chosen is None:
                 row = self.db.execute('SELECT project_id FROM selected WHERE identity=?', (key,)).fetchone()
-                chosen = next((m for m in eligible if row and m.project_id == row[0]), None)
+                if row:
+                    chosen = by_id.get(row[0])
+                    if chosen is None:
+                        reason = '原选择当前不可用，请重新选择项目。'
+                elif decision:
+                    reason = '未找到唯一匹配的待审批操作，请核对原项目和审批编号。'
+                elif text in ('停止', '状态'):
+                    reason = '请先选择项目，再查看状态或停止对应会话。'
+                elif len(catalog) == 1:
+                    chosen = by_id[catalog[0]['id']]
+                    automatic = True
             with self.db:
                 self.db.execute('INSERT INTO received VALUES(?,?,?)', (message.id, chosen.project_id if chosen else '', 'routed'))
                 if chosen:
@@ -396,13 +439,16 @@ class WorkspacePlatformPool:
                     self.db.execute('INSERT OR REPLACE INTO selected VALUES(?,?)', (key, chosen.project_id))
                 elif chosen and text != '项目列表':
                     self.db.execute('INSERT OR REPLACE INTO latest VALUES(?,?,?)', (key, chosen.project_id, message.id))
-        listing = '\n'.join(project_label(p) + ' · ' + p['id'] for p in catalog)
-        if text == '项目列表' or chosen is None:
-            eligible[0].receive.__self__.reply(message, '请明确选择项目：切换项目 项目ID\n' + listing)
+        if chosen is None:
+            responder = eligible[0].receive.__self__
+            responder.emit('已收到消息，返回项目选择提示，未提交 AI 对话')
+            responder.reply(message, _project_prompt(catalog, reason))
             return
         if selection_only:
             chosen.receive.__self__.reply(message, '已选择项目：' + project_label(candidates[0]) + '，后续查询使用此项目。')
             return
+        if automatic:
+            chosen.receive.__self__.emit('本次消息已自动匹配唯一可用项目：' + catalog[0]['name'])
         outgoing = deepcopy(data)
         if direct_text != text:
             if self.kind == 'dingtalk':

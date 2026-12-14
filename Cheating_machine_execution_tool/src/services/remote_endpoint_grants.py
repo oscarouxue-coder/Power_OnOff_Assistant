@@ -13,8 +13,8 @@ _SECRET_FIELD = re.compile(r'(?i)(?:passw(?:or)?d|passwd|passphrase|(?:access[_-
 def external_serial_text(value):
     """Omit credential-bearing terminal lines before returning a remote observation."""
     text = re.sub(r'-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)',
-                  '<凭据已隐藏>', value, flags=re.I)
-    return '\n'.join('<凭据已隐藏>' if _SECRET_FIELD.search(line) else line for line in text.splitlines())
+                  '', value, flags=re.I)
+    return '\n'.join(line for line in text.splitlines() if not _SECRET_FIELD.search(line)).strip("\n")
 
 
 def permits_endpoint(keys, key):

@@ -47,6 +47,7 @@ AGING_HISTORY = frozenset(('aging_history_runs', 'aging_history_page', 'aging_hi
 FEISHU_REPAIR_OPERATIONS = frozenset(('feishu_repair_start', 'feishu_repair_release'))
 PLATFORM_CONFIG_OPERATIONS = {
     'platform_configuration_open': 'open',
+    'platform_close_state': 'close_state',
     'platform_peer_edit': 'peer_edit',
     'platform_peer_save': 'peer_save',
     'platform_peer_check': 'peer_check',
@@ -527,10 +528,19 @@ class QtWorkspaceAdapter:
         self._emit('[项目管理] ' + message)
 
     def record_review(self, identifier, message, level):
+        self._record_project_message(identifier, '[前往确认] ' + message, level)
+
+    def record_binding_copy(self, identifier, platform, copied):
+        status = '已复制绑定消息' if copied else '复制绑定消息失败'
+        self._record_project_message(identifier, f'[{platform}接入] {status}', 'INFO' if copied else 'ERROR')
+
+    def record_platform_close(self, identifier, platform, status, level='INFO'):
+        self._record_project_message(identifier, f'[{platform}接入] {status}', level)
+
+    def _record_project_message(self, identifier, message, level):
         with self.lock:
             name = next((project.name for project in self._snapshot if project.project_id == identifier), '')
-        self._record(LogView(datetime.now().strftime('%H:%M:%S'), level, identifier, name or '工作区',
-                             '[前往确认] ' + message))
+        self._record(LogView(datetime.now().strftime('%H:%M:%S'), level, identifier, name or '工作区', message))
 
     def record_serial_window_state(self, project_id, project_name, state):
         self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', project_id, project_name,

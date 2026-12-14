@@ -193,7 +193,7 @@ try {
 
     $pendingZip = "$portableZip.pending"
     try {
-        & $PythonExecutable -I -X utf8 -m zipfile -c $pendingZip $portableDir
+        & $PythonExecutable -I -X utf8 $setupBuilder --portable $portableDir --archive $pendingZip
         if ($LASTEXITCODE -ne 0) { throw "Unable to archive the Qt portable directory" }
         Move-Item -LiteralPath $pendingZip -Destination $portableZip
     } finally {

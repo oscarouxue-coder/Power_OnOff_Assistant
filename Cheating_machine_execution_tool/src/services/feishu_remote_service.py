@@ -12,13 +12,14 @@ import time
 
 from src.core.feishu_client import FeishuApi
 from src.core.ai_reply_cards import FeishuReplyCard, CardStopped
-from src.services.ai_reply_stream_service import ReplyStreamService
+from src.services.ai_reply_stream_service import ReplyStreamService, changed_sessions
 from src.core.feishu_stream import FeishuStream, FeishuInstanceLease
 from src.models.ai_actions import action_fingerprint
 from src.models.ai_permissions import PERMISSION_LABELS
 from src.models.feishu_remote import FeishuMessage, HELP, command
-from src.services.ai_store import profile_fingerprint
+from src.services.ai_store import ModelKeyCheckError, profile_fingerprint
 from src.services.feishu_output import reply_posts, sanitize
+from src.services.remote_reply_output import EMPTY_REPLY
 from src.services.feishu_remote_store import FeishuMailbox
 from src.services.message_push_config_service import load_push_project_name
 
@@ -354,8 +355,10 @@ class FeishuRemoteService:
             self.tokens.pop(token, None)
         self.reply(message, "已批准本次具体操作" if approved else "已拒绝本次操作", target_channel(action) if action.get("target") else target_label(action))
 
-    def _publish(self):
+    def _publish(self, changed=None):
         for key, (identifier, cursor) in self.mailbox.routes().items():
+            if changed is not None and identifier not in changed:
+                continue
             try:
                 session = self.store.chat(identifier)
             except ValueError:
@@ -381,7 +384,8 @@ class FeishuRemoteService:
                 elif (item.get("role") == "system" and item.get("kind") == "recovery"
                       and text.strip() == "本轮恢复状态：无临时修改"):
                     self.emit("飞书回复跳过：本轮无临时修改；完整恢复记录保留本地")
-                elif item.get("role") != "user" and item.get("kind") not in ("context", "action"):
+                # 目标选择由 dispatch_remote 即时回复，历史记录只推进游标。
+                elif item.get("role") != "user" and item.get("kind") not in ("context", "action", "target_selection"):
                     if not self.reply(message, text, target_channel(session) if session.get("target") else target_label(session)):
                         break
                 self.mailbox.route(key, identifier, index + 1)
@@ -454,27 +458,41 @@ class FeishuRemoteService:
             if not self._stream_allowed(message, generation):
                 raise CardStopped()
             self.emit("下发降级完整回复：POST /open-apis/im/v1/messages（凭据省略）")
-            key = hashlib.sha256((identifier + ':' + str(index)).encode()).hexdigest()[:32]
+            # 同一聊天的卡片可能已投递，降级富文本必须有独立的消息去重标识。
+            key = hashlib.sha256(f"post:{identifier}:{index}".encode()).hexdigest()[:32]
             self.api.send_post(message.group, post, identifier=key)
 
     def reply(self, message, text, channel=None, *, markdown=True):
         if not text:
             return True
+        stage = "项目信息读取"
         try:
             project = getattr(self, 'workspace_project_label', '') or load_push_project_name(self.project_path)
             header = f"项目：{project}" + ((f" | {dut_label(channel)}" if isinstance(channel, int) else f" | {channel}") if channel is not None else "")
+            stage = "回复内容检查"
             title = self._sanitize(header + " | " + message.nickname)
-            chunks = reply_posts(message.group, title, self._sanitize(text), markdown=markdown)
+            body = self._sanitize(text) or EMPTY_REPLY
+            stage = "回复格式整理"
+            chunks = reply_posts(message.group, title, body, markdown=markdown)
+            stage = "回复入队"
             with self.lock:
-                if not self._allowed(message) or self.outbox.maxsize - self.outbox.qsize() < len(chunks):
+                if not self._allowed(message):
+                    self.emit("聊天已停用或身份已变化，跳过回复")
+                    return False
+                if self.outbox.maxsize - self.outbox.qsize() < len(chunks):
+                    self.emit("回复队列空间不足，本次未入队")
                     return False
                 generation = self.generations[message.chat_type]
                 for chunk in chunks:
                     self.outbox.put_nowait((message, chunk, generation))
-            return True
-        except Exception:
-            self.emit("回复整理失败，正文保留本地；跳过未经检查的外发内容")
+        except ModelKeyCheckError as exc:
+            self.emit(f"{exc}，已拦截回复")
             return False
+        except Exception as exc:
+            self.emit(f"{stage}失败（{type(exc).__name__}），正文保留本地，未发送未经检查的内容")
+            return False
+        self.emit("回复内容检查通过，已加入发送队列")
+        return True
 
     def _loop(self):
         last_publish = 0
@@ -490,16 +508,17 @@ class FeishuRemoteService:
                         self.emit("消息处理未完成，请核对对应会话")
                     finally:
                         self.mailbox.finish(message.id)
-                if (self.config["enabled"] and self.transport is not None and not self.transport.idle
-                        and self.clock() - last_publish >= .5):
-                    self._publish()
-                    self._expire()
-                    last_publish = self.clock()
+                changed = changed_sessions(self.updates, self.sessions)
+                if self.config["enabled"] and self.transport is not None and not self.transport.idle:
+                    if self.clock() - last_publish >= .5:
+                        self._publish()
+                        self._expire()
+                        last_publish = self.clock()
+                    elif changed:
+                        self._publish(changed)
                 if self.binding_code and self.clock() >= self.binding_deadline:
                     self.cancel_binding()
                     self.emit("群绑定码已过期")
-                while not self.updates.empty():
-                    self.updates.get_nowait()
             except Exception:
                 self.status("飞书处理异常，本轮未自动重放操作，请检查本地工作台")
 

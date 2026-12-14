@@ -149,6 +149,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant
 
 `-CheckOnly` 和标准构建会准备 [NSIS 3.13](https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/) 编译器，无需系统安装。可预先将官方 `nsis-3.13.zip` 放到 `%LOCALAPPDATA%\LineCheckAssistant\build-tools`，校验 SHA256 `ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8`。缓存缺失时自动下载，每次从已核验的 ZIP 临时解压编译器。预检不制作安装包。安装器格式和所需启动器接口均从 1 开始，今后若变更启动器接口须提高新包所需版本，让旧端提示手动覆盖安装。
 
+每次正式构建自动隔离启动器依赖。主程序保留飞书 SDK 和 Qt 兼容组件。便携 ZIP 根目录的启动器以原始字节保存，安装和卸载均从自身资源提取该文件并在执行前核对 SHA256。构建时还会静态重建卸载器，检查两个程序的 CRC、内嵌 ZIP 和重复内容。原安装包格式、离线安装与更新入口保持兼容。
+
+控制台和 `PACKAGING_REPORT.json` 的 `size_report` 给出安装包、ZIP、安装器额外开销、启动器、主程序、PySide6 及压缩后最大的十个文件。报告以字节记录，控制台使用 MiB。`main_pyz_top_bytes` 是主程序内部 Python 模块按顶层包聚合的前十项，不能与 ZIP 体积相加。历史对比取本工作树最近登记且报告和安装包摘要仍匹配的批次，缺少历史记录时跳过对比。安装包超过 60 MiB 只告警，依赖或完整性检查失败仍中止。新增依赖请核对体积变化。
+
 安装包专项和目标电脑复验见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。
 
 当前标准规格为 `DUTPilotQt.spec`。旧版 Tk 构建规格已从当前源码移除，复现历史构建时使用对应的历史 Git 提交。旧主程序源码退役以[依赖和业务回归核对](docs/TK_RETIREMENT_AUDIT.md)为准。
@@ -164,7 +168,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant
 
 本地保留已验的便携 ZIP 作为安装器的内嵌资源，版本说明、第三方声明和启动器校验文件随包提供。对外说明只指引下载安装包和对应校验文件，首次从便携版手动迁移。程序内更新按数据读取资源，不执行下载的安装器。
 
-发布顺序：创建草稿并上传两个附件 → 核对大小/SHA256 → 发布并设为Latest → 匿名完整下载校验两个附件并验证源码更新客户端 → 删除旧Release及附件；Git标签与源码历史保留。验证安装包及其校验文件配对、检查新版本和同版、实际下载与内嵌 ZIP 一致性。构建脚本仍只负责本地构建，不自动上传。V1.2.6及其六份附件、历史发布记录保持原样。
+在草稿中上传两个附件，核对 GitHub 返回的大小和 SHA256，发布并确认新版为 Latest 后清理旧 Release 及附件。自 V1.3.4 起，发布后不再重新下载附件或运行源码更新客户端复验。保留 Git 标签和源码历史。构建脚本只负责本地构建，不自动上传。用户使用程序内更新时仍会校验下载的安装包。
 
 ## 文档职责
 

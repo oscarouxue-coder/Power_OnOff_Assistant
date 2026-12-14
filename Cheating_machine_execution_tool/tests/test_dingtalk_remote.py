@@ -308,6 +308,18 @@ class RemoteConversationTests(unittest.TestCase):
         self.service.jobs.join()
         return list(self.remote.mailbox.routes().values())[-1][0]
 
+    def test_configuration_reply_and_immediate_target_notice_are_each_sent_once(self):
+        answer = "当前测试配置为开关机挂测"
+        with patch.object(self.service, "remote_configuration_reply", return_value=answer, create=True):
+            sid = self.dispatch("查看当前项目的测试配置")
+        self.remote._dispatch(replace(self.message, text="切到 DUT01"))
+        self.assertTrue(any("当前目标" in text for _, text in self.remote.outbox.queue))
+        self.service.message(sid, "system", "独立任务进度")
+        self.remote._publish()
+        self.remote._publish()
+        for body in (answer, "当前目标", "独立任务进度"):
+            self.assertEqual(sum(body in text for _, text in self.remote.outbox.queue), 1, body)
+
     def test_remote_default_is_auto_even_when_desktop_remembers_other_modes(self):
         for mode in (ASK, FULL):
             self.store.set_setting("chat_permission_mode", mode)
@@ -394,13 +406,33 @@ class RemoteConversationTests(unittest.TestCase):
             self.remote.confirm_binding(candidate)
 
     def test_project_header_and_credentials_are_filtered_only_at_group_outlet(self):
+        self.store.save_profile(replace(self.profile, id='empty'))
         self.remote.reply(self.message, "model-secret app-secret sign-secret " + TARGET.password, 1)
         _, text = self.remote.outbox.get_nowait()
         self.assertIn("项目A", text)
         self.assertIn("DUT01", text)
+        self.assertEqual(text.splitlines()[-1], "没有可显示的业务信息")
         for value in ("model-secret", "app-secret", "sign-secret", TARGET.password):
             if value:
                 self.assertNotIn(value, text)
+
+    def test_short_upgrade_password_does_not_corrupt_header_or_version_reply(self):
+        (self.project.parent / "sample_upgrade_settings.ini").write_text(
+            "[sample_upgrade]\npassword=1\n", encoding="utf-8")
+        self.remote.workspace_project_label = "开关机_NP7287XGS · sdmc-32180"
+        body = "已从 DUT01 读取版本\n软件版本 S1.58.01.001\n内部软件版本 T1.58.01.003\n编译时间 2026-06-08 10:16:25 (UTC)"
+        self.assertTrue(self.remote.reply(self.message, body + "\n密码：1", 1))
+        _, result = self.remote.outbox.get_nowait()
+        self.assertIn("开关机_NP7287XGS · sdmc-32180 | DUT01", result)
+        self.assertEqual(result.split("\n", 1)[1], body)
+
+    def test_damaged_model_key_blocks_outbound_group_messages(self):
+        with patch.object(self.store.cipher, 'decrypt', side_effect=RuntimeError('private-detail')):
+            self.assertFalse(self.remote.reply(self.message, 'private-content'))
+        self.assertTrue(self.remote.outbox.empty())
+        self.assertIn('模型密钥检查失败', str(self.logs))
+        self.assertNotIn('private-detail', str(self.logs))
+        self.assertNotIn('private-content', str(self.logs))
 
     def test_password_boolean_flags_do_not_corrupt_ips_or_approval_codes(self):
         config = self.project.parent / "config.ini"

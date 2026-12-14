@@ -1,12 +1,16 @@
 """Local credential editor for DingTalk and Feishu."""
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QVBoxLayout
+from html import escape
+from time import monotonic
+
+from PySide6.QtCore import QPoint, QTimer, Qt, Signal
+from PySide6.QtWidgets import (QApplication, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QMenu,
+                               QMessageBox, QToolTip, QVBoxLayout)
 
 from src.services.qt_imported_connections import PLATFORM_NAMES
 from src.services.qt_platform_configuration import FIELDS
 from src.ui.qt.blocker_review import ReviewFeedback
-from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
-from src.ui.qt.theme import button, card, label
+from src.ui.qt.showcase_components import ElidedCaption, ModuleHeader, configure_password_field
+from src.ui.qt.theme import button, card
 
 
 FIELD_LABELS = {
@@ -14,6 +18,46 @@ FIELD_LABELS = {
     'robot_code': 'Robot Code', 'webhook': '群 Webhook', 'secret': '群 Webhook 加签密钥',
     'ai_card_template_id': 'AI 卡片模板 ID', 'app_id': 'App ID', 'app_secret': 'App Secret（留空保留）',
 }
+
+
+class _BindingFeedback(ReviewFeedback):
+    copy_requested = Signal(str, QPoint)
+
+    def __init__(self):
+        super().__init__(role='muted')
+        self._copy_text = ''
+        self._pressed = False
+
+    def setText(self, text, *, state='info', copy_text=''):
+        if self._copy_text and copy_text != self._copy_text and QToolTip.text() == self.toolTip():
+            QToolTip.hideText()
+        super().setText(text, state=state)
+        if copy_text == self._copy_text:
+            return
+        self._pressed = False
+        self._copy_text = copy_text
+        if copy_text:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setToolTip(f'{text}\n点击复制绑定消息')
+        else:
+            self.unsetCursor()
+            self.setToolTip(text)
+
+    def mousePressEvent(self, event):
+        if self._copy_text and event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = True
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._pressed and event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = False
+            if self.rect().contains(event.position().toPoint()):
+                self.copy_requested.emit(self._copy_text, event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class PlatformConfigurationDialog(QDialog):
@@ -28,9 +72,14 @@ class PlatformConfigurationDialog(QDialog):
         self.binding = None
         self.trial_busy = False
         self.close_after_cancel = False
+        self._refresh_id = None
+        self._closing_since = None
+        self._closing_receipt = None
+        self._slow_close = False
         self.timer = QTimer(self)
         self.timer.setInterval(500)
         self.timer.timeout.connect(self.poll)
+        self.finished.connect(self._stop_polling)
         layout = QVBoxLayout(self)
         layout.addWidget(ModuleHeader(self, 'settings'))
         panel = card()
@@ -43,9 +92,11 @@ class PlatformConfigurationDialog(QDialog):
             self.fields[key] = field
             form.addRow(FIELD_LABELS[key], field)
         layout.addWidget(panel)
-        self.connection = label('')
+        self.connection = ElidedCaption()
+        self.connection.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.connection)
-        self.feedback = ReviewFeedback(role='muted')
+        self.feedback = _BindingFeedback()
+        self.feedback.copy_requested.connect(self._copy_binding)
         layout.addWidget(self.feedback)
         actions = QHBoxLayout()
         actions.addStretch()
@@ -91,6 +142,19 @@ class PlatformConfigurationDialog(QDialog):
         changed = self.view is not None and self.view['values'] != self._values()
         self.bind_button.setText('确认群绑定…' if self.binding and self.binding['candidate'] else '开始绑定群…')
         self.bind_button.setEnabled(not settling and (bool(self.binding['candidate']) if self.binding else editable and not changed))
+        reason = self.view['blocked'] if self.view else '正在读取配置。'
+        if self._slow_close:
+            reason = '连接尚未关闭，请检查连接状态。'
+        if self.binding:
+            reason = '请先结束当前群绑定。'
+        elif settling:
+            reason = '请等待当前操作完成。'
+        self.save_button.setToolTip('' if editable else reason)
+        if self.binding and not self.binding['candidate']:
+            reason = '正在等待目标群发送绑定消息。'
+        elif changed and not reason:
+            reason = '请先保存应用配置。'
+        self.bind_button.setToolTip('' if self.bind_button.isEnabled() else reason)
         self.cancel_binding_action.setEnabled(not settling and self.binding is not None)
         self.trial_action.setEnabled(not settling and self.binding is None and self.view is not None
                                      and self.view['trial'] is not None)
@@ -104,9 +168,23 @@ class PlatformConfigurationDialog(QDialog):
         self.notify_action.setText('停用飞书挂测通知…' if notify_enabled else '启用飞书挂测通知…')
         self.notify_action.setEnabled(not settling and self.binding is None and self.view is not None
                                       and (notify_enabled or self.view['trial'] is not None))
+        if self._closing_since is not None and not settling and not self.binding and self.peer_editor is None:
+            if not self.timer.isActive():
+                self.timer.start(2000 if self._slow_close else 500)
 
     def _values(self):
         return {key: field.text() for key, field in self.fields.items()}
+
+    def _copy_binding(self, command, position):
+        try:
+            clipboard = QApplication.clipboard()
+            clipboard.setText(command)
+            copied = clipboard.text() == command
+        except (OSError, RuntimeError):
+            copied = False
+        message = '✓ 已复制绑定消息' if copied else '复制失败，请重试'
+        QToolTip.showText(position, message, self.feedback, self.feedback.rect(), 1500)
+        self.workspace.adapter.record_binding_copy(self.project_id, PLATFORM_NAMES[self.kind], copied)
 
     def save(self):
         if not self.save_button.isEnabled():
@@ -122,6 +200,13 @@ class PlatformConfigurationDialog(QDialog):
 
     def _binding_request(self, operation, *arguments):
         if self.request is None:
+            if self._closing_since is not None:
+                # The explicit action owns its receipt and supersedes any in-flight status read.
+                self._refresh_id = None
+                if operation != 'platform_peer_edit':
+                    self._closing_receipt = None
+                self.timer.stop()
+                self.timer.setInterval(500)
             self.request = self.workspace.submit(operation, self.project_id, self.kind, *arguments)
             self._sync()
 
@@ -147,9 +232,95 @@ class PlatformConfigurationDialog(QDialog):
             self._binding_request('platform_binding_state')
         elif self.trial_busy:
             self._binding_request('platform_trial_state')
+        elif self._closing_since is not None and self.request is None and self.peer_editor is None:
+            if not self._slow_close and monotonic() - self._closing_since >= 15:
+                self._slow_close = True
+                self.timer.setInterval(2000)
+                self._log_close('等待连接关闭已超过 15 秒，将继续检查。', 'WARN')
+                self._show_status(self.view, self._closing_receipt)
+                self._sync()
+            if self._refresh_id is None:
+                self._refresh_id = self.workspace.submit('platform_close_state', self.project_id, self.kind)
+
+    def _stop_polling(self):
+        self.timer.stop()
+        self.timer.setInterval(500)
+        self._refresh_id = None
+        self._closing_since = None
+        self._slow_close = False
+
+    def _log_close(self, message, level='INFO'):
+        self.workspace.adapter.record_platform_close(self.project_id, PLATFORM_NAMES[self.kind], message, level)
+
+    def _refresh_result(self, result):
+        self._refresh_id = None
+        view = result.payload
+        if view is None and not result.error:
+            return
+        if result.error or view['revision'] != self.view['revision']:
+            self._stop_polling()
+            reason = result.error or '应用配置已变化，请重新打开窗口核对。'
+            self.view = dict(self.view, blocked=reason, closing=False)
+            self._log_close('连接状态刷新失败，请重新打开窗口核对。', 'ERROR')
+            if self._closing_receipt is not None:
+                self.feedback.setText(reason, state='error' if result.error else 'warning')
+        else:
+            # Never populate fields or advance the saved revision on a background read.
+            self._show_status(view, self._closing_receipt)
+        self._sync()
+
+    def _track_close(self, view, operation):
+        if view.get('closing'):
+            if self._closing_since is None:
+                self._closing_since = monotonic()
+                self._log_close('正在等待连接关闭。')
+            self._closing_receipt = operation
+        elif self._closing_since is not None:
+            self._stop_polling()
+            self._log_close('连接状态已刷新。' if view['blocked'] else '连接已关闭，已恢复配置编辑。')
+
+    def _show_status(self, view, operation):
+        self.view = view
+        self._track_close(view, operation)
+        connection = view.get('connection', '')
+        if operation is None and self._slow_close:
+            connection = '连接尚未关闭，请检查连接状态。' + connection
+        self.connection.setText(connection)
+        self.connection.setToolTip('<qt>' + escape(connection) + '</qt>')
+        if operation is None:
+            return
+        if view['mode_blocked']:
+            self.feedback.setText(view['blocked'], state='warning' if self.project_id else 'info')
+            return
+        receipt = {'platform_peer_save': '测试电脑配置已保存，下次启动生效。',
+                   'platform_configuration_save': '已保存。', 'platform_binding_cancel': '已取消群绑定。',
+                   'platform_binding_state': '群绑定已结束或过期。', 'platform_binding_start': '群绑定已结束或过期。',
+                   'platform_binding_confirm': '群绑定成功。'}.get(operation, '')
+        if operation == 'platform_notifications_set':
+            receipt = '挂测通知已启用。' if view['notifications_enabled'] else '挂测通知已停用。'
+        elif operation == 'platform_direct_set':
+            channel = self._direct_channel
+            receipt = self.direct_actions[channel][1] + ('已启用。' if view['direct'][channel] else '已停用。')
+        if self._slow_close:
+            self.feedback.setText('连接尚未关闭，请检查连接状态。', state='warning')
+        elif view.get('closing'):
+            self.feedback.setText(receipt + view['blocked'], state='stopping')
+        else:
+            group = view['group']
+            bound = view.get('bound', bool(group))
+            details = '已绑定群' if bound else '尚未绑定群'
+            if operation == 'platform_binding_confirm':
+                receipt, details = '', '群绑定成功'
+            if bound and group:
+                details += '：' + group
+            state = 'completed' if bound or receipt else 'info'
+            if operation in ('platform_binding_cancel', 'platform_binding_state', 'platform_binding_start'):
+                state = 'stopped'
+            self.feedback.setText(receipt + details, state=state)
 
     def cancel_binding(self):
-        if self.binding is not None:
+        if self.binding is not None and self.request is None:
+            self.feedback.setText('正在取消群绑定…', state='running')
             self._binding_request('platform_binding_cancel')
 
     def start_trial(self):
@@ -178,6 +349,7 @@ class PlatformConfigurationDialog(QDialog):
         answer = QMessageBox.question(self, title, text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if answer == QMessageBox.StandardButton.Yes:
+            self._direct_channel = channel
             self._binding_request('platform_direct_set', self.view['revision'], channel, enable)
 
     def change_notifications(self):
@@ -193,6 +365,9 @@ class PlatformConfigurationDialog(QDialog):
             self._binding_request('platform_notifications_set', self.view['revision'], enabled)
 
     def handle_result(self, result):
+        if self._refresh_id is not None and result.identifier == self._refresh_id:
+            self._refresh_result(result)
+            return
         if result.identifier != self.request:
             return
         self.request = None
@@ -241,29 +416,25 @@ class PlatformConfigurationDialog(QDialog):
             self.binding = state if state['code'] else None
             if self.binding is None:
                 self.timer.stop()
-                self.feedback.setText('群绑定已结束或过期。', state='stopped')
+                if state.get('view'):
+                    self._show_status(state['view'], result.operation)
+                else:
+                    self.feedback.setText('群绑定已结束或过期。', state='stopped')
             else:
                 self.timer.start()
-                self.feedback.setText('已收到绑定申请，请核对群 ID。' if state['candidate'] else
-                    f'请在目标群 @机器人发送：绑定 {state["code"]}（五分钟内有效）', state='warning' if state['candidate'] else 'waiting')
+                if state['candidate']:
+                    self.feedback.setText('已收到绑定申请，请核对群 ID。', state='warning')
+                else:
+                    command = '绑定 ' + state['code']
+                    self.feedback.setText(f'请在目标群 @机器人发送：{command}（五分钟内有效）',
+                                          state='waiting', copy_text=command)
             self._sync()
             return
         self.timer.stop()
         self.binding = None
-        self.view = result.payload
-        self.connection.setText(self.view.get('connection', ''))
+        self._show_status(result.payload, result.operation)
         for key, value in self.view['values'].items():
             self.fields[key].setText(value)
-        details = self.view['blocked'] or ('已绑定群：' + self.view['group'] if self.view['group'] else '尚未绑定群')
-        receipt = {'platform_peer_save': '测试电脑配置已保存，下次启动生效。',
-                   'platform_configuration_save': '已保存。', 'platform_binding_confirm': '已确认群绑定。',
-                   'platform_binding_cancel': '已取消群绑定。'}
-        state = 'completed' if result.operation in receipt else 'info'
-        if self.view['blocked']:
-            state = 'warning'
-        elif result.operation == 'platform_binding_cancel':
-            state = 'stopped'
-        self.feedback.setText(receipt.get(result.operation, '') + details, state=state)
         self._sync()
         if self.close_after_cancel:
             self.done(QDialog.DialogCode.Rejected)

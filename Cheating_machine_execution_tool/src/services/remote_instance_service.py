@@ -10,6 +10,7 @@ import time
 from src.models.remote_gateway import RemotePrincipal, allows, canonical, digest, validate_request
 from src.models.capabilities import CapabilityError
 from src.models.ai_session_scope import source_identity
+from src.services.remote_reply_output import EMPTY_REPLY, sanitize_reply
 
 
 class RemoteInstanceInbox:
@@ -247,22 +248,22 @@ class GatewayAgentBridge:
         values = self.correlations()
         def clean(value):
             if isinstance(value, str):
-                value = self.owner.redactor.text(value)
                 if self.project_path is not None:
                     from src.services.feishu_output import sanitize
-                    value = sanitize(value, self.project_path, (), self.owner)
-                else:
-                    for target in self.owner.diagnostic.targets.values():
-                        if target.password:
-                            value = value.replace(target.password, "<凭据已隐藏>")
-                return value
+                    return sanitize(value, self.project_path, (), self.owner)
+                return sanitize_reply(value, conversation=self.owner)
             if isinstance(value, dict):
                 return {k: clean(v) for k, v in value.items()}
             if isinstance(value, (list, tuple)):
                 return [clean(v) for v in value]
             return value
-        return {key: clean(dict(value, instance_id=self.identity.instance_id, run_id=self.identity.run_id))
-                for key, value in values.items()}
+        receipts = {}
+        for key, value in values.items():
+            receipt = clean(dict(value, instance_id=self.identity.instance_id, run_id=self.identity.run_id))
+            if value.get("answer") and not receipt["answer"] and not receipt.get("jobs"):
+                receipt["answer"] = EMPTY_REPLY
+            receipts[key] = receipt
+        return receipts
 
     def set_enabled(self, enabled):
         self.enabled = bool(enabled)

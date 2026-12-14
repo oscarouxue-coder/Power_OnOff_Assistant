@@ -3,9 +3,10 @@
 - 主界面（2026-12-02）：日常启动、VS Code 调试、后续界面开发和标准构建统一使用 Qt，源码入口为 `Cheating_machine_execution_tool/run_dutpilot_qt.py`。负责人确认退役 DUTPilot 旧 Tk 界面，按 `docs/TK_RETIREMENT_AUDIT.md` 逐项核对依赖、迁移业务回归并通过相应验证后分批删除；仍承担业务保护的旧实现与测试暂时保留。独立串口升级及 ZTE ONU 工具保持各自入口。Qt 目录包使用既有锁定的 `requirements-qt.txt` 和业务依赖，构建及验收说明见根 README。
 
 - After rebuilding the latest `dist\DUTPilot.exe`, do not run it on the current PC. Only verify that packaging completed successfully and report the output path to the user.
+- 安装包体积（2026-12-14）：标准 Qt 构建默认隔离启动器依赖，安装和卸载复用内嵌 ZIP 内同一份启动器，校验两个程序的资源、摘要和重复内容。主程序保留飞书 SDK、Qt 兼容组件及业务依赖，维持离线安装。每次构建输出体积明细和上一份可验证报告的对比，超过 60 MiB 只告警。新增依赖要检查体积影响，完整性检查失败仍须中止，不得登记或清理旧版。
 - 打包标准（2026-10-17，负责人已确认17.23MiB精简包在其它电脑正常运行）：以后统一通过`Cheating_machine_execution_tool/build_line_check_assistant.ps1`构建。使用脚本自动准备的仓库外独立CPython3.9.10 x64环境、`requirements-build.txt`固定依赖及PyInstaller5.10.1，排除NumPy/OpenBLAS、lxml、PyQt5，禁用外部UPX；Git 提交门禁通过后从干净工作区构建，构建前环境检查、构建后实际EXE/PYZ与便携ZIP/哈希检查必须通过。禁止回退全局环境、直接使用未锁定依赖或旧机器生成的spec。正式打包要求存在 Git HEAD 且工作区干净（无暂存、未暂存及未追踪改动）；`-CheckOnly` 可在未提交时运行，仅准备和检查环境，两者均不运行完整基线。跨电脑步骤见根`README.md`；工程路径必须从脚本位置推导，不写死盘符。若新增功能确需调整依赖/排除项或升级工具链，单独说明并补验证，不为追求固定17.23MiB删除必需功能。本次仅确认异机正常运行，不扩展真实设备验收范围。
-- GitHub 发布规则（2026-10-16）：每次发布新版，先上传并核验新版本及全部附件，确认设为 Latest 且公开可下载后，删除旧版 GitHub Releases 及其附件，最终只保留本次新版本 Release；不删除源码历史或 Git 标签。公开发布说明只写用户可见更新、下载与使用说明，不写构建测试数量、源码提交基准/工作区状态或打包电脑未运行及现场验收声明；这些内部记录保留在 DEVELOPMENT_LOG.md / PROJECT_STATUS.md / ACCEPTANCE_BASELINE.md。
-- 发布附件（2026-12-14）：从首个安装版起，GitHub 只上传同一次标准构建的 `DUTPilot_Setup.exe` 和 `DUTPilot_Setup.exe.sha256.txt`。本地保留便携目录、ZIP 和原有全部校验。锁定 NSIS 3.13，安装包的图标、普通用户权限、版本、内嵌 ZIP 及哈希全部通过静态检查后才能登记和清理低版本。打包机不运行安装器、卸载器或新程序。先草稿上传并核对大小和 SHA256，设为 Latest 后匿名完整下载校验两个附件并验证源码更新客户端，再清理旧 Release 及附件。保留 Git 标签和源码历史。
+- GitHub 发布规则（2026-12-14）：每次发布新版，先上传并核验新版本及全部附件，确认正式发布并设为 Latest 后，删除旧版 GitHub Releases 及其附件，最终只保留本次新版本 Release；不删除源码历史或 Git 标签。公开发布说明只写用户可见更新、下载与使用说明，不写构建测试数量、源码提交基准/工作区状态或打包电脑未运行及现场验收声明；这些内部记录保留在 DEVELOPMENT_LOG.md / PROJECT_STATUS.md / ACCEPTANCE_BASELINE.md。
+- 发布附件（2026-12-14）：从首个安装版起，GitHub 只上传同一次标准构建的 `DUTPilot_Setup.exe` 和 `DUTPilot_Setup.exe.sha256.txt`。本地保留便携目录、ZIP 和原有全部校验。锁定 NSIS 3.13，安装包的图标、普通用户权限、版本、内嵌 ZIP 及哈希全部通过静态检查后才能登记和清理低版本。打包机不运行安装器、卸载器或新程序。在草稿中上传两个附件，核对 GitHub 返回的大小和 SHA256，发布并确认新版为 Latest 后清理旧 Release 及附件。自 V1.3.4 起，发布后不再重新下载附件或运行源码更新客户端复验。保留 Git 标签和源码历史。
 
 - 产品改名（2026-11-17）：当前产品为DUTPilot，后续EXE/便携目录/ZIP及校验文件使用DUTPilot名称；旧数据路径、源码与构建入口、Windows应用标识保持兼容。旧版首次升级手动下载，新客户端优先安装包，仅在没有安装包及其校验附件时兼容两组历史 ZIP 名，禁止混配；历史发布与产物不追溯改名。本轮未构建或发布。
 

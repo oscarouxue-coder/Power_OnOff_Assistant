@@ -2,24 +2,22 @@
 from dataclasses import asdict
 from src.services.ai_session_router import dispatch_remote
 from src.models.ai_session_scope import dut_label, target_channel, target_label, session_scope
-import configparser
 import hashlib
 import json
 import queue
-import re
 import secrets
 import threading
 import time
 
 from src.core.dingtalk_robot import send_text
 from src.core.ai_reply_cards import DingTalkReplyCard, CardStopped
-from src.services.ai_reply_stream_service import ReplyStreamService
-from src.utils.ai_redaction import hold_secret_prefix
+from src.services.ai_reply_stream_service import ReplyStreamService, changed_sessions
+from src.services.remote_reply_output import EMPTY_REPLY, sanitize_reply
 from src.core.dingtalk_stream import DingTalkStream, InstanceLease, send_session_text, valid_session_url
 from src.models.ai_actions import action_fingerprint
 from src.models.ai_permissions import AUTO
 from src.models.dingtalk_remote import HELP, RemoteMessage, command
-from src.services.ai_store import profile_fingerprint
+from src.services.ai_store import ModelKeyCheckError, profile_fingerprint
 from src.services.dingtalk_remote_store import RemoteMailbox
 from src.services.message_push_config_service import load_push_project_name
 
@@ -314,8 +312,10 @@ class DingTalkRemoteService:
             self.tokens.pop(token, None)
         self.reply(message, "已批准本次具体操作" if approved else "已拒绝本次操作", target_channel(action) if action.get("target") else target_label(action))
 
-    def _publish(self):
+    def _publish(self, changed=None):
         for key, (identifier, cursor) in self.mailbox.routes().items():
+            if changed is not None and identifier not in changed:
+                continue
             try:
                 session = self.store.chat(identifier)
             except ValueError:
@@ -339,7 +339,8 @@ class DingTalkRemoteService:
                         break
                 elif item.get("role") == "assistant" and "请点击“查看待确认操作”" in text:
                     pass
-                elif item.get("role") != "user" and item.get("kind") not in ("context", "action"):
+                # 目标选择由 dispatch_remote 即时回复，历史记录只推进游标。
+                elif item.get("role") != "user" and item.get("kind") not in ("context", "action", "target_selection"):
                     if not self.reply(message, text, target_channel(session) if session.get("target") else target_label(session)):
                         break
                 self.mailbox.route(key, identifier, index + 1)
@@ -389,30 +390,8 @@ class DingTalkRemoteService:
                 self.tokens.pop(token, None)
 
     def _sanitize(self, text, *, streaming=False):
-        text = self.conversation.redactor.stream_text(text) if streaming else self.conversation.redactor.text(text)
-        hidden = [self.config.get(k, "") for k in ("client_secret", "webhook", "secret")]
-        with self.conversation.diagnostic.lock:
-            hidden += [t.password for t in self.conversation.diagnostic.targets.values()]
-        for profile in self.store.profiles():
-            try:
-                hidden.append(self.store.key(profile))
-            except (ValueError, RuntimeError):
-                pass
-        # 已保存的设备/WiFi/远程访问凭据也不经新的群回复出口外发。
-        for path in self.project_path.parent.glob("*.ini"):
-            parser = configparser.RawConfigParser()
-            with path.open(encoding="utf-8-sig") as stream:
-                parser.read_file(stream)
-            for section in parser.sections():
-                for key, value in parser.items(section):
-                    if (re.search(r"password|passwd|secret|token|psk|verification_code|^key$", key, re.I)
-                            and not re.search(r"_(flag|enable|enabled|mode|length|timeout|retry)$", key, re.I)):
-                        hidden.append(value.strip())
-        if streaming:
-            text = hold_secret_prefix(text, hidden)
-        for secret in sorted(set(filter(None, hidden)), key=len, reverse=True):
-            text = text.replace(secret, "<凭据已隐藏>")
-        return re.sub(r"(?i)(access_token|session|ticket)=([^\s&]+)", r"\1=<凭据已隐藏>", text)
+        secrets = (self.config.get(k) for k in ("client_secret", "webhook", "secret"))
+        return sanitize_reply(text, self.project_path, secrets, self.conversation, streaming=streaming)
 
     def _stream_allowed(self, message, generation):
         if not self.authorized_reply(message):
@@ -450,7 +429,7 @@ class DingTalkRemoteService:
             project = getattr(self, 'workspace_project_label', '') or load_push_project_name(self.project_path)
             header = f"项目：{project}" + ((f" | {dut_label(channel)}" if isinstance(channel, int) else f" | {channel}") if channel is not None else "")
             header += " | " + message.nickname
-            text = self._sanitize(header + "\n" + text)
+            text = self._sanitize(header) + "\n" + (self._sanitize(text) or EMPTY_REPLY)
             chunks = split_text(text)
             with self.lock:
                 if self.outbox.maxsize - self.outbox.qsize() < len(chunks):
@@ -458,8 +437,11 @@ class DingTalkRemoteService:
                 for index, chunk in enumerate(chunks):
                     self.outbox.put_nowait((message, f"[{index + 1}/{len(chunks)}] " + chunk))
             return True
-        except Exception:
-            self.emit("回复整理失败，正文留存在本地工作台；未发送未经检查的内容")
+        except ModelKeyCheckError as exc:
+            self.emit(f"{exc}，已拦截回复")
+            return False
+        except Exception as exc:
+            self.emit(f"回复整理失败（{type(exc).__name__}），正文留存在本地工作台；未发送未经检查的内容")
             return False
 
     def _loop(self):
@@ -476,18 +458,18 @@ class DingTalkRemoteService:
                         self.emit("消息处理未完成，详情已记录在对应会话或群反馈")
                     finally:
                         self.mailbox.finish(message.id)
-                if (self.config["enabled"] and self.transport is not None
-                        and not self.transport.idle and self.clock() - last_publish >= .5):
-                    self._publish()
-                    self._expire()
-                    last_publish = self.clock()
+                changed = changed_sessions(self.updates, self.sessions)
+                if self.config["enabled"] and self.transport is not None and not self.transport.idle:
+                    if self.clock() - last_publish >= .5:
+                        self._publish()
+                        self._expire()
+                        last_publish = self.clock()
+                    elif changed:
+                        self._publish(changed)
                 if (not self.config["enabled"] and self.binding_code and self.clock() >= self.binding_deadline):
                     self.binding_code, self.candidate = "", None
                     if self.transport:
                         self.transport.begin_close()
-                # 独立订阅只用于唤醒/提示，轮询持久化记录可补齐队列溢出。
-                while not self.updates.empty():
-                    self.updates.get_nowait()
             except Exception:
                 self.status("接入处理异常，本轮未自动重放操作，请检查本地工作台")
 

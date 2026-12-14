@@ -1,5 +1,219 @@
 # 开发记录
 
+## 2026-12-14 - 简化 GitHub 发布流程
+
+- 类型　文档
+- 背景与完成内容　按负责人要求，从 V1.3.4 起，确认 GitHub 正式发布并设为 Latest 后不再重新下载附件或运行源码更新客户端复验。保留本地验包、草稿附件大小和 SHA256 核对、旧 Release 清理及历史标签。程序内更新校验逻辑保持不变。
+- 修改文件
+  - `AGENTS.md`
+  - `.claude/skills/line-check-dev/SKILL.md`
+  - `README.md`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法与结果　核对发布顺序、两项附件名称与安装版更新入口，历史发布测试记录保留。
+- 后续待办　无。
+
+## 2026-12-14 - 准备 DUTPilot V1.3.4 安装版
+
+- 类型　构建、测试、文档
+- 背景　负责人确认将本轮 54 项工作区变更一并提交、推送并发布。
+- 完成内容　纳入安装包精简、飞书和钉钉直连与群绑定、C300/C600 批量注册上线检查及配套测试和文档。同步 Qt 应用、Windows 版本资源、包内说明、VS Code 与检查更新用例。保留便携版手动迁移提示。
+- 版本调整文件
+  - `.vscode/launch.json`
+  - `Cheating_machine_execution_tool/line_check_assistant/packaging_assets/QT_PE_VERSION.txt`
+  - `Cheating_machine_execution_tool/line_check_assistant/packaging_assets/QT_VERSION_INFO.txt`
+  - `Cheating_machine_execution_tool/src/ui/qt/application.py`
+  - `Cheating_machine_execution_tool/tests/qt_workbench_probe.py`
+  - `Cheating_machine_execution_tool/tests/test_app_update.py`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法与结果　刷新能力清单后运行 `python scripts/verify_capability_coverage.py` 通过，差异格式检查通过。首轮提交门禁中两个本机回环测试遇到 WinError 10053，按原断言单独复跑 2 项通过。三档 Qt 原生验证、Git 提交门禁重跑、正式验包及 GitHub 发布结果随发布记录补充。
+- 后续待办　异机安装与更新、卸载及真实平台和 ONU 现场复验。
+
+## 2026-12-14 - 精简标准安装包并自动报告体积
+
+- 类型　构建、优化、测试、文档
+- 背景　V1.3.3 安装器为 99,486,153 字节（94.88 MiB）。便携 ZIP、安装逻辑和卸载逻辑各携带一份相同的启动器。业务包初始化还使启动器引入了 Excel、SSH 等依赖。
+- 完成内容　标准构建在独立目录中分析启动器，主程序保留内置飞书 SDK 和 Qt 兼容组件。安装和卸载从自身资源复用 ZIP 内原样存储的启动器，运行前核对长度和 SHA256。构建时核对依赖、NSIS 块、CRC、卸载器重建及内嵌 ZIP。控制台和报告记录体积来源、前十项和最近可验证批次差值。超过 60 MiB 仅告警，完整性检查失败仍中止。
+- 修改文件
+  - `Cheating_machine_execution_tool/build_line_check_assistant.ps1`
+  - `Cheating_machine_execution_tool/line_check_assistant/packaging_specs/DUTPilotQt.spec`
+  - `Cheating_machine_execution_tool/line_check_assistant/packaging_specs/DUTPilot.nsi`
+  - `Cheating_machine_execution_tool/scripts/packaging_layout.py`
+  - `Cheating_machine_execution_tool/scripts/package_size.py`
+  - `Cheating_machine_execution_tool/scripts/build_setup.py`
+  - `Cheating_machine_execution_tool/scripts/verify_slim_package.py`
+  - `Cheating_machine_execution_tool/tests/setup_archive_probe.py`
+  - `Cheating_machine_execution_tool/tests/test_application_icon_package.py`
+  - `Cheating_machine_execution_tool/tests/test_portable_release.py`
+  - `Cheating_machine_execution_tool/tests/test_retire_old_builds.py`
+  - `AGENTS.md`
+  - `README.md`
+  - `docs/WINDOWS_INSTALLER_ACCEPTANCE.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `PROJECT_STATUS.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法　在主源码目录执行以下专项。
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant.ps1 -CheckOnly`
+  - `python -X utf8 scripts/run_tests.py test_windows_install test_portable_update test_app_update test_app_update_ui test_capability_application test_portable_release test_retire_old_builds test_application_icon_package`
+  - `& "$env:LOCALAPPDATA\LineCheckAssistant\qt-build-py39\Scripts\python.exe" -X utf8 scripts/run_tests.py setup_archive_probe -v`
+  - 对上述八个 Python 文件执行 `py_compile`，使用隔离解释器禁用第三方包导入启动器源码，执行 `git diff --check` 和新增文件空白检查。
+- 验证结果　预检通过。首次回归发现旧 PYZ 测试条目缺少长度，补齐测试数据并增加飞书模块缺失的拒绝断言后，八组 132 项复跑通过。锁定环境 3 项专项通过。临时随机数据 ZIP 66.02 MiB，样例安装包 66.19 MiB，告警后仍通过校验；历史对比识别 V1.3.3。编译、隔离导入与差异检查通过。未生成过程 PNG。未运行完整基线、正式打包、发布或启动成品。
+- 后续待办　当前工作区含未提交改动。待提交门禁通过且工作区干净后，在下次标准构建核实实际大小与降幅。在其他 Windows 电脑复验安装、修复、更新回滚、独立卸载和业务功能，见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。
+
+## 2026-12-14 - 修复飞书和钉钉直连流式卡片
+
+- 类型　BUG 修复、测试、文档
+- 背景　源码工作区日志中 9 次飞书创建卡片均降级。20:00:57 已尝试创建，20:01:04 模型完成，20:01:05 发送完整回复。旧日志未保留具体错误码，无法判定现场失败原因。本机源码工作区未发现钉钉应用配置。
+- 完成内容　两平台按会话通知提前发布首段与终态，保留定时补读、每秒合并、跨片凭据保护和授权复核。卡片先显示生成状态，正文统一由流式接口更新。飞书降级富文本使用独立消息标识，钉钉检查指定群的实际回执。已发送的长文分段不重复补发，投递未知不重放。按请求阶段记录状态、可用的安全错误码和排查建议。不改跨电脑路由、GUI 动作或任务取消逻辑。
+- 修改文件
+  - `Cheating_machine_execution_tool/src/core/ai_reply_cards.py`
+  - `Cheating_machine_execution_tool/src/core/feishu_client.py`
+  - `Cheating_machine_execution_tool/src/services/ai_reply_stream_service.py`
+  - `Cheating_machine_execution_tool/src/services/feishu_remote_service.py`
+  - `Cheating_machine_execution_tool/src/services/dingtalk_remote_service.py`
+  - `Cheating_machine_execution_tool/tests/test_ai_reply_stream.py`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `.claude/plans/direct-ai-card-replies.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `PROJECT_STATUS.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法　主源码目录用 `python -X utf8 -m py_compile` 检查上述 6 个 Python 文件，运行 `python -X utf8 scripts/run_tests.py test_ai_reply_stream test_feishu_remote test_dingtalk_remote test_ai_session_router test_ai_batch test_workspace_platforms`。另用仓库外 qt-dev-py39 环境运行 `python -X utf8 scripts/run_tests.py test_feishu_stream`。单独检查协议必需与禁止模式及 `git diff --check`。
+- 验证结果　修改前在卡片适配和飞书直连测试中复现错误原因丢失、钉钉群投递失败未识别、飞书降级消息与卡片标识冲突。修复后 261 项相关测试通过，16 个受管窗口无违规。飞书 SDK 与离线 WebSocket 另 7 项通过。模拟模型暂停输出时飞书单聊和钉钉群聊已收到首段，恢复生成后在原卡收尾。局部编译、9 条协议模式及差异检查通过。无过程 PNG，清理 0 张。未运行完整基线，未提交或打包。
+- 后续待办　未调用真实模型或真实机器人接口。待核对飞书应用已发布权限、钉钉模板与权限，以及实际客户端首段、持续更新、降级与收尾表现，见验收基线 §2.16 和 §3。
+
+## 2026-12-14 - 修复飞书和钉钉直连重复回复
+
+- 类型　BUG 修复、测试、文档
+- 背景　19:42 飞书单聊咨询开关机挂测。日志与会话记录显示一次收信、一次模型请求、一条回答，两次入队且两次发送均获平台接受。同步回答同时走了即时回复和后台发布。
+- 完成内容　明确为同步结果且已有会话发布通道时，由后台发送并记录日志。DUT 选择保留即时回复，两平台后台跳过该类历史记录并推进游标。异步任务受理和独立进度保持原样。不按正文或时间去重。
+- 修改文件
+  - `Cheating_machine_execution_tool/src/services/ai_session_router.py`
+  - `Cheating_machine_execution_tool/src/services/feishu_remote_service.py`
+  - `Cheating_machine_execution_tool/src/services/dingtalk_remote_service.py`
+  - `Cheating_machine_execution_tool/tests/test_feishu_remote.py`
+  - `Cheating_machine_execution_tool/tests/test_dingtalk_remote.py`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法　主源码目录执行 `python -X utf8 -m py_compile src/services/ai_session_router.py src/services/feishu_remote_service.py src/services/dingtalk_remote_service.py tests/test_feishu_remote.py tests/test_dingtalk_remote.py`、`python -X utf8 scripts/run_tests.py test_feishu_remote test_dingtalk_remote test_ai_session_router test_ai_batch test_ai_reply_stream test_workspace_platforms` 和 `git diff --check`。单独核对协议必需与禁止模式，按仓库规则排除文档字符串及纯注释。使用原问答只读离线回放，模型和发送端均为替身。
+- 验证结果　修复前三项专项均复现重复入队。首轮组合检查发现旧会话测试返回值缺少 submitted 字段，已兼容并复跑。最终 250 项通过，16 个受管窗口无隔离违规。截图对应问答从两次投递变为一次，再次轮询未重发。群聊与单聊主动连续两次同文提问均逐次回复。局部编译、协议模式和差异格式检查通过。未运行完整基线，未提交或打包。
+- 后续待办　修复后未调用真实模型、外发平台消息或操作 DUT。真实平台复验见[验收基线 §2.16 和 §3](ACCEPTANCE_BASELINE.md)。
+
+## 2026-12-14 - 修复机器人回复误遮挡业务数字
+
+- 类型　BUG 修复、测试、文档
+- 背景　项目中保存的短设备密码参与整段文本替换，导致钉钉和飞书消息中的电脑名、DUT 编号、版本号和编译时间被截断。用虚构的单数字升级密码在两个发送出口复现。
+- 完成内容　钉钉和飞书共用外发内容检查。设备凭证按完整值和字段上下文省略，保留业务标识与数字。移除上游脱敏标记，继续检查应用、模型密钥和流式跨片前缀。仅含凭证的最终正文提示“没有可显示的业务信息”，未完成的空草稿和待生成回执继续等待。电脑直连、临时串口和跨电脑回执同步省略凭证，保留原串口敏感行保护。未改本地对话、设备命令和权限。
+- 修改文件
+  - `Cheating_machine_execution_tool/src/services/remote_reply_output.py`
+  - `Cheating_machine_execution_tool/src/services/ai_reply_stream_service.py`
+  - `Cheating_machine_execution_tool/src/services/dingtalk_remote_service.py`
+  - `Cheating_machine_execution_tool/src/services/feishu_output.py`
+  - `Cheating_machine_execution_tool/src/services/feishu_remote_service.py`
+  - `Cheating_machine_execution_tool/src/services/workspace_platform_observer.py`
+  - `Cheating_machine_execution_tool/src/services/remote_endpoint_grants.py`
+  - `Cheating_machine_execution_tool/src/services/remote_instance_service.py`
+  - `Cheating_machine_execution_tool/scripts/verify_baseline.py`
+  - `Cheating_machine_execution_tool/tests/test_ai_reply_stream.py`
+  - `Cheating_machine_execution_tool/tests/test_dingtalk_remote.py`
+  - `Cheating_machine_execution_tool/tests/test_feishu_remote.py`
+  - `Cheating_machine_execution_tool/tests/test_workspace_platforms.py`
+  - `Cheating_machine_execution_tool/tests/test_project_peer_routing.py`
+  - `Cheating_machine_execution_tool/tests/test_remote_gateway_agent.py`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `PROJECT_STATUS.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法　在主源码目录执行 `python -X utf8 -m py_compile src/services/remote_reply_output.py src/services/ai_reply_stream_service.py src/services/dingtalk_remote_service.py src/services/feishu_output.py src/services/feishu_remote_service.py src/services/workspace_platform_observer.py src/services/remote_endpoint_grants.py src/services/remote_instance_service.py scripts/verify_baseline.py tests/test_ai_reply_stream.py tests/test_dingtalk_remote.py tests/test_feishu_remote.py tests/test_workspace_platforms.py tests/test_project_peer_routing.py tests/test_remote_gateway_agent.py`、`python -X utf8 scripts/run_tests.py test_ai_reply_stream test_dingtalk_remote test_feishu_remote test_workspace_platforms test_project_peer_routing test_workspace_gateway test_remote_gateway test_remote_gateway_agent test_ai_core test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_direct_project_reads_check_scope_and_leave_gateway_routes_alone test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_direct_platform_enable_requires_current_local_scope_and_exact_sender_identity test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_feishu_automatic_notifications_use_original_worker_and_stop_without_stopping_test test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_feishu_test_send_binds_saved_project_and_group_and_returns_the_worker_result`、`python -X utf8 scripts/verify_capability_coverage.py` 和 `git diff --check`。另核对新增模块的编译清单登记和行尾空白。
+- 验证结果　局部编译和能力覆盖通过。最终专项 248 项通过，11 个受管窗口无隔离违规。覆盖单聊和群聊、标题与正文、混合凭证、流式前缀、取消和降级、空回执及凭证检查失败拦截。差异格式通过。未运行完整基线，未提交或打包。无过程 PNG，清理 0 张。
+- 后续待办　未接入真实模型、平台或 DUT。现场核对见 [验收基线 §2.16 和 §3](ACCEPTANCE_BASELINE.md)。
+
+## 2026-12-14 - 修复飞书回复并自动匹配唯一可用项目
+
+- 类型　缺陷修复、直连路由优化、专项测试、文档
+- 背景　两次群 @ 均已接收。未选项目时程序准备回复选择提示，外发检查因备用模型未配置密钥中断。未向平台下发回复，未进入模型对话。
+- 完成内容　模型存储区分未配置、绑定不一致、凭据数据损坏和解密失败。飞书与钉钉外发只跳过确实未配置的模型密钥，其他密钥仍参与脱敏。钉钉不再吞掉解密异常。流式内容检查失败时停止该次投递，不触发完整回复绕过。保留当前 API 模型调用的密钥校验，补充项目匹配、AI 对话提交、内容检查及入队日志，不记录密钥或消息正文。
+- 路由规则　飞书群聊、单聊和钉钉本机直连在没有手动选择记录且只有一个项目可用时，自动分配本次普通问题。仅列出已打开且当前可访问的项目，以名称示例引导切换，同名时附电脑、可区分的文件夹末级名称和原 ID 命令。已手选项目失效或明确指定不可用项目时不得改投。保留历史查询、审批、停止、去重和原聊天权限。
+- 修改文件
+  - `Cheating_machine_execution_tool/src/models/dingtalk_remote.py`
+  - `Cheating_machine_execution_tool/src/models/feishu_remote.py`
+  - `Cheating_machine_execution_tool/src/services/ai_reply_stream_service.py`
+  - `Cheating_machine_execution_tool/src/services/ai_session_router.py`
+  - `Cheating_machine_execution_tool/src/services/ai_store.py`
+  - `Cheating_machine_execution_tool/src/services/dingtalk_remote_service.py`
+  - `Cheating_machine_execution_tool/src/services/feishu_output.py`
+  - `Cheating_machine_execution_tool/src/services/feishu_remote_service.py`
+  - `Cheating_machine_execution_tool/src/services/workspace_platforms.py`
+  - `Cheating_machine_execution_tool/tests/test_ai_reply_stream.py`
+  - `Cheating_machine_execution_tool/tests/test_dingtalk_remote.py`
+  - `Cheating_machine_execution_tool/tests/test_feishu_remote.py`
+  - `Cheating_machine_execution_tool/tests/test_workspace_platforms.py`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `PROJECT_STATUS.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法　主源码目录对上述 13 个 Python 文件执行 `python -X utf8 -m py_compile`，执行 `python -X utf8 scripts/run_tests.py test_workspace_platforms test_feishu_remote test_dingtalk_remote test_ai_reply_stream test_ai_session_router test_ai_core test_project_peer_routing test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_direct_platform_enable_requires_current_local_scope_and_exact_sender_identity test_ai_gateway.GatewayAddressTests test_ai_source_ip.SourceStoreTests test_project_management.ProjectModelStoreTests test_main_log_filter test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_feishu_automatic_notifications_use_original_worker_and_stop_without_stopping_test test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_feishu_test_send_binds_saved_project_and_group_and_returns_the_worker_result`、`python scripts/verify_capability_coverage.py` 及 `git diff --check`。
+- 验证结果　修改前复现普通回复、流式卡片及降级完整回复受空密钥影响，另发现已关闭项目残留接收对象仍可能被选中。修改后最终相关专项 343 项通过，15 个受管窗口无隔离违规。模拟打开两个项目仅授权一个、三个模型中一个无密钥、同一群问候重复投递，验证仅一次路由识别、一次回答、原群单次收到最终回复。另覆盖当前模型无密钥、损坏密文、审批与撤权、流式检查失败及投递失败不重放。局部编译、能力覆盖和差异检查通过。无过程 PNG，清理 0 张。未执行完整基线或整套 Qt 迁移专项。
+- 后续待办　实际模型和飞书、钉钉收发由负责人按验收基线 §2.16 与 §3 现场复验。未改动本机模型、密钥、群绑定或授权，未发送真实平台消息，未提交、打包或发布。
+
+## 2026-12-14 - 区分飞书与钉钉的启用状态和连接收尾
+
+- 类型　提示修复、交互优化、测试、文档
+- 背景　飞书仅启用挂测通知时，重开应用配置仍提示停用接入并等待连接关闭。原提示把编辑限制当作连接异常，遮住了已绑定的群名。
+- 完成内容　接入摘要分别显示直连和飞书通知开关，正常绑定显示群名，灰色保存和绑定按钮悬停说明受限原因。仅在连接收尾时每 500 毫秒异步检查一次，超过 15 秒后提示检查并改为每 2 秒复查。连接退出后重读配置，版本一致才恢复编辑。后台检查不回填表单，不覆盖试发和检查结果，关闭窗口不等待状态请求。主日志记录等待、超时、恢复或异常。保留复制、确认、凭据和权限边界，收尾检查只读，不增加 AI 业务入口。
+- 修改文件
+  - `Cheating_machine_execution_tool/src/services/qt_peer_settings.py`
+  - `Cheating_machine_execution_tool/src/services/qt_platform_configuration.py`
+  - `Cheating_machine_execution_tool/src/services/qt_workspace_adapter.py`
+  - `Cheating_machine_execution_tool/src/ui/qt/platform_configuration_dialog.py`
+  - `Cheating_machine_execution_tool/tests/test_qt_workspace_adapter.py`
+  - `Cheating_machine_execution_tool/tests/qt_workbench_probe.py`
+  - `Cheating_machine_execution_tool/scripts/verify_qt_migration.py`
+  - `Cheating_machine_execution_tool/scripts/capability_gui_actions.json`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `CAPABILITY_COVERAGE.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法　在主源码目录对以上 Python 文件运行 `python -m py_compile`。用 `python scripts/run_tests.py` 运行 Qt 工作区适配器平台配置、绑定、试发、通知和直连 7 项及 `test_qt_peer_settings test_qt_migration_contract test_workspace_platforms`。通过 `run_gui_child(..., framework='qt', native_render=True, timeout=135)` 在 Windows 私有桌面运行 `scripts/run_tests.py` 中 `qt_workbench_probe.QtProjectWorkspaceTests` 的 4 项 `test_platform_*`、飞书通知确认及远程菜单两项。执行 `python scripts/verify_capability_coverage.py --update` 后审查清单并去掉参数复查，执行 `git diff --check`。
+- 验证结果　35 项服务和契约测试通过。首轮 Qt 试发模拟缺少轮询请求，补齐请求与回执配对后复验。100%、125%、150% 各 6 项通过，每档 30 个受管窗口，隔离违规 0。覆盖重复打开、长群名、绑定确认与取消、过期、超时恢复、配置版本变化、试发回执和窗口退出。局部编译、能力覆盖和差异检查通过。未生成过程 PNG，清理 0 张。未运行完整基线或整套 Qt 迁移专项。
+- 后续待办　真实飞书和钉钉平台现场复验仍待负责人确认。本轮未发送真实消息，未更改现场开关或验收结论。
+
+## 2026-12-14 - 支持单击复制飞书和钉钉群绑定消息
+
+- 类型　功能、测试、文档
+- 背景　操作员需要把动态绑定消息粘贴到目标群，希望直接点击提示完成复制，保留现有窗口布局。
+- 完成内容　等待绑定时，单击时钟图标或整行提示可复制完整的 `绑定 验证码`。悬停可查看完整提示与复制说明。复制结果浮动显示约 1.5 秒，主执行日志只记平台和结果。换码使未完成的点击失效，收到申请、取消、过期或轮询出错时撤销复制入口。保留手动 @机器人、发送及本机确认。复制仅供本机使用，未增加 AI 业务权限。
+- 修改文件
+  - `Cheating_machine_execution_tool/src/ui/qt/platform_configuration_dialog.py`
+  - `Cheating_machine_execution_tool/src/services/qt_workspace_adapter.py`
+  - `Cheating_machine_execution_tool/tests/qt_workbench_probe.py`
+  - `Cheating_machine_execution_tool/scripts/verify_qt_migration.py`
+  - `Cheating_machine_execution_tool/scripts/capability_gui_actions.json`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `CAPABILITY_COVERAGE.md`
+  - `.claude/plans/platform-binding-copy.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法　在主源码目录执行 `python -X utf8 -m py_compile src/ui/qt/platform_configuration_dialog.py src/services/qt_workspace_adapter.py tests/qt_workbench_probe.py scripts/verify_qt_migration.py`、`python -X utf8 scripts/run_tests.py test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_platform_binding_checks_the_candidate_and_leaves_direct_access_disabled test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_platform_configuration_saves_with_original_stores_without_starting_transport test_qt_migration_contract`。通过 `run_gui_child(..., framework='qt', native_render=True, timeout=100)` 在 Windows 私有桌面运行 `scripts/run_tests.py` 的 `qt_workbench_probe` 群绑定复制、应用配置、反馈省略与前往确认专项。执行 `python scripts/verify_capability_coverage.py --update` 后复核差异并去掉参数复查，执行 `git diff --check`。
+- 验证结果　修改前两个平台均复现缺少复制入口。修改后 8 项适配器及验证脚本测试通过，Qt 100%、125%、150% 各通过 2 项应用配置测试，100% 另通过 3 项反馈及定位测试。使用真实 Qt 窗口、浮提示与模拟剪贴板，覆盖文字省略、重复点击、按下后换码、写入失败及失效状态。局部编译、窗口隔离、能力覆盖和差异检查通过。无过程 PNG。未运行完整基线或整套 Qt 迁移专项。
+- 后续待办　实际飞书和钉钉群粘贴、发送及绑定仍待现场复验。
+
+## 2026-12-14 - 统一检查批量注册 ONU 上线情况
+
+- 类型　优化、测试、文档
+- 背景　原先每台下发后立即等待上线并回读，第一台未上线或回读失败会阻止其余目标下发。
+- 完成内容　C300、C600 整批预检通过后按预览顺序连续配置，最后一台下发完成后立即开始统一轮询。整批共用 60 秒，每轮间隔 3 秒，只复查未上线目标。逐台回读已上线目标并汇总，未及查询的目标单列。部分失败不保存，配置下发失败、通信异常和手动停止时中止。保留单台流程和原有授权。
+- 修改文件
+  - `Cheating_machine_execution_tool/src/services/onu_registration_service.py`
+  - `Cheating_machine_execution_tool/tests/test_onu_registration_service.py`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `PROJECT_STATUS.md`
+  - `.claude/plans/onu-batch-readiness.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法　在主源码目录运行 `python -X utf8 -m py_compile src/services/onu_registration_service.py tests/test_onu_registration_service.py`、`python -X utf8 scripts/run_tests.py test_onu_registration_service test_onu_batch_registration_service test_onu_command_edit_service test_onu_vlan_translation test_qt_onu_query test_capability_onu`、`python -X utf8 scripts/verify_capability_coverage.py` 和 `git diff --check`。
+- 验证结果　修改前两项新断言复现首台提前检查和回读失败阻断后续下发。修改后 173 项专项通过，含双型号模拟 OLT、跨 PON 同 ID、模拟时钟、读回拒绝、通信中断、停止和保存限制。编译、GUI 离屏守卫、能力覆盖及差异检查通过。无过程 PNG。未运行完整基线，未连接实际 OLT。
+- 后续待办　按验收基线 §2.10 和 §3 由负责人复验 C300、C600 的批量注册时序及部分失败结果。
+
 ## 2026-12-14 - 发布 DUTPilot V1.3.3 安装版
 
 - 类型　构建、测试、文档

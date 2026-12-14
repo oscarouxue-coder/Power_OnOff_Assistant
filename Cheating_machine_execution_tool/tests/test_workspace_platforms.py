@@ -29,6 +29,8 @@ class FakeRemote:
         self.binding_code = ''
         self.tokens = {}
         self.messages, self.replies = [], []
+        self.logs = []
+        self.emit = self.logs.append
         self.mailbox = SimpleNamespace(request_status=lambda _: '项目收件箱已处理')
         self.config = dict(enabled=True, robot_code='bot', group='group', corp='corp')
 
@@ -89,6 +91,50 @@ class WorkspacePlatformsTests(unittest.TestCase):
         self.pool.receive(message('1', '查询版本'))
         self.assertFalse(self.a.messages or self.b.messages)
         self.assertIn('选择项目', self.a.replies[0][1])
+        self.assertIn('切换项目 项目 A', self.a.replies[0][1])
+
+    def test_single_eligible_project_is_per_request_and_never_replays(self):
+        self.allowed.remove('b')
+        for mid, text in (('1', '你好'), ('1', '你好'), ('2', '项目列表'), ('3', '项目 b 查询版本'),
+                          ('4', '切换项目 未知'), ('5', '项目 B 查询版本'), ('6', '批准 UNKNOWN'),
+                          ('stop', '停止'), ('status', '状态')):
+            self.pool.receive(message(mid, text))
+        self.assertEqual([m['msgId'] for m in self.a.messages], ['1'])
+        self.assertFalse(self.b.messages)
+        self.assertFalse(self.pool.db.execute('SELECT * FROM selected').fetchall())
+        self.assertEqual(self.a.logs.count('本次消息已自动匹配唯一可用项目：项目 A'), 1)
+        self.assertEqual(self.pool.db.execute('SELECT message_id FROM latest').fetchone(), ('1',))
+        self.allowed.add('b')
+        self.pool.receive(message('7', '继续'))
+        self.assertEqual(len(self.a.messages), 1)
+        self.assertIn('选择项目', self.a.replies[-1][1])
+
+    def test_withdrawn_or_closed_selection_never_falls_through_to_remaining_project(self):
+        self.pool.receive(message('select', '切换项目 项目 B'))
+        self.allowed.remove('b')
+        self.pool.receive(message('revoked', '继续'))
+        self.allowed.add('b')
+        self.projects.opened.pop('b')
+        self.pool.receive(message('closed', '继续'))
+        self.assertFalse(self.a.messages or self.b.messages)
+        self.assertIn('选择项目', self.a.replies[-1][1])
+        self.assertNotIn('项目 B', self.a.replies[-1][1])
+
+    def test_feishu_group_and_private_auto_route_only_current_message(self):
+        from test_feishu_remote import incoming
+        pool = WorkspacePlatformPool('feishu', self.temporary.name, self.projects,
+            transport_factory=FakeTransport, lease_factory=PooledLease, allowed=lambda: self.allowed)
+        try:
+            pool.factory('a')('client', 'secret', self.a.receive, lambda text: None).start()
+            for kind in ('group', 'p2p'):
+                event = incoming('你好', kind=kind, identifier=kind, tenant='corp', app='client')
+                pool.receive(event, 'bot1')
+                pool.receive(event, 'bot1')
+            self.assertEqual([m['event']['message']['chat_type'] for m in self.a.messages], ['group', 'p2p'])
+            self.assertFalse(pool.db.execute('SELECT * FROM selected').fetchall())
+        finally:
+            pool.begin_close()
+            pool.close()
 
     def test_switch_routes_new_messages_without_replaying_old_message(self):
         for identifier, text in (('1', '切换项目 a'), ('2', '查询版本'), ('3', '切换项目 b'), ('4', '查询版本')):
@@ -219,7 +265,7 @@ class WorkspacePlatformsTests(unittest.TestCase):
             outgoing.append(content)
             seen.set()
         with patch('src.core.dingtalk_robot.send_text', side_effect=record), patch(
-                'src.services.workspace_public_tools.host_inventory', return_value='模拟清单') as probe:
+                'src.services.workspace_public_tools.host_inventory', return_value='模拟清单\nopaque-test\n<凭据已隐藏>') as probe:
             direct.refresh()
             self.assertFalse(direct.active or empty.opened)
             self.assertFalse(outgoing)
@@ -228,6 +274,8 @@ class WorkspacePlatformsTests(unittest.TestCase):
             self.assertTrue(seen.wait(3))
             probe.assert_called_once_with()
             self.assertIn('模拟清单', outgoing[0])
+            self.assertNotIn('opaque-test', outgoing[0])
+            self.assertNotIn('已隐藏', outgoing[0])
             seen.clear()
             pool.receive(message('unavailable-project', '项目 A 查版本'))
             self.assertTrue(seen.wait(3))
@@ -300,9 +348,15 @@ class WorkspacePlatformsTests(unittest.TestCase):
 
     def test_duplicate_names_require_explicit_id(self):
         self.projects.opened['b'].identity.name = '项目 A'
+        self.projects.opened['b'].root = Path('private-parent') / '二号工作区'
         self.pool.receive(message('1', '切换项目 项目 A'))
         self.assertFalse(self.a.messages or self.b.messages)
         self.assertIn('选择项目', self.a.replies[0][1])
+        self.assertIn('文件夹 二号工作区', self.a.replies[0][1])
+        self.assertNotIn('private-parent', self.a.replies[0][1])
+        self.pool.receive(message('2', '切换项目 b'))
+        self.pool.receive(message('3', '你好'))
+        self.assertEqual([m['msgId'] for m in self.b.messages], ['3'])
 
     def test_feishu_direct_message_project_routing(self):
         pool = WorkspacePlatformPool('feishu', Path(self.temporary.name) / 'feishu', self.projects,

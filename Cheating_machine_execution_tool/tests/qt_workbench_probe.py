@@ -3613,6 +3613,200 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         installer.assert_called_once()
         lease.close.assert_called_once()
 
+    def test_platform_binding_copies_only_the_current_waiting_message(self):
+        from PySide6.QtWidgets import QApplication, QToolTip
+        from src.services.qt_workspace_adapter import ProjectCommandResult
+
+        self.controller.submit('create', self.root / 'binding-copy', '绑定消息验证')
+        self.wait_for(lambda: self.controller._current() is not None)
+        for kind, platform in (('feishu', '飞书'), ('dingtalk', '钉钉')):
+            self.controller.open_platform_configuration(kind)
+            dialog = self.controller.platform_configuration_dialog
+            self.wait_for(lambda: dialog.view is not None)
+            feedback = dialog.feedback
+            dialog.timer.setInterval(60000)  # Deliver deterministic polling results below.
+
+            def state(code, candidate=None, error=''):
+                dialog.handle_result(ProjectCommandResult(dialog.request, 'platform_binding_state',
+                    error=error, payload=dict(code=code, candidate=candidate)))
+
+            with self.subTest(platform=platform), patch.object(QApplication, 'clipboard') as clipboard, \
+                    patch.object(QToolTip, 'showText', wraps=QToolTip.showText) as tip, \
+                    patch.object(self.controller, 'submit') as submit, \
+                    patch.object(self.controller.adapter, '_record') as log:
+                clip = clipboard.return_value
+                clip.text.return_value = '绑定 ABCD1234'
+                feedback.message.setFixedWidth(110)
+                state('ABCD1234')
+                self.app.processEvents()
+                self.assertTrue(feedback.message.text().endswith('…'))
+                self.assertIn(feedback.text(), feedback.toolTip())
+                self.assertIn('点击复制绑定消息', feedback.toolTip())
+                self.assertEqual(feedback.message.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+                QTest.mouseClick(feedback.message, Qt.MouseButton.RightButton)
+                clip.setText.assert_not_called()
+                for widget in (feedback.message, feedback.status_icon, feedback):
+                    QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
+                    clip.setText.assert_called_with('绑定 ABCD1234')
+                    self.assertIn('已复制绑定消息', QToolTip.text())
+                    self.assertEqual(tip.call_args.args[-1], 1500)
+                    state('ABCD1234')
+                    self.assertEqual(feedback.state, 'waiting')
+                self.assertEqual(clip.setText.call_count, 3)
+                self.assertIn(platform, log.call_args.args[0].message)
+                self.assertNotIn('ABCD1234', log.call_args.args[0].message)
+                QTest.mousePress(feedback.message, Qt.MouseButton.LeftButton)
+                state('8765DCBA')
+                QTest.mouseRelease(feedback.message, Qt.MouseButton.LeftButton)
+                self.assertEqual(clip.setText.call_count, 3)
+                QTest.mouseClick(feedback.message, Qt.MouseButton.LeftButton)
+                clip.setText.assert_called_with('绑定 8765DCBA')
+                self.assertIn('复制失败', QToolTip.text())  # Clipboard still holds the old text.
+                self.assertEqual(log.call_args.args[0].level, 'ERROR')
+                clip.setText.side_effect = RuntimeError('clipboard unavailable')
+                QTest.mouseClick(feedback.message, Qt.MouseButton.LeftButton)
+                self.assertIn('复制失败', tip.call_args.args[1])
+                clip.setText.reset_mock()
+                for args in (('8765DCBA', {'group': 'g'}), ('',), ('', None, '轮询失败')):
+                    state('8765DCBA')
+                    state(*args)
+                    self.assertNotIn('点击复制', feedback.toolTip())
+                    self.assertNotEqual(feedback.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+                    QTest.mouseClick(feedback.message, Qt.MouseButton.LeftButton)
+                clip.setText.assert_not_called()
+                submit.assert_not_called()
+                state('8765DCBA')
+                dialog.cancel_binding_action.trigger()
+                QTest.mouseClick(feedback.message, Qt.MouseButton.LeftButton)
+                dialog.handle_result(ProjectCommandResult(dialog.request, 'platform_binding_cancel', payload=dialog.view))
+                QTest.mouseClick(feedback.status_icon, Qt.MouseButton.LeftButton)
+                clip.setText.assert_not_called()
+                QToolTip.hideText()
+            dialog.close()
+
+    def test_platform_status_separates_notifications_and_refreshes_only_during_close(self):
+        from types import SimpleNamespace
+        from src.services.qt_workspace_adapter import ProjectCommandResult
+
+        self.controller.submit('create', self.root / 'platform-status', '平台状态验证')
+        self.wait_for(lambda: self.controller._current() is not None)
+        service = self.controller.adapter._service
+        store = service.platform_config('feishu')
+        name = '挂测群<&>' * 32
+        store.save(dict(store.load(), app_id='cli_fixture', app_secret='fixture', corp='tenant',
+                        group='fixture', group_name=name, push_enabled=True))
+        for _ in range(2):
+            self.controller.open_platform_configuration('feishu')
+            dialog = self.controller.platform_configuration_dialog
+            self.wait_for(lambda: dialog.view is not None)
+            self.assertIn('直连已停用 · 挂测通知已启用', dialog.connection.text())
+            self.assertEqual(dialog.feedback.state, 'completed')
+            self.assertEqual(dialog.feedback.text(), '已绑定群：' + name)
+            self.assertTrue(dialog.feedback.message.text().endswith('…'))
+            self.assertIn('挂测群&lt;&amp;&gt;' * 32, dialog.feedback.toolTip())
+            self.assertFalse(dialog.timer.isActive())
+            for button in (dialog.save_button, dialog.bind_button):
+                self.assertFalse(button.isEnabled())
+                self.assertEqual(button.toolTip(), '请先停用飞书挂测通知。')
+            self.assertTrue(dialog.close())
+        store.save(dict(store.load(), push_enabled=False, group_name='平台测试群'))
+
+        for kind in ('feishu', 'dingtalk'):
+            stream = SimpleNamespace(idle=False)
+            with self.subTest(kind=kind), patch.object(service.platforms[kind], 'transport', stream):
+                self.controller.open_platform_configuration(kind)
+                dialog = self.controller.platform_configuration_dialog
+                self.wait_for(lambda: dialog.view is not None)
+                self.assertEqual(dialog.feedback.state, 'stopping')
+                self.assertEqual(dialog.timer.interval(), 500)
+                self.assertTrue(dialog.timer.isActive())
+                self.assertFalse(dialog.save_button.isEnabled())
+                self.assertIn('正在关闭', dialog.bind_button.toolTip())
+                if kind == 'feishu':
+                    dialog.handle_result(ProjectCommandResult(dialog.request, 'platform_binding_confirm', payload=dialog.view))
+                    self.assertIn('群绑定成功', dialog.feedback.text())
+                    dialog._closing_since -= 16
+                    self.wait_for(lambda: dialog.feedback.state == 'warning')
+                    self.assertEqual(dialog.timer.interval(), 2000)
+                    self.assertFalse(dialog.save_button.isEnabled())
+                    self.assertIn('尚未关闭', dialog.feedback.text())
+                    stream.idle = True
+                    self.wait_for(dialog.save_button.isEnabled)
+                    self.assertEqual(dialog.feedback.text(), '群绑定成功：平台测试群')
+                    self.assertEqual(dialog.feedback.state, 'completed')
+                else:
+                    dialog.handle_result(ProjectCommandResult(dialog.request, 'platform_binding_cancel', payload=dialog.view))
+                    self.assertIn('已取消群绑定', dialog.feedback.text())
+                    dialog.poll()
+                    self.assertIsNotNone(dialog._refresh_id)
+                    dialog.peer_check.trigger()
+                    self.wait_for(lambda: '仅本机项目模式' in dialog.feedback.text())
+                    receipt = dialog.feedback.text()
+                    stream.idle = True
+                    self.wait_for(dialog.save_button.isEnabled)
+                    self.assertEqual(dialog.feedback.text(), receipt)
+                self.assertTrue(dialog.bind_button.isEnabled())
+                self.assertEqual(dialog.save_button.toolTip(), '')
+                self.assertFalse(dialog.timer.isActive())
+                self.assertTrue(dialog.close())
+
+    def test_platform_close_refresh_preserves_input_trial_receipt_and_immediate_exit(self):
+        from types import SimpleNamespace
+        from src.services.qt_workspace_adapter import ProjectCommandResult
+
+        self.controller.submit('create', self.root / 'refresh-exit', '状态复查')
+        self.wait_for(lambda: self.controller._current() is not None)
+        stream = SimpleNamespace(idle=False)
+        with patch.object(self.controller.adapter._service.platforms['feishu'], 'transport', stream):
+            self.controller.open_platform_configuration('feishu')
+            dialog = self.controller.platform_configuration_dialog
+            self.wait_for(lambda: dialog.view is not None)
+            dialog.handle_result(ProjectCommandResult(dialog.request, 'platform_binding_state',
+                payload=dict(code='', candidate=None, view=dialog.view)))
+            self.assertIn('已结束或过期', dialog.feedback.text())
+            with patch.object(self.controller, 'submit', side_effect=[8101, 8102]) as submit:
+                dialog._binding_request('platform_trial_start')
+                dialog.handle_result(ProjectCommandResult(8101, 'platform_trial_start',
+                    payload=dict(busy=True, message='正在试发')))
+                self.assertEqual(dialog.timer.interval(), 500)
+                dialog.poll()
+                submit.assert_called_with('platform_trial_state', dialog.project_id, 'feishu')
+                dialog.handle_result(ProjectCommandResult(8102, 'platform_trial_state',
+                    payload=dict(busy=False, message='已试发', state='completed')))
+            self.assertEqual(dialog.feedback.text(), '已试发')
+            dialog.fields['app_id'].setText('cli_unsaved')
+            stream.idle = True
+            self.wait_for(dialog.save_button.isEnabled)
+            self.assertEqual(dialog.feedback.text(), '已试发')
+            self.assertEqual(dialog.fields['app_id'].text(), 'cli_unsaved')
+            self.assertFalse(dialog.bind_button.isEnabled())
+            dialog.fields['app_id'].clear()
+            self.assertTrue(dialog.close())
+
+            stream.idle = False
+            self.controller.open_platform_configuration('feishu')
+            dialog = self.controller.platform_configuration_dialog
+            self.wait_for(lambda: dialog.view is not None)
+            store = self.controller.adapter._service.platform_config('feishu')
+            store.save(dict(store.load(), app_id='cli_external_change', app_secret='fixture'))
+            stream.idle = True
+            self.wait_for(lambda: dialog.feedback.state == 'warning')
+            self.assertIn('配置已变化', dialog.feedback.text())
+            self.assertFalse(dialog.timer.isActive())
+            self.assertFalse(dialog.save_button.isEnabled())
+            self.assertEqual(dialog.fields['app_id'].text(), '')
+            self.assertTrue(dialog.close())
+
+            stream.idle = False
+            self.controller.open_platform_configuration('feishu')
+            dialog = self.controller.platform_configuration_dialog
+            self.wait_for(lambda: dialog.view is not None)
+            dialog.poll()
+            self.assertIsNotNone(dialog._refresh_id)
+            self.assertTrue(dialog.close())
+            self.assertFalse(dialog.timer.isActive())
+            self.assertIsNone(self.controller.platform_configuration_dialog)
+
     def test_platform_credential_dialog_masks_secret_and_saves_only_after_confirmation(self):
         from PySide6.QtWidgets import QLineEdit, QMessageBox
 
@@ -3740,6 +3934,11 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.wait_for(lambda: dialog.view['notifications_enabled'])
         self.assertTrue(store.load()['push_enabled'])
         self.assertFalse(store.load()['enabled'])
+        self.assertEqual(dialog.feedback.state, 'completed')
+        self.assertEqual(dialog.feedback.text(), '挂测通知已启用。已绑定群：群')
+        self.assertFalse(dialog.timer.isActive())
+        self.assertTrue(dialog.trial_action.isEnabled())
+        self.assertTrue(dialog.notify_action.isEnabled())
         self.assertTrue(dialog.close())
 
     def test_qt_history_requests_safe_stop_only_after_local_confirmation(self):
@@ -4342,7 +4541,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         owner = self.controller.app_update
         portable = PortableUpdate(self.root)
         owner.worker.portable = portable
-        (self.root / 'VERSION_INFO.txt').write_text('DUTPilot V1.3.3')
+        (self.root / 'VERSION_INFO.txt').write_text('DUTPilot V1.3.4')
         data = release_archive()
         client = Mock()
         package_name = 'DUTPilot_Setup.exe' if setup else 'DUTPilot_portable.zip'
@@ -4403,7 +4602,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
         app_update = self.controller.app_update
         client = Mock()
-        current = release_payload(version='v1.3.3')
+        current = release_payload(version='v1.3.4')
         current['body'] = ('## 本版更新\n\n'
                            '- 使用 Qt 多项目工作台集中查看各项目的挂测进度、设备状态和串口日志。\n'
                            '- 开关机挂测支持同一项目组合多台程控电源，并按 DUT 查看历史轮次。\n\n'
@@ -4420,12 +4619,12 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         client.latest_release.assert_not_called()
         self.controller.update_action.trigger()
         dialog = app_update.dialog
-        self.assertEqual(dialog.current_version.text(), 'v1.3.3')
+        self.assertEqual(dialog.current_version.text(), 'v1.3.4')
         self.assertEqual(dialog.latest_version.text(), '查询中…')
         self.assertEqual(dialog.badge_text.text(), '检查中')
         self.wait_for(lambda: app_update.worker.idle)
         self.assertEqual(dialog.badge_text.text(), '已是最新')
-        self.assertEqual(dialog.latest_version.text(), 'v1.3.3')
+        self.assertEqual(dialog.latest_version.text(), 'v1.3.4')
         self.assertFalse(dialog.latest_version.property('highlight'))
         self.assertTrue(dialog.progress.isHidden())
         self.assertFalse(any('先备份旧版配置' in w.text() for w in dialog.findChildren(QLabel)))

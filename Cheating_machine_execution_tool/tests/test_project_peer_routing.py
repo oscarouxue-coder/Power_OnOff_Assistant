@@ -270,6 +270,7 @@ class ProjectPeerTests(unittest.TestCase):
             reply = caller.handle(self.principal, 'ack-temp', '确认只读连接 ' + token)
             self.assertIn('模拟接收', reply)
             self.assertNotIn('fixture-device-secret', reply)
+            self.assertNotIn('已隐藏', reply)
             work, request, guard = read.call_args.args
             self.assertIs(work, owner.bridge.workspace)
             self.assertEqual((request.action, request.target), ('serial_open', 'COM5'))

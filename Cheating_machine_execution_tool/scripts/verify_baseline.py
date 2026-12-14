@@ -497,6 +497,7 @@ PY_COMPILE_FILES: tuple[str, ...] = (
     "src/services/feishu_remote_service.py",
     "src/services/feishu_notifications.py",
     "src/services/feishu_output.py",
+    "src/services/remote_reply_output.py",
     "src/ui/feishu_setup_window.py",
     "src/core/dingtalk_robot.py",
     "src/core/webhook_target.py",

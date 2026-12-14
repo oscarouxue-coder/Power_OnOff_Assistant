@@ -79,13 +79,19 @@ class ApplicationIconPackageTests(unittest.TestCase):
                  'src.services.windows_install', 'src.core.setup_package'))
             app = Mock(toc={'run_dutpilot_qt': None, 'pyi_rth_pyside6': None})
             app.open_embedded_archive.return_value.toc = dict.fromkeys(
-                (*verifier.REQUIRED_QT_MODULES, 'src.services.portable_update'))
+                (*verifier.REQUIRED_QT_MODULES, 'src.services.portable_update'), (0, 0, 100))
             with patch.object(verifier, 'CArchiveReader', side_effect=[boot, app]), \
                     patch.object(verifier, 'inspect_qt_imports', return_value={}), \
                     patch.object(verifier, 'verify_qt_executable') as check_pe:
                 report = verifier.inspect_qt_directory(launcher, bundle, ['numpy'])
                 self.assertEqual(report['product_version'], release)
+                self.assertEqual(report['main_pyz_top_bytes']['lark_oapi'], 300)
+                self.assertEqual(report['launcher_modules'], 4)
                 self.assertEqual([call.args[0] for call in check_pe.call_args_list], [launcher, runtime / 'DUTPilot.exe'])
+            del app.open_embedded_archive.return_value.toc['lark_oapi.ws.client']
+            with patch.object(verifier, 'CArchiveReader', side_effect=[boot, app]), \
+                    self.assertRaisesRegex(ValueError, 'lark_oapi.ws.client'):
+                verifier.inspect_qt_directory(launcher, bundle, [])
             del boot.open_embedded_archive.return_value.toc['src.services.windows_install']
             with patch.object(verifier, 'CArchiveReader', return_value=boot), \
                     self.assertRaisesRegex(ValueError, 'launcher modules'):

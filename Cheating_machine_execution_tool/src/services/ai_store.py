@@ -19,6 +19,30 @@ from src.models.ai_diagnostics import ProviderProfile
 from src.services.ai_evidence_analysis import match_score, query_terms
 
 
+class UnconfiguredModelKey(ValueError):
+    """A matching saved profile has no credential. Model requests still require one."""
+
+
+class ModelKeyCheckError(ValueError):
+    """Only fixed, non-sensitive credential diagnostics may cross this boundary."""
+
+
+def redaction_keys(store):
+    try:
+        for profile in store.profiles():
+            try:
+                key = store.key(profile)
+            except UnconfiguredModelKey:
+                continue
+            if key:
+                yield key
+    except ModelKeyCheckError:
+        raise
+    except Exception:
+        # Never propagate database contents or cipher diagnostics to remote messages.
+        raise ModelKeyCheckError('模型密钥检查失败，请核对模型连接和本机凭据') from None
+
+
 def canonical_url(value):
     parts = urlsplit(value.strip().rstrip("/"))
     # 负责人授权的唯一明文网关；比较完整authority，不扩展为整个内网。
@@ -159,9 +183,19 @@ class DiagnosticStore:
         binding = f"{profile.id}|{canonical_url(profile.base_url)}"
         with self.lock:
             row = self.db.execute("SELECT binding,credential FROM profiles WHERE id=?", (profile.id,)).fetchone()
-        if not row or row[0] != binding or not row[1]:
-            raise ValueError("该 API 地址尚未配置密钥，请重新填写")
-        return self.cipher.decrypt(row[1], binding)
+        if not row or row[0] != binding:
+            raise ModelKeyCheckError("模型密钥检查失败，配置或 API 地址已变化，请重新核对")
+        if row[1] is None:
+            raise UnconfiguredModelKey("该 API 地址尚未配置密钥，请重新填写")
+        if not isinstance(row[1], bytes) or not row[1]:
+            raise ModelKeyCheckError("模型密钥检查失败，凭据数据已损坏，请重新填写")
+        try:
+            key = self.cipher.decrypt(row[1], binding)
+        except (ValueError, RuntimeError, OSError):
+            raise ModelKeyCheckError("模型密钥检查失败，当前账号无法解密凭据，请重新填写") from None
+        if not isinstance(key, str) or not key:
+            raise ModelKeyCheckError("模型密钥检查失败，解密结果无效，请重新填写")
+        return key
 
     def delete_profile(self, identifier):
         with self.lock:

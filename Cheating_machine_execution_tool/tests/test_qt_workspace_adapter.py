@@ -1411,6 +1411,54 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.assertIn('项目路由', result.error)
         self.assertFalse(self.adapter._service.platform_config('feishu').path.exists())
 
+    def test_platform_edit_reasons_distinguish_enabled_channels_from_disconnecting(self):
+        from itertools import product
+        from types import SimpleNamespace
+
+        project = self.command('create', self.root / 'project', '平台开关').project_id
+        service = self.adapter._service
+        for kind in ('feishu', 'dingtalk'):
+            store = service.platform_config(kind)
+            settings = dict(store.load(), group='fixture-group', corp='tenant', group_name='测试群')
+            if kind == 'feishu':
+                settings.update(app_id='cli_fixture', app_secret='secret')
+            else:
+                settings.update(client_id='client', client_secret='secret', robot_code='fixture',
+                                webhook='https://oapi.dingtalk.com/robot/send?access_token=fixture')
+            pool = service.platforms[kind]
+            transport = SimpleNamespace(idle=False)
+            with patch.object(pool, 'transport', transport):
+                combinations = product((False, True), repeat=3) if kind == 'feishu' else (
+                    (False, False, False), (True, False, False))
+                for group, private, push in combinations:
+                    with self.subTest(kind=kind, group=group, private=private, push=push):
+                        if kind == 'feishu':
+                            settings.update(group_enabled=group, p2p_enabled=private, push_enabled=push)
+                        else:
+                            settings.update(enabled=group)
+                        store.save(settings)
+                        view = self.command('platform_configuration_open', project, kind).payload
+                        self.assertTrue(view['bound'])
+                        self.assertEqual(view['closing'], not (group or private or push))
+                        self.assertIn('正在关闭' if view['closing'] else '请先停用', view['blocked'])
+                        if view['closing']:
+                            self.assertIsNone(self.command('platform_close_state', project, kind).payload)
+                            transport.idle = True
+                            refreshed = self.command('platform_close_state', project, kind).payload
+                            self.assertFalse(refreshed['closing'])
+                            self.assertFalse(refreshed['blocked'])
+                            self.assertEqual(refreshed['revision'], view['revision'])
+                            transport.idle = False
+                        for title, active in (('群聊直连', group), ('单聊直连', private), ('挂测通知', push)):
+                            self.assertEqual(title in view['blocked'], active)
+                            if active:
+                                self.assertIn(title + '已启用', view['connection'])
+                        if kind == 'dingtalk':
+                            self.assertNotIn('挂测通知', view['connection'])
+                        for op, args in (('platform_binding_start', ()), ('platform_configuration_save', (view['values'],))):
+                            result = self.command(op, project, kind, view['revision'], *args, expected_error=True)
+                            self.assertIn(view['blocked'], result.error)
+
     def test_platform_binding_checks_the_candidate_and_leaves_direct_access_disabled(self):
         from test_dingtalk_remote import incoming as dingtalk_event
         from test_feishu_remote import incoming as feishu_event

@@ -1,10 +1,26 @@
 """远程回复投影：最新快照合并、单卡节流、持久化去重；不重跑模型或业务。"""
 import hashlib
 import json
+import queue
 import threading
 import time
 
-from src.core.ai_reply_cards import CardRejected, CardStopped
+from src.core.ai_reply_cards import CardRejected, CardStopped, failure_detail
+from src.services.ai_store import ModelKeyCheckError
+from src.services.remote_reply_output import EMPTY_REPLY
+
+
+def changed_sessions(updates, sessions):
+    """合并本平台本轮通知；队列溢出仍由原定时轮询补读。"""
+    changed = set()
+    for _ in range(updates.qsize()):
+        try:
+            identifier = updates.get_nowait()
+        except queue.Empty:
+            break
+        if identifier in sessions:
+            changed.add(identifier)
+    return changed
 
 
 def card_segment(text, limit=12000):
@@ -90,15 +106,27 @@ class ReplyStreamService:
                 else:
                     text = self.sanitize(item["text"], streaming=not final or failed)
                 heading = self.sanitize(title)
-                if not text and not final:
-                    continue
+            except Exception as exc:
+                self._save(identifier, "skipped", handle)
+                self._remove(identifier, snapshot)
+                reason = str(exc) if isinstance(exc, ModelKeyCheckError) else f"内容检查失败（{type(exc).__name__}）"
+                self.emit(f"流式回复{reason}，已拦截本次外发")
+                continue
+            try:
+                if not text:
+                    if not final:
+                        continue
+                    text = EMPTY_REPLY
                 if state == "fallback":
                     if final:
                         self._save(identifier, "sending", handle)
-                        self.send_final(message, heading, text, identifier, generation)
+                        # 已完成的长文分段已投递，只补充尚未完成的部分。
+                        remaining = text[handle.get("offset", 0):]
+                        if remaining:
+                            self.send_final(message, heading, remaining, identifier, generation)
                         self._save(identifier, "done", {})
                         self._remove(identifier, snapshot)
-                        self.emit("流式回复已降级发送完整结果")
+                        self.emit("流式回复已降级发送剩余正文" if handle.get("offset") else "流式回复已降级发送完整结果")
                     continue
                 card = self.card_factory(message, generation)
                 offset = handle.get("offset", 0)
@@ -118,11 +146,15 @@ class ReplyStreamService:
                 # 先持久化请求意图；崩溃/超时后不重放投递。
                 self._save(identifier, "sending", handle)
                 if not handle.get("card"):
+                    if not handle["part"]:
+                        self.emit("收到最终正文，直接发送卡片" if final else "AI 正在生成正文，开始流式回复")
                     part_id = hashlib.sha256((identifier + ":" + str(handle.get("part", 0))).encode()).hexdigest()[:32]
                     handle["card"] = card.create(message, heading, segment, part_id)
                     handle["opened"] = now
                 card.update(handle["card"], segment, closing,
                             failed=failed)
+                if not closing and "digest" not in handle:
+                    self.emit("首段正文已投递，正在更新同一张流式卡片")
                 self.last[identifier] = now
                 handle["digest"] = digest
                 if closing:
@@ -138,30 +170,36 @@ class ReplyStreamService:
             except CardStopped:
                 self._save(identifier, "skipped", {})
                 self._remove(identifier, snapshot)
+                self.emit("流式回复已停止：聊天已停用或身份/代次已变化")
             except CardRejected as exc:
-                if state != "fallback" and handle.get("card", {}).get("final_text_accepted") and final and not full_segment:
-                    self._save(identifier, "done", {})
-                    self._remove(identifier, snapshot)
-                    self.emit("流式正文已投递，卡片状态收尾被拒绝；请核对平台权限，不重复发送正文")
+                if state != "fallback" and handle.get("card", {}).get("final_text_accepted"):
+                    if final and not full_segment:
+                        self._save(identifier, "done", {})
+                        self._remove(identifier, snapshot)
+                    else:
+                        self._save(identifier, "fallback", {"offset": offset + len(segment)})
+                        if not final:
+                            self._remove(identifier, snapshot)
+                    self.emit(f"流式正文已投递，卡片状态收尾被拒绝，不重复发送已完成正文。{exc}")
                     continue
                 if state == "fallback":
                     self._save(identifier, "unknown", handle)
-                    self.emit("降级完整回复未被接受，请在本地核对；不会自动重发")
+                    self.emit(f"降级完整回复未被接受，请在本地核对；不会自动重发。{exc}")
                     self._remove(identifier, snapshot)
                 else:
                     if handle.get("card"):
                         try:
-                            card.close(handle["card"], segment, True)
-                        except Exception:
-                            self.emit("旧流式卡片未确认关闭，完整结果将单独发送；请在本地核对")
-                    self._save(identifier, "fallback", handle)
+                            card.close(handle["card"], "流式更新中断，请查看后续回复", True)
+                        except Exception as close_error:
+                            self.emit("旧流式卡片未确认关闭，请在本地核对。" + failure_detail(close_error))
+                    self._save(identifier, "fallback", {"offset": handle.get("offset", 0)})
                     self.emit("流式卡片不可用，降级完整回复：" + str(exc))
                     if not final:
                         self._remove(identifier, snapshot)
-            except Exception:
+            except Exception as exc:
                 self._save(identifier, "unknown", handle)
                 self._remove(identifier, snapshot)
-                self.emit("流式回复投递/更新结果未知，请在本地核对；不会重发或重新执行业务")
+                self.emit("流式回复投递/更新结果未知，请在本地核对；不会重发或重新执行业务。" + failure_detail(exc))
 
     def _remove(self, identifier, snapshot):
         with self.lock:

@@ -10,7 +10,7 @@ from src.models.ai_session_scope import (session_scope, source_identity, target_
     DUT_PREFIX, DUT_REFERENCE, DUT_DISPLAY_INSTRUCTIONS, dut_label, dut_labels, invalid_dut_notice, named_dut_query)
 from src.models.dependency_repair import maintenance_operation
 from src.services.qt_business_intent import ROUTE_GUIDE
-from src.services.ai_store import profile_fingerprint
+from src.services.ai_store import UnconfiguredModelKey, profile_fingerprint
 from src.services.ai_context_usage import complete_without_tools
 from src.services.ai_chat_targets import (ChatTargets, execution_channels, explicit_batch_diagnostic,
     selected_channels, selection_command, same_thread, needs_device_selection)
@@ -590,12 +590,15 @@ def dispatch_remote(remote, message, kind, value, platform, guard):
             pass
         else:
             remote.conversation.router.select(legacy, source)
+    def has_route(identifier):
+        return any(session_id == identifier for session_id, _ in remote.mailbox.routes().values())
+
     def register(identifier):
         register_turn = getattr(remote, 'register_global_turn', None)
         if register_turn is not None:
             root = register_turn(message, identifier, len(remote.store.chat_items(identifier)))
             remote.store.update_chat(identifier, platform_conversation_id=root)
-        if not any(route[0] == identifier for route in remote.mailbox.routes().values()):
+        if not has_route(identifier):
             key = json.dumps(("conversation", source_identity(source), identifier), ensure_ascii=False)
             remote.mailbox.route(key, identifier, len(remote.store.chat_items(identifier)))
         remote.sessions.add(identifier)
@@ -612,8 +615,17 @@ def dispatch_remote(remote, message, kind, value, platform, guard):
         previous = remote.store.chat(remote.conversation.router.current(source))
         old_root = previous.get('platform_conversation_id') or RemotePrincipal.from_message(platform, message).conversation_id
         fresh = fresh or old_root != get_root(message)
-    result = remote.conversation.router.send(text, profile,
-        source=source, fresh=fresh, guard=guard, on_selected=register)
+    try:
+        result = remote.conversation.router.send(text, profile,
+            source=source, fresh=fresh, guard=guard, on_selected=register)
+    except UnconfiguredModelKey:
+        remote.emit("当前模型未配置 API 密钥，未提交 AI 对话")
+        raise
+    except Exception as exc:
+        remote.emit(f"AI 对话路由或提交失败（{type(exc).__name__}），未自动重试")
+        raise
+    if result.get("submitted"):
+        remote.emit("已提交 AI 对话")
     session = remote.store.chat(result["identifier"])
     if result.get('selection_only'):
         remote.reply(message, result['notice'], '会话目标')
@@ -621,4 +633,8 @@ def dispatch_remote(remote, message, kind, value, platform, guard):
     channel = target_channel(session)
     if channel is not None:
         remote._selected(message, channel)
+    # 除目标选择外，同步结果已写入会话，由发布游标投递。异步提交的受理通知单独发送。
+    if result.get("submitted") is False and has_route(result["identifier"]):
+        remote.emit("同步回复已记录，由会话统一发送")
+        return
     remote.reply(message, result["notice"], channel if channel is not None else target_label(session))

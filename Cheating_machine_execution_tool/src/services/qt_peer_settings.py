@@ -187,7 +187,13 @@ def save_settings(workspace, kind, revision, draft):
     atomic_json(settings_path(workspace), value)
 
 
-def connection_summary(workspace, kind):
+def direct_switches(kind, cfg):
+    if kind == 'feishu':
+        return {'群聊直连': cfg.get('group_enabled', cfg['enabled']), '单聊直连': cfg.get('p2p_enabled', False)}
+    return {'群聊直连': cfg['enabled']}
+
+
+def connection_summary(workspace, kind, cfg=None):
     runtime = workspace.peer_runtime
     if workspace.remote_access_error:
         return '项目路由启动失败 · ' + workspace.remote_access_error
@@ -197,14 +203,19 @@ def connection_summary(workspace, kind):
         state = runtime.platforms.connection_status.get(kind, '尚未确认连接')
         return f'跨电脑项目 · {entries} · {state}'
     pool = workspace.platforms[kind]
-    cfg = workspace.platform_config(kind).load()
-    entries = []
-    if cfg.get('group_enabled', cfg.get('enabled')):
-        entries.append('群聊')
-    if kind == 'feishu' and cfg.get('p2p_enabled'):
-        entries.append('私聊')
-    state = getattr(pool, 'connection_status', '尚未确认连接') if entries else '接入已停用'
-    return '仅本机项目 · ' + '、'.join(entries + [state])
+    if cfg is None:
+        cfg = workspace.platform_config(kind).load()
+    switches = direct_switches(kind, cfg)
+    entries = ['仅本机项目']
+    if kind == 'feishu' and not any(switches.values()):
+        entries.append('直连已停用')
+    else:
+        entries.extend(name + ('已启用' if active else '已停用') for name, active in switches.items())
+    if kind == 'feishu':
+        entries.append('挂测通知' + ('已启用' if cfg.get('push_enabled') else '已停用'))
+    if any(switches.values()):
+        entries.append(getattr(pool, 'connection_status', '') or '尚未确认连接')
+    return ' · '.join(entries)
 
 
 def diagnose(workspace, kind, project):

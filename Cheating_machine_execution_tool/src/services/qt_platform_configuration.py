@@ -37,23 +37,30 @@ class QtPlatformConfiguration:
             return '已配置项目路由或接入状态待核对，不能编辑直连应用配置。'
         return ''
 
-    def _blocked(self, kind, values):
+    def _edit_restriction(self, kind, values):
         reason = self._blocked_mode()
         if reason:
-            return reason
-        if values['enabled'] or values.get('push_enabled') or not self.workspace.platforms[kind].idle:
-            return '请先停用平台接入与通知，等待连接收尾。'
-        return ''
+            return reason, False
+        active = [name for name, enabled in qt_peer_settings.direct_switches(kind, values).items() if enabled]
+        if values.get('push_enabled'):
+            active.append('飞书挂测通知')
+        if active:
+            return '请先停用' + '、'.join(active) + '。', False
+        if not self.workspace.platforms[kind].idle:
+            return '正在关闭连接，请稍候。', True
+        return '', False
 
     def open(self, context, kind):
         source = getattr(self.workspace, 'peer_settings_source', 'Qt 设置')
-        connection = qt_peer_settings.connection_summary(self.workspace, kind) + ' · ' + source
         if context is None:
+            connection = qt_peer_settings.connection_summary(self.workspace, kind) + ' · ' + source
             return dict(values={field: '' for field in FIELDS[kind]}, connection=connection, revision='',
                         blocked='已进入工作台连接设置。编辑机器人凭据及首次绑定群时请打开本机项目。',
-                        group='', trial=None, notifications_enabled=False, mode_blocked=True,
+                        group='', bound=False, closing=False, trial=None, notifications_enabled=False, mode_blocked=True,
                         direct=dict(group=False, p2p=False))
         _, values, _, push, revision = self._read(context, kind)
+        connection = qt_peer_settings.connection_summary(self.workspace, kind, values) + ' · ' + source
+        blocked, closing = self._edit_restriction(kind, values)
         draft = {key: values.get(key, '') for key in FIELDS[kind]}
         if kind == 'dingtalk' and not draft['webhook']:
             draft.update(webhook=push.get('webhook', ''), secret=push.get('secret', ''))
@@ -69,11 +76,17 @@ class QtPlatformConfiguration:
                 pass
             else:
                 trial = dict(project=project_name, group=group)
-        return dict(values=draft, revision=revision, blocked=self._blocked(kind, values), connection=connection,
+        return dict(values=draft, revision=revision, blocked=blocked, closing=closing, bound=bool(group), connection=connection,
                     group=values.get('group_name', ''), trial=trial,
                     notifications_enabled=values.get('push_enabled', False), mode_blocked=self._blocked_mode(),
                     direct=(dict(group=values['enabled']) if kind == 'dingtalk' else
                             dict(group=values['group_enabled'], p2p=values['p2p_enabled'])))
+
+    def close_state(self, context, kind):
+        # Poll only the transport. Read and validate the encrypted configuration once on exit.
+        if not self._blocked_mode() and not self.workspace.platforms[kind].idle:
+            return None
+        return self.open(context, kind)
 
     def peer_edit(self, context, kind):
         return qt_peer_settings.edit_settings(self.workspace, kind)
@@ -98,7 +111,7 @@ class QtPlatformConfiguration:
         if not isinstance(draft, dict) or set(draft) != set(FIELDS[kind]) or any(
                 not isinstance(value, str) for value in draft.values()):
             raise ValueError('应用配置输入无效。')
-        blocked = self._blocked(kind, current)
+        blocked, _ = self._edit_restriction(kind, current)
         if blocked:
             raise ValueError(blocked)
         name = PLATFORM_NAMES[kind]
@@ -114,7 +127,7 @@ class QtPlatformConfiguration:
         _, values, _, _, revision = self._read(context, kind)
         if expected_revision != revision:
             raise ValueError('接入配置已变化，未开始群绑定。')
-        blocked = self._blocked(kind, values)
+        blocked, _ = self._edit_restriction(kind, values)
         if blocked or kind in self.bindings:
             raise ValueError(blocked or '已有本机群绑定申请，请先结束。')
         from src.services.dingtalk_remote_service import DingTalkRemoteService
@@ -148,7 +161,7 @@ class QtPlatformConfiguration:
     def binding_state(self, context, kind):
         binding = self._binding(context, kind)
         if binding is None:
-            return dict(code='', candidate=None, status='群绑定已结束')
+            return dict(code='', candidate=None, status='群绑定已结束', view=self.open(context, kind))
         _, runtime, revision = binding
         try:
             current_revision = self._read(context, kind)[4]
@@ -163,6 +176,7 @@ class QtPlatformConfiguration:
             code = runtime.binding_code if state['binding'] else ''
         if not code:
             self._release_binding(kind)
+            return dict(code='', candidate=None, status=state['status'], view=self.open(context, kind))
         return dict(code=code, candidate=state['candidate'] if code else None, status=state['status'])
 
     def confirm_binding(self, context, kind, candidate):

@@ -309,41 +309,79 @@ class OnuRegistrationService:
             )
         return outputs
 
+    @staticmethod
+    def _target_label(request: OnuProvisionRequest) -> str:
+        number = request.onu_id if request.onu_id is not None else request.onu.suggested_onu_id
+        if number is None:
+            return f"{request.onu.serial_number} · {request.onu.onu_interface}"
+        return f"{request.onu.serial_number} · {request.onu.pon_interface} · ONU ID {number}"
+
     def _wait_until_ready(
         self,
         family: str,
         driver,
-        request: OnuProvisionRequest,
+        items: Sequence[OnuProvisionRequest],
         session,
         cancel_event: threading.Event,
-    ) -> tuple[list[str], list[str]]:
-        command = driver.build_readiness_command(request)
-        commands: list[str] = []
-        outputs: list[str] = []
+        commands: list[str],
+        outputs: list[str],
+    ) -> dict[int, Optional[str]]:
+        """按预览下标保留未上线目标的最后状态，避免跨 PON 的相同 ID 相互覆盖。"""
         deadline = time.monotonic() + self.readiness_timeout
+        queries = [driver.build_readiness_command(item) for item in items]
+        pending: dict[int, Optional[str]] = dict.fromkeys(range(len(items)))
+        batch = len(items) > 1
         attempt = 0
-        last_state = "未查询"
-        while True:
+        while pending:
             attempt += 1
-            output = session.execute(command, timeout=30, fail_on_cli_error=False)
-            if CLI_ERROR_RE.search(output) and not any(
-                marker in output.lower()
-                for marker in ("onu data is null", "no related information to show")
-            ):
-                raise OltCommandError(command, output)
-            commands.append(command)
-            outputs.append(output)
-            ready, last_state = driver.readiness_state(request, output)
-            self._log(family, f"ONU 上线检查第 {attempt} 次：{last_state}")
-            if ready:
-                return commands, outputs
+            for index in tuple(pending):
+                if cancel_event.is_set():
+                    raise OperationCancelled("操作已停止")
+                timeout = 30.0
+                # 计入同一轮中前面目标的查询耗时。零等待模式仍查一轮。
+                if batch and self.readiness_timeout > 0:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return pending
+                    timeout = min(timeout, remaining)
+                command = queries[index]
+                output = session.execute(command, timeout=timeout, fail_on_cli_error=False)
+                commands.append(command)
+                outputs.append(output)
+                if CLI_ERROR_RE.search(output) and not any(
+                    marker in output.lower()
+                    for marker in ("onu data is null", "no related information to show")
+                ):
+                    raise OltCommandError(command, output)
+                request = items[index]
+                ready, state = driver.readiness_state(request, output)
+                self._log(family, f"ONU 上线检查第 {attempt} 次：{self._target_label(request)} {state}")
+                if ready:
+                    del pending[index]
+                else:
+                    pending[index] = state
+            if not pending:
+                break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RuntimeError(
-                    f"配置已下发，但 ONU 未在 {self.readiness_timeout:.0f} 秒内上线：{last_state}"
-                )
+                break
             if cancel_event.wait(min(self.readiness_interval, remaining)):
                 raise OperationCancelled("操作已停止")
+        return pending
+
+    @staticmethod
+    def _verify_target(driver, request, session, stop, commands, outputs) -> list[str]:
+        start = len(outputs)
+        for command in driver.build_verify_commands(request):
+            if stop.is_set():
+                raise OperationCancelled("操作已停止")
+            commands.append(command)
+            try:
+                outputs.append(session.execute(command, timeout=35))
+            except OltCommandError as exc:
+                outputs.append(exc.output)
+                return [str(exc)]
+        return driver.validate_verification(request, outputs[start:])
 
     def register(
         self,
@@ -368,10 +406,11 @@ class OnuRegistrationService:
         driver = driver_for_family(family)
         all_commands: list[str] = []
         all_outputs: list[str] = []
+        stop = cancel_event or threading.Event()
         session = self.session_type(
             connection,
             logger=lambda text: self._log(family, text),
-            cancel_event=cancel_event,
+            cancel_event=stop,
         )
         try:
             plans = tuple(command_plans) if command_plans is not None else None
@@ -428,9 +467,11 @@ class OnuRegistrationService:
                                               commands=tuple(all_commands), output="\n\n".join(all_outputs),
                                               error_kind="precheck")
 
-            # 预检全部通过后，才按固定顺序逐台配置、等待上线并回读。
+            # 所有配置按确认顺序连续下发，任何一台失败都不再启动后续配置。
             for index, request in enumerate(items, 1):
-                target = request.onu.onu_interface or request.onu.pon_interface
+                if stop.is_set():
+                    raise OperationCancelled("操作已停止")
+                target = self._target_label(request)
                 plan = plans[index - 1] if plans is not None else None
                 provision_commands = (
                     plan.commands if plan is not None else driver.build_provision_commands(request)
@@ -507,31 +548,59 @@ class OnuRegistrationService:
                 all_commands.extend(provision_commands)
                 all_outputs.extend(provision_outputs)
 
-                self._log(family, f"阶段 3/3：等待 ONU 上线并执行只读验证 {index}/{len(items)} {target}")
-                readiness_commands, readiness_outputs = self._wait_until_ready(
-                    family,
-                    driver,
-                    request,
-                    session,
-                    cancel_event or threading.Event(),
-                )
-                all_commands.extend(readiness_commands)
-                all_outputs.extend(readiness_outputs)
-                verify_commands = driver.build_verify_commands(request)
-                verify_outputs = session.execute_many(verify_commands, timeout=35)
-                all_commands.extend(verify_commands)
-                all_outputs.extend(verify_outputs)
-                verify_errors = driver.validate_verification(request, verify_outputs)
+                self._log(family, f"配置下发完成 {index}/{len(items)} {target}")
+
+            batch = len(items) > 1
+            self._log(
+                family,
+                f"阶段 3/3：{len(items)} 台配置已下发，等待 ONU 上线并执行只读验证"
+                f"（上线等待共 {self.readiness_timeout:.0f} 秒）",
+            )
+            pending = self._wait_until_ready(family, driver, items, session, stop, all_commands, all_outputs)
+            if pending and not batch:
+                raise RuntimeError(f"配置已下发，但 ONU 未在 {self.readiness_timeout:.0f} 秒内上线：{pending[0]}")
+
+            failed = 0
+            unchecked = 0
+            for index, request in enumerate(items):
+                if stop.is_set():
+                    raise OperationCancelled("操作已停止")
+                target = self._target_label(request)
+                if index in pending:
+                    if pending[index] is None:
+                        unchecked += 1
+                        self._log(family, f"上线检查超时，未查询该目标，跳过回读：{target}")
+                    else:
+                        self._log(family, f"超时未上线，跳过回读：{target}，最后状态：{pending[index]}")
+                    continue
+                self._log(family, f"只读验证 {index + 1}/{len(items)} {target}")
+                verify_errors = self._verify_target(driver, request, session, stop, all_commands, all_outputs)
                 if verify_errors:
-                    raise RuntimeError("；".join(verify_errors))
+                    reason = "；".join(verify_errors)
+                    if not batch:
+                        raise RuntimeError(reason)
+                    failed += 1
+                    self._log(family, f"回读失败：{target}，{reason}")
+                    continue
                 if family == OLT_FAMILY_C600:
                     for item in request.services:
                         if item.vlan != item.effective_network_vlan:
                             self._log(family, f"VLAN 转换回读成功：业务 {item.service_id}，ONU侧 VLAN{item.vlan} ↔ 网络侧 VLAN{item.effective_network_vlan}")
                 self._log(family, f"ONU 注册与验证成功：{target}")
-            message = f"已完成 {len(items)} 个 {family} ONU 注册配置和只读验证（未执行 write）"
+            if stop.is_set():
+                raise OperationCancelled("操作已停止")
+            if batch:
+                verified = len(items) - len(pending) - failed
+                missing = f"，未查询 {unchecked} 台" if unchecked else ""
+                message = (
+                    f"{family} 批量注册结果：配置下发成功 {len(items)} 台，验证成功 {verified} 台，"
+                    f"回读失败 {failed} 台，超时未上线 {len(pending) - unchecked} 台{missing}（未执行 write）"
+                )
+                self._log(family, message)
+            else:
+                message = f"已完成 {len(items)} 个 {family} ONU 注册配置和只读验证（未执行 write）"
             return OnuOperationResult(
-                True,
+                not pending and not failed,
                 message,
                 output="\n\n".join(all_outputs),
                 commands=tuple(all_commands),

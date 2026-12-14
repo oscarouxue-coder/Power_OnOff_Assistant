@@ -12,6 +12,7 @@ from PyInstaller.utils.hooks import collect_submodules
 project_root = Path(SPECPATH).resolve().parents[1]
 sys.path.insert(0, str(project_root))
 from scripts.check_build_environment import EXCLUDED_MODULES, check_environment
+from scripts.packaging_layout import stage_launcher
 from src.services.ai_case_store import validate_snapshot
 from src.services.portable_update import file_version
 
@@ -81,7 +82,8 @@ unusable_plugins = {plugin for plugin, library in addon_plugins.items() if libra
 binaries = [entry for entry in a.binaries if Path(entry[0]).as_posix().casefold() not in unusable_plugins]
 coll = COLLECT(exe, binaries, a.zipfiles, a.datas, strip=False, upx=False, name='workbench')
 
-launcher = Analysis([str(project_root / 'run_dutpilot_launcher.py')], pathex=[str(project_root)],
+launcher_entry = stage_launcher(project_root, Path(workpath))
+launcher = Analysis([str(launcher_entry)], pathex=[str(launcher_entry.parent)],
                     binaries=[], datas=[], hiddenimports=[], hookspath=[], runtime_hooks=[],
                     excludes=list(EXCLUDED_MODULES) + ['PySide6', 'tkinter'], noarchive=False)
 launcher_pyz = PYZ(launcher.pure, launcher.zipped_data)

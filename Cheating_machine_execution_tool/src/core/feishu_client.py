@@ -6,7 +6,21 @@ import time
 import uuid
 
 import requests
-from src.core.ai_reply_cards import CardRejected
+from src.core.ai_reply_cards import CardRejected, CardRequestUnknown, failure_detail, platform_result
+
+
+def _stage(path, payload):
+    if path.startswith("/open-apis/cardkit/"):
+        if path.endswith("/content"):
+            return "飞书更新卡片正文"
+        if path.endswith("/settings"):
+            return "飞书关闭卡片流式状态"
+        return "飞书创建卡片"
+    if path.startswith("/open-apis/im/v1/messages"):
+        return "飞书投递互动消息" if payload.get("msg_type") == "interactive" else "飞书发送消息"
+    if path.startswith("/open-apis/auth/"):
+        return "飞书获取应用令牌"
+    return "飞书接口请求"
 
 
 def post_payload(chat_id, post, identifier):
@@ -23,25 +37,20 @@ class FeishuApi:
         self._token, self._expires = "", 0
 
     def _request(self, method, path, payload=None, *, token=""):
+        stage = _stage(path, payload)
+        response = None
         try:
             response = self.requester(method, "https://open.feishu.cn" + path,
                                       json=payload, headers={"Authorization": "Bearer " + token} if token else {},
                                       timeout=10, allow_redirects=False)
-            if response.status_code in (400, 401, 403, 404, 429):
-                raise CardRejected("飞书接口明确拒绝（HTTP " + str(response.status_code) + "）")
-            response.raise_for_status()
-            if response.status_code != 200:
-                raise ValueError
-            result = response.json()
-            if not isinstance(result, dict) or type(result.get("code")) is not int:
-                raise ValueError
-        except CardRejected:
+            return platform_result(response, stage, feishu=True)
+        except (CardRejected, CardRequestUnknown):
             raise
-        except Exception:
-            raise RuntimeError("飞书HTTPS请求失败或响应无效，结果待核实（凭据省略）") from None
-        if result["code"] != 0:
-            raise CardRejected("飞书接口未接受请求，错误码：" + str(result["code"]))
-        return result
+        except Exception as exc:
+            raise CardRequestUnknown(stage + failure_detail(exc)) from None
+        finally:
+            if response is not None:
+                response.close()
 
     def token(self):
         with self.lock:
@@ -51,7 +60,7 @@ class FeishuApi:
                                    {"app_id": self.app_id, "app_secret": self.app_secret})
             token, expire = result.get("tenant_access_token"), result.get("expire")
             if not isinstance(token, str) or not token or type(expire) is not int or expire <= 60:
-                raise RuntimeError("飞书应用令牌响应无效（凭据省略）")
+                raise CardRequestUnknown("飞书应用令牌响应无效（凭据省略）")
             self._token, self._expires = token, self.clock() + expire - 60
             return token
 

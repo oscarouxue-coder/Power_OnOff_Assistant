@@ -964,6 +964,32 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("show gpon onu tcont gpon-olt_1/2/1 3", fake.commands)
         self.assertIn("show service-port interface gpon-onu_1/2/1:3", fake.commands)
 
+    def test_c300_batch_skips_offline_and_fully_verifies_online_target(self):
+        driver = ZteC300OnuDriver()
+        online = replace(make_c300_request(), onu_id=3)
+        offline = replace(online, onu_id=4, onu=replace(
+            online.onu, onu_interface="gpon-onu_1/2/1:4", suggested_onu_id=4, serial_number="GPONA62D6F79",
+        ))
+        responses = c300_register_responses()
+        responses["show gpon onu uncfg"] = (
+            "gpon-onu_1/2/1:3 GPONA62D6F78 unknown\ngpon-onu_1/2/1:4 GPONA62D6F79 unknown\nZXAN#"
+        )
+        for original, target in zip(driver.build_precheck_commands(online), driver.build_precheck_commands(offline)):
+            if original != target:
+                responses[target] = c300_precheck_responses()[original]
+        responses[driver.build_readiness_command(offline)] = "1/2/1:4 enable disable DyingGasp 1(GPON)\nZXAN#"
+        fake = FakeSession(responses)
+        items = [offline, online]
+        result = OnuRegistrationService(session_type=fake, readiness_timeout=0).register(make_connection(), items)
+        self.assertFalse(result.ok)
+        self.assertIn("验证成功 1 台", result.message)
+        self.assertIn("超时未上线 1 台", result.message)
+        expected = [cmd for item in items for cmd in driver.build_precheck_commands(item)]
+        expected.extend(cmd for item in items for cmd in driver.build_provision_commands(item))
+        expected.extend(driver.build_readiness_command(item) for item in items)
+        expected.extend(driver.build_verify_commands(online))
+        self.assertEqual(fake.commands, expected)
+
     def test_c300_cleanup_rejects_selected_onu_when_it_is_other_pon_or_online(self):
         driver = ZteC300OnuDriver()
         state = (
@@ -1078,9 +1104,171 @@ class ServiceTests(unittest.TestCase):
             if call[0] in {"execute", "execute_many"}
         ]
         self.assertEqual(
-            names_and_commands[:3],
-            [("execute", "precheck 3"), ("execute", "precheck 4"), ("execute_many", "provision 3")],
+            names_and_commands,
+            [
+                ("execute", "precheck 3"), ("execute", "precheck 4"),
+                ("execute_many", "provision 3"), ("execute_many", "provision 4"),
+                ("execute", "ready 3"), ("execute", "ready 4"),
+                ("execute", "verify 3"), ("execute", "verify 4"),
+            ],
         )
+
+    @staticmethod
+    def c600_batch(count=2):
+        # 同一个 ONU ID 在不同 PON 上独立注册、轮询和验证。
+        base = make_c600_request()
+        requests, responses = [], {}
+        for i in range(count):
+            path = f"1/1/{5 + i}"
+            serial = f"ZTEG{12345678 + i}"
+            requests.append(replace(base, onu=replace(
+                base.onu, pon_interface=f"gpon_olt-{path}", serial_number=serial,
+            )))
+            for command, output in c600_register_responses().items():
+                responses[command.replace("1/1/5", path).replace("ZTEG12345678", serial)] = (
+                    output.replace("1/1/5", path).replace("ZTEG12345678", serial)
+                )
+        return requests, FakeSession(responses)
+
+    def test_batch_only_rechecks_pending_and_waits_for_all_before_readback(self):
+        items, fake = self.c600_batch()
+        driver = ZteC600OnuDriver()
+        first, second = map(driver.build_readiness_command, items)
+        fake.responses[first] = ["%Error 222331: ONU data is null.", fake.responses[first]]
+        stop = threading.Event()
+        with patch.object(stop, "wait", return_value=False) as wait:
+            result = OnuRegistrationService(session_type=fake).register(make_connection(), items, cancel_event=stop)
+        self.assertTrue(result.ok, result.message)
+        wait.assert_called_once_with(3.0)
+        expected = [cmd for item in items for cmd in driver.build_precheck_commands(item)]
+        expected.extend(cmd for item in items for cmd in driver.build_provision_commands(item))
+        expected.extend([first, second, first])
+        expected.extend(cmd for item in items for cmd in driver.build_verify_commands(item))
+        self.assertEqual(fake.commands, expected)
+        self.assertEqual(result.commands, tuple(expected))
+
+    def test_batch_shares_one_minute_and_reports_all_three_outcomes(self):
+        items, fake = self.c600_batch(4)
+        driver = ZteC600OnuDriver()
+        first, second, third, fourth = map(driver.build_readiness_command, items)
+        fake.responses[first] = "1/1/5:55 enable disable OffLine XGS-PON"
+        fake.responses[fourth] = "1/1/8:55 enable disable OffLine XGS-PON"
+        fake.responses[driver.build_verify_commands(items[1])[0]] = "missing configuration"
+        logs = []
+        stop = threading.Event()
+        elapsed = 0.0
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+            return False
+
+        with patch("src.services.onu_registration_service.time") as clock, patch.object(stop, "wait", advance):
+            clock.monotonic.side_effect = lambda: elapsed
+            result = OnuRegistrationService(logger=logs.append, session_type=fake).register(
+                make_connection(), items, cancel_event=stop
+            )
+        self.assertEqual(elapsed, 60.0)
+        self.assertFalse(result.ok)
+        self.assertGreater(fake.commands.count(first), 1)
+        self.assertEqual(fake.commands.count(first), fake.commands.count(fourth))
+        self.assertEqual(fake.commands.count(second), 1)
+        self.assertEqual(fake.commands.count(third), 1)
+        verification = driver.build_verify_commands(items[1]) + driver.build_verify_commands(items[2])
+        self.assertEqual(fake.commands[-len(verification):], verification)
+        self.assertNotIn(driver.build_verify_commands(items[0])[0], fake.commands)
+        self.assertNotIn(driver.build_verify_commands(items[3])[0], fake.commands)
+        self.assertEqual(result.commands, tuple(fake.commands))
+        self.assertNotIn("write", fake.commands)
+        for outcome in ("验证成功 1 台", "回读失败 1 台", "超时未上线 2 台"):
+            self.assertIn(outcome, result.message)
+        for item, status in zip(items, ("超时未上线", "回读失败", "验证成功", "超时未上线")):
+            self.assertTrue(any(all(part in line for part in (
+                item.onu.serial_number, item.onu.pon_interface, "ONU ID 55", status,
+            )) for line in logs))
+
+    def test_batch_limits_slow_queries_to_time_remaining_after_provision(self):
+        items, fake = self.c600_batch()
+        driver = ZteC600OnuDriver()
+        first, second = map(driver.build_readiness_command, items)
+        elapsed = 0.0
+        budgets = []
+        execute = fake.execute
+
+        def slow_response(command, timeout=20, fail_on_cli_error=True):
+            nonlocal elapsed
+            if command == "end":
+                elapsed += 45
+            if command in (first, second):
+                budgets.append(timeout)
+                elapsed += 2
+            return execute(command, timeout, fail_on_cli_error)
+
+        fake.execute = slow_response
+        with patch("src.services.onu_registration_service.time") as clock:
+            clock.monotonic.side_effect = lambda: elapsed
+            result = OnuRegistrationService(session_type=fake, readiness_timeout=5).register(make_connection(), items)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(budgets, [5, 3])
+
+    def test_batch_deadline_does_not_report_unqueried_target_as_offline(self):
+        items, fake = self.c600_batch()
+        driver = ZteC600OnuDriver()
+        first, second = map(driver.build_readiness_command, items)
+        with patch("src.services.onu_registration_service.time") as clock:
+            clock.monotonic.side_effect = lambda: 1.0 if first in fake.commands else 0.0
+            result = OnuRegistrationService(session_type=fake, readiness_timeout=1).register(make_connection(), items)
+        self.assertFalse(result.ok)
+        self.assertNotIn(second, fake.commands)
+        self.assertIn(driver.build_verify_commands(items[0])[-1], fake.commands)
+        self.assertIn("验证成功 1 台", result.message)
+        self.assertIn("超时未上线 0 台", result.message)
+        self.assertIn("未查询 1 台", result.message)
+
+    def test_batch_readback_rejection_keeps_evidence_and_continues(self):
+        items, fake = self.c600_batch()
+        driver = ZteC600OnuDriver()
+        first, second = map(driver.build_verify_commands, items)
+        fake.fail_once = first[1]
+        result = OnuRegistrationService(session_type=fake).register(make_connection(), items)
+        self.assertFalse(result.ok)
+        self.assertIn("回读失败 1 台", result.message)
+        self.assertIn("验证成功 1 台", result.message)
+        self.assertIn("\n\n%Error\n\n", result.output)
+        self.assertEqual(result.commands, tuple(fake.commands))
+        self.assertNotIn(first[2], fake.commands)
+        self.assertIn(second[-1], fake.commands)
+
+    def test_batch_connection_loss_aborts_remaining_readbacks(self):
+        items, fake = self.c600_batch()
+        first, second = map(ZteC600OnuDriver().build_verify_commands, items)
+        execute = fake.execute
+
+        def disconnected(command, timeout=20, fail_on_cli_error=True):
+            if command == first[1]:
+                raise ConnectionError("连接中断")
+            return execute(command, timeout, fail_on_cli_error)
+
+        fake.execute = disconnected
+        result = OnuRegistrationService(session_type=fake).register(make_connection(), items)
+        self.assertFalse(result.ok)
+        self.assertIn("连接中断", result.message)
+        self.assertNotIn(second[0], fake.commands)
+        self.assertNotIn("write", fake.commands)
+        self.assertTrue(fake.closed)
+
+    def test_batch_stop_while_waiting_skips_readback(self):
+        items, fake = self.c600_batch()
+        driver = ZteC600OnuDriver()
+        fake.responses[driver.build_readiness_command(items[0])] = "not ready"
+        stop = threading.Event()
+        with patch.object(stop, "wait", return_value=True):
+            result = OnuRegistrationService(session_type=fake).register(make_connection(), items, cancel_event=stop)
+        self.assertFalse(result.ok)
+        self.assertIn("停止", result.message)
+        self.assertIn(driver.build_readiness_command(items[1]), fake.commands)
+        self.assertNotIn(driver.build_verify_commands(items[1])[0], fake.commands)
+        self.assertTrue(fake.closed)
 
     def test_c600_allows_explicit_independent_write(self):
         fake = FakeSession()
@@ -1368,19 +1556,27 @@ class EditedRegistrationTests(unittest.TestCase):
         driver.validate_verification.assert_not_called()
         self.assertTrue(fake.closed)
 
-    def test_edited_batch_verification_failure_stops_before_next_target(self):
+    def test_edited_batch_readback_failure_continues_after_all_plans_sent(self):
         items = self.c300_batch()
         plans = tuple(self.prepare(item) for item in items)
         driver = self.batch_driver()
-        driver.validate_verification.return_value = ["unexpected business readback"]
+        driver.validate_verification.side_effect = [["unexpected business readback"], []]
         fake = FakeSession()
+        logs = []
         with patch("src.services.onu_registration_service.driver_for_family", return_value=driver):
-            result = OnuRegistrationService(session_type=fake).register(
+            result = OnuRegistrationService(session_type=fake, logger=logs.append).register(
                 make_connection(), items, command_plans=plans
             )
         self.assertFalse(result.ok)
-        self.assertNotIn("onu 4 type SD-41 sn GPONA62D6F79", fake.commands)
-        self.assertEqual(driver.validate_verification.call_count, 1)
+        self.assertEqual(fake.commands[2:-4], list(plans[0].commands + plans[1].commands))
+        self.assertEqual(fake.commands[-4:], [
+            "ready GPONA62D6F78", "ready GPONA62D6F79", "verify GPONA62D6F78", "verify GPONA62D6F79",
+        ])
+        self.assertEqual(driver.validate_verification.call_count, 2)
+        self.assertIn("回读失败 1 台", result.message)
+        self.assertIn("验证成功 1 台", result.message)
+        self.assertTrue(any("GPONA62D6F78" in line and "unexpected business readback" in line for line in logs))
+        self.assertNotIn("write", fake.commands)
 
     def test_edited_batch_cancellation_stops_before_next_target(self):
         items = self.c300_batch()
