@@ -1,20 +1,16 @@
 # 项目交接状态
 
-2026-12-14，标准 Qt 构建已接入启动器依赖隔离、安装与卸载复用内嵌启动器、体积报告和 60 MiB 告警。源码与临时 NSIS 样例已核对，保留内置飞书 SDK。新正式包体积、安装和卸载运行结果待验证。见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。
+2026-12-14，[DUTPilot V1.3.4](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.4) 已发布为唯一 Latest。标准安装包为 60.80 MiB，较上版减少约 35.9%，保留离线安装与飞书 SDK。草稿附件大小和摘要已核对，按新流程不再做发布后下载复验。首次从便携版手动迁移，安装版使用[检查更新](Cheating_machine_execution_tool/line_check_assistant_README.md#安装版更新)。
 
-2026-12-14，源码版飞书群聊、单聊及钉钉群聊直连已按会话通知更新 AI 卡片，主执行日志可区分卡片创建、投递、更新和收尾故障。实际平台权限、模板和客户端显示待现场复验，见[配置说明](Cheating_machine_execution_tool/line_check_assistant_README.md)与[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)。
+本地正式包在主源码目录 `dist/qt-v1.3.4-5ce46de9-r3/`。前两批移动目录失败，未发布。标准构建已清理登记的 V1.3.3 批次，跳过占用中的旧程序。安装、更新、回退及卸载仍待异机验收。三档 Qt 分批复验结果、间歇性超时和构建细节见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。
 
-2026-12-14，源码版钉钉和飞书 AI 回复已修复短密码误遮挡版本号、编译时间和 DUT 编号的问题。回复直接省略凭证，普通回复、流式卡片和降级发送待现场复验，见[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)。
+2026-12-14，V1.3.4 飞书群聊、单聊及钉钉群聊直连已按会话通知更新 AI 卡片，主执行日志可区分卡片创建、投递、更新和收尾故障。实际平台权限、模板和客户端显示待现场复验，见[配置说明](Cheating_machine_execution_tool/line_check_assistant_README.md)与[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-14，源码版飞书回复已可兼容未填密钥的备用模型。飞书群聊、单聊和钉钉本机直连在未手动选择且只有一个可用项目时自动匹配本次问题。已手选项目失效时须重新选择。真实平台收发待复验，见[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)。
+2026-12-14，V1.3.4 钉钉和飞书 AI 回复已修复短密码误遮挡版本号、编译时间和 DUT 编号的问题。回复直接省略凭证，普通回复、流式卡片和降级发送待现场复验，见[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-14，源码版 C300/C600 批量注册在全部配置下发后统一轮询上线，整批共用 60 秒，逐台回读已上线目标并汇总。单台注册不变。真实 OLT 复验见[验收基线 §2.10、§3](ACCEPTANCE_BASELINE.md)。
+2026-12-14，V1.3.4 飞书回复已可兼容未填密钥的备用模型。飞书群聊、单聊和钉钉本机直连在未手动选择且只有一个可用项目时自动匹配本次问题。已手选项目失效时须重新选择。真实平台收发待复验，见[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-14，[V1.3.3 Windows 安装版](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.3) 已发布为 GitHub 唯一正式版，包含 C600 注册回读与预览修复。公开下载和源码更新客户端复验通过。首次从便携版手动迁移，后续使用[安装版更新](Cheating_machine_execution_tool/line_check_assistant_README.md#安装版更新)。异机安装、回退、卸载与现场 ONU 复验待确认。
-
-2026-12-14，已清理三处工作树的 51 项旧构建，当时保留的本地 v1.3.2 构建已在 V1.3.3 验包后按登记清理。旧记录中的本地构建链接仅作历史参考。主工作树的 `dist/LineCheckAssistant.exe` 仍在运行，已登记 SHA256，后续成功构建会在它退出后复核清理。标准构建以后只在当前工作树清理已登记且未变动的低版本产物，详见[构建说明](README.md)。
-
-本地 V1.3.3 成品位于主源码目录 `dist/qt-v1.3.3-4b1ff69b/`。见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)及[现场复验清单](ACCEPTANCE_BASELINE.md#3-待确认--疑似过时内容)。
+2026-12-14，V1.3.4 C300/C600 批量注册在全部配置下发后统一轮询上线，整批共用 60 秒，逐台回读已上线目标并汇总。单台注册不变。真实 OLT 复验见[验收基线 §2.10、§3](ACCEPTANCE_BASELINE.md)。
 
 2026-12-13，Qt 本地 AI 会话和诊断报告采用重点优先排版。报告把模型摘要、临时操作恢复和现场确认分开展示。参见[阅读 AI 回复与诊断报告](Cheating_machine_execution_tool/line_check_assistant_README.md#阅读-ai-回复与诊断报告)。真实模型输出和现场阅读体验待复验。
 
@@ -34,7 +30,7 @@
 
 2026-12-08，DUTPilot V1.3.0 Qt 便携版已发布为 GitHub Latest。首次从旧版升级需完整解压 ZIP 后运行目录内的 `DUTPilot.exe`。公开下载与源码更新客户端均已验证，目标电脑启动及现场设备复验待确认。[下载 V1.3.0](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.0)
 
-2026-12-14，Git 普通提交按暂存内容判定，含主干发布记录在内的纯文档提交走快速门禁。代码、混合变更、合并和未知输入走完整门禁。以下为 2026-12-08 的历史验证记录。原工作区上一次完整提交 `185eaba5`：3,819 项（9 跳过）、286 项指定回归、八类门禁通过。新门禁在独立临时仓库实测快速 161 项通过（64.49 秒），真实提交复用快速凭证（11.15 秒）；本轮未暂存、提交或执行新一轮完整基线。见[规则和验证证据](docs/GIT_VALIDATION_LEVELS.md)。
+2026-12-14，门禁规则 `0f6d980c` 通过完整门禁。普通提交按暂存内容判定，主干发布记录等纯文档提交走快速门禁。代码、混合变更、合并和未知输入走完整门禁。见[分级验证说明](docs/GIT_VALIDATION_LEVELS.md)。
 
 2026-12-08，Qt 实时监控已接入 ra0 首次异常、串口崩溃和启动时间线。操作员可在报告中带教，并将经对照回放确认的只读方法用于同软件平台的其他项目。真实 DUT 复验待办。见[实施及验证记录](docs/incident-learning/REPORT.md)。
 
