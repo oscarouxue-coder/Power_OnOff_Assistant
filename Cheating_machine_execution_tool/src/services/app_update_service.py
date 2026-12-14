@@ -9,6 +9,7 @@ import zipfile
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
+from src.core.setup_package import SETUP_NAME, read_setup
 
 from src.core.github_release_client import (
     DownloadCancelled,
@@ -125,14 +126,12 @@ class AppUpdateService:
         if latest_key <= current_key:
             return AppUpdateCheckResult(status=UpdateCheckStatus.UP_TO_DATE, **common)
 
-        package_asset = self._asset_from_payload(payload, PORTABLE_ZIP_NAME)
-        checksum_asset = self._asset_from_payload(payload, PORTABLE_ZIP_SHA256_NAME)
-        package_name, checksum_name = PORTABLE_ZIP_NAME, PORTABLE_ZIP_SHA256_NAME
-        # Only a release without either new-name asset may use the legacy pair.
-        if package_asset is None and checksum_asset is None:
-            package_name, checksum_name = LEGACY_PORTABLE_ZIP_NAME, LEGACY_PORTABLE_ZIP_SHA256_NAME
+        for package_name in (SETUP_NAME, PORTABLE_ZIP_NAME, LEGACY_PORTABLE_ZIP_NAME):
+            checksum_name = package_name + '.sha256.txt'
             package_asset = self._asset_from_payload(payload, package_name)
             checksum_asset = self._asset_from_payload(payload, checksum_name)
+            if package_asset or checksum_asset:
+                break
         missing = [
             name
             for name, asset in (
@@ -143,6 +142,8 @@ class AppUpdateService:
         ]
         if missing:
             raise AppUpdateError("最新版本发布不完整，缺少附件：" + "、".join(missing))
+        if package_name == SETUP_NAME and not package_asset.size:
+            raise AppUpdateError("安装包缺少有效的发布大小。")
         self._raise_if_cancelled(cancel_event)
         try:
             log(f"[检查更新] GET {checksum_asset.download_url}；更新包：{package_name}")
@@ -177,8 +178,10 @@ class AppUpdateService:
             raise AppUpdateError("更新包缺少有效的 SHA256，未开始下载。")
 
         final_path = Path(destination)
-        if final_path.suffix.lower() != ".zip":
-            raise AppUpdateError("更新包必须保存为 .zip 文件。")
+        setup = update.package_asset.name == SETUP_NAME
+        suffix = '.exe' if setup else '.zip'
+        if final_path.suffix.lower() != suffix:
+            raise AppUpdateError(f"更新包必须保存为 {suffix} 文件。")
         if final_path.exists() and not overwrite:
             raise AppUpdateError(f"目标文件已存在：{final_path}")
         if not final_path.parent.is_dir():
@@ -241,8 +244,14 @@ class AppUpdateService:
                             )
                         )
             if digest.hexdigest().lower() != update.expected_sha256.lower():
-                raise AppUpdateError("更新包 SHA256 校验失败，未生成最终 ZIP。")
-            if not zipfile.is_zipfile(part_path):
+                raise AppUpdateError("更新包 SHA256 校验失败，未生成最终文件。")
+            if setup:
+                try:
+                    read_setup(part_path, update.latest_version.lstrip('vV'), update.expected_sha256,
+                               check=lambda: self._raise_if_cancelled(cancel_event))
+                except ValueError as error:
+                    raise AppUpdateError(str(error)) from error
+            elif not zipfile.is_zipfile(part_path):
                 raise AppUpdateError("更新包不是有效的 ZIP 文件，未生成最终 ZIP。")
             self._raise_if_cancelled(cancel_event)
             if final_path.exists() and not overwrite:

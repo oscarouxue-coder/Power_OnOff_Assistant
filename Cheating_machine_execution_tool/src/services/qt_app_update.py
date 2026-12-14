@@ -9,6 +9,7 @@ import threading
 from typing import Optional
 
 from src.models.app_update import AppUpdateProgress
+from src.core.setup_package import SETUP_NAME
 from src.services.app_update_service import AppUpdateCancelled, AppUpdateError, AppUpdateService
 
 
@@ -114,8 +115,10 @@ class QtAppUpdate:
             else:
                 update, destination, overwrite = arguments
                 if task.kind == 'cache':
-                    destination = self.portable.cache_path(update.latest_version)
+                    destination = self.portable.cache_path(update.latest_version, update.package_asset.name == SETUP_NAME)
                     destination.parent.mkdir(parents=True, exist_ok=True)
+                elif self.portable and self.portable.root in destination.resolve().parents:
+                    raise AppUpdateError('请另存到程序目录以外的位置')
                 self._write_log(f'[检查更新] 开始下载 {update.latest_version}。')
                 value = service.download_update(update, destination, task.cancel, task.report, overwrite=overwrite, log=self._write_log)
                 if task.kind == 'cache':

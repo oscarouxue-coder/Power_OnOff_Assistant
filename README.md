@@ -4,9 +4,9 @@
 
 ## 产品名称与旧版升级
 
-2026-11-17起，产品名称统一为 **DUTPilot**，窗口标题显示名称和版本号。后续标准构建交付`DUTPilot.exe`及`DUTPilot_portable.zip`，发布附件仍仅为完整ZIP和对应`.sha256.txt`。本次仅改源码和构建规则，V1.2.10版本号及现有线上发布保持。
+**DUTPilot** 自 V1.3.3 起，Windows 正式版使用中文安装向导。首次安装下载 `DUTPilot_Setup.exe` 和 `DUTPilot_Setup.exe.sha256.txt`，核对摘要后在目标电脑安装。已经发布的 V1.3.2 仍是便携版。
 
-旧版更新客户端无法识别新附件名，首次升级须从现有GitHub Releases页面手动下载完整ZIP；新版客户端兼容新旧附件名。首次手动过渡前退出程序并备份旧目录、配置及独立项目，完整解压新包，按[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md)恢复或导入配置、打开原项目。构建脚本、`LineCheckAssistant` 本机数据目录和构建环境路径继续沿用。
+旧版无法通过内置更新切换到安装版。请先安全退出并备份旧目录、配置和独立项目，再手动运行首个正式安装包。沿用 `LineCheckAssistant` 本机数据目录和构建环境路径。详见[安装、更新与卸载](Cheating_machine_execution_tool/line_check_assistant_README.md#安装版更新)。
 
 ## 从这里开始
 
@@ -129,7 +129,13 @@ cd .\Cheating_machine_execution_tool
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant.ps1
 ```
 
-脚本首次自动在`%LOCALAPPDATA%\LineCheckAssistant\qt-build-py39`创建独立环境并联网安装锁定依赖；以后复用并检查该环境。正式打包前必须使用通过完整 Git 提交门禁的候选（快速门禁不足），脚本检查存在 HEAD 且全仓库无暂存、未暂存或未追踪改动（忽略正常 Git 忽略项），并在环境准备后及产物核验后复核同一提交及干净状态。每次检查版本、隔离状态和依赖，不再重复运行完整基线；任一步失败即停止构建，不跳过门禁或回退全局环境。其他电脑克隆已完整验证的交付提交后的干净仓库可直接打包，无需本机历史提交凭证；构建脚本不能自动证明历史提交实际通过过本地钩子。使用脚本相对位置解析工程路径，支持移动目录、换盘符、中文及空格路径。每次输出独立目录，保留旧包及正在运行的旧程序。
+脚本首次自动在`%LOCALAPPDATA%\LineCheckAssistant\qt-build-py39`创建独立环境并联网安装锁定依赖；以后复用并检查该环境。正式打包前必须使用通过完整 Git 提交门禁的候选（快速门禁不足），脚本检查存在 HEAD 且全仓库无暂存、未暂存或未追踪改动（忽略正常 Git 忽略项），并在环境准备后及产物核验后复核同一提交及干净状态。每次检查版本、隔离状态和依赖，不再重复运行完整基线；任一步失败即停止构建，不跳过门禁或回退全局环境。其他电脑克隆已完整验证的交付提交后的干净仓库可直接打包，无需本机历史提交凭证；构建脚本不能自动证明历史提交实际通过过本地钩子。使用脚本相对位置解析工程路径，支持移动目录、换盘符、中文及空格路径。每次构建使用独立输出目录。
+
+**本地旧版清理**　验包和最终 Git 检查都通过后，脚本在本次 `build` 批次目录写入 `.dutpilot-build.json`，记录版本、相对输出路径和文件摘要。随后只在当前工作树永久删除已登记且版本号更低的 `build` 和 `dist` 批次，不经过回收站。需要长期留存的旧包请提前复制到构建目录之外。默认时间戳目录和自定义目录采用相同规则。
+
+同版重建和更高版本会保留。没有登记记录、文件有改动、存在链接、受 Git 跟踪或正在使用的批次不清理，也不会关闭旧程序。遇到占用等问题会显示原因，后续成功构建会再次检查。构建失败和 `-CheckOnly` 不触发清理。GitHub Release 仍按单独的发布流程处理。
+
+本次迁移遗留的 `dist/LineCheckAssistant.exe` 单独按本机 `build/.dutpilot-legacy.sha256` 登记。仅在构建 v1.3.2 或更新版本成功、原程序已退出且摘要一致时删除该文件和登记记录。其他电脑没有这条记录时不处理同名文件。
 
 如果Python不在PATH且没有`py`启动器，在构建命令末尾加`-BasePython "实际安装目录\python.exe"`。若希望使用另一个独立环境，加`-PythonExecutable "新环境目录\Scripts\python.exe"`，脚本仍会自动准备并严格检查它。环境被装入额外库时会拒绝构建；可指定新的环境目录重新准备，不改全局Python。
 
@@ -139,9 +145,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant.ps1 -CheckOnly
 ```
 
-标准脚本默认构建 Qt，显式参数 `-Gui Qt` 仍可使用。`-Gui Tk` 会提示旧构建已退役并退出。每次在 `dist/qt-<构建批次>/` 下生成完整便携目录、ZIP、SHA256 和构建报告。脚本核验 EXE/PYZ、Qt 插件与动态库、ZIP 内容和哈希。交付时将 ZIP 完整解压，在目标电脑上运行 `DUTPilot_portable/DUTPilot.exe`。[Qt 构建与验证](Cheating_machine_execution_tool/validation/pyside6_migration_20261118/QT_DIRECTORY_BUILD_REPORT.md)
+标准脚本默认构建 Qt，拒绝退役的 `-Gui Tk`。每次在 `dist/qt-<构建批次>/` 下保留完整便携目录、ZIP、SHA256 和构建报告。原有 EXE/PYZ、Qt 插件、运行文件清单、脱敏配置和 ZIP 检查通过后才制作安装包。静态检查安装器图标、版本、普通用户权限、嵌入 ZIP 逐字节一致性和最终 SHA256，通过后才可进入最终 Git 复核与本地清理。打包机不运行安装器、卸载器或新程序。
 
-后续标准 Qt 包的根部 `DUTPilot.exe` 为固定启动入口，Qt 程序和资源按版本放在 `versions/`。构建同时校验启动器、实际运行 EXE/PYZ、运行文件清单及完整 ZIP。旧客户端首次需手动完整解压，后续从工作台选择「重启并更新」。[便携版更新](Cheating_machine_execution_tool/line_check_assistant_README.md#便携版更新)
+`-CheckOnly` 和标准构建会准备 [NSIS 3.13](https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/) 编译器，无需系统安装。可预先将官方 `nsis-3.13.zip` 放到 `%LOCALAPPDATA%\LineCheckAssistant\build-tools`，校验 SHA256 `ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8`。缓存缺失时自动下载，每次从已核验的 ZIP 临时解压编译器。预检不制作安装包。安装器格式和所需启动器接口均从 1 开始，今后若变更启动器接口须提高新包所需版本，让旧端提示手动覆盖安装。
+
+安装包专项和目标电脑复验见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。
 
 当前标准规格为 `DUTPilotQt.spec`。旧版 Tk 构建规格已从当前源码移除，复现历史构建时使用对应的历史 Git 提交。旧主程序源码退役以[依赖和业务回归核对](docs/TK_RETIREMENT_AUDIT.md)为准。
 
@@ -149,14 +157,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant
 
 标准构建同时生成全部人工确认案例及修订快照 `CONFIRMED_CASES.json`，包含停用记录，同一份快照随EXE和便携ZIP交付。来源为当前Windows用户的共用案例库及迁入的旧AI/项目库；导出失败阻止构建，空库可生成空快照。包校验核对EXE/ZIP内快照与构建快照一致并记录案例数、修订数及SHA256。目标电脑的AI服务启动后只补充新案例，保留本地修订、停用和删除结果；共用库位置与备份方法见操作员说明。不复制整个AI数据库，GitHub附件仍仅为以下两份。
 
-从2026-11-05确认后的下一次构建/发布开始，GitHub Release只上传同一次构建输出的两个文件：
+从首个安装版起，GitHub Release 只上传同一次标准构建的两个文件。
 
-- `DUTPilot_portable.zip`
-- `DUTPilot_portable.zip.sha256.txt`
+- `DUTPilot_Setup.exe`
+- `DUTPilot_Setup.exe.sha256.txt`
 
-构建脚本完成后会单独列出这两个待上传路径。本地仍保留完整EXE、便携目录、校验文件和构建报告；版本说明、第三方声明及EXE校验文件随ZIP提供，不再作为独立附件上传。公开发布说明统一指引下载完整ZIP及ZIP校验文件，不再提供单独EXE下载说明。
+本地保留已验的便携 ZIP 作为安装器的内嵌资源，版本说明、第三方声明和启动器校验文件随包提供。对外说明只指引下载安装包和对应校验文件，首次从便携版手动迁移。程序内更新按数据读取资源，不执行下载的安装器。
 
-发布顺序：创建草稿并上传两个附件 → 核对大小/SHA256 → 发布并设为Latest → 匿名完整下载校验两个附件并验证源码更新客户端 → 删除旧Release及附件；Git标签与源码历史保留。更新客户端已支持两附件发布，无需修改接口；构建脚本仍只负责本地构建，不自动上传。V1.2.6及其六份附件、历史发布记录保持原样。
+发布顺序：创建草稿并上传两个附件 → 核对大小/SHA256 → 发布并设为Latest → 匿名完整下载校验两个附件并验证源码更新客户端 → 删除旧Release及附件；Git标签与源码历史保留。验证安装包及其校验文件配对、检查新版本和同版、实际下载与内嵌 ZIP 一致性。构建脚本仍只负责本地构建，不自动上传。V1.2.6及其六份附件、历史发布记录保持原样。
 
 ## 文档职责
 
@@ -183,7 +191,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant
 
 - 按负责人要求，`Cheating_machine_execution_tool/Auto_power_on_off_tool/config/` 下所有配置与源码文件均纳入 Git 跟踪，包括本机配置；后续新增配置可正常加入跟踪，自动生成的 Python 缓存仍按通用规则忽略。
 - `build/`、`dist/`、日志和测试结果是生成物，不提交 Git。
-- 打包后不得在当前 PC 运行 `dist/DUTPilot.exe`；只确认打包成功并报告输出路径。
+- 打包后不得在当前 PC 运行安装器、卸载器或新生成的 DUTPilot.exe，仅做静态核验并报告产物路径。
 - 上述配置按负责人要求原样纳入跟踪；其中的 webhook、密码或其他凭据不要额外复制到文档、日志或提交说明；配置模板化与凭据轮换应作为单独任务处理。
 
 中兴C300： 

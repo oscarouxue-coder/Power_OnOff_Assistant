@@ -1,5 +1,9 @@
 # Third-party notices
 
+The Windows installer and uninstaller use NSIS 3.13 (Nullsoft Scriptable Install System).
+See [NSIS licensing](https://nsis.sourceforge.io/License). The compiler is a build tool
+and is kept outside the application directory.
+
 This file records the direct runtime dependencies declared in `requirements.txt` for the current DUTPilot source. It is a release checklist input, not evidence that every required license text has already been bundled.
 
 - pySerial 3.5 — BSD-3-Clause License, Copyright (c) 2001-2020 Chris Liechti.

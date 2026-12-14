@@ -1,10 +1,101 @@
 # 开发记录
 
+## 2026-12-14 - 准备 DUTPilot V1.3.3 安装版
+
+- 类型　功能、构建、测试、文档
+- 背景　后续只公开 Windows 安装程序和校验文件，旧便携用户首次手动迁移。保留工作区、单实例保护、项目会话与启动失败回退。
+- 完成内容　标准 Qt 构建增加 NSIS 3.13 环境、中文向导和静态验包。登记当前用户程序、快捷方式及卸载入口。支持同版修复、覆盖升级、禁止降级、回退后同步显示版本。内置更新复核安装器和内嵌 ZIP，只提取运行文件。AI 只能检查和下载。安装、卸载遵守工作台互斥保护，保留用户文件。
+- 修改文件（含复用的旧构建清理脚本，只列本轮安装版涉及的文件）
+  - `.claude/skills/line-check-dev/SKILL.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `AGENTS.md`
+  - `CAPABILITY_COVERAGE.md`
+  - `DEVELOPMENT_LOG.md`
+  - `PROJECT_STATUS.md`
+  - `README.md`
+  - `docs/WINDOWS_INSTALLER_ACCEPTANCE.md`
+  - `Cheating_machine_execution_tool/THIRD_PARTY_NOTICES.md`
+  - `Cheating_machine_execution_tool/build_line_check_assistant.ps1`
+  - `Cheating_machine_execution_tool/line_check_assistant/packaging_assets/QT_VERSION_INFO.txt`
+  - `Cheating_machine_execution_tool/line_check_assistant/packaging_specs/DUTPilot.nsi`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `Cheating_machine_execution_tool/run_dutpilot_launcher.py`
+  - `Cheating_machine_execution_tool/scripts/build_setup.py`
+  - `Cheating_machine_execution_tool/scripts/capability_gui_actions.json`
+  - `Cheating_machine_execution_tool/scripts/retire_old_builds.py`
+  - `Cheating_machine_execution_tool/scripts/verify_baseline.py`
+  - `Cheating_machine_execution_tool/scripts/verify_capability_coverage.py`
+  - `Cheating_machine_execution_tool/scripts/verify_qt_migration.py`
+  - `Cheating_machine_execution_tool/scripts/verify_slim_package.py`
+  - `Cheating_machine_execution_tool/src/core/setup_package.py`
+  - `Cheating_machine_execution_tool/src/services/app_update_service.py`
+  - `Cheating_machine_execution_tool/src/services/capability_update_service.py`
+  - `Cheating_machine_execution_tool/src/services/portable_update.py`
+  - `Cheating_machine_execution_tool/src/services/qt_app_update.py`
+  - `Cheating_machine_execution_tool/src/services/windows_install.py`
+  - `Cheating_machine_execution_tool/src/ui/qt/app_update_dialog.py`
+  - `Cheating_machine_execution_tool/tests/qt_workbench_probe.py`
+  - `Cheating_machine_execution_tool/tests/setup_archive_probe.py`
+  - `Cheating_machine_execution_tool/tests/test_application_icon_package.py`
+  - `Cheating_machine_execution_tool/tests/test_capability_application.py`
+  - `Cheating_machine_execution_tool/tests/test_portable_release.py`
+  - `Cheating_machine_execution_tool/tests/test_retire_old_builds.py`
+  - `Cheating_machine_execution_tool/tests/test_windows_install.py`
+  - `.vscode/launch.json`
+  - `Cheating_machine_execution_tool/line_check_assistant/packaging_assets/QT_PE_VERSION.txt`
+  - `Cheating_machine_execution_tool/src/ui/qt/application.py`
+  - `Cheating_machine_execution_tool/tests/test_app_update.py`
+- 验证方法　见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。执行环境预检、局部编译、能力覆盖更新与检查、专项回归、临时安装包静态检查、Qt 私有桌面验证及差异检查。
+- 验证结果　构建环境通过。首轮安装测试受现场实例锁影响，改用隔离锁命名空间并保留互斥断言。临时 Git 仓库隔离外部 Git 环境。补齐验包样例中的安装模块并同步能力清单生成内容后，9 组 132 项通过。锁定构建环境的双版本安装包样例专项另 1 项通过。3 项更新界面用例在 100%、125%、150% 各独立通过。
+- 发布范围　按负责人要求纳入下方已记录的 C600 组播回读与 ONU 注册预览修复、旧构建清理。同步版本、PE、VS Code 与测试期望，更新能力覆盖。V1.3.3 的 3 项更新和 3 项 ONU 界面专项在三个缩放档位各通过 6 项。首轮 Qt 整组 100% 通过，125%、150% 会话管理刷新等待超时。125% 已整组复验通过，150% 单项通过，整组结果及截图清理随发布记录补充。
+- 后续待办　进入正式 Git 提交门禁、标准构建及公开附件验证。未在打包机运行新程序，不替代异机和真实设备验收。
+
+## 2026-12-14 - 修复 C600 组播回读和注册预览提示
+
+- 类型　BUG 修复
+- 背景　同一 VPort 先返回空接口段，随后在 MSAN 段返回正确的组播转换。原校验只读首段，误报缺少转换。另一次预览因网络侧缺少 VLAN 600 可复现，原主日志仅记录 `CapabilityError`，无法从原日志单独确认当次输入。
+- 完成内容　逐段核对目标 IPTV VPort 的 MVLAN 600 转换，拒绝借用其他端口或全局规则、错误目标和同源冲突。Qt 注册预览窗口、执行日志和归档采用同一条校验提示，格式错误显示映射实际行号，命令校验不再误报第 1 行。未知异常仅保留类型。未改设备命令、确认、草稿保存或写入流程。
+- 修改文件
+  - `Cheating_machine_execution_tool/src/core/zte_c600_onu.py`
+  - `Cheating_machine_execution_tool/src/services/qt_onu_registration.py`
+  - `Cheating_machine_execution_tool/src/services/qt_workspace_adapter.py`
+  - `Cheating_machine_execution_tool/tests/test_onu_vlan_translation.py`
+  - `Cheating_machine_execution_tool/tests/test_qt_onu_query.py`
+  - `Cheating_machine_execution_tool/tests/test_qt_workspace_adapter.py`
+  - `Cheating_machine_execution_tool/tests/qt_workbench_probe.py`
+  - `Cheating_machine_execution_tool/line_check_assistant_README.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `.claude/plans/c600-multicast-readback.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法　在主源码目录对上述七个 Python 文件运行 `python -X utf8 -m py_compile`。执行 `python -X utf8 scripts/run_tests.py test_onu_vlan_translation test_onu_registration_service test_onu_command_edit_service test_onu_batch_registration_service test_qt_onu_query test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_onu_preview_error_is_consistent_in_receipt_display_and_archive test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_health_tracks_actual_log_failure_and_recovery_separately_from_task_logs test_qt_workspace_adapter.QtWorkspaceAdapterTests.test_dut_log_projection_preserves_archive_and_physical_outputs`、`python -X utf8 scripts/run_tests.py test_capability_onu test_onu_registration_store`、`python -X utf8 scripts/verify_capability_coverage.py` 和 `git diff --check`。用 `run_gui_child` 在 Qt 私有桌面按 100%、125%、150% 运行 `qt_workbench_probe.QtProjectWorkspaceTests` 中的 ONU 注册预览、发现与停止、C300 清理确认三项。无过程 PNG。
+- 验证结果　新增回归在修复前复现误判和日志问题。修复后两批专项分别通过 156 项和 19 项，Qt 三档各 3 项通过，离屏守卫、编译、能力清单及差异检查通过。现场原始四组回读离线校验通过，删除、改错、挪到其他端口、追加冲突规则四个反例均被拒绝。仅执行相关检查，未运行完整基线，未提交、打包或连接实际 OLT。
+- 后续待办　由负责人现场复验网络侧 600 与 ONU 侧 3300 的注册回读、IGMP 加入与离开、持续播放和切台。
+
 ## 2026-12-14 - 发布 DUTPilot V1.3.2 Qt 便携版
 
 - 已将源码与本地构建记录同步到 main。标签 `v1.3.2` 指向构建提交 `cf334b1d7bccf80260979dcf1443f5388a0dfe32`。复用 12 月 13 日的标准构建，重新比对 ZIP 内 261 个文件，均与便携目录一致。
 - [V1.3.2 正式版](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.2) 只上传完整 ZIP（70,784,832 字节）及校验文件（89 字节）。首次 ZIP 上传超时，确认草稿未留同名附件后重新上传。草稿附件与匿名完整下载的大小和 SHA256 均与本地一致，ZIP SHA256 为 `94a8b5b311e17822c42e27d679608c3f9628f19bf754797fa6aa41576f66f58c`。
 - 源码更新客户端以 1.3.1 检出、实际下载并校验新版，以 1.3.2 查询返回已是最新。匿名版本查询限流期间保留旧版，额度恢复后以默认客户端复验通过。随后移除 V1.3.1 Release 及附件，复核仅保留 V1.3.2 Latest，标签和源码历史保留。证据见主源码目录 `validation/releases/v1.3.2-cf334b1d/publication.json`。未运行新 EXE，现场验收状态不变。
+
+## 2026-12-14 - 清理旧版构建并接入自动清理
+
+- 类型　构建、测试、文档
+- 背景　负责人确认永久删除早于 v1.3.2 的本地产物，本次包含两个关联工作树，后续限执行构建的工作树。
+- 完成内容　核对版本、Git 跟踪、链接、占用和文件摘要，逐文件比对 28 份旧 ZIP 和便携目录。主工作树删除 47 项，另两个工作树各删除 2 项，合计 6,422,871,377 字节。原 v1.3.2 文件逐项不变，已在其中间目录补登记。旧版 `dist/LineCheckAssistant.exe`（63,275,835 字节）有三个进程使用，保留程序和进程，在本机 `build/.dutpilot-legacy.sha256` 登记原文件摘要。
+- 构建规则　验包和最终 Git 复核成功后登记版本、相对路径及文件清单，只删除低版本且清单完整匹配的批次。跳过占用、链接、受 Git 跟踪及发生变动的产物。失败和预检不触发清理。仅本地清理，保留历史报告、工作树、Git 标签和发布记录。
+- 修改文件
+  - `Cheating_machine_execution_tool/build_line_check_assistant.ps1`
+  - `Cheating_machine_execution_tool/scripts/retire_old_builds.py`
+  - `Cheating_machine_execution_tool/tests/test_retire_old_builds.py`
+  - `AGENTS.md`
+  - `.claude/skills/line-check-dev/SKILL.md`
+  - `README.md`
+  - `PROJECT_STATUS.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法　在主源码目录执行 `python -m py_compile scripts/retire_old_builds.py tests/test_retire_old_builds.py`、`python -X utf8 scripts/run_tests.py test_retire_old_builds test_portable_release -v`、`git diff --check`。另在临时 Git 仓库用锁定环境运行标准脚本的清理片段，输入真实 v1.3.2 副本和模拟 v1.3.3 数据。
+- 验证结果　初次离屏预检未能识别动态复制的 Python 子进程入口，测试改用隔离目录内的进程内入口。复测 17 项全部通过，离屏预检和运行守卫通过，未生成截图。独立模拟仅删除 v1.3.2 副本。实际保留包的 ZIP 和启动器 SHA256 与原记录一致。未重新打包、启动 EXE、提交或运行完整基线，不改变现场验收结论。
+- 后续待办　旧程序退出后，当前工作树下一次成功构建 v1.3.2 或更新版本时自动复核并清理该 EXE。
 
 ## 2026-12-13 - DUTPilot V1.3.2 Qt 便携版本地构建完成
 

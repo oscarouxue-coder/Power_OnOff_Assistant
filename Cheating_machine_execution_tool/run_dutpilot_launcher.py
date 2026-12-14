@@ -9,6 +9,7 @@ import uuid
 
 from src.core.host_resource_lock import HostResourceBusy, HostResourceLock
 from src.services.portable_update import PortableUpdate, atomic_record, read_record
+from src.services.windows_install import maintenance, sync_version
 
 
 def spawn(path, arguments, token='', notice=''):
@@ -26,10 +27,19 @@ def spawn(path, arguments, token='', notice=''):
 
 def confirm(update, candidate, state):
     atomic_record(update.journal, dict(current=candidate, previous=state['current']))
+    refresh_registration(update, candidate)
     try:
         update.retire(state.get('previous'))
     except (OSError, ValueError):
         # Retention is best effort. A locked/modified older directory belongs to the operator.
+        pass
+
+
+def refresh_registration(update, release):
+    try:
+        sync_version(update.root, release)
+    except (OSError, ValueError, KeyError):
+        # The activation journal remains authoritative if Windows metadata is locked.
         pass
 
 
@@ -72,6 +82,7 @@ def start_version(update, arguments, start=spawn):
                     time.sleep(.2)
         if reason:
             atomic_record(update.journal, dict(current=current, previous=state.get('previous', '')))
+        refresh_registration(update, current)
         return start(update.payload(current), arguments, '', reason)
     finally:
         gate.close()
@@ -93,7 +104,11 @@ def launch(update, arguments, start=spawn):
 
 if __name__ == '__main__':
     try:
+        if Path(sys.executable).name.casefold() == 'manager.exe' and sys.argv[1:2] in (
+                ['--dutpilot-install'], ['--dutpilot-uninstall']):
+            maintenance(Path(sys.executable).resolve().parent, *sys.argv[1:])
+            sys.exit(0)
         sys.exit(launch(PortableUpdate(Path(sys.executable).resolve().parent), sys.argv[1:]))
     except Exception as error:
-        ctypes.windll.user32.MessageBoxW(None, str(error), 'DUTPilot 启动', 0x10)
+        ctypes.windll.user32.MessageBoxW(None, str(error), 'DUTPilot', 0x10)
         sys.exit(1)

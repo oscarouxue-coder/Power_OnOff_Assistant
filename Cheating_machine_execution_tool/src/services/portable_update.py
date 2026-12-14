@@ -119,16 +119,16 @@ class PortableUpdate:
         initial = file_version(self.root / 'VERSION_INFO.txt')
         return read_record(self.journal, dict(current=initial))
 
-    def cache_path(self, release):
-        return self.control / (version(release) + '.zip')
+    def cache_path(self, release, setup=False):
+        return self.control / (version(release) + ('.exe' if setup else '.zip'))
 
     def cached(self, current):
         record = read_record(self.receipt)
-        if record is not None and (not isinstance(record, dict) or
+        if record is not None and (not isinstance(record, dict) or type(record.get('setup', False)) is not bool or
                 not all(isinstance(record.get(k), str) for k in ('version', 'sha256', 'notes', 'date')) or
                 not re.fullmatch(r'[0-9a-fA-F]{64}', record['sha256'])):
             raise ValueError('下载回执无效')
-        if record and newer(record['version'], current) and self.cache_path(record['version']).is_file():
+        if record and newer(record['version'], current) and self.cache_path(record['version'], record.get('setup')).is_file():
             return record
         return None
 
@@ -138,18 +138,27 @@ class PortableUpdate:
             old = read_record(self.receipt)
         except ValueError:
             old = None
-        atomic_record(self.receipt, dict(version=release, sha256=update.expected_sha256,
+        from src.core.setup_package import SETUP_NAME
+        setup = update.package_asset.name == SETUP_NAME
+        atomic_record(self.receipt, dict(version=release, setup=setup, sha256=update.expected_sha256,
                                          notes=update.release_notes, date=update.published_at))
         if isinstance(old, dict) and old.get('version') != release:
             try:
-                self.cache_path(old['version']).unlink(missing_ok=True)
+                old_cache = self.cache_path(old['version'], old.get('setup'))
+                from src.core.setup_package import digest_file
+                if old_cache.is_file() and digest_file(old_cache) == old.get('sha256'):
+                    old_cache.unlink()
             except (ValueError, KeyError, OSError):
                 pass  # An obsolete cache must not invalidate the new verified download.
 
     def export(self, record, destination, overwrite, cancel):
-        if destination.suffix.lower() != '.zip':
-            raise ValueError('更新包必须保存为 .zip 文件')
-        source = self.cache_path(record['version'])
+        suffix = '.exe' if record.get('setup') else '.zip'
+        if destination.suffix.lower() != suffix:
+            raise ValueError(f'更新包必须保存为 {suffix} 文件')
+        source = self.cache_path(record['version'], record.get('setup'))
+        parents = destination.resolve().parents
+        if (record.get('setup') and self.root in parents) or self.versions in parents:
+            raise ValueError('请另存到程序目录以外的位置')
         if destination.resolve() == source.resolve():
             raise ValueError('请选择更新缓存以外的保存位置')
         pending = destination.with_name('.' + uuid.uuid4().hex + '.part')
@@ -190,49 +199,27 @@ class PortableUpdate:
             raise ValueError('当前版本已变化，请重新检查更新')
         self.control.mkdir(exist_ok=True)
         self.versions.mkdir(exist_ok=True)
-        with self.cache_path(release).open('rb') as src, tempfile.TemporaryDirectory(dir=self.control) as temp:
-            def check():
-                if cancel.is_set():
-                    raise InterruptedError('已取消准备更新')
-            digest = hashlib.sha256()
-            for chunk in iter(lambda: src.read(1024 * 1024), b''):
-                check()
-                digest.update(chunk)
-            if digest.hexdigest() != record['sha256'].lower():
-                raise ValueError('缓存 SHA256 校验失败，请重新下载')
+        def check():
+            if cancel.is_set():
+                raise InterruptedError('已取消准备更新')
+        setup = record.get('setup')
+        cache = self.cache_path(release, setup)
+        if setup:
+            from src.core.setup_package import read_setup
+            src, _ = read_setup(cache, release, record['sha256'], automatic=True, check=check)
+        else:
+            src = cache.open('rb')
+        with src, tempfile.TemporaryDirectory(dir=self.control) as temp:
+            if not setup:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: src.read(1024 * 1024), b''):
+                    check()
+                    digest.update(chunk)
+                if digest.hexdigest() != record['sha256'].lower():
+                    raise ValueError('缓存 SHA256 校验失败，请重新下载')
             stage = Path(temp) / 'payload'
             stage.mkdir()
-            seen = set()
-            contents = {}
-            with zipfile.ZipFile(src) as bundle:
-                for info in bundle.infolist():
-                    check()
-                    parts = self._parts(info)
-                    if info.is_dir() or parts[1:3] != ['versions', release]:
-                        continue
-                    relative = '/'.join(parts[3:])
-                    if not relative or relative.casefold() in seen:
-                        raise ValueError('更新包包含重复文件')
-                    seen.add(relative.casefold())
-                    target = stage / relative
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    file_hash = hashlib.sha256()
-                    with bundle.open(info) as incoming, target.open('xb') as out:
-                        for chunk in iter(lambda: incoming.read(1024 * 1024), b''):
-                            check()
-                            file_hash.update(chunk)
-                            out.write(chunk)
-                    if relative != PAYLOAD_MANIFEST:
-                        contents[relative] = file_hash.hexdigest()
-                if not (stage / 'VERSION_INFO.txt').is_file() or 'DUTPilot_portable/VERSION_INFO.txt' not in bundle.namelist():
-                    raise ValueError('该 ZIP 缺少可切换的版本目录，请核对发布说明或另存后手动换版')
-                if bundle.read('DUTPilot_portable/VERSION_INFO.txt') != (stage / 'VERSION_INFO.txt').read_bytes():
-                    raise ValueError('更新包入口与运行文件版本不一致')
-            if file_version(stage / 'VERSION_INFO.txt') != release or any(not (stage / n).is_file() for n in REQUIRED):
-                raise ValueError('更新包版本或 Qt 运行文件不完整')
-            check()
-            if read_record(stage / PAYLOAD_MANIFEST) != contents:
-                raise ValueError('更新包文件清单与实际内容不一致')
+            contents = self.extract_payload(src, release, stage, check)
             # Reuse an identical staged version after cancelled close or failed startup.
             dest = self.payload(release)
             if dest.exists():
@@ -240,8 +227,47 @@ class PortableUpdate:
                     raise ValueError(f'已有同版本目录内容不同，已保留，请核对 {dest}')
             else:
                 stage.rename(dest)
+            if (self.root / 'installation.json').is_file():
+                from src.services.windows_install import remember_payload
+                remember_payload(self.root, release)
             return release
 
+    @classmethod
+    def extract_payload(cls, src, release, stage, check):
+        seen = set()
+        contents = {}
+        with zipfile.ZipFile(src) as bundle:
+            if len(bundle.infolist()) > 10000 or sum(item.file_size for item in bundle.infolist()) > 1024 ** 3:
+                raise ValueError('更新包解压大小或文件数量超过限制')
+            for info in bundle.infolist():
+                check()
+                parts = cls._parts(info)
+                if info.is_dir() or parts[1:3] != ['versions', release]:
+                    continue
+                relative = '/'.join(parts[3:])
+                if not relative or relative.casefold() in seen:
+                    raise ValueError('更新包包含重复文件')
+                seen.add(relative.casefold())
+                target = stage / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                file_hash = hashlib.sha256()
+                with bundle.open(info) as incoming, target.open('xb') as out:
+                    for chunk in iter(lambda: incoming.read(1024 * 1024), b''):
+                        check()
+                        file_hash.update(chunk)
+                        out.write(chunk)
+                if relative != PAYLOAD_MANIFEST:
+                    contents[relative] = file_hash.hexdigest()
+            if not (stage / 'VERSION_INFO.txt').is_file() or 'DUTPilot_portable/VERSION_INFO.txt' not in bundle.namelist():
+                raise ValueError('该 ZIP 缺少可切换的版本目录，请核对发布说明或另存后手动换版')
+            if bundle.read('DUTPilot_portable/VERSION_INFO.txt') != (stage / 'VERSION_INFO.txt').read_bytes():
+                raise ValueError('更新包入口与运行文件版本不一致')
+        if file_version(stage / 'VERSION_INFO.txt') != release or any(not (stage / n).is_file() for n in REQUIRED):
+            raise ValueError('更新包版本或 Qt 运行文件不完整')
+        check()
+        if read_record(stage / PAYLOAD_MANIFEST) != contents:
+            raise ValueError('更新包文件清单与实际内容不一致')
+        return contents
 
     def retire(self, release):
         """Remove only an unmodified, previously managed payload after committing its successor."""

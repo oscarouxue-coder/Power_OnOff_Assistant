@@ -63,6 +63,7 @@ REQUIRED = (
     'test_feedback_elides_batch_receipts_without_shrinking_chat',
     'test_qt_manual_update_uses_verified_download_and_waits_for_cancel_cleanup',
     'test_portable_update_later_busy_and_restart_preserves_session',
+    'test_setup_update_later_busy_and_restart_preserves_session',
     'test_qt_device_management_shows_readonly_inventory_and_active_workspace_leases',
     'test_qt_table_sorting_keeps_source_rows_selection_and_preferences',
     'test_layout_ratios_reload_window_pages_and_visible_splitter_panes',

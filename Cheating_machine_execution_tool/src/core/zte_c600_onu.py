@@ -46,6 +46,28 @@ TCONT_RATE_RE = re.compile(
 )
 
 
+def _iptv_translation_targets(collection: str, vport: str) -> set[str]:
+    """Read only MVLAN 600 rules under the exact IPTV interface, across all sections."""
+    # A C600 may report the same interface in an empty if-intf section and
+    # again in MSAN. Each interface header starts a new, independent scope.
+    target = vport.casefold()
+    in_target = False
+    destinations = set()
+    for line in collection.splitlines():
+        fields = line.casefold().split()
+        if not fields:
+            continue
+        if fields[0] == "interface":
+            in_target = fields == ["interface", target]
+        elif (fields[0].startswith(("$", "!", "sub-command")) or fields[0] in ("exit", "end")
+              or fields[:2] == ["igmp", "mvlan"]):
+            in_target = False
+        elif in_target and len(fields) == 4 and fields[:3] == ["mvlan-translate", "600", "to"]:
+            if fields[3].isdecimal():
+                destinations.add(fields[3])
+    return destinations
+
+
 def _c600_rate_label(rate_kbps: int) -> str:
     if rate_kbps >= 9_000_000:
         return "10G"
@@ -394,16 +416,10 @@ class ZteC600OnuDriver:
             rf"^\s*receive-port\s+{re.escape(iptv_vport)}\s*$",
         ]
         if iptv.vlan != 600:
-            # 转换必须出现在目标 IPTV VPort，不能借用其它端口或全局规则。
-            port_block = re.search(
-                rf"^\s*interface\s+{re.escape(iptv_vport)}\s*$"
-                r"([\s\S]*?)(?=^\s*(?:interface\s+|igmp\s+mvlan\s+)|\Z)",
-                collection, re.I | re.M,
-            )
-            if not port_block or not re.search(
-                rf"^\s*mvlan-translate\s+600\s+to\s+{iptv.vlan}\s*$",
-                port_block.group(1), re.I | re.M,
-            ):
+            destinations = _iptv_translation_targets(collection, iptv_vport)
+            if len(destinations) > 1:
+                errors.append(f"C600 {iptv_vport} 组播转换冲突，MVLAN 600 对应多个 VLAN：{', '.join(sorted(destinations))}")
+            elif str(iptv.vlan) not in destinations:
                 errors.append(f"C600 {iptv_vport} 缺少组播转换 mvlan-translate 600 to {iptv.vlan}")
         for tcont_id, profile, gemport_id in resources:
             expected_collection_patterns.extend(

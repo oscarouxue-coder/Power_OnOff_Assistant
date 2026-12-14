@@ -382,6 +382,31 @@ class QtOnuQueryTests(unittest.TestCase):
         return dict(family=family, discovery=result['discovery'], selection=selected,
                     business=self.window['business'][family])
 
+    def test_c600_preview_reports_mapping_errors_before_lookup_and_accepts_translation(self):
+        data = self.registration_fixture()
+        data['selection'] = [dict(data['selection'][0], id=71)]
+        business = data['business']
+        services = '1,170\n2,3200,171\n3,172\n4,173\n5,3100,335\n6,3300,600\n7,3000,50\n8,151\n9,150'
+        for row, tcont, reason in (
+            ('6,3300,3300', 1, '必须包含网络侧 VLAN 600'),
+            ('6,3300,invalid', 1, '业务映射第 6 行格式错误'),
+            ('6,3100,600', 1, 'VLAN 不能重复'),
+            ('6,3300,600', 3, '固定业务冲突'),
+        ):
+            with self.subTest(row=row, tcont=tcont):
+                business.update(services=services.replace('6,3300,600', row), tcont_id=tcont)
+                with self.assertRaises(CapabilityError) as captured:
+                    self.command('prepare_registration', **data)
+                self.assertEqual(captured.exception.code, 'invalid_onu_plan')
+                self.assertIn(reason, str(captured.exception))
+                self.assertNotIn('第 1 行', str(captured.exception))
+                self.assertIsNone(self.execution.onu.pending)
+        self.assertFalse(self.harness.probes)
+        business.update(services=services, tcont_id=1)
+        preview = self.registration_preview(data)
+        self.assertIn('mvlan-translate 600 to 3300', preview['commands'])
+        self.assertFalse(self.harness.registrations)
+
     def test_registration_dispatches_exact_confirmed_plan_and_keeps_per_pon_scopes(self):
         data = self.registration_fixture(cross_pon=True)
         preview = self.registration_preview(data)

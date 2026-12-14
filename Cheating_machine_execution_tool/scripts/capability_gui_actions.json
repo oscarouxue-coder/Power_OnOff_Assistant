@@ -3697,7 +3697,7 @@
   },
   {
     "file": "src/ui/qt/app_update_dialog.py",
-    "file_code_sha256": "e26bf189a26ce5cdd36f57654304c52880806e9146f5a287863048cd6316e7d5",
+    "file_code_sha256": "65c432f8384e042370e0a683bc325c2270827b7fbd5028135c01e576117a0abe",
     "action": "48e6dac3521654d1f165801855c9a35839682ab5f95533d2c0b122c9a51d5dfe",
     "expression": "self.dialog.finished.connect(self._closed)",
     "callbacks": {
@@ -3706,21 +3706,21 @@
   },
   {
     "file": "src/ui/qt/application.py",
-    "file_code_sha256": "2d3a83fa2e87846c161c8200278d0a230eebdae1719073bb307d4a078891855c",
+    "file_code_sha256": "fb588a7534a16eeba4e3ce6df8ee1836427496167cb22859343f5848320b5484",
     "action": "748fc0533f0ab704a89322c8c0483c3e760320749e44810e00c18064759e2da9",
     "expression": "controller.timer.timeout.connect(open_initial)",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/application.py",
-    "file_code_sha256": "2d3a83fa2e87846c161c8200278d0a230eebdae1719073bb307d4a078891855c",
+    "file_code_sha256": "fb588a7534a16eeba4e3ce6df8ee1836427496167cb22859343f5848320b5484",
     "action": "96bb7cb08f8c273a3f86cb821f63d6925cee98ab903fa8bad71d9f377ffc37c1",
     "expression": "controller.closing_changed.connect(lambda closing: instance.closing_requested.set() if closing else instance.closing_requested.clear())",
     "callbacks": {}
   },
   {
     "file": "src/ui/qt/application.py",
-    "file_code_sha256": "2d3a83fa2e87846c161c8200278d0a230eebdae1719073bb307d4a078891855c",
+    "file_code_sha256": "fb588a7534a16eeba4e3ce6df8ee1836427496167cb22859343f5848320b5484",
     "action": "afc08a1cc0ca4f0e088b7a13b6cebe2b7da0500fe4ccd721ac62cd087fda5f21",
     "expression": "controller.timer.timeout.connect(forwarded)",
     "callbacks": {}

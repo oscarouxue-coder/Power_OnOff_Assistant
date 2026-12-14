@@ -105,22 +105,32 @@ class ApplicationCapabilityTests(unittest.TestCase):
         self.assertEqual('current attempt', self.runtime.execute('logs.wifi', dict(channel_ids=[1]), self.auth)['items'][0]['content'])
 
     def test_update_download_uses_original_verified_result_without_model_supplied_url(self):
+        self._verified_download('LineCheckAssistant_portable.zip', 'DUTPilot_portable.zip')
+
+    def test_setup_download_uses_qt_version_and_never_executes(self):
+        self._verified_download('DUTPilot_Setup.exe', 'DUTPilot_Setup.exe')
+
+    def _verified_download(self, package, filename):
         directory = self.root / 'line_check_assistant/packaging_assets'
         directory.mkdir(parents=True)
         (directory / 'VERSION_INFO.txt').write_text('版本：V1.2.10', encoding='utf-8')
+        if package.endswith('.exe'):
+            (directory / 'QT_VERSION_INFO.txt').write_text('DUTPilot V1.2.11', encoding='utf-8')
         self.runtime.updates.updater = Mock()
-        update = AppUpdateCheckResult(UpdateCheckStatus.UPDATE_AVAILABLE, '1.2.10', '1.2.11', '', '',
-            'https://example.invalid/release', ReleaseAsset('LineCheckAssistant_portable.zip', 'https://example.invalid/package.zip', 100), 'a' * 64)
+        current = '1.2.11' if package.endswith('.exe') else '1.2.10'
+        update = AppUpdateCheckResult(UpdateCheckStatus.UPDATE_AVAILABLE, current, '1.2.12', '', '',
+            'https://example.invalid/release', ReleaseAsset(package, 'https://example.invalid/' + package, 100), 'a' * 64)
         self.runtime.updates.updater.check_for_update.return_value = update
         self.runtime.updates.updater.download_update.side_effect = lambda update, path, *a, **kw: path
         checked = self.runtime.execute('updates.check', {}, self.auth)
         self.wait()
+        self.assertEqual(self.runtime.updates.updater.check_for_update.call_args.args[0], current)
         result = self.runtime.execute('updates.download', dict(check_job_id=checked['job_id']), replace(self.auth, operation_id='download'))
         self.wait()
         actual = self.runtime.jobs.status(result['job_id'], self.auth)
         self.assertEqual('succeeded', actual['state'])
         self.assertFalse(actual['result']['executed'])
-        self.assertEqual(Path(actual['result']['path']).name, 'DUTPilot_portable.zip')
+        self.assertEqual(Path(actual['result']['path']).name, filename)
         self.assertTrue(Path(actual['result']['path']).is_relative_to(self.runtime.files.workspace))
         with self.assertRaises(CapabilityError):
             self.runtime.execute('updates.download', dict(check_job_id=checked['job_id'], url='https://arbitrary.invalid'), self.auth)

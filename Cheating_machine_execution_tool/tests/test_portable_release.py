@@ -321,6 +321,8 @@ class PortableReleaseBuildScriptTests(unittest.TestCase):
             scripts.mkdir(parents=True)
             build = project / "build_line_check_assistant.ps1"
             build.write_bytes((PROJECT_ROOT / build.name).read_bytes())
+            (scripts / "build_setup.py").write_text(
+                'import sys\nassert sys.argv[1:] == ["--check-only"]\n', encoding="utf-8")
             (scripts / "prepare_build_environment.ps1").write_text(
                 'Write-Host "FIXTURE_ENV_PREPARED"\nexit 0\n', encoding="utf-8")
             (scripts / "check_build_environment.py").write_text(
@@ -501,6 +503,9 @@ class PortableReleaseBuildScriptTests(unittest.TestCase):
         self.assertIn("-m zipfile -c $pendingZip $portableDir", script)
         self.assertIn("DUTPilot.exe.sha256.txt", script)
         self.assertIn("DUTPilot_portable.zip.sha256.txt", script)
+        self.assertIn("DUTPilot_Setup.exe.sha256.txt", script)
+        self.assertLess(script.index("$packageVerifier --gui"), script.index("$setupBuilder --dist"))
+        self.assertLess(script.index("$setupBuilder --dist"), script.index("retire_old_builds.py"))
         self.assertIn("Get-FileHash -LiteralPath $portableZip -Algorithm SHA256", script)
         self.assertIn('-Value "$zipHash *DUTPilot_portable.zip"', script)
         self.assertIn("PORTABLE_README.txt", script)

@@ -9,7 +9,7 @@ from src.models.capabilities import CapabilityError, fingerprint, object_schema
 from src.models.project_review import ReviewRequired
 from src.models.onu_registration_models import C300CleanupCandidate, OnuProvisionRequest
 from src.services.onu_batch_registration_service import preview_requests
-from src.services.onu_command_edit_service import OnuCommandEditService
+from src.services.onu_command_edit_service import OnuCommandEditError, OnuCommandEditService
 
 
 COMMON_FIELDS = ('onu_id', 'onu_type', 'tcont_id', 'tcont_profile', 'services')
@@ -34,6 +34,21 @@ REGISTRATION_OPTIONS = dict(
     write_after_success=dict(type='boolean'),
     cleanup=object_schema({'query_job': TOKEN, 'interface': TEXT}, ('query_job', 'interface')),
 )
+
+
+def registration_preview_error(error, family):
+    """Share the operator-facing validation reason without logging the request or exception details."""
+    prefix = '[ONU注册]' + (f'[{family}]' if family in ('C300', 'C600') else '')
+    if isinstance(error, CapabilityError) and error.code in (
+        'invalid_onu_plan', 'invalid_parameters', 'invalid_olt_configuration', 'invalid_pon',
+        'session_expired', 'discovery_expired', 'cleanup_query_expired', 'onu_identity_changed',
+        'configuration_changed', 'resource_busy', 'editor_open', 'unsaved_configuration',
+        'explicit_pon_required', 'invalid_cleanup_selection', 'power_worker_unverified', 'unavailable',
+    ):
+        reason = ' '.join(str(error).splitlines())
+    else:
+        reason = f'预览未完成（{type(error).__name__}）'
+    return f'{prefix} 生成命令预览失败：{reason}'
 
 
 @dataclass(frozen=True)
@@ -109,7 +124,7 @@ class QtOnuRegistration:
             scopes[scope['id']] = scope
         return tuple(scopes.values())
 
-    def targets(self, arguments):
+    def targets(self, arguments, *, registration_preview=False):
         family = arguments['family']
         business = self._business(arguments)
         rows = self.query.discovery_rows(arguments['discovery'], family)
@@ -128,12 +143,22 @@ class QtOnuRegistration:
             options['services'] = tuple(parse_service_mappings(business['services'], allow_translation=family == 'C600'))
             base = OnuProvisionRequest(family=family, onu=targets[0], **options)
             requests = preview_requests(targets, base, ids)
-            editor = OnuCommandEditService()
-            for request in requests:
-                editor.build_default(replace(request, onu_id=request.onu_id or base.onu_id))
-            return requests
         except ValueError as error:
             raise CapabilityError('invalid_onu_plan', str(error)) from None
+        editor = OnuCommandEditService()
+        for request in requests:
+            try:
+                editor.build_default(replace(request, onu_id=request.onu_id or base.onu_id))
+            except OnuCommandEditError as error:
+                if not registration_preview:
+                    raise CapabilityError('invalid_onu_plan', str(error)) from None
+                # The generated command line and provisional automatic ID are
+                # not the operator's mapping row or an allocated ONU ID.
+                target = f'{request.onu.serial_number} / {request.onu.pon_interface}'
+                if request.onu_id is not None:
+                    target += f' / ONU ID {request.onu_id}'
+                raise CapabilityError('invalid_onu_plan', f'{error.reason}（{target}）') from None
+        return requests
 
     def prepare(self, arguments, authority):
         self.query._check(arguments)
@@ -144,7 +169,7 @@ class QtOnuRegistration:
         write = arguments.get('write_after_success', False)
         if write and family != 'C600':
             raise CapabilityError('invalid_parameters', 'C300 仅在注册成功后单独确认是否保存')
-        targets = self.targets(arguments)
+        targets = self.targets(arguments, registration_preview=True)
         if arguments.get('cleanup'):
             self.query.selected_cleanup(arguments)
         scopes = self._scopes(targets, 'preview')

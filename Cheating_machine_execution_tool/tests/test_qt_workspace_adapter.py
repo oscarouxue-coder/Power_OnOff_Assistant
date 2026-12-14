@@ -350,6 +350,34 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.assertEqual((frozen['来源'], frozen['运行编号']), ('运行快照', run))
         self.assertNotIn('COM82', str(frozen['环境配置']))
 
+    def test_onu_preview_error_is_consistent_in_receipt_display_and_archive(self):
+        from src.models.capabilities import CapabilityError
+        from src.services.qt_execution_adapter import QtExecutionAdapter
+        project = self.command('create', self.root / 'onu', '注册专项').project_id
+        reason = '业务映射必须包含网络侧 VLAN 600'
+        secret = 'fixture-private-password'
+        messages = []
+        for error, expected in (
+            (CapabilityError('invalid_onu_plan', reason, password=secret), reason),
+            (CapabilityError('discovery_expired', '请重新发现未注册 ONU'), '请重新发现未注册 ONU'),
+            (CapabilityError('resource_busy', '其他项目正在处理设备任务'), '其他项目正在处理设备任务'),
+            (CapabilityError('unexpected', secret), 'CapabilityError'),
+            (RuntimeError(secret), 'RuntimeError'),
+        ):
+            with self.subTest(expected=expected), patch.object(QtExecutionAdapter, 'onu_command', side_effect=error):
+                result = self.command('onu_prepare_registration', project, dict(family='C600'), expected_error=True)
+                self.assertTrue(result.error.startswith('[ONU注册][C600] 生成命令预览失败'), result.error)
+                self.assertIn(expected, result.error)
+                self.assertNotIn(secret, result.error)
+                self.assertTrue(any(log.level == 'ERROR' and log.project_id == project
+                                    and log.message == result.error for log in self.logs))
+                messages.append(result.error)
+        self.close_adapter()
+        archive = (self.root / 'workspace/workspace.log').read_text(encoding='utf-8')
+        for message in messages:
+            self.assertIn(message, archive)
+        self.assertNotIn(secret, archive)
+
     def test_chat_onu_registration_from_send_uses_confirmed_preview(self):
         from src.models.ai_diagnostics import ProviderProfile
         from src.models.onu_registration_models import DiscoveredOnu, OnuOperationResult

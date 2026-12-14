@@ -4322,6 +4322,12 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             dialog.close()
 
     def test_portable_update_later_busy_and_restart_preserves_session(self):
+        self._verified_update_restart(False)
+
+    def test_setup_update_later_busy_and_restart_preserves_session(self):
+        self._verified_update_restart(True)
+
+    def _verified_update_restart(self, setup):
         from unittest.mock import Mock
         from src.services.app_update_service import AppUpdateService
         from src.services.portable_update import PortableUpdate
@@ -4336,19 +4342,30 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         owner = self.controller.app_update
         portable = PortableUpdate(self.root)
         owner.worker.portable = portable
-        (self.root / 'VERSION_INFO.txt').write_text('DUTPilot V1.3.2')
+        (self.root / 'VERSION_INFO.txt').write_text('DUTPilot V1.3.3')
         data = release_archive()
         client = Mock()
-        release = release_payload(version='v1.4.0')
+        package_name = 'DUTPilot_Setup.exe' if setup else 'DUTPilot_portable.zip'
+        release = release_payload(version='v1.4.0', package_name=package_name)
+        if setup:
+            header = dict(product='DUTPilot', format=1, launcher=1, version='1.4.0',
+                          sha256=hashlib.sha256(data).hexdigest())
+            resources = patch('src.core.setup_package._read_resources',
+                              return_value=(json.dumps(header).encode(), data))
+            resources.start()
+            self.addCleanup(resources.stop)
+            data = b'fixture installer'
         release['assets'][0]['size'] = len(data)
         client.latest_release.return_value = release
-        client.read_text_asset.return_value = hashlib.sha256(data).hexdigest() + '  DUTPilot_portable.zip'
+        client.read_text_asset.return_value = hashlib.sha256(data).hexdigest() + '  ' + package_name
         client.download_asset.side_effect = lambda url, path, cancel, report: path.write_bytes(data)
         owner.worker.service_factory = lambda: AppUpdateService(client)
         self.controller.update_action.trigger()
         self.wait_for(lambda: owner.dialog.update is not None)
+        self.assertIn('安装包大小' if setup else '便携包大小', owner.dialog.package_size.text())
         owner.dialog.primary.click()
         self.wait_for(lambda: owner.dialog.record is not None)
+        self.assertEqual(portable.cache_path('1.4.0', setup).read_bytes(), data)
         self.assertEqual(owner.dialog.latest_caption.text(), '已下载版本')
         self.assertEqual(owner.dialog.latest_version.text(), 'v1.4.0')
         self.assertEqual(owner.dialog.badge_text.text(), '待重启')
@@ -4386,7 +4403,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
         app_update = self.controller.app_update
         client = Mock()
-        current = release_payload(version='v1.3.2')
+        current = release_payload(version='v1.3.3')
         current['body'] = ('## 本版更新\n\n'
                            '- 使用 Qt 多项目工作台集中查看各项目的挂测进度、设备状态和串口日志。\n'
                            '- 开关机挂测支持同一项目组合多台程控电源，并按 DUT 查看历史轮次。\n\n'
@@ -4403,12 +4420,12 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         client.latest_release.assert_not_called()
         self.controller.update_action.trigger()
         dialog = app_update.dialog
-        self.assertEqual(dialog.current_version.text(), 'v1.3.2')
+        self.assertEqual(dialog.current_version.text(), 'v1.3.3')
         self.assertEqual(dialog.latest_version.text(), '查询中…')
         self.assertEqual(dialog.badge_text.text(), '检查中')
         self.wait_for(lambda: app_update.worker.idle)
         self.assertEqual(dialog.badge_text.text(), '已是最新')
-        self.assertEqual(dialog.latest_version.text(), 'v1.3.2')
+        self.assertEqual(dialog.latest_version.text(), 'v1.3.3')
         self.assertFalse(dialog.latest_version.property('highlight'))
         self.assertTrue(dialog.progress.isHidden())
         self.assertFalse(any('先备份旧版配置' in w.text() for w in dialog.findChildren(QLabel)))
@@ -8806,6 +8823,18 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.assertEqual(table.indexAt(number.geometry().center()).row(), logical)
             selected.setChecked(True)
             number.setValue(value)
+        mappings = dialog.provision.fields['services']
+        original = mappings.toPlainText()
+        mappings.setPlainText('1,170\n6,3300,3300')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as question:
+            dialog.provision.preview_button.click()
+            self.wait_for(lambda: not dialog.busy and '必须包含网络侧 VLAN 600' in dialog.feedback.text())
+            question.assert_not_called()
+        self.assertIn('生成命令预览失败', dialog.feedback.text())
+        self.assertNotIn('第 1 行', dialog.feedback.text())
+        self.assertFalse(harness.probes)
+        self.assertFalse(dialog.register_button.isEnabled())
+        mappings.setPlainText(original)
         # A lookup can be stopped before any registration preview is available.
         harness.hold_lookup = True
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):

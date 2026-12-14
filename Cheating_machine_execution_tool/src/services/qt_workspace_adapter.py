@@ -2312,7 +2312,13 @@ class QtWorkspaceAdapter:
                     if operation == 'ai_chat_send' and isinstance(error, ValueError):
                         detail = error_text
                     context = self._service.projects.opened.get(project_id) or self._tools.get(project_id)
-                    if project_id in self._tools or operation.startswith('tool_'):
+                    if operation == 'onu_prepare_registration':
+                        from src.services.qt_onu_registration import registration_preview_error
+                        family = args[1].get('family') if len(args) > 1 and isinstance(args[1], dict) else None
+                        error_text = registration_preview_error(error, family)
+                        self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'ERROR', project_id,
+                                             context.identity.name if context else '项目管理', error_text))
+                    elif project_id in self._tools or operation.startswith('tool_'):
                         self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'ERROR', project_id,
                                              '独立模式', '独立工具操作失败 · ' + error_text))
                     elif context is None:

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QFrame, QHBoxLayout, QMessag
 
 from src.ui.qt.blocker_review import FeedbackText
 from src.models.app_update import UpdateProgressStage
+from src.core.setup_package import SETUP_NAME
 from src.services.qt_app_update import QtAppUpdate, qt_release_version
 from src.services.app_update_service import AppUpdateError
 from src.ui.qt.typography import set_sized_style
@@ -178,6 +179,7 @@ class AppUpdateDialog(QDialog):
         self.controller.download(offline=True)
 
     def cached(self, record):
+        self.cache_error = ''
         self.record = record
         self._set_latest(_version(record['version']), highlight=True, cached=True)
         self._set_badge('待重启', 'clock', P.warning)
@@ -195,6 +197,9 @@ class AppUpdateDialog(QDialog):
     def show_availability(self):
         reason = self.controller.blocked_reason()
         self.primary.setEnabled(not reason)
+        if self.cache_error and not reason:
+            self.status.setText(self.cache_error, state='error')
+            return
         status = reason or '新版已就绪，可在保存工作后重启。'
         if self.status.text() != status:
             self.status.setText(status, state='warning' if reason else 'completed')
@@ -269,6 +274,13 @@ class AppUpdateDialog(QDialog):
         self.dismiss.setText('关闭')
         self.dismiss.setEnabled(True)
         if outcome != 'success':
+            if kind in ('prepare', 'export') and self.record:
+                self.cached(self.record)
+                self.cache_error = payload
+                self.status.setText(payload, state='stopped' if outcome == 'cancelled' else 'error')
+                self._set_badge('已取消' if outcome == 'cancelled' else '操作失败', 'error', P.error)
+                self.controller.worker.log('[检查更新] ' + str(payload))
+                return
             if kind == 'check':
                 self._set_latest('未获取')
             failures = {'check': '检查失败', 'prepare': '准备失败', 'export': '另存失败'}
@@ -289,7 +301,8 @@ class AppUpdateDialog(QDialog):
             if payload.update_available:
                 self.update = payload
                 self._set_badge('发现新版', 'upload', P.information)
-                self.package_size.setText('便携包大小  ' + _size(payload.package_asset.size))
+                label = '安装包大小' if payload.package_asset.name == SETUP_NAME else '便携包大小'
+                self.package_size.setText(label + '  ' + _size(payload.package_asset.size))
                 self.package_size.show()
                 self.primary.setText('下载')
                 self.export.setVisible(self.controller.worker.portable is not None)
@@ -413,8 +426,10 @@ class AppUpdateController:
             return
         location = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
         release = dialog.record['version'] if dialog.record else update.latest_version
-        default_path = Path(location) / f'DUTPilot_portable_{release}.zip'
-        name, _ = QFileDialog.getSaveFileName(dialog, '保存新版本便携包', str(default_path), 'ZIP 压缩包 (*.zip)',
+        setup = dialog.record.get('setup') if dialog.record else update.package_asset.name == SETUP_NAME
+        default_path = Path(location) / (SETUP_NAME if setup else f'DUTPilot_portable_{release}.zip')
+        title, pattern = ('保存安装包', '安装程序 (*.exe)') if setup else ('保存新版本便携包', 'ZIP 压缩包 (*.zip)')
+        name, _ = QFileDialog.getSaveFileName(dialog, title, str(default_path), pattern,
                                              options=QFileDialog.Option.DontConfirmOverwrite)
         if self.dialog is not dialog or self.workspace.closing:
             return
@@ -423,7 +438,7 @@ class AppUpdateController:
             return
         destination = Path(name)
         if not destination.suffix:
-            destination = destination.with_suffix('.zip')
+            destination = destination.with_suffix('.exe' if setup else '.zip')
         overwrite = destination.exists()
         if overwrite:
             yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
@@ -466,6 +481,7 @@ class AppUpdateController:
                     self.workspace.window.statusBar().showMessage('更新包已另存：' + str(value), 10000, state='completed')
                 elif kind == 'cache' and outcome == 'success':
                     self.dialog.cached(dict(version=self.dialog.update.latest_version,
+                        setup=self.dialog.update.package_asset.name == SETUP_NAME,
                         notes=self.dialog.update.release_notes, date=self.dialog.update.published_at,
                         sha256=self.dialog.update.expected_sha256))
                 else:

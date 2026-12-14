@@ -102,6 +102,9 @@ try {
     $profileJson = & $PythonExecutable -I -X utf8 (Join-Path $projectRoot "scripts\check_build_environment.py") --json --gui $Gui
     if ($LASTEXITCODE -ne 0) { throw "Packaging environment verification failed" }
     $profile = ($profileJson -join "`n") | ConvertFrom-Json
+    $setupBuilder = Join-Path $projectRoot "scripts\build_setup.py"
+    & $PythonExecutable -I -X utf8 $setupBuilder --check-only
+    if ($LASTEXITCODE -ne 0) { throw "NSIS environment verification failed" }
     $auditArgs = @()
     foreach ($module in $profile.excluded_modules) { $auditArgs += @("--exclude", $module) }
     if ($CheckOnly) {
@@ -207,15 +210,23 @@ try {
 
     & $PythonExecutable -I -X utf8 $packageVerifier --gui $Gui --exe $exePath --zip $portableZip --case-snapshot $caseSnapshot @auditArgs
     if ($LASTEXITCODE -ne 0) { throw "Package archive verification failed" }
+    & $PythonExecutable -I -X utf8 $setupBuilder --dist $distDir
+    if ($LASTEXITCODE -ne 0) { throw "Installer build or static verification failed" }
     if ((Assert-CommittedBuildSource) -ne $buildCommit) {
         throw "Git commit changed during packaging; the package is not approved."
     }
 
+    # Only a verified package from the same clean commit may retire older builds.
+    & $PythonExecutable -I -X utf8 (Join-Path $projectRoot "scripts\retire_old_builds.py") --work $buildDir --dist $distDir
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Package verified, but local build cleanup was incomplete. Review the messages above."
+        $global:LASTEXITCODE = 0
+    }
     Write-Host "Local build artifacts (retained for verification): $distDir"
     Write-Host "  Qt EXE: $exePath"
     Write-Host "GitHub Release attachments (upload only these two files from this build):"
-    Write-Host "  Portable ZIP: $portableZip"
-    Write-Host "  Portable ZIP SHA256: $portableZipChecksum"
+    Write-Host "  Setup: $distDir\DUTPilot_Setup.exe"
+    Write-Host "  Setup SHA256: $distDir\DUTPilot_Setup.exe.sha256.txt"
 }
 finally {
     $env:PYTHONPATH = $savedPythonPath

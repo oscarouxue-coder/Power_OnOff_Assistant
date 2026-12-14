@@ -199,6 +199,43 @@ class OnuVlanTranslationTests(unittest.TestCase):
                 outputs[0] = outputs[0].replace(old, new)
                 self.assertTrue(any("缺少 service-port" in error for error in self.driver.validate_verification(self.request, outputs)))
 
+    def test_readback_accepts_repeated_interface_sections_in_either_order(self):
+        # C600 collection emits a separate empty if-intf section before MSAN.
+        port = "interface vport-1/1/5.55:3"
+        empty = f"!<if-intf>\n{port}\n$\n          !</if-intf>\n"
+        outputs = self.outputs()
+        before, body = outputs[0].split(port + "\n")
+        body, after = body.split("interface vport-1/1/5.55:4")
+        msan = f"!<MSAN>\n{port}\n{body}$\n!</MSAN>\n"
+        for sections in (empty + msan, msan + empty, empty + empty + msan + msan):
+            with self.subTest(sections=sections):
+                outputs[0] = (before + "Sub-command [show running-config-interface vport-1/1/5.55:3]\n"
+                              + sections + "interface vport-1/1/5.55:4" + after)
+                self.assertEqual(self.driver.validate_verification(self.request, outputs), [])
+
+    def test_readback_cannot_borrow_translation_outside_target_section(self):
+        rule = "mvlan-translate 600 to 113"
+        for boundary in ("$", "!</MSAN>", "!<other>", "Sub-command [show other]", "igmp mvlan 600",
+                         "interface vport-1/1/5.55:30", "interface vport-1/1/5.56:3"):
+            with self.subTest(boundary=boundary):
+                outputs = self.outputs()
+                outputs[0] = outputs[0].replace(rule, boundary + "\n  " + rule)
+                errors = self.driver.validate_verification(self.request, outputs)
+                self.assertTrue(any("缺少组播转换" in error for error in errors), errors)
+
+    def test_readback_rejects_conflicting_translations_only_for_target_and_source(self):
+        rule = "mvlan-translate 600 to 113"
+        for port, source, conflict in (("3", 600, True), ("4", 600, False), ("3", 601, False)):
+            with self.subTest(port=port, source=source):
+                outputs = self.outputs()
+                extra = f"$\ninterface vport-1/1/5.55:{port}\n  mvlan-translate {source} to 114"
+                outputs[0] = outputs[0].replace(rule, rule + "\n" + extra)
+                errors = self.driver.validate_verification(self.request, outputs)
+                if conflict:
+                    self.assertTrue(any("组播转换" in e and "冲突" in e for e in errors), errors)
+                else:
+                    self.assertEqual(errors, [])
+
     def test_readback_rejects_missing_or_wrong_multicast_translation(self):
         for replacement in ("", "mvlan-translate 600 to 114"):
             with self.subTest(replacement=replacement):

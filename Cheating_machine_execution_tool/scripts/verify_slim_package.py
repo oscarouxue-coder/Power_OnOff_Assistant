@@ -49,6 +49,8 @@ REQUIRED_FILES = (
 REQUIRED_QT_MODULES = (
     'src.ui.qt.application', 'src.ui.qt.workspace_controller', 'src.ui.qt.project_detail',
     'src.services.qt_workspace_adapter', 'src.services.qt_execution_adapter',
+    'src.services.qt_app_update', 'src.services.app_update_service', 'src.core.setup_package',
+    'src.services.windows_install',
     'src.services.native_skill_catalog', 'src.services.native_skill_evidence', 'src.services.workspace_skills',
     'src.services.workspace_service', 'src.services.legacy_power_test_service',
     'src.services.power_test_resume_service', 'src.services.serial_upgrade_service',
@@ -212,7 +214,8 @@ def inspect_qt_directory(exe: Path, portable_zip: Path, excluded: list[str]) -> 
         raise ValueError('Stable update launcher is missing')
     launcher_pyz, = [name for name in launcher.toc if name.lower().endswith('.pyz')]
     launcher_modules = launcher.open_embedded_archive(launcher_pyz).toc
-    if not {'src.services.portable_update', 'src.core.host_resource_lock'}.issubset(launcher_modules):
+    if not {'src.services.portable_update', 'src.core.host_resource_lock',
+            'src.services.windows_install', 'src.core.setup_package'}.issubset(launcher_modules):
         raise ValueError('Stable launcher modules are missing')
     executable = directory / 'DUTPilot.exe'
     archive = CArchiveReader(str(executable))

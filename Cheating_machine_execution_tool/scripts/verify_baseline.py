@@ -224,6 +224,8 @@ PY_COMPILE_FILES: tuple[str, ...] = (
     'src/services/qt_ai_report_handoff.py',
     'src/services/qt_app_update.py',
     'src/services/portable_update.py',
+    'src/core/setup_package.py',
+    'src/services/windows_install.py',
     'src/models/qt_device_inventory.py',
     'src/models/qt_window_placement.py',
     'src/models/qt_ai_cases.py',

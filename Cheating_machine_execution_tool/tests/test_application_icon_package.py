@@ -75,7 +75,8 @@ class ApplicationIconPackageTests(unittest.TestCase):
                         archive.write(path, path.relative_to(root.parent))
             boot = Mock(toc={'run_dutpilot_launcher': None, 'PYZ-01.pyz': None})
             boot.open_embedded_archive.return_value.toc = dict.fromkeys(
-                ('src.services.portable_update', 'src.core.host_resource_lock'))
+                ('src.services.portable_update', 'src.core.host_resource_lock',
+                 'src.services.windows_install', 'src.core.setup_package'))
             app = Mock(toc={'run_dutpilot_qt': None, 'pyi_rth_pyside6': None})
             app.open_embedded_archive.return_value.toc = dict.fromkeys(
                 (*verifier.REQUIRED_QT_MODULES, 'src.services.portable_update'))
@@ -85,6 +86,10 @@ class ApplicationIconPackageTests(unittest.TestCase):
                 report = verifier.inspect_qt_directory(launcher, bundle, ['numpy'])
                 self.assertEqual(report['product_version'], release)
                 self.assertEqual([call.args[0] for call in check_pe.call_args_list], [launcher, runtime / 'DUTPilot.exe'])
+            del boot.open_embedded_archive.return_value.toc['src.services.windows_install']
+            with patch.object(verifier, 'CArchiveReader', return_value=boot), \
+                    self.assertRaisesRegex(ValueError, 'launcher modules'):
+                verifier.inspect_qt_directory(launcher, bundle, [])
             (runtime / 'python39.dll').write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'manifest'):
                 verifier.inspect_qt_directory(launcher, bundle, [])
