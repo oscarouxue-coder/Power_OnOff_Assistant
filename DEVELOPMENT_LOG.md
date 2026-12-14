@@ -1,5 +1,26 @@
 # 开发记录
 
+## 2026-12-14 - 准备 DUTPilot V1.3.5 安装版
+
+- 负责人批准本次代码提交和正式发布单次豁免完整基线，保留专项和全部验包。提交钩子及后续验证规则保持原样。本轮不产生完整基线凭证。
+- 在下条版本清单改动基础上，同步 `line_check_assistant/packaging_assets/QT_PE_VERSION.txt`、`QT_VERSION_INFO.txt`、`src/ui/qt/application.py`、`tests/test_app_update.py`、`tests/qt_workbench_probe.py` 和 `scripts/capability_gui_actions.json`。记录于本文及 `ACCEPTANCE_BASELINE.md`。
+- 15 个 Python 文件局部编译通过。首轮能力覆盖发现 Qt 入口版本变化引起摘要差异，核对动作后执行 `scripts/verify_capability_coverage.py --update` 并独立复验通过。`scripts/run_tests.py` 重跑更新清单、客户端和界面、Windows 安装、便携更新与发布、AI 应用和能力覆盖八组 132 项通过。锁定环境 `setup_archive_probe` 3 项通过。
+- 两项 Qt 重启测试首次超时，模拟安装目录仍为 V1.3.4。同步为 V1.3.5 后，检查下载与取消、便携及安装更新安全重启在 100%、125%、150% 非输入桌面各通过 3 项，各 9 窗口、0 违规。过程 PNG 生成、清理与保留均 0 张。未运行整套 Qt 迁移验证或成品。
+
+## 2026-12-14 - 改用静态清单检查 DUTPilot 更新
+
+- 类型　优化、发布工作流、测试、文档
+- 背景　多台电脑共用公网出口时，匿名 GitHub API 配额耗尽会阻止检查更新。
+- 完成内容　普通检查读独立分支的最新清单，同一进程复用 60 秒。重新检查先核对 Latest 网页跳转，再读指定版本。失败时备用 API 最多尝试一次，按渠道保留限流恢复时间。失败保留上次成功记录，不生成新的下载授权。下载前比对清单和校验文件，继续执行原有版本、大小、SHA256 与包内容检查。Qt 和 AI 复用更新服务。工作流在正式版发布、编辑或手动运行时核对当前 Latest，独立写入并复核两份清单，原发布流程确认同版本成功记录后才清理旧版。
+- 修改文件
+  - 发布工作流与清单生成　`.github/workflows/update-manifest.yml`、`Cheating_machine_execution_tool/scripts/publish_update_manifest.py`、`src/utils/update_manifest.py`。下列源码、脚本和测试路径均相对主源码目录。
+  - 客户端　`src/core/github_release_client.py`、`src/models/app_update.py`、`src/services/app_update_service.py`、`src/services/capability_update_service.py`、`src/services/qt_app_update.py`、`src/ui/qt/app_update_dialog.py`。
+  - 专项和清单　`tests/test_update_manifest.py`、`tests/test_capability_application.py`、`tests/qt_workbench_probe.py`、`scripts/verify_baseline.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json`。
+  - 文档　`line_check_assistant_README.md`、根目录 `README.md`、`AGENTS.md`、`CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md`、`DEVELOPMENT_LOG.md`、`.claude/skills/line-check-dev/SKILL.md`、`.claude/plans/dutpilot-update-feed.md`。
+- 验证方法与结果　13 份 Python 文件局部编译、工作流 YAML 结构、入口与差异检查通过。能力覆盖矩阵首次手动修改与生成器不一致，已同步生成器并重新生成，独立复核通过。通过 `scripts/run_tests.py` 执行更新、安装、便携更新、AI 与能力覆盖共 118 项。临时本地 Git 仓库覆盖首次建分支、重复写入、跨版保留与版本变化保护。模拟请求确认正常检查和手动刷新均为零次 REST API 调用。更新相关 3 项 Qt 原生专项在 100%、125%、150% 的非输入桌面均通过，每档 9 个窗口，隔离违规为零。过程 PNG 生成、清理和保留均为 0 张。
+- 验证边界　只读取公开 V1.3.4 发布元数据核对清单格式，未下载发布附件或运行成品。未提交、推送、构建、发布，未运行完整基线或全套 Qt 迁移验证。未修改线上分支和 Release。
+- 后续待办　默认分支部署后首次运行工作流，在实际发布及其他工位复验。详见[发布更新清单](README.md#发布更新清单)与[验收基线](ACCEPTANCE_BASELINE.md)。
+
 ## 2026-12-14 - 普通纯文档提交改用快速门禁
 
 - 类型　开发工具、测试、文档

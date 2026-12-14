@@ -4541,7 +4541,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         owner = self.controller.app_update
         portable = PortableUpdate(self.root)
         owner.worker.portable = portable
-        (self.root / 'VERSION_INFO.txt').write_text('DUTPilot V1.3.4')
+        (self.root / 'VERSION_INFO.txt').write_text('DUTPilot V1.3.5')
         data = release_archive()
         client = Mock()
         package_name = 'DUTPilot_Setup.exe' if setup else 'DUTPilot_portable.zip'
@@ -4558,10 +4558,27 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         client.latest_release.return_value = release
         client.read_text_asset.return_value = hashlib.sha256(data).hexdigest() + '  ' + package_name
         client.download_asset.side_effect = lambda url, path, cancel, report: path.write_bytes(data)
+        if setup:
+            from src.core.github_release_client import GitHubReleaseClient
+            from test_update_manifest import published
+            client = GitHubReleaseClient(session=Mock())
+            client.read_manifest = Mock(return_value=published('v1.4.0', data))
+            client.latest_tag = Mock(return_value='v1.4.0')
+            client.read_text_asset = Mock(return_value=hashlib.sha256(data).hexdigest() + '  ' + package_name)
+            client.download_asset = Mock(side_effect=lambda url, path, cancel, report: path.write_bytes(data))
         owner.worker.service_factory = lambda: AppUpdateService(client)
         self.controller.update_action.trigger()
         self.wait_for(lambda: owner.dialog.update is not None)
         self.assertIn('安装包大小' if setup else '便携包大小', owner.dialog.package_size.text())
+        if setup:
+            client.latest_tag.assert_not_called()
+            client.read_text_asset.assert_not_called()
+            self.assertTrue(owner.dialog.refresh.isVisible())
+            owner.dialog.refresh.click()
+            self.wait_for(lambda: owner.worker.idle)
+            client.latest_tag.assert_called_once()
+            self.assertEqual(client.read_manifest.call_args.args[0], 'v1.4.0')
+            self.assertIsNotNone(owner.dialog.update)
         owner.dialog.primary.click()
         self.wait_for(lambda: owner.dialog.record is not None)
         self.assertEqual(portable.cache_path('1.4.0', setup).read_bytes(), data)
@@ -4602,7 +4619,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
         app_update = self.controller.app_update
         client = Mock()
-        current = release_payload(version='v1.3.4')
+        current = release_payload(version='v1.3.5')
         current['body'] = ('## 本版更新\n\n'
                            '- 使用 Qt 多项目工作台集中查看各项目的挂测进度、设备状态和串口日志。\n'
                            '- 开关机挂测支持同一项目组合多台程控电源，并按 DUT 查看历史轮次。\n\n'
@@ -4619,12 +4636,12 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         client.latest_release.assert_not_called()
         self.controller.update_action.trigger()
         dialog = app_update.dialog
-        self.assertEqual(dialog.current_version.text(), 'v1.3.4')
+        self.assertEqual(dialog.current_version.text(), 'v1.3.5')
         self.assertEqual(dialog.latest_version.text(), '查询中…')
         self.assertEqual(dialog.badge_text.text(), '检查中')
         self.wait_for(lambda: app_update.worker.idle)
         self.assertEqual(dialog.badge_text.text(), '已是最新')
-        self.assertEqual(dialog.latest_version.text(), 'v1.3.4')
+        self.assertEqual(dialog.latest_version.text(), 'v1.3.5')
         self.assertFalse(dialog.latest_version.property('highlight'))
         self.assertTrue(dialog.progress.isHidden())
         self.assertFalse(any('先备份旧版配置' in w.text() for w in dialog.findChildren(QLabel)))

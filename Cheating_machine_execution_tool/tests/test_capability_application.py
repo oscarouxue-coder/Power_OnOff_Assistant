@@ -120,6 +120,9 @@ class ApplicationCapabilityTests(unittest.TestCase):
         current = '1.2.11' if package.endswith('.exe') else '1.2.10'
         update = AppUpdateCheckResult(UpdateCheckStatus.UPDATE_AVAILABLE, current, '1.2.12', '', '',
             'https://example.invalid/release', ReleaseAsset(package, 'https://example.invalid/' + package, 100), 'a' * 64)
+        if package.endswith('.exe'):
+            update = replace(update, checksum_asset=ReleaseAsset(package + '.sha256.txt',
+                             update.package_asset.download_url + '.sha256.txt', 90))
         self.runtime.updates.updater.check_for_update.return_value = update
         self.runtime.updates.updater.download_update.side_effect = lambda update, path, *a, **kw: path
         checked = self.runtime.execute('updates.check', {}, self.auth)
@@ -130,6 +133,7 @@ class ApplicationCapabilityTests(unittest.TestCase):
         actual = self.runtime.jobs.status(result['job_id'], self.auth)
         self.assertEqual('succeeded', actual['state'])
         self.assertFalse(actual['result']['executed'])
+        self.assertEqual(self.runtime.updates.updater.download_update.call_args.args[0], update)
         self.assertEqual(Path(actual['result']['path']).name, filename)
         self.assertTrue(Path(actual['result']['path']).is_relative_to(self.runtime.files.workspace))
         with self.assertRaises(CapabilityError):

@@ -168,7 +168,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build_line_check_assistant
 
 本地保留已验的便携 ZIP 作为安装器的内嵌资源，版本说明、第三方声明和启动器校验文件随包提供。对外说明只指引下载安装包和对应校验文件，首次从便携版手动迁移。程序内更新按数据读取资源，不执行下载的安装器。
 
-在草稿中上传两个附件，核对 GitHub 返回的大小和 SHA256，发布并确认新版为 Latest 后清理旧 Release 及附件。自 V1.3.4 起，发布后不再重新下载附件或运行源码更新客户端复验。保留 Git 标签和源码历史。构建脚本只负责本地构建，不自动上传。用户使用程序内更新时仍会校验下载的安装包。
+在草稿中上传两个附件，核对 GitHub 返回的大小和 SHA256，发布并确认新版为 Latest，核对该版本的 `UPDATE_MANIFEST_VERIFIED` 成功记录后才清理旧 Release 及附件。清单未通过时保留旧版。自 V1.3.4 起，发布后不再重新下载附件或运行源码更新客户端复验。保留 Git 标签和源码历史。构建脚本只负责本地构建，不自动上传。用户使用程序内更新时仍会校验下载的安装包。
+
+### 发布更新清单
+
+1. [DUTPilot update manifest](.github/workflows/update-manifest.yml) 须在默认分支生效。启用 GitHub Actions，允许工作流以 `contents: write` 写入 `updates` 分支。首次启用时在 Actions 中选择该工作流和默认分支，点击 **Run workflow**，为当前 Latest 初始化清单。客户端无需令牌。
+2. 发布或编辑正式版时，工作流读取 Latest 元数据，核对触发版本、安装包和校验附件的地址、上传状态、大小和摘要。首次创建独立分支，此后在同一提交写入 `latest.json` 与 `versions/<标签>.json`，保留历史清单。清单不会作为第三个附件上传。
+3. 清理旧版前，确认工作流成功且日志中的 `UPDATE_MANIFEST_VERIFIED <标签> <提交>` 与本次 Latest 及远端 `updates` 分支头一致。工作流只维护清单，旧版清理仍由发布流程执行。触发缺失、写入失败或 Latest 变化时，先保留旧版，检查附件及分支权限，手动运行工作流并重新核对。使用 GitHub Actions 内置令牌发布导致未触发时也按此处理。
 
 ## 文档职责
 

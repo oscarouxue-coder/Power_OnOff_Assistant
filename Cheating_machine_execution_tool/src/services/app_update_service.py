@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 import os
 import re
 import threading
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -16,6 +18,7 @@ from src.core.github_release_client import (
     DEFAULT_REPOSITORY,
     GitHubReleaseClient,
     GitHubReleaseError,
+    GitHubRateLimitError,
 )
 from src.models.app_update import (
     AppUpdateCheckResult,
@@ -42,9 +45,37 @@ class AppUpdateCancelled(AppUpdateError):
     pass
 
 
+class UpdateCheckCache:
+    """One repository per cache. Only verified, immutable results cross worker lifetimes."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.result = None
+        self.checked_at = ""
+        self.expires = 0.0
+        self.limits = {}
+
+    def request(self, channel, operation, log):
+        limit = self.limits.get(channel)
+        if limit and time.time() < limit.retry_at:
+            log(f"[检查更新] 跳过 {channel}：{limit}")
+            raise GitHubRateLimitError(str(limit), limit.retry_at)
+        self.limits.pop(channel, None)
+        try:
+            return operation()
+        except GitHubRateLimitError as error:
+            if error.retry_at:
+                self.limits[channel] = GitHubRateLimitError(str(error), error.retry_at)
+            raise
+
+
 class AppUpdateService:
-    def __init__(self, client: GitHubReleaseClient | None = None) -> None:
+    # Qt creates a service per task, while the AI service lives for the session.
+    # Share only public version metadata and cooldowns, never their HTTP sessions.
+    _public_cache = UpdateCheckCache()
+
+    def __init__(self, client: GitHubReleaseClient | None = None, *, cache=None) -> None:
         self.client = client or GitHubReleaseClient()
+        self.cache = cache or (self._public_cache if client is None else UpdateCheckCache())
 
     @staticmethod
     def parse_version(version: str) -> tuple[int, int, int]:
@@ -101,16 +132,84 @@ class AppUpdateService:
         cancel_event: threading.Event | None = None,
         *,
         log: Callable[[str], None] = lambda message: None,
+        refresh: bool = False,
     ) -> AppUpdateCheckResult:
-        current_key = self.parse_version(current_version)
+        self.parse_version(current_version)
         self._raise_if_cancelled(cancel_event)
-        log(f"[检查更新] GET https://api.github.com/repos/{DEFAULT_REPOSITORY}/releases/latest")
+        # Existing API-only adapters do not provide a static feed.
+        if not hasattr(type(self.client), "read_manifest"):
+            return self._check_api(current_version, cancel_event, log)
+        cache = self.cache
+        while not cache.lock.acquire(timeout=0.1):
+            self._raise_if_cancelled(cancel_event)
         try:
-            payload = self.client.latest_release()
+            self._raise_if_cancelled(cancel_event)
+            last = cache.result
+            if not refresh and last and last.current_version == current_version and time.monotonic() < cache.expires:
+                log(f"[检查更新] 使用 {cache.checked_at} 的检查结果：{last.latest_version}。")
+                return last
+            cache.expires = 0
+            result = self._resolve(current_version, cancel_event, log, refresh)
+            self._raise_if_cancelled(cancel_event)
+            cache.result = result
+            cache.checked_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cache.expires = time.monotonic() + 60
+            return result
+        except AppUpdateCancelled:
+            raise
+        except AppUpdateError as error:
+            if cache.result:
+                raise AppUpdateError(f"{error} 上次成功检查于 {cache.checked_at}，当时版本为 "
+                                     f"{cache.result.latest_version}，本次未确认。") from error
+            raise
+        finally:
+            cache.lock.release()
+
+    def _resolve(self, current_version, cancel_event, log, refresh):
+        cache = self.cache
+        tag = None
+        try:
+            if refresh:
+                tag = cache.request("Latest", lambda: self.client.latest_tag(log), log)
+                self._raise_if_cancelled(cancel_event)
+            # The versioned path avoids a stale latest.json after publication.
+            payload = cache.request("版本清单", lambda: self.client.read_manifest(tag, cancel_event, log), log)
+            self._raise_if_cancelled(cancel_event)
+            if not tag and cache.result and (
+                    self.parse_version(payload["tag_name"]) < self.parse_version(cache.result.latest_version)):
+                log("[检查更新] 静态清单早于上次记录，重新核对正式版本。")
+                return self._resolve(current_version, cancel_event, log, True)
+            return self._check_payload(payload, current_version, cancel_event, log, manifest=True)
+        except DownloadCancelled as exc:
+            raise AppUpdateCancelled("检查已取消。") from exc
+        except GitHubReleaseError as error:
+            self._raise_if_cancelled(cancel_event)
+            log(f"[检查更新] {error} 尝试备用 GitHub API。")
+            try:
+                return self._check_api(current_version, cancel_event, log, tag)
+            except AppUpdateCancelled:
+                raise
+            except AppUpdateError as fallback:
+                raise AppUpdateError(f"备用 API 失败：{fallback} 静态检查失败：{error}") from fallback
+
+    def _check_api(self, current_version, cancel_event, log, tag=None):
+        def fetch():
+            repo = getattr(self.client, "repository", DEFAULT_REPOSITORY)
+            log(f"[检查更新] GET https://api.github.com/repos/{repo}/releases/latest")
+            return self.client.latest_release()
+
+        try:
+            payload = self.cache.request("GitHub API", fetch, log)
         except GitHubReleaseError as exc:
             self._raise_if_cancelled(cancel_event)
             raise AppUpdateError(str(exc)) from exc
         self._raise_if_cancelled(cancel_event)
+        if tag and payload.get("tag_name") != tag:
+            raise AppUpdateError("GitHub API 与 Latest 版本不一致，请稍后重新检查。")
+        return self._check_payload(payload, current_version, cancel_event, log)
+
+    def _check_payload(self, payload, current_version, cancel_event, log, *, manifest=False):
+        current_key = self.parse_version(current_version)
 
         if payload.get("draft") or payload.get("prerelease"):
             raise AppUpdateError("GitHub Latest 指向草稿或预发布版本，未作为正式更新使用。")
@@ -144,6 +243,12 @@ class AppUpdateService:
             raise AppUpdateError("最新版本发布不完整，缺少附件：" + "、".join(missing))
         if package_name == SETUP_NAME and not package_asset.size:
             raise AppUpdateError("安装包缺少有效的发布大小。")
+        if manifest:
+            return AppUpdateCheckResult(
+                status=UpdateCheckStatus.UPDATE_AVAILABLE, package_asset=package_asset,
+                expected_sha256=payload["assets"][0]["digest"].split(":")[1],
+                checksum_asset=checksum_asset, **common,
+            )
         self._raise_if_cancelled(cancel_event)
         try:
             log(f"[检查更新] GET {checksum_asset.download_url}；更新包：{package_name}")
@@ -203,6 +308,13 @@ class AppUpdateService:
         try:
             self._raise_if_cancelled(cancel_event)
             try:
+                if update.checksum_asset:
+                    checksum = update.checksum_asset
+                    log(f"[检查更新] 复核清单 GET {checksum.download_url}")
+                    body = self.client.read_text_asset(checksum.download_url, cancel_event)
+                    self._raise_if_cancelled(cancel_event)
+                    if self._parse_sha256(body, update.package_asset.name) != update.expected_sha256:
+                        raise AppUpdateError("校验文件与清单 SHA256 不一致，未下载更新包。")
                 log(f"[检查更新] GET {update.package_asset.download_url}；保存到 {final_path}")
                 self.client.download_asset(
                     update.package_asset.download_url,

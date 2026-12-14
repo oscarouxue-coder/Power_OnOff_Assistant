@@ -110,7 +110,8 @@ class QtAppUpdate:
             elif task.kind == 'check':
                 version = qt_release_version(self.source_root)
                 self._write_log(f'[检查更新] 开始手动检查，当前版本 {version}。')
-                value = service.check_for_update(version, task.cancel, log=self._write_log)
+                value = service.check_for_update(version, task.cancel, log=self._write_log,
+                                                 refresh=bool(arguments and arguments[0]))
                 summary = f'发现新版 {value.latest_version}' if value.update_available else '当前已是最新版本'
             else:
                 update, destination, overwrite = arguments

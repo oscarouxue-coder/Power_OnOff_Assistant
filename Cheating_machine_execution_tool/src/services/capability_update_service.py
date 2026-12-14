@@ -47,6 +47,7 @@ class UpdateCapabilities:
             raise CapabilityError('update_check_required', '必须先读取同一身份成功完成的更新检查任务')
         raw = checked['result']['update']
         update = AppUpdateCheckResult(**dict(raw, status=UpdateCheckStatus(raw['status']),
+            checksum_asset=ReleaseAsset(**raw['checksum_asset']) if raw.get('checksum_asset') else None,
             package_asset=ReleaseAsset(**raw['package_asset']) if raw.get('package_asset') else None))
         if not update.update_available:
             raise CapabilityError('no_update', '该检查结果没有可下载的更新包')

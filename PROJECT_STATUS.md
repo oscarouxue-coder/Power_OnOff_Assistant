@@ -1,5 +1,7 @@
 # 项目交接状态
 
+2026-12-14，DUTPilot 静态版本清单已完成源码及模拟发布专项，尚未部署。首次启用及旧版清理条件见[发布更新清单](README.md#发布更新清单)。线上工作流和其他工位更新待验收，当前公开版 V1.3.4 行为不变。
+
 2026-12-14，[DUTPilot V1.3.4](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.4) 已发布为唯一 Latest。标准安装包为 60.80 MiB，较上版减少约 35.9%，保留离线安装与飞书 SDK。草稿附件大小和摘要已核对，按新流程不再做发布后下载复验。首次从便携版手动迁移，安装版使用[检查更新](Cheating_machine_execution_tool/line_check_assistant_README.md#安装版更新)。
 
 本地正式包在主源码目录 `dist/qt-v1.3.4-5ce46de9-r3/`。前两批移动目录失败，未发布。标准构建已清理登记的 V1.3.3 批次，跳过占用中的旧程序。安装、更新、回退及卸载仍待异机验收。三档 Qt 分批复验结果、间歇性超时和构建细节见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。

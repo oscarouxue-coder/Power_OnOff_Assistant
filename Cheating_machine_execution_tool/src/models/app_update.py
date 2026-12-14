@@ -35,6 +35,9 @@ class AppUpdateCheckResult:
     release_url: str
     package_asset: ReleaseAsset | None = None
     expected_sha256: str = ""
+    # Static manifests already supply the installer digest. Recheck the companion
+    # file against it before starting a download, including through AI jobs.
+    checksum_asset: ReleaseAsset | None = None
 
     @property
     def update_available(self) -> bool:

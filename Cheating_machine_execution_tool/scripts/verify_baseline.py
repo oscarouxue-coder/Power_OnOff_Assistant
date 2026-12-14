@@ -438,6 +438,7 @@ PY_COMPILE_FILES: tuple[str, ...] = (
     "src/config.py",
     "src/core/__init__.py",
     "src/core/github_release_client.py",
+    "src/utils/update_manifest.py",
     "src/core/network_adapter.py",
     "src/core/serial_inventory.py",
     "src/models/network_adapter.py",

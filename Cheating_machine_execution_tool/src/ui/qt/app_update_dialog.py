@@ -305,6 +305,7 @@ class AppUpdateDialog(QDialog):
                 self.package_size.setText(label + '  ' + _size(payload.package_asset.size))
                 self.package_size.show()
                 self.primary.setText('下载')
+                self.refresh.show()
                 self.export.setVisible(self.controller.worker.portable is not None)
                 self.dismiss.setText('暂不下载')
             else:
@@ -395,7 +396,7 @@ class AppUpdateController:
             if cached:
                 self.dialog.cached(cached)
             else:
-                self.check()
+                self._start('check')
         self.dialog.showNormal()
         self.dialog.raise_()
 
@@ -408,7 +409,7 @@ class AppUpdateController:
                 self.dialog.finish(kind, 'error', '无法启动更新任务，请重试。')
 
     def check(self):
-        self._start('check')
+        self._start('check', True)
 
     def blocked_reason(self):
         for project in self.workspace.window.projects:
