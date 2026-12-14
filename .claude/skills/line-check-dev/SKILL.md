@@ -115,7 +115,7 @@ line_check_assistant/  Tk 主程序、配置 store、UI 窗口、网络/页面�
 
 **完整基线仅在 Git 提交阶段执行**：拟提交文件暂存后的预提交验证及实际 `git commit` 钩子。独立全量回归请求、日常修改、重大结构调整、标准打包及 `-CheckOnly` 均不触发。仅修改局部行为、显示或进行小范围等价抽取/适配，不因“涉及已验收功能”自动触发完整基线；仍做相关检查并遵守原复验要求。用户只说“检查一下”或“验证修改”时默认相关检查。
 
-Git 提交时由版本化钩子调用 `scripts/verify_baseline.py` 按[分级验证规则](../../../docs/GIT_VALIDATION_LEVELS.md)判定；主干、发布、合并提交、业务及未知改动仍执行 `ACCEPTANCE_BASELINE.md` §0 + §1.3 + §1.4 的八类门禁，明确准入的文档开发分支可执行快速门禁。如需强制完整提前验证，暂存拟提交文件后从仓库根目录执行：
+Git 提交时由版本化钩子调用 `scripts/verify_baseline.py` 按[分级验证规则](../../../docs/GIT_VALIDATION_LEVELS.md)判定；普通提交仅涉及准入文档时自动快速验证，包括 `main` 上的发布记录。代码、混合变更、合并提交及未知改动执行 `ACCEPTANCE_BASELINE.md` §0 + §1.3 + §1.4 的八类门禁。如需强制完整提前验证，暂存拟提交文件后从仓库根目录执行：
 
 ```powershell
 git hook run pre-commit -- -Force

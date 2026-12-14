@@ -1,5 +1,23 @@
 # 开发记录
 
+## 2026-12-14 - 普通纯文档提交改用快速门禁
+
+- 类型　开发工具、测试、文档
+- 背景　负责人要求纯文档提交不再运行完整门禁，包括本次发布记录。已中止原发布记录提交的旧门禁，四份文档另存后单独提交。
+- 完成内容　普通提交按暂存区相对 HEAD 的改动分级，覆盖主干发布记录。文档重命名检查两端。代码、运行时资源、混合改动、合并和输入不明仍完整验证。保留强制完整入口和凭证隔离。
+- 修改文件
+  - `Cheating_machine_execution_tool/scripts/git_validation_scope.py`
+  - `Cheating_machine_execution_tool/tests/test_git_validation_scope.py`
+  - `docs/GIT_VALIDATION_LEVELS.md`
+  - `.claude/skills/line-check-dev/SKILL.md`
+  - `AGENTS.md`
+  - `README.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `PROJECT_STATUS.md`
+  - `DEVELOPMENT_LOG.md`
+- 验证方法与结果　局部编译通过。通过 `scripts/run_tests.py` 执行范围判定、凭证、Git 钩子与基线结构专项共 80 项。隔离克隆中暂存本次四份发布文档命中快速范围，加入脚本后切回完整范围。
+- 后续待办　本次代码提交按完整门禁验证，发布记录另走快速门禁。已发布 V1.3.4 保持原样。
+
 ## 2026-12-14 - 简化 GitHub 发布流程
 
 - 类型　文档

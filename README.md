@@ -44,7 +44,7 @@
 - Qt 源码入口：`Cheating_machine_execution_tool/run_dutpilot_qt.py`
 - 进入主源码目录执行 `python run_dutpilot_qt.py`。如需打开指定项目，执行 `python run_dutpilot_qt.py "项目目录/project.linecheck.json"`。旧脚本 `run_line_check_assistant.py` 已移除，快捷方式、批处理和计划任务改用 `run_dutpilot_qt.py`，原启动参数可沿用。
 - 日常修改默认只运行相关检查：按影响范围执行必要的局部编译、相关专项测试及差异检查；纯文档只检查内容一致性、链接和差异格式，不运行代码测试。
-- 完整基线：仅在 Git 提交阶段（暂存后的预提交验证及实际提交/合并提交钩子）执行。主干、发布、业务和未知改动仍必须完整验证，明确准入的文档开发分支可快速验证；输入和级别完全一致的 30 分钟内成功凭证可复用。独立全量回归请求、重大结构调整、标准打包及 `-CheckOnly` 均不触发完整基线。局部行为、显示修改及小范围等价抽取或适配不因涉及已验收功能自动触发完整基线，原复验要求仍保留；详细规则见 [Git 分级验证与凭证复用](docs/GIT_VALIDATION_LEVELS.md)、[AGENTS.md](AGENTS.md) 和 [开发工作流 §5](.claude/skills/line-check-dev/SKILL.md#5-验证范围与完整基线触发条件)。
+- 完整基线：仅在 Git 提交阶段（暂存后的预提交验证及实际提交/合并提交钩子）执行。普通提交仅涉及准入文档时自动快速验证，包括 `main` 上的发布记录。代码、混合变更、合并提交及未知影响改动仍完整验证；输入和级别完全一致的 30 分钟内成功凭证可复用。独立全量回归请求、重大结构调整、标准打包及 `-CheckOnly` 均不触发完整基线。局部行为、显示修改及小范围等价抽取或适配不因涉及已验收功能自动触发完整基线，原复验要求仍保留；详细规则见 [Git 分级验证与凭证复用](docs/GIT_VALIDATION_LEVELS.md)、[AGENTS.md](AGENTS.md) 和 [开发工作流 §5](.claude/skills/line-check-dev/SKILL.md#5-验证范围与完整基线触发条件)。
 
 ## 开发测试与窗口隔离
 
