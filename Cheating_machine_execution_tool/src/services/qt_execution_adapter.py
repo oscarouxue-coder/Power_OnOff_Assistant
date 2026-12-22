@@ -49,6 +49,10 @@ class ExecutionConfirmation:
     power_target: Optional[SinglePowerTarget] = None
     aging_binding: str = ''
     notice: Optional[dict] = None
+    overview: str = ''
+    targets: tuple = ()
+    risk: str = ''
+    property_summary: str = ''
 
 
 class QtExecutionAdapter:
@@ -228,6 +232,7 @@ class QtExecutionAdapter:
             status_service=self.workspace.status, require_job_review=False)
         self.capabilities.jobs.event_output = self._log_job_event
         self.capabilities.devices.gui_batch_workspace = self.workspace
+        self.capabilities.devices.gui_batch_feishu_notify = self.feishu_notifications.observe
         self.capabilities.devices.gui_batch_feishu_blocked = (
             lambda: self.feishu_notifications.auto_blocked or self.feishu_notifications.closing)
         if not self.independent:
@@ -432,8 +437,9 @@ class QtExecutionAdapter:
             if self.push_trial.active:
                 raise CapabilityError('resource_busy', '测试消息正在发送，请等待结果后关闭或修改配置')
             self.push_trial.pending = None
+        channels = self.pretest.candidate_ids if suffix == 'pretest_execute' else ()
         authority = CapabilityAuthority('local-operator:' + self.context.identity.project_id,
-            self.session, uuid.uuid4().hex, (), source='gui',
+            self.session, uuid.uuid4().hex, channels, source='gui',
             approved=suffix in ('save', 'pretest_execute', 'pretest_stop', 'version_execute', 'push_execute',
                                 'property_capture', 'property_stop', 'property_confirm'))
         if pretest:
@@ -505,8 +511,11 @@ class QtExecutionAdapter:
                     if label != channel:
                         label = f'{channel} · {label}'
                 labels.append(label)
+            summary = '\n'.join(filter(None, (f"项目：{self.context.identity.name}",
+                f"持续供电业务老化 · 目标 {plan['target_hours']} 小时", f"DUT：{'、'.join(labels)}",
+                plan.get('property_summary'))))
             confirmation = ExecutionConfirmation(uuid.uuid4().hex, self.context.identity.project_id, operation,
-                tuple(plan['channel_ids']), f"项目：{self.context.identity.name}\n持续供电业务老化 · 目标 {plan['target_hours']} 小时\nDUT：{'、'.join(labels)}", aging_binding=plan['binding'])
+                tuple(plan['channel_ids']), summary, aging_binding=plan['binding'])
             self.pending = (confirmation, self._binding(), time.monotonic(), parameters)
             self._log('[业务老化] 计划已读取，等待本机确认')
             return confirmation
@@ -626,10 +635,11 @@ class QtExecutionAdapter:
             raise ReviewRequired('configuration_incomplete', message, **asdict(target))
         parameters = ()
         version_note = ''
+        property_summary = ''
         if 'legacy_power_test' in codes:
             from src.services.property_consistency_run import check_pretest_baselines
             try:
-                check_pretest_baselines(self.context.identity.project_id, self.context.history,
+                property_summary = check_pretest_baselines(self.context.identity.project_id, self.context.history,
                     self.context.saved_root / 'Auto_power_on_off_tool/config',
                     [int(c['section'].rsplit('_', 1)[1]) for c in channels])
             except (OSError, ValueError) as error:
@@ -656,14 +666,13 @@ class QtExecutionAdapter:
                 except (ValueError, OSError) as error:
                     raise ReviewRequired('configuration_incomplete', str(error), 'configuration', 'version_baseline') from None
         ids = tuple(int(c['section'].rsplit('_', 1)[1]) for c in channels)
-        target_lines = ['%s · %s · %s → %s · %s' % (dut_label(n), c['vlan_name'],
-            c['network_card_ip'], c['device_manage_ip'], c['serial_port'] or '按原VLAN映射')
-            for n, c in zip(ids, channels)]
         from src.models.power_channel_mapping import resolve_power_bindings
         mappings = {b.project_channel: b for b in resolve_power_bindings(
             [ChannelConfig(**c) for c in data['channels']], data['power_serial_port'])}
-        target_lines = [line + (f' · {mappings[n].port}/CH{mappings[n].physical_channel}' if n in mappings else '')
-                        for n, line in zip(ids, target_lines)]
+        targets = tuple((dut_label(n), c['vlan_name'], c['network_card_ip'], c['device_manage_ip'],
+                         c['serial_port'] or '按原VLAN映射',
+                         f'{mappings[n].port}/CH{mappings[n].physical_channel}' if n in mappings else '')
+                        for n, c in zip(ids, channels))
         lines = [self.context.identity.name, title]
         if operation == 'pipeline.start':
             order = execution_order_for(set(codes))
@@ -676,14 +685,20 @@ class QtExecutionAdapter:
                 lines.append(version_note)
         else:
             lines.append(statuses[code].summary)
+        if property_summary:
+            lines.append(property_summary)
         lines.append('；'.join(key + '=' + value for key, value in parameters))
-        lines.extend(target_lines)
+        overview = '\n'.join(filter(None, lines))
+        lines.extend(f'{dut} · {vlan} · {source} → {target} · {serial}' + (f' · {power}' if power else '')
+                     for dut, vlan, source, target, serial, power in targets)
         if inspect_only:
             return '已核对保存的挂测配置。\\n' + '\\n'.join(filter(None, lines))
-        lines.append('将调用原业务流程，可能改变设备供电或网卡配置。是否执行？')
+        risk = '将调用原业务流程，可能改变设备供电或网卡配置。是否执行？'
+        lines.append(risk)
         serial_directory = data['serial_log_dir'] if 'serial_terminal' in codes else ''
         confirmation = ExecutionConfirmation(uuid.uuid4().hex, self.context.identity.project_id, operation,
-            ids, '\n'.join(filter(None, lines)), tasks, serial_directory)
+            ids, '\n'.join(filter(None, lines)), tasks, serial_directory, overview=overview,
+            targets=targets, risk=risk, property_summary=property_summary)
         binding = self._binding()
         if preview_binding is not None and binding != preview_binding:
             raise ReviewRequired('configuration_changed', '准备期间配置或测试目标已变化，请重新确认',
@@ -754,6 +769,7 @@ class QtExecutionAdapter:
         self.latest = identifier
         if confirmation.operation == 'aging.start' or 'legacy_power_test' in confirmation.tasks:
             self.power_log_job = identifier
+            self.jobs[identifier]['property_summary'] = confirmation.property_summary
         self.parameters = parameters
         return identifier
 

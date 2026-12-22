@@ -1,11 +1,12 @@
 """Bounded, project/run-associated display buffer; no business log persistence."""
 from collections import Counter, deque
+from html import escape
 import re
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QBoxLayout, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QSizePolicy, QVBoxLayout, QWidget
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 from src.models.ai_session_scope import dut_label
-from src.ui.qt.showcase_components import ElidedCaption, ElidedProjectCombo
+from src.ui.qt.showcase_components import ElidedCaption, ElidedProjectCombo, StatusBadge
 from src.ui.qt.typography import set_terminal_font
 from src.ui.qt.theme import DANGER, SUCCESS, WARNING, assert_gui_thread, button, label
 
@@ -65,6 +66,9 @@ class LogPanel(QFrame):
         self.history = history
         self.raw = raw
         self.expanded = True
+        self._updating_text = False
+        self._unread = 0
+        self._folded_errors = 0
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 7, 10, 8)
         layout.setSpacing(5)
@@ -79,6 +83,9 @@ class LogPanel(QFrame):
         self.title.setToolTip('原批次历史记录 · 当前页' if history else '全局实时日志 · 当前显示缓冲')
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(self.title)
+        self.error_count = StatusBadge('error', self)
+        self.error_count.hide()
+        header.addWidget(self.error_count)
         self.preview = ElidedCaption(self)
         self.preview.setTextFormat(Qt.TextFormat.PlainText)
         self.preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -118,6 +125,10 @@ class LogPanel(QFrame):
         header = self.action_row = QHBoxLayout()
         header.addStretch()
         self.toolbar_rows.addLayout(header)
+        if not history:
+            self.latest_button = button('', self._show_latest, 'link', parent=self)
+            self.latest_button.hide()
+            header.addWidget(self.latest_button)
         self.auto_scroll = QCheckBox('自动滚动')
         self.auto_scroll.setChecked(True)
         header.addWidget(self.auto_scroll)
@@ -144,6 +155,43 @@ class LogPanel(QFrame):
         self.level.currentIndexChanged.connect(self.render)
         self.scope.currentIndexChanged.connect(self.render)
         self.search.textChanged.connect(self.render)
+        if not history:
+            self.text.verticalScrollBar().valueChanged.connect(self._reading_changed)
+            self.text.selectionChanged.connect(self._reading_changed)
+            self.auto_scroll.toggled.connect(self._auto_scroll_changed)
+
+    def _update_unread(self, count):
+        if self.history:
+            return
+        self._unread = count
+        visible = self.expanded and count > 0
+        if visible:
+            caption = f'新增 {count} 条 · 回到最新'
+            self.latest_button.setText(caption)
+            self.latest_button.setAccessibleName(caption)
+        if self.latest_button.isHidden() == visible:
+            self.latest_button.setVisible(visible)
+            self.refresh_typography()
+
+    def _reading_changed(self):
+        if self._updating_text or not self._unread:
+            return
+        bar = self.text.verticalScrollBar()
+        if bar.value() == bar.maximum() and not self.text.textCursor().hasSelection():
+            self._update_unread(0)
+
+    def _auto_scroll_changed(self, enabled):
+        if enabled and not self.text.textCursor().hasSelection():
+            self._show_latest()
+
+    def _show_latest(self):
+        # One jump is independent of the operator's auto-scroll preference.
+        cursor = self.text.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        self.text.setTextCursor(cursor)
+        bar = self.text.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        self._update_unread(0)
 
     def refresh_typography(self):
         # Reserve readable space for the title even though it can elide.
@@ -194,8 +242,41 @@ class LogPanel(QFrame):
     def _append_visible(self, removed_blocks, added):
         scrollbar = self.text.verticalScrollBar()
         position = scrollbar.value()
+        selection = self.text.textCursor()
+        selecting = not self.history and selection.hasSelection()
+        automatic = self.auto_scroll.isChecked()
+        follow = automatic and (self.history or (position == scrollbar.maximum() and not selecting))
+        # While reading with auto-scroll on, follow the same wrapped line as
+        # older blocks expire. With it off, preserve the manual scrollbar value.
+        anchor = None
+        if removed_blocks and not follow and (automatic or selecting):
+            anchor = self.text.cursorForPosition(QPoint(0, 0))
+            offset = position - anchor.block().firstLineNumber()
+        self._updating_text = True
+        try:
+            self._edit_document(removed_blocks, added, selection if selecting else None)
+            if anchor is not None:
+                position = anchor.block().firstLineNumber() + offset
+            scrollbar.setValue(scrollbar.maximum() if follow else min(position, scrollbar.maximum()))
+        finally:
+            self._updating_text = False
+        self._selected.extend(added)
+        if not self.expanded:
+            self._folded_errors += sum(entry.level == 'ERROR' for entry in added)
+            self._update_preview()
+        if not self.history:
+            paused = selecting or scrollbar.value() < scrollbar.maximum()
+            self._update_unread(self._unread + len(added) if paused else 0)
+        self.export_button.setEnabled(self._export_enabled and bool(self._selected))
+
+    def _edit_document(self, removed_blocks, added, selection):
         document = self.text.document()
         cursor = QTextCursor(document)
+        # A selection ending at the last character must not grow on insert.
+        protect_end = selection is not None and selection.selectionEnd() == document.characterCount() - 1
+        if protect_end:
+            start, end = selection.anchor(), selection.position()
+        boundary = 0
         if removed_blocks:
             retained = document.findBlockByNumber(removed_blocks)
             boundary = retained.position() if retained.isValid() else document.characterCount() - 1
@@ -205,10 +286,10 @@ class LogPanel(QFrame):
             cursor.movePosition(QTextCursor.MoveOperation.End)
             separator = '\n' if self._selected else ''
             cursor.insertText(separator + '\n'.join(map(self._display_text, added)))
-        self._selected.extend(added)
-        self._update_preview()
-        self.export_button.setEnabled(self._export_enabled and bool(self._selected))
-        scrollbar.setValue(scrollbar.maximum() if self.auto_scroll.isChecked() else min(position, scrollbar.maximum()))
+            if protect_end:
+                selection.setPosition(max(0, start - boundary))
+                selection.setPosition(max(0, end - boundary), QTextCursor.MoveMode.KeepAnchor)
+                self.text.setTextCursor(selection)
 
     def set_global_projects(self, projects):
         assert_gui_thread()
@@ -238,6 +319,7 @@ class LogPanel(QFrame):
                 combo.setItemData(index, f'{name}（{project_id}）', Qt.ItemDataRole.ToolTipRole)
             combo.setCurrentIndex(0 if selected is None else combo.findData(selected))
         combo.refresh_caption()
+        self._update_preview()
 
     def set_scope(self, project_id='', name='', run_id='', channels=()):
         assert_gui_thread()
@@ -282,6 +364,8 @@ class LogPanel(QFrame):
     def render(self):
         assert_gui_thread()
         if not self.history:
+            self._folded_errors = 0
+            self._update_unread(0)
             scope = self.scope.currentData()
             if self.scope_id:
                 title = '通道实时日志' if type(scope) is int else '任务实时日志' if scope == 'run' else '项目实时日志'
@@ -298,6 +382,7 @@ class LogPanel(QFrame):
             self.text.setAccessibleName(description)
         selected = deque(self._filtered(self.entries))
         if selected == self._selected:
+            self._update_preview()
             return
         self._selected = selected
         self._update_preview()
@@ -341,13 +426,28 @@ class LogPanel(QFrame):
     def _update_preview(self):
         if self.expanded:
             return
+        if self._folded_errors:
+            self.error_count.set_project_state('failed', f'新增 {self._folded_errors} 条错误')
+        self.error_count.setVisible(bool(self._folded_errors))
+        filters = []
+        if self.scope_id:
+            if self.scope.currentIndex() > 0:
+                filters.append(self.scope.currentText())
+        elif self.project_filter is not None and self.project_filter.currentData() is not None:
+            filters.append(self.project_filter.currentText())
+        if self.level.currentIndex() > 0:
+            filters.append(self.level.currentText())
+        if self.search.text():
+            filters.append('关键词“' + self.search.text() + '”')
         entry = self._selected[-1] if self._selected else None
         text = '当前筛选范围暂无日志'
         if entry is not None:
             # Bound formatting independently of the retained log and its export.
             text = ' '.join(self._display_text(entry)[:512].split())
+        text = ' · '.join((*filters, text))
         self.preview.setText(text)
         self.preview.setAccessibleName(text)
+        self.preview.setToolTip('<qt>' + escape(text) + '</qt>')
         color = {'ERROR': DANGER, 'WARN': WARNING, 'SUCCESS': SUCCESS}.get(entry.level) if entry else None
         style = f'color: {color}' if color else ''
         if style != self.preview.styleSheet():
@@ -357,6 +457,8 @@ class LogPanel(QFrame):
         if self.history:
             return
         self.expanded = not self.expanded
+        self._folded_errors = 0
+        self.error_count.hide()
         for widget in (self.search, self.auto_scroll, self.clear_button, self.export_button):
             widget.setVisible(self.expanded)
         self.scope.setVisible(self.expanded and bool(self.scope_id and (self.run_id or self.channels)))
@@ -365,6 +467,7 @@ class LogPanel(QFrame):
         self.level.setVisible(self.expanded and not self.raw)
         self.preview.setVisible(not self.expanded)
         self.filter_row.setStretch(0, int(self.expanded))
+        self._update_unread(self._unread)
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored if self.expanded else QSizePolicy.Policy.Preferred,
                                  QSizePolicy.Policy.Preferred)
         self._update_preview()

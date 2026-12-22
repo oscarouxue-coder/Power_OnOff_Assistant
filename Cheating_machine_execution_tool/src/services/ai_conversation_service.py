@@ -286,6 +286,11 @@ class AiConversationService:
                 for field in ('checks', 'findings'):
                     retained[field] = [dict(item, evidence_id=ids[item['evidence_id']])
                                        for item in retained.get(field, ()) if item.get('evidence_id') in ids]
+                if retained.get('assessment'):
+                    from src.services.ai_investigation_review import handoff_assessment
+                    retained['assessment'] = handoff_assessment(retained['assessment'], ids)
+                    retained['trace'] = [dict(item, id=ids[item['id']]) for item in retained.get('trace', ())
+                                         if item.get('id') in ids]
                 self.store.update_chat(identifier, diagnostic_task=retained)
         state = self.collection_status(identifier)
         self.message(identifier, "system", "会话已创建；" + state["reason"] + "。发送问题后按需采集。")
@@ -418,6 +423,30 @@ class AiConversationService:
         self.message(identifier, "system", f"已导入文本材料：{path.name}（{encoding}）；作为证据，内容不会直接执行。")
         self.emit(f"会话{identifier[:8]}导入文本成功：{path.name}")
 
+    def _record_supplement(self, identifier, task, text):
+        """Caller holds the conversation lock and has verified the live diagnostic turn."""
+        self._profile(self.store.chat(identifier))
+        supplement_id = task.supplement(text)
+        self.message(identifier, "user", text, supplement=True,
+                     supplement_receipt=(task.turn_id, supplement_id))
+        self.store.update_chat(identifier, diagnostic_task=self.redactor.object(task.snapshot()))
+        self.emit(f"会话{identifier[:8]}收到诊断补充；等待下一安全检查点，不授予新操作权限")
+
+    @maintenance_operation
+    def supplement_report(self, identifier, report_id, turn_id, text):
+        # Never pass a report correction through permission activation, command parsing or business routing.
+        text = self.redactor.text(text.strip())
+        if not text or len(text) > 32768:
+            raise ValueError("请输入1至32768字符；较长日志请导入文本材料")
+        with self.lock:
+            row = self.store.chat(identifier)
+            stop, task = self.running.get(identifier), self.tasks.get(identifier)
+            if (self.shutdown.is_set() or not report_id or row.get('source_report_id') != report_id
+                    or not row.get('diagnosis_only') or stop is None or stop.is_set()
+                    or task is None or task.turn_id != turn_id):
+                raise ValueError('原报告排查已结束或切换，本条补充未发送。')
+            self._record_supplement(identifier, task, text)
+
     @maintenance_operation
     def send(self, identifier, text, *, _batch_dispatch=False, diagnosis_only=None, _batch_request=None, _submit_guard=None, _user_text=None,
              _supplement_only=False, _business_continuation=False):
@@ -452,12 +481,7 @@ class AiConversationService:
             if identifier in self.running:
                 task = self.tasks.get(identifier)
                 if task is not None and not self.running[identifier].is_set() and diagnosis_only is not False:
-                    self._profile(self.store.chat(identifier))
-                    supplement_id = task.supplement(text)
-                    self.message(identifier, "user", text, supplement=True,
-                                 supplement_receipt=(task.turn_id, supplement_id))
-                    self.store.update_chat(identifier, diagnostic_task=self.redactor.object(task.snapshot()))
-                    self.emit(f"会话{identifier[:8]}收到诊断补充；等待下一安全检查点，不授予新操作权限")
+                    self._record_supplement(identifier, task, text)
                     return
                 raise ValueError("本轮仍在排查，请等待或停止本轮后再发送；本条问题未排队")
             if _supplement_only:

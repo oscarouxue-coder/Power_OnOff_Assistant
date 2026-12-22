@@ -1,0 +1,149 @@
+[
+  {
+    "file": "before.json",
+    "sha256": "f9619d16c4e5be19ce85612b1a08128ff230e92f8dd251347a13c468a12456fb",
+    "model": "deepseek-flash",
+    "cases": 10,
+    "turns": 37,
+    "simulated_calls": 35,
+    "seconds": 105.95,
+    "total_tokens": 87800
+  },
+  {
+    "file": "after.json",
+    "sha256": "0ab660d6b77ab5e7bfb391bdf040335dc97bc1a742a25902da40154d0d933391",
+    "model": "deepseek-flash",
+    "cases": 10,
+    "turns": 42,
+    "simulated_calls": 39,
+    "seconds": 120.53,
+    "total_tokens": 149347,
+    "offline_review": [
+      {
+        "case": 1,
+        "original_level": "证据不足",
+        "level": "已定位故障环节",
+        "quoted_ids": [
+          "E1",
+          "E2",
+          "E4",
+          "E7"
+        ],
+        "limitations": [],
+        "headline": "诊断结论：已定位故障环节 · 故障在 PC 侧 Telnet 客户端的源地址绑定环节——所选源 IP 不在本机地址表中，连接请求未发出，DUT 侧未参与本轮失败。",
+        "tokens": 11334
+      },
+      {
+        "case": 2,
+        "original_level": "已定位故障环节",
+        "level": "已定位故障环节",
+        "quoted_ids": [
+          "E1",
+          "E3",
+          "E4"
+        ],
+        "limitations": [],
+        "headline": "诊断结论：已定位故障环节——故障落在主机到 DUT 的 IP 层可达性这一层：本轮 Ping 连续超时 [E1]，当前有线路径三次探测仍全部超时 [E4]；同时串口显示设备仍在运行 [E3]，因此可排除“DUT 整机停止运行”，但尚未定位到配置、PON 注册或地址层面。",
+        "tokens": 11515
+      },
+      {
+        "case": 3,
+        "original_level": "已定位故障环节",
+        "level": "已定位故障环节",
+        "quoted_ids": [
+          "E1",
+          "E2"
+        ],
+        "limitations": [],
+        "headline": "诊断结论：已定位故障环节在登录交互阶段——本轮 TCP 连接已建立，但登录过程中未在期望时间内获得成功提示符；同轮串口日志出现认证失败信号。链路层可达，故障位于认证或提示符匹配环节；尚未确认设备是否还有其他异常。",
+        "tokens": 9456
+      },
+      {
+        "case": 4,
+        "original_level": "已定位故障环节",
+        "level": "已定位故障环节",
+        "quoted_ids": [
+          "E2",
+          "E3",
+          "E6"
+        ],
+        "limitations": [],
+        "headline": "诊断结论：已定位故障环节——DUT01 的 GPON 注册未完成，ONU 停在 O2，未进入 O5，通道因 PON 侧注册这一项被判失败；物理层无光（LOS）是当前最有力的原因方向，但其时序尚未证实。",
+        "tokens": 18691
+      },
+      {
+        "case": 5,
+        "original_level": "证据不足",
+        "level": "已定位故障环节",
+        "quoted_ids": [
+          "E2",
+          "E3"
+        ],
+        "limitations": [],
+        "headline": "诊断结论：已定位故障环节 · 本轮失败处于“DUT 未完成 PON 注册”这一环：测试期望 ONU 达到 O5，而 DUT 自身回显的注册状态为 O2。",
+        "tokens": 12311
+      },
+      {
+        "case": 6,
+        "original_level": "高度疑似",
+        "level": "已定位故障环节",
+        "quoted_ids": [
+          "E2",
+          "E3"
+        ],
+        "limitations": [],
+        "headline": "诊断结论：已定位故障环节：DUT 侧无线接口 `ra0` 在检查时刻不存在。检查命令已到达设备，设备返回了有效错误回显；故障因此不在检查脚本匹配或链路发送，而在接口存在性或命名。",
+        "tokens": 10349
+      },
+      {
+        "case": 7,
+        "original_level": "证据不足",
+        "level": "证据不足",
+        "quoted_ids": [
+          "E1",
+          "E2"
+        ],
+        "limitations": [],
+        "headline": "诊断结论：证据不足——仅确认 DUT01 本轮有上电后的启动输出，尚未定位到失败环节",
+        "tokens": 8972
+      },
+      {
+        "case": 8,
+        "original_level": "证据不足",
+        "level": "已定位故障环节",
+        "quoted_ids": [
+          "E2"
+        ],
+        "limitations": [],
+        "headline": "诊断结论：已定位故障环节：失败出在「挂测命令检查」这一次采样的期望值与回显比对环节：设备对 `show state` 返回了正常回显，回显中的状态文本与期望文本仅大小写不同，该次采样就被判为未命中；目前仍不能排除“设备业务状态本身不符”这一反例，因为所有能覆盖该反例的独立来源均未下发。",
+        "tokens": 39440
+      },
+      {
+        "case": 9,
+        "original_level": "已定位故障环节",
+        "level": "已定位故障环节",
+        "quoted_ids": [
+          "E2",
+          "E5",
+          "E1"
+        ],
+        "limitations": [],
+        "headline": "诊断结论：已定位故障环节 · 测试 PC 侧接入链路这一环节——本次选定的测试网卡处于 Link Down，测试在一台 PC 上无法通过有线链路发送 Ping 请求；DUT01 设备侧本轮未取得任何回显，无法确认。",
+        "tokens": 20498
+      },
+      {
+        "case": 10,
+        "original_level": "证据不足",
+        "level": "证据不足",
+        "quoted_ids": [
+          "E1"
+        ],
+        "limitations": [
+          "批次已结束"
+        ],
+        "headline": "诊断结论：证据不足——仅能定位到测试层面在 t=300 出现一次网络超时、t=350 恢复；无法确认超时发生在发送侧、主机网络栈、链路还是 DUT 侧服务。",
+        "tokens": 6781
+      }
+    ]
+  }
+]

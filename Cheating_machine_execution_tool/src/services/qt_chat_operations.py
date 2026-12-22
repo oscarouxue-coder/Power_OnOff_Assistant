@@ -481,16 +481,23 @@ class QtChatOperations:
                     or row['state'] not in TERMINAL):
                 continue
             kind = 'operator_job:' + identifier
+            text = QtNativeBusinessAdapter.format_receipt(row)
+            metadata = {}
+            if row['capability_id'] == 'device.version':
+                from src.services.qt_version_tasks import completed
+                text, metadata = completed(self.chat, session, row, text)
             if not any(m.get('kind') == kind for m in self.chat.store.chat_items(sid)):
-                self.chat.conversation.message(sid, 'assistant', QtNativeBusinessAdapter.format_receipt(row), kind)
+                self.chat.conversation.message(sid, 'assistant', text, kind)
             del remaining[identifier]
             label = job_label(name, row['request']['arguments'].get('channel_ids', ()), row['state'])
-            metadata = {}
             if (row['capability_id'] == 'device.version' and session.get('qt_global_job_root')
                     and session.get('last_product_job', {}).get('job') == identifier):
                 metadata['qt_global_version_result'] = dict(job=identifier, state=row['state'],
                     channels=list(row['request']['arguments']['channel_ids']), capability='device.version')
             self.chat.store.update_chat(sid, qt_operator_jobs=remaining, qt_job_label=label, **metadata)
+            if metadata.get('version_task'):
+                from src.services.qt_version_tasks import follow_after_receipt
+                follow_after_receipt(self.chat, sid, identifier)
             flow = self.chat.store.chat(sid).get('onu_preparation') or {}
             if flow.get('job') == identifier:
                 try:

@@ -62,6 +62,8 @@ dut.wifi2_query|查询2.4G WiFi|_query_dut_wifi_2g_status|run_dut_status_query_b
 dut.wifi2_config|配置2.4G WiFi|_start_dut_wifi_2g_config|run_dut_advanced_config_batch|adapter/device|dangerous|
 dut.wifi5_query|查询5G WiFi|_query_dut_wifi_5g_status|run_dut_status_query_batch|adapter/device|modify|
 dut.wifi5_config|配置5G WiFi|_start_dut_wifi_5g_config|run_dut_advanced_config_batch|adapter/device|dangerous|
+dut.wifi6_query|查询6G WiFi|preview|run_dut_status_query_batch|adapter/device|modify|dut.wifi_6g.query
+dut.wifi6_config|配置6G WiFi|preview|run_dut_advanced_config_batch|adapter/device|dangerous|dut.wifi_6g.configure
 dut.voice_query|查询语音|_query_dut_voice_status|run_dut_status_query_batch|adapter/device|modify|
 dut.voice_config|配置语音|_start_dut_voice_config|run_dut_advanced_config_batch|adapter/device|dangerous|
 dut.tr069_query|查询TR069|_query_dut_tr069_status|run_dut_status_query_batch|adapter/device|modify|
@@ -170,6 +172,9 @@ def business_catalog():
             ('test_capability_onu.py',) if group == 'onu' else ('test_capability_ai_data.py',) if group == 'ai' else
             ('test_capability_application.py',) if group in ('config', 'logs', 'serial', 'updates', 'notifications') else ('test_capability_devices.py',)))
         result[-1]['tests'] = list(tests) if capability and not manual else []
+        if identifier in ('dut.wifi6_query', 'dut.wifi6_config'):
+            result[-1].update(gui_file='src/ui/qt/dut_configuration_dialog.py',
+                              tests=['test_capability_devices.py', 'test_qt_dut_wifi.py', 'qt_workbench_probe.py'])
         if identifier == 'updates.activate':
             result[-1].update(gui_file='src/ui/qt/app_update_dialog.py', tests=['test_portable_update.py', 'qt_workbench_probe.py'],
                               reason='切换正在使用的程序并重启工作台，须由本机操作员在空闲时明确发起')
@@ -234,6 +239,10 @@ def business_catalog():
          'QtDirectPlatforms / WorkspacePlatformPool / 原平台服务', 'local_confirmation',
          '启用要求本机授权项目，进入已绑定群或飞书企业单聊，实时核对原平台身份和权限。',
          ['test_qt_workspace_adapter.py']),
+        ('remote.feishu_notification_network', '选择飞书应用通知网络出口', 'platform_configuration_dialog.py', 'open_notification_network',
+         'QtPlatformConfiguration / feishu_notification_network', 'local_confirmation',
+         '仅本机操作员确认工作区通知出口，涉及网卡选择及代理策略，禁止远程或模型代改。',
+         ['test_feishu_notification_network.py', 'qt_workbench_probe.py']),
         ('remote.feishu_automatic_notifications', '启停飞书挂测通知', 'platform_configuration_dialog.py', 'change_notifications',
          'QtFeishuNotifications / FeishuNotificationService', 'local_confirmation',
          '使用已绑定群和保存的项目名称，停用会阻止后续自动通知。',

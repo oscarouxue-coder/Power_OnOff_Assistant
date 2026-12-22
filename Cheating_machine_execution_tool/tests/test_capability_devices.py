@@ -43,7 +43,7 @@ class DeviceCapabilityTests(unittest.TestCase):
         self.temp.cleanup()
 
     def result(self, capability, **kwargs):
-        job = self.service.execute(capability, dict(channel_ids=[1], **kwargs), self.authority)
+        job = self.service.execute(capability, {"channel_ids": [1], **kwargs}, self.authority)
         deadline = time.monotonic() + 4
         while not self.service.jobs.idle and time.monotonic() < deadline:
             time.sleep(.01)
@@ -124,8 +124,176 @@ class DeviceCapabilityTests(unittest.TestCase):
             engine.assert_called_once()
 
     def test_device_reported_capabilities_cannot_be_injected(self):
-        with self.assertRaises(CapabilityError):
-            self.service.execute("dut.wifi_5g.configure", dict(channel_ids=[1], settings=dict(supported_channels=["999"])), self.authority)
+        for settings in (dict(supported_channels=["999"]), dict(wifi_info={}), dict(wifi_6g_info={}),
+                         dict(peer_radio=dict(original={})), dict(peer_radio=dict(wifi_info={}))):
+            with self.subTest(settings=settings), self.assertRaises(CapabilityError):
+                self.service.execute("dut.wifi_5g.configure", dict(channel_ids=[1], settings=settings), self.authority)
+
+    def _wifi_6g(self):
+        from qt_wifi_fakes import WifiHarness
+        fixture = WifiHarness()
+        for name, handler in (("run_dut_status_query_batch", fixture.query_batch),
+                              ("run_dut_advanced_config_batch", fixture.configure_batch)):
+            handle = patch(MODULE + name, side_effect=handler)
+            handle.start()
+            self.addCleanup(handle.stop)
+        self.snapshot["channels"].append(dict(self.snapshot["channels"][0], section="channel_2",
+            vlan_name="vlan117", adapter_alias="vlan117", network_card_ip="192.168.1.117", serial_port="COM17"))
+        self.authority = replace(self.authority, channels=(1, 2))
+        return fixture
+
+    def test_dual_wifi_capability_rechecks_each_device_and_never_writes_unselected_fields(self):
+        from src.services.qt_native_business import QtNativeBusinessAdapter
+        wifi = self._wifi_6g()
+        denied = wifi.dual_fixture("通道 1")
+        allowed = wifi.dual_fixture("通道 2")
+        allowed.radios["Device.WiFi.Radio.32."]["X_SDMC_ChanBWMap"]["160MHz"].append(149)
+        query = self.result("dut.wifi_5g.query", ssid_index="1")
+        self.assertEqual(query["state"], "succeeded")
+        status = query["result"]["items"][0]["settings"]
+        self.assertNotIn("password", status)
+        self.assertEqual(status["wifi_info"]["current_channel"], "36")
+        self.assertNotIn("password2g", str(query))
+        self.assertNotIn("password5g", str(query))
+        self.assertIn("DUT01 · 5G WiFi", QtNativeBusinessAdapter.format_receipt(query))
+        result = self.result("dut.wifi_5g.configure", channel_ids=[1, 2], settings={"channel": "149"})
+        items = result["result"]["items"]
+        self.assertEqual([item["ok"] for item in items], [False, True])
+        self.assertIn("160MHz", QtNativeBusinessAdapter.format_receipt(result))
+        self.assertFalse([c for c in denied.calls if c[0] == "call"])
+        self.assertEqual([c[4]["paths"] for c in allowed.calls if c[0] == "call"], [[
+            {"addr": "Device.WiFi.Radio.32.", "obj_path": {"X_SDMC_ChannelEnabled": "149"}}]])
+        self.assertTrue(all(s.closed for s in wifi.sessions))
+
+    def test_wifi_capability_rejects_hidden_peer_and_protects_keys(self):
+        wifi = self._wifi_6g()
+        device = wifi.dual_fixture("通道 1")
+        result = self.result("dut.wifi_2g.configure", settings=dict(ssid="Test", peer_radio=dict(channel="40")))
+        self.assertNotEqual(result["state"], "succeeded")
+        self.assertFalse(wifi.calls)
+        self.authority = replace(self.authority, operation_id="separate-owe-request")
+        result = self.result("dut.wifi_2g.configure", settings=dict(dual_band_enabled=True,
+                             security_mode="OWE", password="unused-private-test"))
+        self.assertEqual(result["state"], "succeeded")
+        self.assertNotIn("unused-private-test", str(result))
+        self.assertNotIn("password2g", str(result))
+        self.assertNotIn("password5g", str(result))
+        data = [c[4]["paths"] for c in device.calls if c[0] == "call"]
+        self.assertEqual(len(data), 1)
+        self.assertEqual([p["obj_path"] for p in data[0]],
+                         [{"X_SDMC_DualBandEnable": "1,0"}, {"ModeEnabled": "OWE"}, {"ModeEnabled": "OWE"}])
+        with self.service.jobs.lock:
+            records = self.service.jobs.db.execute("SELECT payload,result FROM jobs").fetchall()
+            records.extend(self.service.jobs.db.execute("SELECT message FROM job_events").fetchall())
+        for secret in ("unused-private-test", "password2g", "password5g", "synthetic"):
+            self.assertNotIn(secret, str(records))
+
+    def test_6g_native_operations_require_approval_and_reject_other_radios(self):
+        from src.services.qt_native_business import local_business_request
+        for operation, action in (("查询", "query"), ("配置", "configure")):
+            identifier = "dut.wifi_6g." + action
+            self.assertEqual(local_business_request("/业务 " + operation + "6G DUT01"), (identifier, (1,)))
+            arguments = dict(channel_ids=[1])
+            if action == "configure":
+                arguments["settings"] = dict(ssid="Lab_6G")
+            with self.assertRaises(CapabilityError) as error:
+                self.service.execute(identifier, arguments, replace(self.authority, mode="ask", grant_id=""))
+            self.assertEqual(error.exception.code, "approval_required")
+        for proposed in (dict(band="5G"), dict(dual_band_enabled=True), dict(peer_radio={}),
+                         dict(supported_channels=["99"]), dict(supported_mode_bandwidths=[]), dict(wifi_6g_info={}),
+                         dict(security_mode="WPA2-Personal"), dict(ssid_index="9")):
+            with self.subTest(proposed=proposed), self.assertRaises(CapabilityError):
+                self.service.execute("dut.wifi_6g.configure", dict(channel_ids=[1], settings=proposed), self.authority)
+        self.assertFalse(self.service.jobs.threads)
+
+    def test_6g_new_password_never_enters_chat_approval_or_remote_receipt(self):
+        from src.services.ai_capability_adapter import AiCapabilityAdapter
+        owner = SimpleNamespace(store=Mock(), actions=Mock())
+        owner.store.chat.return_value = {}
+        adapter = AiCapabilityAdapter(owner, self.service)
+        request = dict(capability_id="dut.wifi_6g.configure",
+                       arguments=dict(channel_ids=[1], settings=dict(password="private-new-key")))
+        for source in ("local", "feishu", "dingtalk"):
+            for tool in ("execute_capability", "validate_capability"):
+                with self.subTest(source=source, tool=tool), patch.object(adapter, "authority",
+                        return_value=replace(self.authority, source=source)), self.assertRaises(CapabilityError) as error:
+                    adapter.execute("session", tool, request, threading.Event(), Mock(), Mock())
+                self.assertEqual(error.exception.code, "private_input_required")
+                self.assertNotIn("private-new-key", str(error.exception.result()))
+        owner.actions._prepare.assert_not_called()
+        self.assertFalse(self.service.jobs.threads)
+
+    def test_6g_preflight_increment_and_private_readback(self):
+        from src.services.qt_native_business import QtNativeBusinessAdapter
+        wifi = self._wifi_6g()
+        query = self.result("dut.wifi_6g.query", ssid_index="2")
+        self.assertEqual(query["state"], "succeeded", query["result"])
+        status = query["result"]["items"][0]["settings"]
+        self.assertEqual((status["band"], status["ssid_index"], status["ssid"]), ("6G", "2", "Old_6G"))
+        self.assertNotIn("password", status)
+        self.assertIn("DUT01 · 6G WiFi · SSID 2 · Old_6G · WPA3-Personal", QtNativeBusinessAdapter.format_receipt(query))
+        other = wifi.state("通道 2")
+        other.radios["Device.WiFi.Radio.33."]["TransmitPower"] = "50"
+        key = "changed'\"new-6g"
+        result = self.result("dut.wifi_6g.configure", channel_ids=[1, 2], parallel_count=2, increment_ssid=True,
+                             settings=dict(ssid_index="2", ssid="Test09_6G", password=key))
+        self.assertEqual(result["state"], "succeeded", result["result"])
+        self.assertEqual(wifi.shared, [True])
+        self.assertEqual(wifi.events.count(("wait", "batch", 60)), 1)
+        self.assertIn("DUT02 · 6G WiFi · Test10_6G", QtNativeBusinessAdapter.format_receipt(result))
+        for channel, ssid, power in (("通道 1", "Test09_6G", "100"), ("通道 2", "Test10_6G", "50")):
+            state = wifi.state(channel)
+            self.assertEqual(state.ssids["Device.WiFi.SSID.13."]["SSID"], ssid)
+            self.assertEqual(state.radios["Device.WiFi.Radio.33."]["TransmitPower"], power)
+            self.assertEqual(state.aps["Device.WiFi.AccessPoint.23."]["Security"]["X_SDMC_Key"], key)
+        with self.service.jobs.lock:
+            rows = self.service.jobs.db.execute("SELECT payload,result FROM jobs").fetchall()
+            rows.extend(self.service.jobs.db.execute("SELECT message FROM job_events").fetchall())
+        for secret in ("password6g", "synthetic", "changed", "new-6g"):
+            self.assertNotIn(secret, str(rows))
+        self.assertIn("bbfdm.set", str(rows))
+
+    def test_6g_failed_or_incompatible_target_blocks_whole_batch(self):
+        wifi = self._wifi_6g()
+        other = wifi.state("通道 2")
+        other.mapping_6g = ""
+        result = self.result("dut.wifi_6g.configure", channel_ids=[1, 2], settings=dict(ssid="Lab_6G"))
+        self.assertEqual(result["state"], "failed")
+        self.assertFalse(result["result"]["dispatched"])
+        self.assertIn("通道 2", result["result"]["error"])
+        other.mapping_6g = "3,3,3"
+        other.radios["Device.WiFi.Radio.33."]["X_SDMC_ChannelsSupported"] = "5"
+        self.authority = replace(self.authority, operation_id="different-capabilities")
+        result = self.result("dut.wifi_6g.configure", channel_ids=[1, 2], settings=dict(channel="21"))
+        self.assertFalse(result["result"]["dispatched"])
+        self.assertIn("通道 2", result["result"]["error"])
+        self.assertFalse(wifi.shared)
+        self.assertFalse(any(call[0] == "call" for state in wifi.states.values() for call in state.calls))
+
+    def test_6g_capability_rejects_incompatible_retained_channel_before_batch(self):
+        wifi = self._wifi_6g()
+        radio = wifi.state("通道 2").radios["Device.WiFi.Radio.33."]
+        radio.update(X_SDMC_ChannelEnabled="53", X_SDMC_ChanBWMap={"160MHz": [53], "80MHz": [5, 21]})
+        result = self.result("dut.wifi_6g.configure", channel_ids=[1, 2], settings=dict(channel_bandwidth="80MHz"))
+        self.assertFalse(result["result"]["dispatched"])
+        self.assertIn("通道 2", result["result"]["error"])
+        self.assertIn("信道 53", result["result"]["error"])
+        self.assertFalse(wifi.shared)
+        self.assertFalse(any(call[0] == "call" for state in wifi.states.values() for call in state.calls))
+
+    def test_6g_masked_keys_cannot_be_reused_and_owe_never_writes_a_key(self):
+        wifi = self._wifi_6g()
+        state = wifi.state("通道 1")
+        state.aps["Device.WiFi.AccessPoint.23."]["Security"]["X_SDMC_Key"] = "********"
+        result = self.result("dut.wifi_6g.configure", settings=dict(ssid="Lab_6G"))
+        self.assertFalse(result["result"]["dispatched"])
+        self.assertFalse(wifi.shared)
+        self.authority = replace(self.authority, operation_id="owe")
+        result = self.result("dut.wifi_6g.configure", settings=dict(security_mode="OWE"))
+        self.assertEqual(result["state"], "succeeded", result["result"])
+        writes = [call[4] for call in state.calls if call[0] == "call"]
+        self.assertEqual(len(writes), 1)
+        self.assertNotIn("X_SDMC_Key", str(writes))
 
     def test_sparse_wan_modify_preserves_live_fields_and_requires_unique_readback(self):
         from src.models.dut_config_models import DutWanConnectionInfo, DutWanQueryResult

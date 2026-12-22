@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 
-DUT_STATUS_FEATURES = ('telnet', 'wan', 'wifi_2g', 'wifi_5g', 'voice', 'tr069')
+DUT_STATUS_FEATURES = ('telnet', 'wan', 'wifi_2g', 'wifi_5g', 'wifi_6g', 'voice', 'tr069')
 DUT_STATUS_MIN_ROWS = 2
 DUT_STATUS_MAX_ROWS = 16
 DUT_STATUS_DEFAULT_ROWS = 4

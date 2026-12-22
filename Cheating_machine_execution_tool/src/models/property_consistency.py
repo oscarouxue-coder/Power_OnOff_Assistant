@@ -6,6 +6,7 @@ import re
 
 FILE_NAME = 'property_consistency.json'
 SCHEMA_VERSION = 1
+LOGIN_METHODS = ('ubus', 'telnet')
 TEMPLATES = {
     'lan_mac': ('LAN MAC', 'mac', 'br-lan'),
     'wan_mac': ('WAN MAC', 'mac', ''),
@@ -34,7 +35,7 @@ def template_item(template, item_id=None):
 
 def defaults():
     return dict(schema_version=SCHEMA_VERSION, enabled=False, aging_interval_seconds=300,
-                timeout_seconds=8, ubus_credentials=dict(username='', password=''),
+                timeout_seconds=8, login_method='ubus', ubus_credentials=dict(username='', password=''),
                 items=[template_item(key) for key in TEMPLATES])
 
 
@@ -93,7 +94,63 @@ def require_ubus_credentials(settings):
         raise ValueError('请填写并保存属性一致性检测的 UBUS 登录账号和密码')
 
 
-def validate(value, *, require_credentials=False):
+def _telnet_fields(telnet):
+    return telnet if isinstance(telnet, dict) else getattr(telnet, '__dict__', {})
+
+
+def _cms_command(fields):
+    command = fields.get('login_after_input_str', '')
+    if not isinstance(command, str) or not command.isprintable() or command.strip() not in ('sh', ''):
+        raise ValueError('属性一致性检测仅支持 Telnet 登录成功提示符为 > 时发送 sh 或留空回车，请核对 Telnet 登录后命令')
+    return command.strip()
+
+
+def require_property_login(settings, telnet=None):
+    """Check only the selected login against the current draft or saved snapshot."""
+    if not settings['enabled']:
+        return
+    method = settings.get('login_method', 'ubus')
+    if method == 'ubus':
+        require_ubus_credentials(settings)
+        return
+    if method != 'telnet':
+        raise ValueError('属性检测登录方式不受支持')
+    fields = _telnet_fields(telnet)
+    if not fields:
+        raise ValueError('请先在「测试配置 → Telnet」中填写并保存登录设置')
+    for key, high, label in (('port', 65535, '端口'), ('timeout', 600, '连接超时（秒）')):
+        number = fields.get(key)
+        if type(number) is not int or not 1 <= number <= high:
+            raise ValueError(f'属性一致性检测要求 Telnet {label}为 1–{high} 的整数')
+    no_auth = fields.get('telnet_no_user_password_flag', 0)
+    if type(no_auth) is not int or no_auth not in (0, 1):
+        raise ValueError('属性一致性检测的 Telnet 免用户名密码登录选项无效')
+    required = [('login_success_flag', '登录成功提示符')]
+    if not no_auth:
+        required.extend((('user', '用户名'), ('password', '密码'),
+                         ('input_user_flag', '用户名提示符'), ('input_password_flag', '密码提示符')))
+    for key, label in required:
+        value = fields.get(key)
+        if not isinstance(value, str) or not value.strip() or not value.isprintable():
+            raise ValueError(f'请在「测试配置 → Telnet」中填写有效的{label}并保存')
+    if fields['login_success_flag'].strip() == '>':
+        _cms_command(fields)
+
+
+def property_login_summary(settings, telnet=None):
+    """Describe the login without exposing credentials or a free-form command."""
+    if not settings['enabled']:
+        return ''
+    if settings.get('login_method', 'ubus') == 'ubus':
+        return '属性一致性检测 · UBUS 只读查询'
+    text = '属性一致性检测 · Telnet 登录（使用本项目已保存的 Telnet 设置），只读查询 UBUS'
+    fields = _telnet_fields(telnet)
+    if fields.get('login_success_flag', '').strip() == '>':
+        text += '，登录后' + ('发送 sh' if _cms_command(fields) else '仅回车')
+    return text
+
+
+def validate(value, *, require_credentials=False, telnet=None):
     if not isinstance(value, dict) or type(value.get('schema_version')) is not int or value['schema_version'] != SCHEMA_VERSION:
         raise ValueError('属性检测配置版本不受支持')
     if type(value.get('enabled')) is not bool:
@@ -106,6 +163,8 @@ def validate(value, *, require_credentials=False):
     if not isinstance(rows, list) or len(rows) > 40:
         raise ValueError('检测项最多 40 条')
     result = deepcopy(value)
+    if result.setdefault('login_method', 'ubus') not in LOGIN_METHODS:
+        raise ValueError('属性检测登录方式不受支持')
     credentials = result.setdefault('ubus_credentials', dict(username='', password=''))
     if (not isinstance(credentials, dict) or set(credentials) != {'username', 'password'}
             or not all(isinstance(credentials[key], str) for key in credentials)
@@ -125,7 +184,7 @@ def validate(value, *, require_credentials=False):
     if result['enabled'] and not any(item['enabled'] for item in result['items']):
         raise ValueError('请至少启用一个检测项')
     if require_credentials:
-        require_ubus_credentials(result)
+        require_property_login(result, telnet)
     return result
 
 

@@ -16,14 +16,17 @@ from PySide6.QtWidgets import (QBoxLayout, QDialog, QDialogButtonBox, QFormLayou
     QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QMenu, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSplitter, QStackedWidget, QStyle, QStyleOptionButton, QStylePainter, QTableView, QVBoxLayout, QWidget)
 from src.ui.qt.channel_table_model import ChannelTableModel
+from src.ui.qt.project_stages import (PREPARE, MONITOR, RESULTS, StageTabs, PreparationPanel, ResultPanel,
+                                      task_caption, aging_recovered, same_aging_batch, UNCERTAIN)
+from src.ui.qt.progress_widgets import SyncedProgressBar
 from src.ui.qt.power_metric_detail import POWER_METRIC_LABELS, PowerMetricDetailDialog
 from src.models.project_profile import COLLECTOR_LABELS
 from src.ui.qt.test_type_panel import SOURCE, TestTypePanel, history_datetime
 from src.ui.qt.aging_inspection_preview import AgingInspectionEntry
 from src.ui.qt.showcase_components import (MetricCard, STATUS_STYLES, StatusBadge, SymbolView,
-                                           project_status_style, semantic_icon, test_type_symbol)
+                                           semantic_icon, test_type_symbol)
 from src.ui.qt.column_widths import resizable_columns
-from src.ui.qt.theme import (BRAND, GAP, MUTED, V13_PALETTE, assert_gui_thread, button, card, label)
+from src.ui.qt.theme import (BRAND, GAP, MUTED, V13_PALETTE, assert_gui_thread, button, card, flash_status, label)
 
 
 TOOL_ITEMS = (
@@ -162,6 +165,8 @@ class ChannelMatrix(QWidget):
         status = STATUS_STYLES[statuses.get(channel.state, 'unknown')]
         selected_unknown = channel.selected and channel.state == 'unknown'
         background = V13_PALETTE.selected_background if selected_unknown else status.background
+        if channel.state in ('running', 'success'):
+            background = V13_PALETTE.channel_running if channel.state == 'running' else V13_PALETTE.channel_success
         ink = V13_PALETTE.selected if selected_unknown else status.ink
         hover_border = V13_PALETTE.brand if selected_unknown else status.color
         selection_edge = f'border-left: 3px solid {V13_PALETTE.brand};' if channel.selected else ''
@@ -193,7 +198,17 @@ class ChannelMatrix(QWidget):
     def reflow(self):
         minimum = max(88, max((tile.sizeHint().width() for tile in self.tiles), default=0))
         spacing = self.grid.spacing()
-        columns = max(1, min(8, (self.width() + spacing) // (minimum + spacing)))
+        if self._refreshed and len(self.tiles) <= 8:
+            # Detail is elided by ChannelTile; use stable columns across successive receipts.
+            # Saved identifiers must fit, even when a VLAN name is unusually long.
+            minimum = max(scaled(182), max(
+                (tile.fontMetrics().horizontalAdvance(tile.text().splitlines()[-1]) + tile.iconSize().width() + 28
+                 for tile, c in zip(self.tiles, self.channels) if c.vlan or c.port), default=0))
+            columns = max(1, min(4, (self.width() + spacing) // (minimum + spacing)))
+            if columns == 3 and len(self.tiles) == 4:
+                columns = 2
+        else:
+            columns = max(1, min(8, (self.width() + spacing) // (minimum + spacing)))
         if columns == self._columns:
             return
         self._columns = columns
@@ -316,6 +331,82 @@ class OverviewMetrics(QWidget):
         self._reflow()
 
 
+def _channel_history_target(project, number):
+    if project.power_history_job and number in dict(project.power_history_events):
+        return project.project_id, project.power_history_job, number
+    return None
+
+
+class _ChannelSnapshotDialog(QDialog):
+    """Keep a single, explicitly refreshed snapshot for a project and DUT."""
+
+    def __init__(self, parent, project_id, number):
+        super().__init__(parent)
+        self.target = project_id, number
+        self.setProperty('layoutRole', 'project/channel-detail')
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        available = self.screen().availableGeometry()
+        self.resize(min(scaled(500), int(available.width() * .94)), min(scaled(310), int(available.height() * .90)))
+        layout = QVBoxLayout(self)
+        self.header = ModuleHeader(self, 'devices')
+        layout.addWidget(self.header)
+        self.form = QFormLayout()
+        self.form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.form.addRow('样机', label(f'DUT{number:02d}'))
+        self.fields = {}
+        for name in ('状态', 'VLAN', 'COM', '已完成轮次', '目标轮次', '程控电源输出', '最近上报阶段', '状态详情'):
+            field = self.fields[name] = label('')
+            self.form.addRow(name, field)
+        self.fields['最近上报阶段'].setWordWrap(True)
+        self.fields['状态详情'].setWordWrap(True)
+        self.fields['状态详情'].setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addLayout(self.form)
+        actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        actions.button(QDialogButtonBox.StandardButton.Close).setText('关闭')
+        actions.rejected.connect(self.close)
+        self.history = button('重试/失败历史…', self._open_history)
+        self.resume = button('从失败轮次继续…', self._resume)
+        for action in (self.history, self.resume):
+            actions.addButton(action, QDialogButtonBox.ButtonRole.ActionRole)
+        layout.addWidget(actions)
+
+    def refresh_snapshot(self, project, channel):
+        self.fields['状态'].setText(ChannelTableModel.STATES.get(channel.state, '未知'))
+        self.fields['VLAN'].setText(channel.vlan or '未配置')
+        self.fields['COM'].setText(channel.port or '未配置')
+        self.fields['已完成轮次'].setText(str(channel.cycle) if channel.cycle is not None else '未知')
+        self.fields['目标轮次'].setText(str(channel.total) if channel.total is not None else '未知')
+        self.fields['最近上报阶段'].setText(channel.stage or '尚无上报')
+        detail = channel.detail if channel.detail != channel.stage else ''
+        for name, text in (('程控电源输出', channel.power_output), ('状态详情', detail)):
+            self.fields[name].setText(text)
+            self.form.setRowVisible(self.fields[name], bool(text))
+        self.history_target = _channel_history_target(project, channel.number)
+        self.history.setVisible(self.history_target is not None)
+        self.resume_batch = (project.power_history_job, project.run_id) if channel.can_resume and channel.selected else None
+        self.resume.setVisible(self.resume_batch is not None)
+        self.sync_project(project, active=True)
+
+    def sync_project(self, project, active):
+        # Background updates may invalidate actions, but must not replace the displayed snapshot.
+        _, number = self.target
+        title = f'DUT{number:02d} · 通道快照 · {project.caption}'
+        if self.windowTitle() != title:
+            self.setWindowTitle(title)
+            self.header.set_caption(title)
+        self.history.setEnabled(self.history_target is not None and self.history_target == _channel_history_target(project, number))
+        self.resume.setEnabled(active and self.resume_batch == (project.power_history_job, project.run_id)
+                               and any(c.number == number and c.selected and c.can_resume for c in project.channels))
+
+    def _open_history(self):
+        self.parentWidget().channel_history_requested.emit(*self.history_target)
+
+    def _resume(self):
+        owner = self.parentWidget()
+        self.accept()
+        owner.resume_requested.emit(*self.target)
+
+
 class ProjectDetail(QWidget):
     back_requested = Signal()
     shortcut_requested = Signal(str, object, object, object)
@@ -354,21 +445,29 @@ class ProjectDetail(QWidget):
         self._metric_dialog = None
         self._narrow = False
         self._user_config_visibility = False
+        self._follow = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(6)
+        self.navigation_row = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        self.navigation_row.setSpacing(6)
         breadcrumb = QHBoxLayout()
         breadcrumb.addWidget(button('‹  返回总览', self.back_requested.emit, 'link'))
-        breadcrumb.addWidget(label('项目详情', 'muted'))
+        self.overview_title = label('运行概览', 'muted')
+        breadcrumb.addWidget(self.overview_title)
         breadcrumb.addStretch()
+        self.view_result = button('测试已结束 · 查看结果', lambda: self.phase_tabs.setCurrentIndex(RESULTS), 'link')
+        self.view_result.setIcon(semantic_icon('report'))
+        breadcrumb.addWidget(self.view_result)
+        self.view_result.hide()
         self.inspection_entry = AgingInspectionEntry(self)
         breadcrumb.addWidget(self.inspection_entry)
         self.config_toggle = button('收起配置', self.toggle_configuration)
         breadcrumb.addWidget(self.config_toggle)
-        layout.addLayout(breadcrumb)
+        self.navigation_row.addLayout(breadcrumb)
         header = card()
         self.header_layout = QHBoxLayout(header)
-        self.header_layout.setContentsMargins(16, 10, 16, 10)
+        self.header_layout.setContentsMargins(14, 6, 14, 6)
         identity = QHBoxLayout()
         self.header_layout.addLayout(identity, 1)
         if refreshed:
@@ -404,8 +503,10 @@ class ProjectDetail(QWidget):
             actions.addWidget(control)
         layout.addWidget(header)
         self.tool_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self.overview_title = label('运行概览', 'title')
-        self.tool_row.addWidget(self.overview_title, 1)
+        self.phase_tabs = StageTabs(self)
+        self.phase_tabs.setVisible(refreshed)
+        self.tool_row.addWidget(self.phase_tabs)
+        self.tool_row.addStretch()
         self.tools = button('项目工具')
         self.tools.setMenu(QMenu(self.tools))
         self.tool_actions = {}
@@ -416,7 +517,12 @@ class ProjectDetail(QWidget):
             self.tool_actions[index] = action
         self.quick_config = button('测试配置…', self._quick_config)
         self.quick_environment = button('环境配置…', self.channels_configuration_requested.emit)
-        self.results = button('测试结果')
+        self.results = button('记录与交接')
+        if refreshed:
+            for control, icon in ((self.tools, 'project-tools'), (self.quick_config, 'sliders'),
+                                  (self.quick_environment, 'topology'), (self.results, 'report'),
+                                  (self.pipeline_button, 'workflow'), (self.environment_button, 'inspect-check')):
+                control.setIcon(semantic_icon(icon))
         self.results.setMenu(QMenu(self.results))
         self.results.menu().addAction('任务历史…', partial(self._shortcut, 'history'))
         self.results.menu().addAction('复制交接摘要', partial(self._handover, False))
@@ -425,7 +531,8 @@ class ProjectDetail(QWidget):
         for control in (self.tools, self.quick_environment, self.quick_config, self.results):
             controls.addWidget(control)
         self.tool_row.addLayout(controls)
-        layout.addLayout(self.tool_row)
+        self.navigation_row.addLayout(self.tool_row)
+        layout.addLayout(self.navigation_row)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.execution_scroll = QScrollArea()
@@ -438,10 +545,16 @@ class ProjectDetail(QWidget):
             self.execution.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.execution_layout = QVBoxLayout(self.execution)
         self.execution_layout.setContentsMargins(0, 0, 2, 0)
-        self.execution_layout.setSpacing(GAP)
+        self.execution_layout.setSpacing(5 if refreshed else GAP)
         self.preparation = ReviewFeedback()
         self.preparation.hide()
         self.execution_layout.addWidget(self.preparation)
+        if refreshed:
+            self.setup_panel = PreparationPanel(self.execution, self.quick_environment, self.quick_config, self.tool_actions)
+            self.result_panel = ResultPanel(self.execution, self._shortcut, self._handover)
+            self.execution_layout.addWidget(self.setup_panel)
+            self.execution_layout.addWidget(self.result_panel)
+            self.phase_tabs.currentChanged.connect(self._change_phase)
         self.test_type_panel = TestTypePanel(refreshed=refreshed)
         self.test_type_panel.hide()
         if refreshed:
@@ -458,10 +571,12 @@ class ProjectDetail(QWidget):
             self.execution_layout.addWidget(self.test_type_panel)
         self.summary = card()
         summary_layout = QVBoxLayout(self.summary)
-        summary_layout.setContentsMargins(16, 10, 16, 12)
+        summary_layout.setContentsMargins(14, 5, 14, 6)
+        summary_layout.setSpacing(3)
         status_row = QHBoxLayout()
         if refreshed:
             self.test_type_panel.ring.hide()
+            self.test_type_panel.ring.setFixedSize(48, 48)
         self.percent = label('—', 'metric')
         status_row.addWidget(self.percent)
         if not refreshed:
@@ -478,7 +593,7 @@ class ProjectDetail(QWidget):
             self.elapsed = label('')
             status_row.addWidget(self.elapsed)
         summary_layout.addLayout(status_row)
-        self.progress = QProgressBar()
+        self.progress = SyncedProgressBar(self.test_type_panel.ring) if refreshed else QProgressBar()
         if refreshed:
             self.progress.setAccessibleName('已完成开关机轮次进度')
         self.progress.setTextVisible(False)
@@ -514,8 +629,12 @@ class ProjectDetail(QWidget):
         if refreshed:
             self.execution_layout.addWidget(self.stage)
             self.issue = card()
+            self.issue.setStyleSheet(f'QFrame[card="true"] {{background: #FFF8F8; border-left: 3px solid {V13_PALETTE.error.symbol};}}')
             issue_layout = QHBoxLayout(self.issue)
-            issue_layout.setContentsMargins(12, 5, 12, 5)
+            issue_layout.setContentsMargins(10, 3, 8, 3)
+            mark = label('')
+            mark.setPixmap(semantic_icon('error', V13_PALETTE.error.text).pixmap(16, 16))
+            issue_layout.addWidget(mark)
             self.issue_text = ElidedCaption()
             self.issue_text.setTextFormat(Qt.TextFormat.PlainText)
             self.issue_text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -526,7 +645,7 @@ class ProjectDetail(QWidget):
             self.execution_layout.addWidget(self.issue)
         self.channel_card = card()
         channels_layout = QVBoxLayout(self.channel_card)
-        channels_layout.setContentsMargins(12, 10, 12, 12)
+        channels_layout.setContentsMargins(12, 6, 12, 9)
         self.channel_title = label('通道运行状态', 'section')
         self.channel_title.setWordWrap(True)
         self.channel_title.setMinimumWidth(0)
@@ -679,7 +798,6 @@ class ProjectDetail(QWidget):
         self.aging_plan.setText(f'计划 {target:g} 小时' if type(target) in (int, float) and target > 0 else '')
         self.aging_plan.setVisible(bool(self.aging_plan.text()))
         abnormal = [row for row in rows if row['state'] == 'abnormal']
-        self.aging_alert.setVisible(bool(abnormal))
         if abnormal:
             first = abnormal[0]
             stamp = history_datetime(first.get('last_observation'))
@@ -698,6 +816,8 @@ class ProjectDetail(QWidget):
         project = self.project
         if project is None:
             return
+        if self._refreshed and self.phase_tabs.currentIndex() == PREPARE:
+            self.phase_tabs.setCurrentIndex(MONITOR)
         if project.project_type != 'service_aging':
             if project.attention_count or project.attention_records:
                 self._open_metric_detail('attention')
@@ -767,10 +887,70 @@ class ProjectDetail(QWidget):
             return
         requests[index - 1].emit()
 
-    def set_project(self, project):
-        assert_gui_thread()
-        if project == self.project:
+    def _change_phase(self, index):
+        self._follow = None
+        if self.project is not None:
+            self._present_phase(self.project)
+            self.execution_scroll.verticalScrollBar().setValue(0)
+
+    def follow_admitted_run(self, project_id, run_id):
+        if not self._refreshed or not self.project or self.project.project_id != project_id or not run_id:
             return
+        if self.project.run_id == run_id:
+            self._follow = None
+            self.phase_tabs.select_admitted(self.project)
+            self._present_phase(self.project)
+            self.execution_scroll.verticalScrollBar().setValue(0)
+        else:
+            self._follow = project_id, run_id
+
+    def _present_phase(self, project):
+        phase = self.phase_tabs.currentIndex()
+        preparing = phase == PREPARE
+        aging = project.project_type == 'service_aging'
+        idle = not aging and bool(setup_summary(project))
+        show_batch = not preparing or idle
+        self.setup_panel.setVisible(preparing)
+        self.result_panel.setVisible(phase == RESULTS)
+        if preparing:
+            self.setup_panel.present(project)
+        if phase == RESULTS:
+            self.phase_tabs.result_pending = False
+            self.result_panel.present(project)
+        self.view_result.setVisible(self.phase_tabs.result_pending)
+        if self.phase_tabs.result_pending:
+            uncertain = project.unresolved_tasks or (project.overview_state or project.state) in UNCERTAIN
+            self.view_result.setText('结果待核实 · 查看结果' if uncertain else task_caption(project) + '已结束 · 查看结果')
+        if aging and phase == RESULTS and project.run_id and not same_aging_batch(project):
+            show_batch = False
+        self.summary.setVisible(not aging and show_batch)
+        self.channel_card.setVisible(not aging and show_batch)
+        self.stage.setVisible(not aging and show_batch and bool(self.stage.text()))
+        self.issue.setVisible(not aging and show_batch and bool(project.attention_count or project.attention_records))
+        self.aging_metrics.setVisible(aging and show_batch)
+        # Before the first run, keep the two independent empty states visible below setup.
+        no_observation = not project.run_id and not (project.test_overview or {}).get('job_id')
+        self.aging_status.setVisible(aging and (show_batch or no_observation))
+        self.test_type_panel.setVisible(bool(project.project_type) and project.project_type != 'power_cycle' and show_batch)
+        if not idle:
+            title = '通道运行状态'
+            if phase == RESULTS:
+                title = '通道快照' if project.channel_snapshot_label else '当前通道配置'
+            self.channel_title.setText(title + '   ' + project.channel_text)
+        if aging:
+            data = project.test_overview or {}
+            same = same_aging_batch(project)
+            self.aging_alert.setVisible(bool(show_batch and (same or not data.get('job_id'))
+                                             and any(r['state'] == 'abnormal' for r in data.get('rows', ()))))
+        else:
+            self.aging_alert.hide()
+        self.activity.setVisible(bool(self.activity.text()) and not (phase == RESULTS and project.finished_text))
+
+    def set_project(self, project, *, entering=False):
+        assert_gui_thread()
+        if project == self.project and not entering:
+            return
+        previous = self.project
         if self._metric_dialog is not None and (self.project is None or
                 (project.project_id, project.run_id, project.project_type) !=
                 (self.project.project_id, self.project.run_id, self.project.project_type)):
@@ -778,6 +958,15 @@ class ProjectDetail(QWidget):
         elif self._metric_dialog is not None:
             self._metric_dialog.refresh_review(project)
         new_scope = self.project is None or self.project.project_id != project.project_id
+        if self._refreshed:
+            self.phase_tabs.present(project, entering=entering)
+            if entering or new_scope:
+                self._follow = None
+                self.execution_scroll.verticalScrollBar().setValue(0)
+            elif self._follow == (project.project_id, project.run_id):
+                self._follow = None
+                self.phase_tabs.select_admitted(project)
+                self.execution_scroll.verticalScrollBar().setValue(0)
         self.project = None
         self.test_type_panel.set_project(project)
         self.inspection_entry.set_project(project)
@@ -796,26 +985,21 @@ class ProjectDetail(QWidget):
             self.preparation.show_review(note, self._review_preparation)
         if new_scope and self._refreshed and not self._user_config_visibility:
             self._set_configuration_visible(cycles_visible and self.width() >= 1100)
-        self.summary.setVisible(cycles_visible)
-        self.channel_card.setVisible(cycles_visible)
+        if not self._refreshed:
+            self.summary.setVisible(cycles_visible)
+            self.channel_card.setVisible(cycles_visible)
         self.pipeline_button.setVisible(cycles_visible)
         start_label = '开始测试' if cycles_visible else '开始监测'
         self.start_button.setText(start_label if self._refreshed else '▷ ' + start_label)
         if self._refreshed:
             self.cycle_metrics.setVisible(cycles_visible and not setup)
-            self.issue.setVisible(cycles_visible and bool(project.attention_count or project.attention_records))
             if cycles_visible:
                 alert = power_alert(project)
                 self.issue_text.setText(' · '.join(filter(None, (f'当前异常 {project.attention_text} 项', alert))))
                 self.issue_text.setToolTip('<qt>' + escape(alert) + '</qt>')
                 self.activity.setText(power_activity(project))
-                self.activity.setVisible(bool(self.activity.text()))
                 if setup:
                     self.test_type_panel.ring.hide()
-            self.aging_metrics.setVisible(not cycles_visible)
-            self.aging_status.setVisible(not cycles_visible)
-            if cycles_visible:
-                self.aging_alert.hide()
                 accents = {3: V13_PALETTE.error.text} if project.attention_count else {}
                 if project.failure_count:
                     accents[2] = V13_PALETTE.error.text
@@ -826,8 +1010,7 @@ class ProjectDetail(QWidget):
                 self._set_aging_metrics(overview)
                 same_batch = project.run_id and project.run_id in (overview.get('job_id'), overview.get('evidence_run_id'))
                 self.aging_alert_button.setEnabled(bool(same_batch))
-                if overview.get('job_id') and not same_batch:
-                    self.aging_alert.hide()
+                self.activity.clear()
             self.stop_button.setText('停止测试' if cycles_visible else '停止监测')
             self.percent.setVisible(not setup and project.project_type != 'power_cycle')
         self.name.setText(project.name)
@@ -876,9 +1059,9 @@ class ProjectDetail(QWidget):
         stage = '当前阶段：' + project.task_stage if project.task_stage else ''
         self.stage.setText(' · '.join(filter(None, (stage, project.resume_detail))))
         if self._refreshed:
-            tone = project_status_style(project.state)
-            style = (f'padding: 7px 10px; background: {tone.background}; color: {tone.ink};'
-                     f'border-radius: 6px; border-left: 3px solid {tone.color};')
+            tone = V13_PALETTE.neutral
+            style = (f'padding: 5px 10px; background: {tone.background}; color: {tone.text};'
+                     f'border-radius: 6px; border-left: 3px solid {tone.symbol};')
             if self.stage.styleSheet() != style:
                 self.stage.setStyleSheet(style)
             overview = project.test_overview or {}
@@ -887,7 +1070,8 @@ class ProjectDetail(QWidget):
             stamp = max((value for value in stamps if value is not None), default=None)
             self.receipt.setText('最近通道回执  ' + stamp.strftime('%m-%d %H:%M:%S') if stamp else '')
             self.receipt.setVisible(stamp is not None)
-        self.stage.setVisible(cycles_visible and bool(stage or project.resume_detail))
+        if not self._refreshed:
+            self.stage.setVisible(cycles_visible and bool(stage or project.resume_detail))
         title = '通道配置' if setup else '通道运行状态'
         channel_text = project.channel_text.removesuffix(' · 尚无执行快照') if setup else project.channel_text
         self.channel_title.setText(title + '   ' + channel_text)
@@ -897,6 +1081,17 @@ class ProjectDetail(QWidget):
                 self.channel_scope.setCurrentIndex(0)
         self.channel_scope.setVisible(self._refreshed and any(not c.selected for c in project.channels))
         self._show_channels(project, new_scope)
+        if self._refreshed:
+            self._present_phase(project)
+            if new_scope or previous.run_id != project.run_id or entering:
+                for section in (self.issue, self.aging_alert, self.summary, self.aging_metrics):
+                    flash_status(section, None)
+            elif project.run_id and self.phase_tabs.currentIndex() != PREPARE:
+                if project.attention_count > previous.attention_count:
+                    flash_status(self.issue if cycles_visible else self.aging_alert, 'error')
+                elif previous.attention_count and not project.attention_count and (
+                        project.attention_recovered if cycles_visible else aging_recovered(previous, project)):
+                    flash_status(self.summary if cycles_visible else self.aging_metrics, 'recovered')
         snapshot = (project.project_id, project.configuration, project.channel_snapshot_label, cycles_visible,
                     project.can_configure, project.editor_kind, project.run_id, project.configuration_identity,
                     project.started_text, project.test_type, project.saved_revision, project.dirty)
@@ -1059,15 +1254,10 @@ class ProjectDetail(QWidget):
             self._channel_target = self.project, number
             self.recovery_action.setData((self.project.project_id, number))
             self.recovery_action.setEnabled(channel.can_resume and channel.selected)
-            target = self._channel_history_target(number)
+            target = _channel_history_target(self.project, number)
             self.channel_history_action.setData(target)
             self.channel_history_action.setEnabled(target is not None)
             self.recovery_menu.popup(point)
-
-    def _channel_history_target(self, number):
-        if self.project.power_history_job and number in dict(self.project.power_history_events):
-            return self.project.project_id, self.project.power_history_job, number
-        return None
 
     def _channel_history_menu_selected(self):
         target = self.channel_history_action.data()
@@ -1084,50 +1274,37 @@ class ProjectDetail(QWidget):
             project, number = target
             self.power_log_requested.emit(project, number, kind)
 
+    def sync_channel_snapshots(self, projects, selected_project):
+        if not self.dialogs:
+            return
+        by_id = {project.project_id: project for project in projects}
+        for dialog in tuple(self.dialogs):
+            project = by_id.get(dialog.target[0])
+            if project is None:
+                dialog.close()
+            else:
+                dialog.sync_project(project, project.project_id == selected_project)
+
     def open_channel(self, number):
-        channel = next(c for c in self.project.channels if c.number == number)
-        dialog = QDialog(self)
-        dialog.setProperty('layoutRole', 'project/channel-detail')
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.setWindowTitle(f'DUT{number:02d} · 通道快照')
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(ModuleHeader(dialog, 'devices'))
-        form = QFormLayout()
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        for key, value in (('样机', f'DUT{number:02d}'), ('状态', ChannelTableModel.STATES.get(channel.state, '未知')),
-                           ('VLAN', channel.vlan or '未配置'), ('COM', channel.port or '未配置'),
-                           ('已完成轮次', str(channel.cycle) if channel.cycle is not None else '未知'),
-                           ('目标轮次', str(channel.total) if channel.total is not None else '未知')):
-            form.addRow(key, label(value))
-        if channel.power_output:
-            form.addRow('程控电源输出', label(channel.power_output))
-        stage = label(channel.stage or '尚无上报')
-        stage.setWordWrap(True)
-        form.addRow('最近上报阶段', stage)
-        if channel.detail and channel.detail != channel.stage:
-            detail = label(channel.detail)
-            detail.setTextFormat(Qt.TextFormat.PlainText)
-            detail.setWordWrap(True)
-            detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            form.addRow('状态详情', detail)
-        layout.addLayout(form)
-        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        close.button(QDialogButtonBox.StandardButton.Close).setText('关闭')
-        close.rejected.connect(dialog.close)
-        layout.addWidget(close)
-        target = self._channel_history_target(number)
-        if target is not None:
-            close.addButton(button('重试/失败历史…', lambda: self.channel_history_requested.emit(*target)),
-                QDialogButtonBox.ButtonRole.ActionRole)
-        if channel.can_resume and channel.selected:
-            project = self.project.project_id
-            def resume():
-                dialog.accept()
-                self.resume_requested.emit(project, number)
-            close.addButton(button('从失败轮次继续…', resume), QDialogButtonBox.ButtonRole.ActionRole)
-        self.dialogs.append(dialog)
-        dialog.finished.connect(lambda result: self.dialogs.remove(dialog))
-        dialog.show()
+        project = self.project
+        if project is None:
+            return
+        channel = next((c for c in project.channels if c.number == number), None)
+        if channel is None:
+            return
+        target = project.project_id, number
+        dialog = next((item for item in self.dialogs if item.target == target), None)
+        if dialog is None:
+            dialog = _ChannelSnapshotDialog(self, *target)
+            self.dialogs.append(dialog)
+            dialog.finished.connect(lambda result: self.dialogs.remove(dialog))
+        dialog.refresh_snapshot(project, channel)
+        if dialog.isMinimized():
+            dialog.showNormal()
+        elif not dialog.isVisible():
+            dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1137,12 +1314,14 @@ class ProjectDetail(QWidget):
             self.run_id.setVisible(self.height() >= scaled(700) and bool(self.project and self.project.run_id))
 
     def _fit_tools(self):
-        controls = (self.tools, self.quick_environment, self.quick_config, self.results, self.overview_title)
+        controls = (self.tools, self.quick_environment, self.quick_config, self.results, self.phase_tabs)
         compact = self.width() < sum(w.sizeHint().width() for w in controls) + scaled(82)
         self.tool_row.setDirection(QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight)
+        inline = self._refreshed and not compact and self.width() >= scaled(1000) and self.height() < scaled(630)
+        self.navigation_row.setDirection(QBoxLayout.Direction.LeftToRight if inline else QBoxLayout.Direction.TopToBottom)
 
     def _fit_header(self):
-        narrow = self.width() < 850
+        narrow = self.width() < scaled(890)
         if narrow != self._narrow:
             self._narrow = narrow
             self.header_layout.setDirection(QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight)

@@ -1,12 +1,17 @@
 """Original WiFi presentation mappings shared by Tk/Qt; no GUI imports."""
 from __future__ import annotations
-from dataclasses import replace
+from itertools import product
 from src.models.dut_config_models import DutWifiSettings, DutWifiRadioSettings
+from src.models.dut_wifi_6g import (channel_limits, channels_for_width, common_6g_choices, form_6g_choices,
+                                    radio_conflict)
 from src.services.dut_advanced_config_service import WIFI_BANDWIDTH_OPTIONS, WIFI_MODE_OPTIONS, WIFI_SECURITY_MODE_OPTIONS
 
 
 def wifi_editor_defaults(feature):
     """Original Tk field defaults, including a peer snapshot for choice lists."""
+    if feature == 'wifi_6g':
+        return DutWifiSettings(band='6G', channel='', channel_bandwidth='', operating_mode='',
+                               security_mode='', transmit_power='')
     band = '2.4G' if feature == 'wifi_2g' else '5G'
     peer_band = '5G' if band == '2.4G' else '2.4G'
     return DutWifiSettings(band=band, ssid='Test_2G_01' if band == '2.4G' else 'Test_5G_01',
@@ -47,6 +52,9 @@ def wifi_status_form_values(settings: DutWifiSettings) -> dict[str, object]:
         "max_associations": settings.max_associations,
         "wmm_enabled": settings.wmm_enabled,
     }
+    if settings.band == "6G":
+        del values["dual_band_enabled"]
+        return values
     peer_band = "5G" if settings.band == "2.4G" else "2.4G"
     peer = settings.peer_radio or DutWifiRadioSettings(
         band=peer_band,
@@ -65,6 +73,8 @@ def wifi_status_form_values(settings: DutWifiSettings) -> dict[str, object]:
 def wifi_choice_options(settings: DutWifiSettings) -> dict[str, tuple[str, ...]]:
     """按 DUT 查询能力生成 WiFi 只读下拉候选；缺能力字段时使用兼容兜底。"""
 
+    if settings.band == "6G":
+        return form_6g_choices(common_6g_choices([settings]), settings.operating_mode, settings.channel_bandwidth)
     band = settings.band if settings.band in WIFI_CHANNEL_OPTIONS else "2.4G"
     supported_by_key = {
         "security_mode": settings.supported_security_modes,
@@ -149,3 +159,180 @@ def wifi_choice_options(settings: DutWifiSettings) -> dict[str, tuple[str, ...]]
                 shared_powers = (settings.transmit_power, *shared_powers)
             options_by_key["transmit_power"] = shared_powers
     return options_by_key
+
+
+def _reported(items, current, fallback=()):
+    """Only a single, independent radio may use legacy choices for missing data."""
+    if items:
+        return tuple(items)
+    if current and current not in fallback:
+        return (current, *fallback)
+    return tuple(fallback)
+
+
+def _radio_choices(radio, single):
+    if radio is None:
+        return dict(channel=(), mode_bandwidths=(), security_mode=(), transmit_power=())
+    band = radio.band
+    table = radio.wifi_info.bandwidth_channels if radio.wifi_info else None
+    listed = tuple(dict.fromkeys(c for _, group in table or () for c in group))
+    channels = _reported(radio.supported_channels or listed, radio.channel,
+                         WIFI_CHANNEL_OPTIONS[band] if single else ())
+    # Channel lists enumerate frequencies. An observed auto setting also proves
+    # that automatic selection is available, even on a numbers-only list.
+    if (radio.channel == 'auto' or 'auto' in listed) and 'auto' not in channels:
+        channels = ('auto', *channels)
+    pairs = radio.supported_mode_bandwidths
+    if not pairs:
+        current = (radio.operating_mode, radio.channel_bandwidth)
+        if single:
+            modes = _reported(radio.supported_modes, radio.operating_mode, WIFI_MODE_OPTIONS[band])
+            widths = _reported(radio.supported_bandwidths, radio.channel_bandwidth, WIFI_BANDWIDTH_OPTIONS[band])
+            pairs = tuple(product(modes, widths))
+        elif (all(current) and (not radio.supported_modes or current[0] in radio.supported_modes)
+              and (not radio.supported_bandwidths or current[1] in radio.supported_bandwidths)):
+            pairs = (current,)
+    return dict(channel=channels, mode_bandwidths=pairs,
+                security_mode=_reported(radio.supported_security_modes, getattr(radio, 'security_mode', '')),
+                transmit_power=_reported(radio.supported_transmit_powers, radio.transmit_power))
+
+
+def _intersect(first, other):
+    allowed = set(other)
+    return tuple(value for value in first if value in allowed)
+
+
+def common_wifi_choices(statuses):
+    """Project independent Radio/AP capabilities, without copying any DUT's form."""
+    if not statuses:
+        return {}
+    single = len(statuses) == 1
+    shared = {}
+    for status in statuses:
+        primary = _radio_choices(status, single)
+        peer = _radio_choices(status.peer_radio, False)
+        choices = dict(primary, **{'peer_' + key: items for key, items in peer.items()})
+        for key in ('security_mode', 'transmit_power'):
+            choices['dual_' + key] = _intersect(primary[key], peer[key])
+        for key, items in choices.items():
+            shared[key] = _intersect(shared[key], items) if key in shared else items
+    if single:
+        # Do not let the independent editor's compatibility defaults establish
+        # support for a value that would be sent to both APs or both Radios.
+        status = statuses[0]
+        # A hand-entered OWE request requires proof of support before applying.
+        fallback = tuple(m for m in WIFI_SECURITY_MODE_OPTIONS if m != 'OWE')
+        shared['security_mode'] = _reported(status.supported_security_modes, status.security_mode, fallback)
+        shared['transmit_power'] = _reported(status.supported_transmit_powers, status.transmit_power,
+                                             WIFI_TRANSMIT_POWER_OPTIONS)
+    for prefix, radios in (('', statuses), ('peer_', [s.peer_radio for s in statuses])):
+        shared[prefix + 'channel_limits'] = channel_limits(radios)
+        shared[prefix + 'mode_map_invalid'] = any(
+            r.wifi_info and r.wifi_info.mode_map_invalid for r in radios if r is not None)
+    return shared
+
+
+def form_wifi_choices(shared, dual, mode, peer_mode, *, width='', peer_width=''):
+    """Both the editor and preview use the exact same mode-dependent options."""
+    common = 'dual_' if dual else ''
+    options = {key: shared.get(common + key, ()) for key in ('security_mode', 'transmit_power')}
+    for prefix, selected, selected_width in (('', mode, width), ('peer_', peer_mode, peer_width)):
+        pairs = shared.get(prefix + 'mode_bandwidths', ())
+        options[prefix + 'channel'] = channels_for_width(shared, selected_width, prefix)
+        options[prefix + 'operating_mode'] = tuple(dict.fromkeys(m for m, _ in pairs))
+        options[prefix + 'channel_bandwidth'] = tuple(w for m, w in pairs if m == selected)
+    return options
+
+
+def _common_slots(infos):
+    """Keep the device's original group numbers, even when a group was skipped."""
+    if any(not info or not info.slots for info in infos):
+        return None
+    by_index = [{s.index: s for s in info.slots} for info in infos]
+    options = []
+    for index in by_index[0]:
+        if not all(index in slots for slots in by_index):
+            continue
+        kinds = {slots[index].kind for slots in by_index}
+        states = {slots[index].enabled for slots in by_index}
+        kind = kinds.pop() if len(kinds) == 1 else '类型不一致'
+        enabled = ('状态不一致' if len(states) > 1 else
+                   {True: '开启', False: '关闭', None: '状态未报告'}[states.pop()])
+        options.append((index, ' · '.join(filter(None, (index, kind, enabled)))))
+    return tuple(options)
+
+
+def editor_common_choices(statuses):
+    """Preserve valid single-field edits even if the radios use different mode/width pairs."""
+    six = statuses[0].band == '6G'
+    shared = common_6g_choices(statuses) if six else common_wifi_choices(statuses)
+    infos = [s.wifi_6g_info if six else s.wifi_info for s in statuses]
+    slots = _common_slots(infos)
+    if slots is not None:
+        shared['ssid_slots'] = slots
+    if not six:
+        if any(s.peer_radio is None for s in statuses):
+            shared['dual_ssid_slots'] = ()
+        else:
+            dual_slots = _common_slots(infos + [s.peer_radio.wifi_info for s in statuses])
+            if dual_slots is not None:
+                shared['dual_ssid_slots'] = dual_slots
+    for prefix in (('',) if six else ('', 'peer_')):
+        modes = widths = compatible_modes = None
+        for status in statuses:
+            radio = status.peer_radio if prefix else status
+            if radio is None:
+                modes = widths = compatible_modes = ()
+                break
+            if six:
+                pairs = common_6g_choices([status])['mode_bandwidths']
+            else:
+                pairs = _radio_choices(radio, len(statuses) == 1 and not prefix)['mode_bandwidths']
+            # When only one value will be written, the other value stays specific to each DUT.
+            available = tuple(dict.fromkeys(m for m, _ in pairs))
+            keep_width = tuple(m for m, w in pairs if w == radio.channel_bandwidth)
+            keep_mode = tuple(w for m, w in pairs if m == radio.operating_mode)
+            modes = available if modes is None else _intersect(modes, available)
+            widths = keep_mode if widths is None else _intersect(widths, keep_mode)
+            compatible_modes = keep_width if compatible_modes is None else _intersect(compatible_modes, keep_width)
+        shared[prefix + 'modes'] = modes
+        shared[prefix + 'widths_for_current_mode'] = widths
+        shared[prefix + 'modes_for_current_width'] = compatible_modes
+    return shared
+
+
+def editor_wifi_choices(shared, dual, mode, peer_mode, *, six_ghz=False, width='', peer_width=''):
+    options = (form_6g_choices(shared, mode, width) if six_ghz
+               else form_wifi_choices(shared, dual, mode, peer_mode, width=width, peer_width=peer_width))
+    for prefix, selected in (('', mode), ('peer_', peer_mode)):
+        if prefix and six_ghz:
+            continue
+        if prefix + 'modes' in shared:
+            options[prefix + 'operating_mode'] = shared[prefix + 'modes']
+        if not selected:
+            options[prefix + 'channel_bandwidth'] = shared.get(prefix + 'widths_for_current_mode', ())
+    return options
+
+
+def editor_wifi_conflict(shared, values, *, six_ghz=False):
+    """Only active radios affect the current page. Blank fields retain each DUT's own values."""
+    band = '6G' if six_ghz else values.get('band', '')
+    dual = not six_ghz and values.get('dual_band_enabled') is True
+    slots = shared.get('dual_ssid_slots' if dual else 'ssid_slots')
+    index = values.get('ssid_index')
+    if index and slots is not None and not any(i == index for i, _ in slots):
+        if dual:
+            return f'SSID 索引 {index} 不是两个频段的共同索引，请更换索引或取消双频合一'
+        return f'SSID 索引 {index} 不在目标共同支持范围内，请重新查询'
+    radios = [('', band)]
+    if dual:
+        radios.append(('peer_', '5G' if band == '2.4G' else '2.4G'))
+    for prefix, label in radios:
+        mode, width, channel = (values.get(prefix + key) or ''
+                                for key in ('operating_mode', 'channel_bandwidth', 'channel'))
+        conflict = radio_conflict(shared, mode, width, channel, band=label, prefix=prefix)
+        if conflict:
+            return conflict
+        if channel and prefix + 'channel' in shared and channel not in shared[prefix + 'channel']:
+            return f'{label} 信道 {channel} 不在目标共同支持范围内，请重新选择信道'
+    return ''

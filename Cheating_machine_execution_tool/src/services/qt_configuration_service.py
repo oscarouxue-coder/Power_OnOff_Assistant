@@ -152,6 +152,8 @@ class QtConfigurationService:
         if recovered is not None and 'property_consistency' in values:
             recovered.setdefault('property_consistency', values['property_consistency'])
             if isinstance(recovered['property_consistency'], dict):
+                recovered['property_consistency'].setdefault('login_method',
+                    values['property_consistency']['login_method'])
                 recovered['property_consistency'].setdefault('ubus_credentials',
                     deepcopy(values['property_consistency']['ubus_credentials']))
         if recovered is not None and not self._has_recovery_fields(recovered, values):
@@ -317,7 +319,8 @@ class QtConfigurationService:
         property_values = None
         if 'property_consistency' in arguments['values']:
             try:
-                property_values = validate_properties(arguments['values']['property_consistency'], require_credentials=True)
+                property_values = validate_properties(arguments['values']['property_consistency'],
+                    require_credentials=True, telnet=arguments['values']['telnet'])
             except ValueError as error:
                 raise CapabilityError('invalid_parameters', str(error)) from None
         try:

@@ -723,7 +723,7 @@ class QtPowerSetup:
                     raise ValueError(item.prompt)
                 if 'property_consistency' in settings:
                     from src.models.property_consistency import validate
-                    validate(settings['property_consistency'], require_credentials=True)
+                    validate(settings['property_consistency'], require_credentials=True, telnet=settings['telnet'])
                 execution.configuration._capture(settings, execution.context.config_dir)
                 self._validate_notice(notice, settings['push'])
                 summary = configuration_summary(public, draft)

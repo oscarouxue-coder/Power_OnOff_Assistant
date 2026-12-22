@@ -1,17 +1,19 @@
-"""Manual update check, verified download and cooperative Qt shutdown."""
+"""Release discovery, manual verified download and cooperative Qt shutdown."""
 from datetime import datetime
 from pathlib import Path
 import os
 
 from PySide6.QtCore import QByteArray, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QTextDocument, QTextOption
-from PySide6.QtWidgets import QDialog, QFileDialog, QFrame, QHBoxLayout, QMessageBox, QProgressBar, QTextEdit, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QMessageBox, QProgressBar, QTextEdit, QVBoxLayout
 
 from src.ui.qt.blocker_review import FeedbackText
 from src.models.app_update import UpdateProgressStage
 from src.core.setup_package import SETUP_NAME
 from src.services.qt_app_update import QtAppUpdate, qt_release_version
 from src.services.app_update_service import AppUpdateError
+from src.services.app_update_schedule import UpdateSchedule
+from src.services.workspace_service import workspace_data_dir
 from src.ui.qt.typography import set_sized_style
 from src.ui.qt.showcase_components import ModuleHeader, semantic_icon
 from src.ui.qt.theme import V13_PALETTE as P, button, card, label
@@ -323,9 +325,12 @@ class AppUpdateDialog(QDialog):
 
 
 class AppUpdateController:
-    def __init__(self, workspace, source_root):
+    def __init__(self, workspace, source_root, directory=None):
         self.workspace = workspace
         self.worker = QtAppUpdate(source_root, workspace.adapter.record_update_log)
+        self.schedule = UpdateSchedule(directory or workspace_data_dir(), self.worker.save_discovery, self.worker.log)
+        self._startup_import = None
+        self._notice = ''
         self.dialog = None
         self.restart_version = None
         self.trial_token = os.environ.get('DUTPILOT_UPDATE_TRIAL', '') if self.worker.portable else ''
@@ -333,6 +338,54 @@ class AppUpdateController:
     def workspace_ready(self):
         if self.worker.portable:
             QTimer.singleShot(0, self._confirm_startup)
+        else:
+            self._activate_discovery()
+
+    def _activate_discovery(self):
+        if not self.schedule.interval_hours or self.workspace.closing:
+            return
+        try:
+            self.schedule.activate(qt_release_version(self.worker.source_root))
+        except (AppUpdateError, UnicodeError) as error:
+            self.worker.log(f'[检查更新] 已跳过自动检查：{error}')
+            return
+        self._show_discovery()
+
+    def import_finished(self, identifier):
+        if self._startup_import is not None and self._startup_import == identifier:
+            self._startup_import = None
+            self._activate_discovery()
+
+    def _show_discovery(self):
+        version = self.schedule.available_version
+        self.workspace.update_action.setText('检查更新…' + (f'    发现 {version}' if version else ''))
+        self.workspace.window.set_update_badge(self.schedule.unread, version)
+        bar = self.workspace.window.statusBar()
+        if self._notice and bar.currentMessage() == self._notice and not self.schedule.unread:
+            bar.clearMessage()
+
+    def discover_if_due(self):
+        schedule = self.schedule
+        if not self.workspace.ready or self.workspace.closing or not schedule.interval_hours:
+            return
+        if self.dialog is not None:
+            if schedule.unread and self.dialog.isVisible() and not self.dialog.isMinimized():
+                if self.dialog.record:
+                    schedule.mark_read(self.dialog.record['version'])
+                elif self.dialog.update:
+                    schedule.mark_read(self.dialog.update.latest_version)
+                if not schedule.unread:
+                    self._show_discovery()
+            return
+        if not self.worker.idle or self.workspace.feishu_repair.dialog or QApplication.activeModalWidget():
+            return
+        window = self.workspace.window
+        if schedule.needs_notice and window.isVisible() and not window.isMinimized() and not window.statusBar().currentMessage():
+            self._notice = f'发现 DUTPilot {schedule.available_version}，前往全局设置查看更新'
+            window.statusBar().showMessage(self._notice, 10000, state='info')
+            schedule.mark_notified()
+        if schedule.due and self.worker.start('auto_check', schedule.available_version):
+            schedule.started()
 
     def _confirm_startup(self):
         if self.workspace.closing or not self.workspace.ready:
@@ -355,6 +408,8 @@ class AppUpdateController:
                 self.workspace.window.statusBar().showMessage(message, 20000, state='warning')
             if not self.trial_token and not self.workspace.window.projects:
                 self._offer_import(portable)
+            if self._startup_import is None:
+                self._activate_discovery()
         except (OSError, ValueError, RuntimeError) as error:
             self.worker.log(f'[检查更新] 启动确认失败：{error}')
             self.workspace.window.statusBar().showMessage(str(error), 15000, state='error')
@@ -374,14 +429,16 @@ class AppUpdateController:
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
         answer = QMessageBox.question(self.workspace.window, '首次使用 · 迁移旧配置', prompt, yes | no, no)
         if answer == yes:
-            self.workspace.import_legacy_project(str(source) if source else None)
+            self._startup_import = self.workspace.import_legacy_project(str(source) if source else None)
         atomic_record(marker, dict(offered=True))
 
     def open(self):
         if not self.workspace.ready or self.workspace.closing:
             return
         if self.dialog is None:
-            if not self.worker.idle:
+            task = self.worker.task
+            joining = task is not None and task.kind == 'auto_check' and not task.cancel.is_set()
+            if not self.worker.idle and not joining:
                 self.workspace.window.statusBar().showMessage('正在等待更新任务收尾', 5000, state='waiting')
                 return
             if self.worker.portable:
@@ -395,8 +452,13 @@ class AppUpdateController:
                 self.worker.log(f'[检查更新] 无法读取更新缓存，将重新检查：{error}')
             if cached:
                 self.dialog.cached(cached)
+                if joining:
+                    for control in (self.dialog.primary, self.dialog.refresh, self.dialog.export):
+                        control.setEnabled(False)
+            elif joining:
+                self.dialog.starting('check')
             else:
-                self._start('check')
+                self._start('check', False, self.schedule.available_version)
         self.dialog.showNormal()
         self.dialog.raise_()
 
@@ -455,7 +517,9 @@ class AppUpdateController:
     def _closed(self, _result):
         dialog, self.dialog = self.dialog, None
         self.workspace.adapter.watch_update_tasks = False
-        if not self.worker.idle:
+        task = self.worker.task
+        # "Later" belongs to the cached package, not to the hidden discovery request.
+        if task is not None and not (dialog.record and task.kind == 'auto_check'):
             self.worker.cancel()
         elif dialog.record and not self.workspace.closing:
             self.worker.log('[检查更新] 已选择稍后更新，保留已下载版本。')
@@ -469,6 +533,21 @@ class AppUpdateController:
 
     def poll(self):
         progress, result = self.worker.poll()
+        if result and result[0] in ('check', 'auto_check'):
+            kind, outcome, value = result
+            cached = self.dialog is not None and self.dialog.record is not None
+            if outcome == 'success' and not self.workspace.closing:
+                viewed = (self.dialog is not None and not cached and self.dialog.isVisible()
+                          and not self.dialog.isMinimized())
+                self.schedule.checked(value, viewed=viewed)
+                self._show_discovery()
+            if kind == 'auto_check':
+                if cached:
+                    self.dialog.refresh.setEnabled(True)
+                    self.dialog.export.setEnabled(True)
+                    self.dialog.show_availability()
+                    return
+                result = ('check', outcome, value)
         if self.dialog is not None:
             if result is not None:
                 kind, outcome, value = result

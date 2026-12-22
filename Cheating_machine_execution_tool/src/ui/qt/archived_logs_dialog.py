@@ -59,7 +59,7 @@ class ArchivedLogsDialog(QDialog):
         available = self.screen().availableGeometry()
         self.resize(min(1050, int(available.width() * .94)), min(650, int(available.height() * .90)))
         layout = QVBoxLayout(self)
-        layout.addWidget(ModuleHeader(self, 'projects'))
+        layout.addWidget(ModuleHeader(self, 'archive'))
         top = QHBoxLayout()
         self.source = QComboBox()
         self.source.addItem('工作区日志', 'workspace')

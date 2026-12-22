@@ -22,11 +22,13 @@ FIELDS = {
     'runtime': [('communication_method', '通信方式'), ('number_of_tests', '测试轮次'),
                 ('startup_time', '启动等待（秒）'), ('interval_time', '断电间隔（秒）'),
                 ('wait_command_done', '命令完成后等待（秒）')],
-    'property_consistency': [('enabled', '属性一致性检测'), ('items', '属性检测项与比较规则'),
+    'property_consistency': [('enabled', '属性一致性检测'), ('login_method', '属性检测登录方式'),
+                             ('items', '属性检测项与比较规则'),
                              ('aging_interval_seconds', '老化检测间隔（秒）'), ('timeout_seconds', '查询超时（秒）')],
 }
 
 CHOICES = {'only_power_off_on': {0: '完整挂测', 1: '仅上下电'},
+           'login_method': {'ubus': 'UBUS', 'telnet': 'Telnet（使用本项目的 Telnet 设置）'},
            'connection_test_mode': {'per_band': '分频测试', 'unified': '双频合一'},
            'security_source': {'manual': '手动设置', 'auto': '自动获取'},
            'destination': {'webhook': '项目群机器人', 'feishu': '飞书应用已绑定群'}}

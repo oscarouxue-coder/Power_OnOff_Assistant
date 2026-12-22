@@ -15,6 +15,7 @@ class WifiHarness(DutHarness):
         self.sessions=[]
         self.shared=[]
         self.mapping_count=8
+        self.dual_mappings={}
         self.settle_entered=threading.Event()
         self.release_settle=threading.Event();self.release_settle.set()
         self.mismatch=False
@@ -24,14 +25,45 @@ class WifiHarness(DutHarness):
         with self.lock:
             return self.states.setdefault(channel,core_fixtures._FakeWifiClient())
 
+    def dual_fixture(self, channel):
+        """Separate SSID lists with a 5G-only slot and width-dependent channels."""
+        state = self.state(channel)
+        self.dual_mappings = {'2G': '1,1,1@1,4,4', '5G': '2,2,2@2,5,5@2,6,6'}
+        for suffix in (1, 2, 4, 5, 6):
+            band = 1 if suffix in (1, 4) else 2
+            path = f'Device.WiFi.SSID.{10 + suffix}.'
+            ssid = state.ssids.setdefault(path, dict(X_SDMC_Instance=10 + suffix, SSID=f'Extra{suffix}'))
+            ssid.update(Enable=suffix <= 2, LowerLayers=f'Device.WiFi.Radio.{30 + band}.',
+                        X_SDMC_MODE='guest' if suffix in (4, 5) else 'fronthaul',
+                        X_SDMC_isClubWifi='1' if suffix == 6 else '0')
+            original = state.aps[f'Device.WiFi.AccessPoint.{20 + band}.']
+            state.aps[f'Device.WiFi.AccessPoint.{20 + suffix}.'] = dict(
+                original, X_SDMC_Instance=20 + suffix, SSIDReference=path,
+                Status='Up' if suffix <= 2 else 'Down',
+                Security=dict(original['Security'], ModesSupported='WPA2-Personal,OWE', EncryptionMode='AES'))
+        two = state.radios['Device.WiFi.Radio.31.']
+        del two['X_SDMC_ChannelEnabled']
+        two.update(AutoChannelEnable=True, Channel=8, CurrentOperatingChannelBandwidth='20MHz',
+                   X_SDMC_ChannelsSupported='auto,1,6,8,11', X_SDMC_ChannelsInfo={'Utilization': 76})
+        channels = ['auto', *range(36, 65, 4), *range(149, 166, 4)]
+        state.radios['Device.WiFi.Radio.32.'].update(
+            CurrentOperatingChannelBandwidth='160MHz', X_SDMC_ChannelsInfo={'Utilization': 34},
+            TransmitPower='100', X_SDMC_ChannelsSupported=','.join(map(str, channels)),
+            X_SDMC_ChanBWMap={'20MHz': channels, '40MHz': channels[:-1],
+                             '80MHz': channels[:-1], '160MHz': channels[:-5]})
+        return state
+
     def client(self,request):
         state=self.state(request.channel)
         session=SimpleNamespace(closed=False)
         def get(sid,path,optional=None):
-            if path in ('Device.WiFi.X_SDMC_Mapping_2G','Device.WiFi.X_SDMC_Mapping_5G'):
-                band='2G' if path.endswith('2G') else '5G'
+            mappings = {'2G': '1,1,1', '5G': '2,2,2', '6G': state.mapping_6g}
+            band = path.rsplit('_', 1)[-1]
+            if band in mappings and path == 'Device.WiFi.X_SDMC_Mapping_' + band:
                 state.calls.append(('get',sid,path,optional))
-                return [0,{'X_SDMC_Mapping_'+band:'@'.join(['1,1,1' if band=='2G' else '2,2,2']*self.mapping_count)}]
+                value = mappings[band]
+                groups = self.dual_mappings.get(band, '@'.join([value]*self.mapping_count) if value else '')
+                return [0,{'X_SDMC_Mapping_'+band:groups}]
             return state.bbfdm_get(sid,path,optional)
         def close():session.closed=True
         session.login=lambda *a:'fixture-session'

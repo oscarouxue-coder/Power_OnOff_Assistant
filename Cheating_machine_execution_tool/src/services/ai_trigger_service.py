@@ -48,6 +48,8 @@ class DiagnosticTrigger:
 
     def reset_channel(self, channel):
         with self.lock:
+            self.buffers.pop(channel, None)
+            self.sizes.pop(channel, None)
             for key in tuple(self.states):
                 if key[0] == channel:
                     self.states.pop(key, None)
@@ -58,7 +60,10 @@ class DiagnosticTrigger:
             if (not self.enabled or event.run_id != self.run_id or not event.trusted
                     or event.channel not in policy.channels or event.feature not in policy.features):
                 return None
-            key = event.channel, event.stage, event.band
+            key = event.channel, event.feature, event.stage, event.band
+            state = self.states.get(key)
+            if state and event.cycle < state['cycle']:
+                return None
             if event.status == "success":
                 self.states.pop(key, None)
                 return None
@@ -74,7 +79,6 @@ class DiagnosticTrigger:
             else:
                 return None
 
-            state = self.states.get(key)
             if state is None or state["cycle"] != event.cycle:
                 state = {"cycle": event.cycle, "seen": set(), "last": float("-inf"), "final": False}
                 self.states[key] = state

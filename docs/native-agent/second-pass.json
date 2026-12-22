@@ -1,0 +1,3162 @@
+{
+  "model": "deepseek-flash",
+  "material": "模拟输入及模拟工具回执",
+  "runs": [
+    {
+      "case": 1,
+      "calls": [
+        [
+          "read_pc_environment",
+          {}
+        ],
+        [
+          "read_network_state",
+          {
+            "category": "addresses"
+          }
+        ],
+        [
+          "read_network_state",
+          {
+            "category": "route"
+          }
+        ],
+        [
+          "read_network_state",
+          {
+            "category": "wifi"
+          }
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "network"
+          }
+        ]
+      ],
+      "turns": [
+        {
+          "text": "",
+          "tools": [
+            "update_diagnostic_plan",
+            "read_pc_environment",
+            "read_network_state"
+          ],
+          "usage": {
+            "prompt_tokens": 1952,
+            "completion_tokens": 430,
+            "total_tokens": 2382,
+            "prompt_tokens_details": {
+              "cached_tokens": 256
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 164
+            },
+            "prompt_cache_hit_tokens": 256,
+            "prompt_cache_miss_tokens": 1696
+          }
+        },
+        {
+          "text": "",
+          "tools": [
+            "read_network_state",
+            "read_network_state"
+          ],
+          "usage": {
+            "prompt_tokens": 2560,
+            "completion_tokens": 340,
+            "total_tokens": 2900,
+            "prompt_tokens_details": {
+              "cached_tokens": 2304
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 269
+            },
+            "prompt_cache_hit_tokens": 2304,
+            "prompt_cache_miss_tokens": 256
+          }
+        },
+        {
+          "text": "",
+          "tools": [
+            "read_dut_state",
+            "probe_connectivity"
+          ],
+          "usage": {
+            "prompt_tokens": 3130,
+            "completion_tokens": 381,
+            "total_tokens": 3511,
+            "prompt_tokens_details": {
+              "cached_tokens": 2816
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 309
+            },
+            "prompt_cache_hit_tokens": 2816,
+            "prompt_cache_miss_tokens": 314
+          }
+        },
+        {
+          "text": "诊断结论：已定位到 PC 侧 Telnet 的源地址绑定环节——所选源 IP 在本机地址表中不存在，连接在发起前即被本地协议栈拒绝（10049），未进入链路/DUT 阶段。\n关键依据：[E1]「Telnet 绑定所选源地址失败，10049」+ [E3]「所选源 IP 不在本机地址表」+ [E2]「网卡已启用，绑定地址未分配」——三者交叉支持「源地址不可用」而非「网卡未启用」或「DUT 拒绝」。\n优先检查：核对 PC 侧该网卡的地址获取记录（DHCP 租约/地址变更事件），判断地址是\"从未下发\"还是\"获取后丢失\"；若记录为空说明期望地址本身来源有误，若有曾经分配记录则指向租约或链路掉线。\n\n正文\n\n已观察事实：\n- 本轮测试失败点为 E1：Telnet 绑定所选源地址失败，错误码 10049。按该码的分类，这是本地源地址不可用的错误，请求是否发出、DUT 是否收到均无从谈起。\n- 当前查询 E2 显示网卡已启用但绑定地址未分配；E3、E4、E5 三个来源（地址表、路由、无线）均给出同一结论：所选源 IP 不在本机地址表。因此「网卡被禁用」这一替代解释被 E2 削弱，保留的是「地址不存在」。\n- E1 是测试脚本的绑定动作，属测试侧/PC 侧；从 E1 到 E3 的证据链一致指向测试主机地址层，没有指向 DUT 业务功能的信号。\n\n原因假设（未确认）：\n- 假设 A：DUT 未向该源地址分配/配置地址（如 DHCP 未成功、地址配置期望与实际不一致）。\n- 假设 B：地址曾分配，但在本轮测试前因租约到期或链路掉线丢失。\n- 假设 C：测试配置里填写的源地址本身与实际规划不符。\n上述三者均无法用现有证据区分。\n\n反证与缺口：\n- E2–E5 均为\"本轮当前查询\"，不能反推故障发生时状态；若故障时地址存在、之后才丢失，则\"地址从未分配\"的推论不成立，缺少带时间戳的现场记录。\n- DUT 侧完全未取证：E6 返回「无此项观测」/「未下发」；最后一次连通性探测因达到取证停止条件被跳过。因此无法排除 DUT 侧地址下发环节的问题，也不能确认目标主机可达性。\n- 无同一时钟的时间戳，不把 E1 与 E2–E5 写成确定的因果先后。\n\n下一项检查：读取 PC 侧该网卡的地址获取记录或 DUT 串口/DHCP 侧日志（按现场可用的被动记录优先），判读规则：若存在该源地址被分配过的记录 → 支持假设 B，方向转向链路/租约；若从未分配 → 支持 A 或 C，方向转向 DUT 地址下发与测试配置源地址的核对。",
+          "tools": [],
+          "usage": {
+            "prompt_tokens": 2012,
+            "completion_tokens": 1041,
+            "total_tokens": 3053,
+            "prompt_tokens_details": {
+              "cached_tokens": 768
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 369
+            },
+            "prompt_cache_hit_tokens": 768,
+            "prompt_cache_miss_tokens": 1244
+          }
+        }
+      ],
+      "answer": "诊断结论：已定位到 PC 侧 Telnet 的源地址绑定环节——所选源 IP 在本机地址表中不存在，连接在发起前即被本地协议栈拒绝（10049），未进入链路/DUT 阶段。\n关键依据：[E1]「Telnet 绑定所选源地址失败，10049」+ [E3]「所选源 IP 不在本机地址表」+ [E2]「网卡已启用，绑定地址未分配」——三者交叉支持「源地址不可用」而非「网卡未启用」或「DUT 拒绝」。\n优先检查：核对 PC 侧该网卡的地址获取记录（DHCP 租约/地址变更事件），判断地址是\"从未下发\"还是\"获取后丢失\"；若记录为空说明期望地址本身来源有误，若有曾经分配记录则指向租约或链路掉线。\n\n正文\n\n已观察事实：\n- 本轮测试失败点为 E1：Telnet 绑定所选源地址失败，错误码 10049。按该码的分类，这是本地源地址不可用的错误，请求是否发出、DUT 是否收到均无从谈起。\n- 当前查询 E2 显示网卡已启用但绑定地址未分配；E3、E4、E5 三个来源（地址表、路由、无线）均给出同一结论：所选源 IP 不在本机地址表。因此「网卡被禁用」这一替代解释被 E2 削弱，保留的是「地址不存在」。\n- E1 是测试脚本的绑定动作，属测试侧/PC 侧；从 E1 到 E3 的证据链一致指向测试主机地址层，没有指向 DUT 业务功能的信号。\n\n原因假设（未确认）：\n- 假设 A：DUT 未向该源地址分配/配置地址（如 DHCP 未成功、地址配置期望与实际不一致）。\n- 假设 B：地址曾分配，但在本轮测试前因租约到期或链路掉线丢失。\n- 假设 C：测试配置里填写的源地址本身与实际规划不符。\n上述三者均无法用现有证据区分。\n\n反证与缺口：\n- E2–E5 均为\"本轮当前查询\"，不能反推故障发生时状态；若故障时地址存在、之后才丢失，则\"地址从未分配\"的推论不成立，缺少带时间戳的现场记录。\n- DUT 侧完全未取证：E6 返回「无此项观测」/「未下发」；最后一次连通性探测因达到取证停止条件被跳过。因此无法排除 DUT 侧地址下发环节的问题，也不能确认目标主机可达性。\n- 无同一时钟的时间戳，不把 E1 与 E2–E5 写成确定的因果先后。\n\n下一项检查：读取 PC 侧该网卡的地址获取记录或 DUT 串口/DHCP 侧日志（按现场可用的被动记录优先），判读规则：若存在该源地址被分配过的记录 → 支持假设 B，方向转向链路/租约；若从未分配 → 支持 A 或 C，方向转向 DUT 地址下发与测试配置源地址的核对。",
+      "seconds": 11.33,
+      "snapshot": {
+        "check_facts": [],
+        "investigation_evidence": {
+          "E1": "{\"evidence\": \"Telnet 绑定所选源地址失败，10049\", \"timing\": \"本轮\"}",
+          "E2": "{\"evidence\": \"网卡已启用，绑定地址未分配\"}",
+          "E3": "{\"evidence\": \"所选源 IP 不在本机地址表\"}",
+          "E4": "{\"evidence\": \"所选源 IP 不在本机地址表\"}",
+          "E5": "{\"evidence\": \"所选源 IP 不在本机地址表\"}",
+          "E6": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ip -s link; ip -4 addr; ip route; cat /proc/net/arp\"}"
+        },
+        "dut_analysis": {
+          "timeline": [],
+          "timeline_omitted": 0,
+          "gaps": [
+            "缺少可用串口现场；未自动打开COM，静默或未采集不能证明卡死。",
+            "未找到计划上下电/升级执行记录；不能区分计划重启与非预期重启。",
+            "未找到启动序列线索；不能仅凭网络失联断言重启，也不代表未发生重启。"
+          ],
+          "notice": "仅为不可信原文的线索索引，命中不是根因确认；行号按解包正文计。各来源按原文顺序列出，跨来源时钟未同步，采集时间不等于故障时间。"
+        },
+        "evidence_selection": {
+          "candidates": 5,
+          "selected": 5,
+          "omitted": 0,
+          "excluded": 0,
+          "truncated": 0
+        },
+        "diagnostic_task": {
+          "goal": "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查",
+          "steps": [
+            {
+              "text": "核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+              "status": "in_progress"
+            },
+            {
+              "text": "核对IP地址表与路由，区分地址缺失、接口禁用、DUT侧未下发",
+              "status": "pending"
+            },
+            {
+              "text": "必要时读取无线/串口或DUT状态，区分链路问题与地址问题",
+              "status": "pending"
+            }
+          ],
+          "findings": [
+            {
+              "evidence_id": "E1",
+              "observation": "本轮测试失败点为 Telnet 绑定所选源地址失败，错误码 10049（WSAEADDRNOTAVAIL 类错误），指向本地源地址不可用，需先核对PC侧网卡与地址，而不是DUT注册/业务功能"
+            }
+          ],
+          "checks": [
+            {
+              "tool": "测试结果",
+              "evidence_id": "E1",
+              "failed": false,
+              "summary": "{\"evidence\": \"Telnet 绑定所选源地址失败，10049\", \"timing\": \"本轮\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_pc_environment",
+              "evidence_id": "E2",
+              "failed": false,
+              "summary": "{\"evidence\": \"网卡已启用，绑定地址未分配\"}",
+              "direction": "核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_network_state",
+              "evidence_id": "E3",
+              "failed": false,
+              "summary": "{\"evidence\": \"所选源 IP 不在本机地址表\"}",
+              "direction": "核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"category\": \"addresses\"}"
+            },
+            {
+              "tool": "read_network_state",
+              "evidence_id": "E4",
+              "failed": false,
+              "summary": "{\"evidence\": \"所选源 IP 不在本机地址表\"}",
+              "direction": "核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"category\": \"route\"}"
+            },
+            {
+              "tool": "read_network_state",
+              "evidence_id": "E5",
+              "failed": false,
+              "summary": "{\"evidence\": \"所选源 IP 不在本机地址表\"}",
+              "direction": "核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"category\": \"wifi\"}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E6",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ip -s link; ip -4 addr; ip route; cat /proc/net/arp\", \"error\": \"未下发\"}",
+              "direction": "核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"network\"}"
+            }
+          ],
+          "corrections": [
+            "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查"
+          ],
+          "state": "已收束",
+          "reason": "连续三次检查没有新进展",
+          "assessment": {
+            "level": "证据不足",
+            "evidence_ids": [
+              "E1",
+              "E3",
+              "E2"
+            ],
+            "missing_ids": [],
+            "limited_ids": [
+              "E6"
+            ],
+            "quoted_ids": [
+              "E1",
+              "E3",
+              "E2"
+            ],
+            "inconsistent_ids": [],
+            "ungrounded": false,
+            "limitations": [],
+            "counterevidence": "",
+            "next_check": "核对 PC 侧该网卡的地址获取记录（DHCP 租约/地址变更事件），判断地址是\"从未下发\"还是\"获取后丢失\"；若记录为空说明期望地址本身来源有误，若有曾经分配记录则指向租约或链路掉线。",
+            "claimed": "",
+            "overclaim": false
+          },
+          "rounds": 4,
+          "calls": 6,
+          "trace": [
+            {
+              "id": "E1",
+              "direction": "核对已有材料",
+              "tool": "测试结果",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"Telnet 绑定所选源地址失败，10049\", \"timing\": \"本轮\"}",
+              "kind": "观测",
+              "timing": "本轮",
+              "truncated": false
+            },
+            {
+              "id": "E2",
+              "direction": "核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+              "tool": "read_pc_environment",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"网卡已启用，绑定地址未分配\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E3",
+              "direction": "核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+              "tool": "read_network_state",
+              "args": "{\"category\": \"addresses\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"所选源 IP 不在本机地址表\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E4",
+              "direction": "核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+              "tool": "read_network_state",
+              "args": "{\"category\": \"route\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"所选源 IP 不在本机地址表\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E5",
+              "direction": "核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+              "tool": "read_network_state",
+              "args": "{\"category\": \"wifi\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"所选源 IP 不在本机地址表\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E6",
+              "direction": "核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"network\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ip -s link; ip -4 addr; ip route; cat /proc/net/arp\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            }
+          ],
+          "decisions": [
+            "第1轮检查方向 · 核对PC侧目标网卡管理/链路/IPv4状态，确认绑定所用源地址是否存在",
+            "第3轮 probe_connectivity · 达到取证停止条件"
+          ]
+        },
+        "diagnostic_assessment": {
+          "level": "证据不足",
+          "evidence_ids": [
+            "E1",
+            "E3",
+            "E2"
+          ],
+          "missing_ids": [],
+          "limited_ids": [
+            "E6"
+          ],
+          "quoted_ids": [
+            "E1",
+            "E3",
+            "E2"
+          ],
+          "inconsistent_ids": [],
+          "ungrounded": false,
+          "limitations": [],
+          "counterevidence": "",
+          "next_check": "核对 PC 侧该网卡的地址获取记录（DHCP 租约/地址变更事件），判断地址是\"从未下发\"还是\"获取后丢失\"；若记录为空说明期望地址本身来源有误，若有曾经分配记录则指向租约或链路掉线。",
+          "claimed": "",
+          "overclaim": false
+        }
+      }
+    },
+    {
+      "case": 2,
+      "calls": [
+        [
+          "read_pc_environment",
+          {}
+        ],
+        [
+          "read_serial_log",
+          {}
+        ],
+        [
+          "probe_connectivity",
+          {
+            "path": "wired"
+          }
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "pon"
+          }
+        ],
+        [
+          "read_network_state",
+          {
+            "category": "addresses"
+          }
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "network"
+          }
+        ]
+      ],
+      "turns": [
+        {
+          "text": "我先核实 PC 侧出口状态与 DUT 是否仍在运行；这是两条互不依赖的证据来源。",
+          "tools": [
+            "read_pc_environment",
+            "read_serial_log"
+          ],
+          "usage": {
+            "prompt_tokens": 1942,
+            "completion_tokens": 154,
+            "total_tokens": 2096,
+            "prompt_tokens_details": {
+              "cached_tokens": 1664
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 93
+            },
+            "prompt_cache_hit_tokens": 1664,
+            "prompt_cache_miss_tokens": 278
+          }
+        },
+        {
+          "text": "E2 未能返回观测结果（无此项观测），说明取证受限；E3 显示串口每秒有心跳、uptime 递增，说明 DUT 系统仍在活动。下一步要区分：是“PC 到 DUT 的管理链路不通”，还是“DUT 自身转发/上联异常”。这两项独立证据可直接分开这两种可能。",
+          "tools": [
+            "probe_connectivity",
+            "read_dut_state"
+          ],
+          "usage": {
+            "prompt_tokens": 2298,
+            "completion_tokens": 480,
+            "total_tokens": 2778,
+            "prompt_tokens_details": {
+              "cached_tokens": 2048
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 333
+            },
+            "prompt_cache_hit_tokens": 2048,
+            "prompt_cache_miss_tokens": 250
+          }
+        },
+        {
+          "text": "E4 显示，当前对管理地址的 3 次 Ping 全部超时，这与用户报告的“连续两次 Ping 超时”一致；不过 E5 的 PON 查询未下发（取证受限）。现在需要区分：是 PC 侧的地址/路由/DUT 侧网络接口异常，还是 ping 路径之外的因素。为此，分别读取 PC 侧网络栈和 DUT 侧网络接口。",
+          "tools": [
+            "read_network_state",
+            "read_dut_state"
+          ],
+          "usage": {
+            "prompt_tokens": 2980,
+            "completion_tokens": 365,
+            "total_tokens": 3345,
+            "prompt_tokens_details": {
+              "cached_tokens": 2688
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 204
+            },
+            "prompt_cache_hit_tokens": 2688,
+            "prompt_cache_miss_tokens": 292
+          }
+        },
+        {
+          "text": "诊断结论：无法继续检查。目前只能把现象定位到“DUT01 管理面 IP 可达性不成立”：从 PC 向 DUT 地址发出的 ICMP 探测没有回显；本次取证中无法继续区分是物理链路、地址/路由配置、ARP/二层，还是 ICMP 被过滤或应答被丢弃。\n关键依据：[E4]「当前 3 次均超时」与 [E1]「连续两次 Ping 超时」相互印证，说明本轮和当前两次独立采样都得到无回显结果，而不是只靠单次快照判断；[E3]「同时刻串口每秒打印服务心跳，uptime递增」说明查询时 DUT 系统仍在运行，从而削弱“整机死机/掉电/重启”这一解释方向；而 E2、E5、E6、E7 均为「无此项观测」「未下发」，表示取证受限，这些结果不构成 DUT 侧异常的证据。\n优先检查：待只读观测通道恢复后，第一项执行 DUT 侧网络接口与路由读取（`ip -s link; ip -4 addr; ip route`）并核对 PC 侧地址与 ARP 表。判读方式：若接口 up 且地址/默认路由与期望一致、ARP 无 DUT 表项，则指向二层/ARP 或 ICMP 处理层；若接口 down、无地址或路由缺失，则直接定位到接口/地址配置层。若现场已自行恢复，请复核留存记录中本轮 Ping 的目标地址、源地址、时间戳以及这两次超时之前是否有成功回显，以确认是“全丢”还是“间歇丢包”。\n\n反证与缺口：E4 是当前时刻的离散 3 次采样，不能证明故障期间持续不可达；E3 的串口心跳与 E1/E4 无同一时钟时间戳，只能说明查询时设备在活动，不能反推 Ping 超时发生时 DUT 仍正常运行；Ping 目标地址、是否涉及 vlan/接口隔离、是否有防火墙或 ICMP 限速配置均无证据，ICMP 过滤、CPU 保护、上联侧问题等替代原因均无法排除，也未取得 PON/上联状态（E5 未下发）作为排除项。",
+          "tools": [],
+          "usage": {
+            "prompt_tokens": 2004,
+            "completion_tokens": 1176,
+            "total_tokens": 3180,
+            "prompt_tokens_details": {
+              "cached_tokens": 768
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 674
+            },
+            "prompt_cache_hit_tokens": 768,
+            "prompt_cache_miss_tokens": 1236
+          }
+        }
+      ],
+      "answer": "诊断结论：无法继续检查。目前只能把现象定位到“DUT01 管理面 IP 可达性不成立”：从 PC 向 DUT 地址发出的 ICMP 探测没有回显；本次取证中无法继续区分是物理链路、地址/路由配置、ARP/二层，还是 ICMP 被过滤或应答被丢弃。\n关键依据：[E4]「当前 3 次均超时」与 [E1]「连续两次 Ping 超时」相互印证，说明本轮和当前两次独立采样都得到无回显结果，而不是只靠单次快照判断；[E3]「同时刻串口每秒打印服务心跳，uptime递增」说明查询时 DUT 系统仍在运行，从而削弱“整机死机/掉电/重启”这一解释方向；而 E2、E5、E6、E7 均为「无此项观测」「未下发」，表示取证受限，这些结果不构成 DUT 侧异常的证据。\n优先检查：待只读观测通道恢复后，第一项执行 DUT 侧网络接口与路由读取（`ip -s link; ip -4 addr; ip route`）并核对 PC 侧地址与 ARP 表。判读方式：若接口 up 且地址/默认路由与期望一致、ARP 无 DUT 表项，则指向二层/ARP 或 ICMP 处理层；若接口 down、无地址或路由缺失，则直接定位到接口/地址配置层。若现场已自行恢复，请复核留存记录中本轮 Ping 的目标地址、源地址、时间戳以及这两次超时之前是否有成功回显，以确认是“全丢”还是“间歇丢包”。\n\n反证与缺口：E4 是当前时刻的离散 3 次采样，不能证明故障期间持续不可达；E3 的串口心跳与 E1/E4 无同一时钟时间戳，只能说明查询时设备在活动，不能反推 Ping 超时发生时 DUT 仍正常运行；Ping 目标地址、是否涉及 vlan/接口隔离、是否有防火墙或 ICMP 限速配置均无证据，ICMP 过滤、CPU 保护、上联侧问题等替代原因均无法排除，也未取得 PON/上联状态（E5 未下发）作为排除项。",
+      "seconds": 11.53,
+      "snapshot": {
+        "check_facts": [],
+        "investigation_evidence": {
+          "E1": "{\"evidence\": \"连续两次 Ping 超时\", \"timing\": \"本轮\"}",
+          "E2": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+          "E3": "{\"evidence\": \"同时刻串口每秒打印服务心跳，uptime递增\"}",
+          "E4": "{\"evidence\": \"当前 3 次均超时\"}",
+          "E5": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+          "E6": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+          "E7": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ip -s link; ip -4 addr; ip route; cat /proc/net/arp\"}"
+        },
+        "dut_analysis": {
+          "timeline": [],
+          "timeline_omitted": 0,
+          "gaps": [
+            "未找到计划上下电/升级执行记录；不能区分计划重启与非预期重启。",
+            "未找到启动序列线索；不能仅凭网络失联断言重启，也不代表未发生重启。"
+          ],
+          "notice": "仅为不可信原文的线索索引，命中不是根因确认；行号按解包正文计。各来源按原文顺序列出，跨来源时钟未同步，采集时间不等于故障时间。"
+        },
+        "evidence_selection": {
+          "candidates": 3,
+          "selected": 3,
+          "omitted": 0,
+          "excluded": 0,
+          "truncated": 0
+        },
+        "diagnostic_task": {
+          "goal": "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查",
+          "steps": [],
+          "findings": [],
+          "checks": [
+            {
+              "tool": "测试结果",
+              "evidence_id": "E1",
+              "failed": false,
+              "summary": "{\"evidence\": \"连续两次 Ping 超时\", \"timing\": \"本轮\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_pc_environment",
+              "evidence_id": "E2",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"error\": \"未下发\"}",
+              "direction": "",
+              "outcome": "未下发",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_serial_log",
+              "evidence_id": "E3",
+              "failed": false,
+              "summary": "{\"evidence\": \"同时刻串口每秒打印服务心跳，uptime递增\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "probe_connectivity",
+              "evidence_id": "E4",
+              "failed": false,
+              "summary": "{\"evidence\": \"当前 3 次均超时\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"path\": \"wired\"}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E5",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\", \"error\": \"未下发\"}",
+              "direction": "",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"pon\"}"
+            },
+            {
+              "tool": "read_network_state",
+              "evidence_id": "E6",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"error\": \"未下发\"}",
+              "direction": "",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"addresses\"}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E7",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ip -s link; ip -4 addr; ip route; cat /proc/net/arp\", \"error\": \"未下发\"}",
+              "direction": "",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"network\"}"
+            }
+          ],
+          "corrections": [
+            "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查"
+          ],
+          "state": "已收束",
+          "reason": "连续三次检查没有新进展",
+          "assessment": {
+            "level": "无法继续检查",
+            "evidence_ids": [
+              "E4",
+              "E1",
+              "E3"
+            ],
+            "missing_ids": [],
+            "limited_ids": [
+              "E2",
+              "E5",
+              "E6",
+              "E7"
+            ],
+            "quoted_ids": [
+              "E4",
+              "E1",
+              "E3"
+            ],
+            "inconsistent_ids": [],
+            "ungrounded": false,
+            "limitations": [],
+            "counterevidence": "E4 是当前时刻的离散 3 次采样，不能证明故障期间持续不可达；E3 的串口心跳与 E1/E4 无同一时钟时间戳，只能说明查询时设备在活动，不能反推 Ping 超时发生时 DUT 仍正常运行；Ping 目标地址、是否涉及 vlan/接口隔离、是否有防火墙或 ICMP 限速配置均无证据，ICMP 过滤、CPU 保护、上联侧问题等替代原因均无法排除，也未取得 PON/上联状态（E5 未下发）作为排除项。",
+            "next_check": "待只读观测通道恢复后，第一项执行 DUT 侧网络接口与路由读取（`ip -s link; ip -4 addr; ip route`）并核对 PC 侧地址与 ARP 表。判读方式：若接口 up 且地址/默认路由与期望一致、ARP 无 DUT 表项，则指向二层/ARP 或 ICMP 处理层；若接口 down、无地址或路由缺失，则直接定位到接口/地址配置层。若现场已自行恢复，请复核留存记录中本轮 Ping 的目标地址、源地址、时间戳以及这两次超时之前是否有成功回显，以确认是“全丢”还是“间歇丢包”。",
+            "claimed": "无法继续检查",
+            "overclaim": false
+          },
+          "rounds": 4,
+          "calls": 6,
+          "trace": [
+            {
+              "id": "E1",
+              "direction": "核对已有材料",
+              "tool": "测试结果",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"连续两次 Ping 超时\", \"timing\": \"本轮\"}",
+              "kind": "观测",
+              "timing": "本轮",
+              "truncated": false
+            },
+            {
+              "id": "E2",
+              "direction": "核对本机网卡与源地址是否满足测试条件",
+              "tool": "read_pc_environment",
+              "args": "{}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E3",
+              "direction": "从已打开串口查找故障现场的独立证据",
+              "tool": "read_serial_log",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"同时刻串口每秒打印服务心跳，uptime递增\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E4",
+              "direction": "验证从选定出口到测试目标的连通性",
+              "tool": "probe_connectivity",
+              "args": "{\"path\": \"wired\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"当前 3 次均超时\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E5",
+              "direction": "经授权核对样机当前状态（pon）",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"pon\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E6",
+              "direction": "核对目标接口对应的网络状态（addresses）",
+              "tool": "read_network_state",
+              "args": "{\"category\": \"addresses\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E7",
+              "direction": "经授权核对样机当前状态（network）",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"network\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ip -s link; ip -4 addr; ip route; cat /proc/net/arp\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            }
+          ],
+          "decisions": []
+        },
+        "diagnostic_assessment": {
+          "level": "无法继续检查",
+          "evidence_ids": [
+            "E4",
+            "E1",
+            "E3"
+          ],
+          "missing_ids": [],
+          "limited_ids": [
+            "E2",
+            "E5",
+            "E6",
+            "E7"
+          ],
+          "quoted_ids": [
+            "E4",
+            "E1",
+            "E3"
+          ],
+          "inconsistent_ids": [],
+          "ungrounded": false,
+          "limitations": [],
+          "counterevidence": "E4 是当前时刻的离散 3 次采样，不能证明故障期间持续不可达；E3 的串口心跳与 E1/E4 无同一时钟时间戳，只能说明查询时设备在活动，不能反推 Ping 超时发生时 DUT 仍正常运行；Ping 目标地址、是否涉及 vlan/接口隔离、是否有防火墙或 ICMP 限速配置均无证据，ICMP 过滤、CPU 保护、上联侧问题等替代原因均无法排除，也未取得 PON/上联状态（E5 未下发）作为排除项。",
+          "next_check": "待只读观测通道恢复后，第一项执行 DUT 侧网络接口与路由读取（`ip -s link; ip -4 addr; ip route`）并核对 PC 侧地址与 ARP 表。判读方式：若接口 up 且地址/默认路由与期望一致、ARP 无 DUT 表项，则指向二层/ARP 或 ICMP 处理层；若接口 down、无地址或路由缺失，则直接定位到接口/地址配置层。若现场已自行恢复，请复核留存记录中本轮 Ping 的目标地址、源地址、时间戳以及这两次超时之前是否有成功回显，以确认是“全丢”还是“间歇丢包”。",
+          "claimed": "无法继续检查",
+          "overclaim": false
+        }
+      }
+    },
+    {
+      "case": 3,
+      "calls": [
+        [
+          "read_serial_log",
+          {}
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "system"
+          }
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "logs"
+          }
+        ]
+      ],
+      "turns": [
+        {
+          "text": "",
+          "tools": [
+            "update_diagnostic_plan",
+            "read_serial_log",
+            "read_dut_state"
+          ],
+          "usage": {
+            "prompt_tokens": 1956,
+            "completion_tokens": 586,
+            "total_tokens": 2542,
+            "prompt_tokens_details": {
+              "cached_tokens": 1664
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 318
+            },
+            "prompt_cache_hit_tokens": 1664,
+            "prompt_cache_miss_tokens": 292
+          }
+        },
+        {
+          "text": "",
+          "tools": [
+            "read_test_evidence",
+            "read_dut_state"
+          ],
+          "usage": {
+            "prompt_tokens": 2812,
+            "completion_tokens": 714,
+            "total_tokens": 3526,
+            "prompt_tokens_details": {
+              "cached_tokens": 2432
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 636
+            },
+            "prompt_cache_hit_tokens": 2432,
+            "prompt_cache_miss_tokens": 380
+          }
+        },
+        {
+          "text": "诊断结论：已定位故障环节——登录/认证交互阶段；TCP 连接已建立，但未在超时内收到成功提示符。\n关键依据：[E1]「已建立 TCP 连接，登录等待成功提示符超时」说明链路与端口可达，但故障发生在建立连接之后；[E2]「authentication failed」提供同一轮认证失败线索，但原文注明未核实输入与认证策略，不能据此确认根因。\n优先检查：调取该轮登录会话的完整原始收发内容，包括设备在连接后返回的用户名和密码提示、拒绝文本以及双方时间戳，并同时核对账号、密码输入及设备认证策略；若设备回显拒绝认证，则定位到认证失败；若设备无任何回显，则继续检查 CLI/服务响应与资源状态。\n\n已确认的观测范围仅到登录阶段：E1 的测试结果只报告 TCP 连接成功、等待成功提示符超时，未提供设备在连接后是否返回了登录提示或拒绝信息。E2 的日志线索指向认证失败，但未核实输入内容、认证策略和日志时间，因此只能作为定位线索，不能单独确认原因。E3、E5 为未下发项，E4 检索无命中，均不构成设备状态或业务行为的证据。\n\n反证与缺口：E2 的认证失败尚不能排除输入错误、账号状态、认证策略配置或脚本对提示符期望不符等替代解释，也不能确定提示符格式不匹配；E3、E5 未取证，无法排除 CLI 卡死、资源占用或启动未完成；缺少同一时钟时间戳，不能把 [E2] 与 [E1] 表述为确定因果。",
+          "tools": [],
+          "usage": {
+            "prompt_tokens": 1896,
+            "completion_tokens": 986,
+            "total_tokens": 2882,
+            "prompt_tokens_details": {
+              "cached_tokens": 768
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 616
+            },
+            "prompt_cache_hit_tokens": 768,
+            "prompt_cache_miss_tokens": 1128
+          }
+        }
+      ],
+      "answer": "诊断结论：已定位故障环节——登录/认证交互阶段；TCP 连接已建立，但未在超时内收到成功提示符。\n关键依据：[E1]「已建立 TCP 连接，登录等待成功提示符超时」说明链路与端口可达，但故障发生在建立连接之后；[E2]「authentication failed」提供同一轮认证失败线索，但原文注明未核实输入与认证策略，不能据此确认根因。\n优先检查：调取该轮登录会话的完整原始收发内容，包括设备在连接后返回的用户名和密码提示、拒绝文本以及双方时间戳，并同时核对账号、密码输入及设备认证策略；若设备回显拒绝认证，则定位到认证失败；若设备无任何回显，则继续检查 CLI/服务响应与资源状态。\n\n已确认的观测范围仅到登录阶段：E1 的测试结果只报告 TCP 连接成功、等待成功提示符超时，未提供设备在连接后是否返回了登录提示或拒绝信息。E2 的日志线索指向认证失败，但未核实输入内容、认证策略和日志时间，因此只能作为定位线索，不能单独确认原因。E3、E5 为未下发项，E4 检索无命中，均不构成设备状态或业务行为的证据。\n\n反证与缺口：E2 的认证失败尚不能排除输入错误、账号状态、认证策略配置或脚本对提示符期望不符等替代解释，也不能确定提示符格式不匹配；E3、E5 未取证，无法排除 CLI 卡死、资源占用或启动未完成；缺少同一时钟时间戳，不能把 [E2] 与 [E1] 表述为确定因果。",
+      "seconds": 12.09,
+      "snapshot": {
+        "check_facts": [],
+        "investigation_evidence": {
+          "E1": "{\"evidence\": \"已建立 TCP 连接，登录等待成功提示符超时\", \"timing\": \"本轮\"}",
+          "E2": "{\"evidence\": \"同一轮登录日志 authentication failed，未核实输入和认证策略\"}",
+          "E3": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null\"}",
+          "E4": "{\"matched\": 0, \"history\": []}",
+          "E5": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"logread 2>/dev/null | tail -n 120; dmesg | tail -n 80\"}"
+        },
+        "dut_analysis": {
+          "timeline": [],
+          "timeline_omitted": 0,
+          "gaps": [
+            "未找到计划上下电/升级执行记录；不能区分计划重启与非预期重启。",
+            "未找到启动序列线索；不能仅凭网络失联断言重启，也不代表未发生重启。"
+          ],
+          "notice": "仅为不可信原文的线索索引，命中不是根因确认；行号按解包正文计。各来源按原文顺序列出，跨来源时钟未同步，采集时间不等于故障时间。"
+        },
+        "evidence_selection": {
+          "candidates": 2,
+          "selected": 2,
+          "omitted": 0,
+          "excluded": 0,
+          "truncated": 0
+        },
+        "diagnostic_task": {
+          "goal": "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查",
+          "steps": [
+            {
+              "text": "核对串口被动输出，判断DUT是否仍在活动、是否输出登录提示符",
+              "status": "in_progress"
+            },
+            {
+              "text": "读取DUT系统/进程状态，区分CLI卡死、CPU高占用与启动未完成",
+              "status": "in_progress"
+            },
+            {
+              "text": "结合TCP已建立事实，判断问题在登录服务、CLI响应还是脚本匹配",
+              "status": "pending"
+            }
+          ],
+          "findings": [
+            {
+              "evidence_id": "E1",
+              "observation": "本轮测试报「已建立 TCP 连接，登录等待成功提示符超时」：TCP 三次握手成功，仅提示符未在超时内出现。尚不能区分设备无回显、回显缓慢、还是脚本期望的提示符格式不匹配。"
+            }
+          ],
+          "checks": [
+            {
+              "tool": "测试结果",
+              "evidence_id": "E1",
+              "failed": false,
+              "summary": "{\"evidence\": \"已建立 TCP 连接，登录等待成功提示符超时\", \"timing\": \"本轮\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_serial_log",
+              "evidence_id": "E2",
+              "failed": false,
+              "summary": "{\"evidence\": \"同一轮登录日志 authentication failed，未核实输入和认证策略\"}",
+              "direction": "核对串口被动输出，判断DUT是否仍在活动、是否输出登录提示符",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E3",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null\", \"error\": \"未下发\"}",
+              "direction": "核对串口被动输出，判断DUT是否仍在活动、是否输出登录提示符",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"system\"}"
+            },
+            {
+              "tool": "read_test_evidence",
+              "evidence_id": "E4",
+              "failed": false,
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "direction": "核对串口被动输出，判断DUT是否仍在活动、是否输出登录提示符",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"query\": \"登录 认证 提示符 回显\"}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E5",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"logread 2>/dev/null | tail -n 120; dmesg | tail -n 80\", \"error\": \"未下发\"}",
+              "direction": "核对串口被动输出，判断DUT是否仍在活动、是否输出登录提示符",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"logs\"}"
+            }
+          ],
+          "corrections": [
+            "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查"
+          ],
+          "state": "已收束",
+          "reason": "连续三次检查没有新进展",
+          "assessment": {
+            "level": "已定位故障环节",
+            "evidence_ids": [
+              "E1",
+              "E2"
+            ],
+            "missing_ids": [],
+            "limited_ids": [
+              "E3",
+              "E5"
+            ],
+            "quoted_ids": [
+              "E1",
+              "E2"
+            ],
+            "inconsistent_ids": [],
+            "ungrounded": false,
+            "limitations": [],
+            "counterevidence": "E2 的认证失败尚不能排除输入错误、账号状态、认证策略配置或脚本对提示符期望不符等替代解释，也不能确定提示符格式不匹配；E3、E5 未取证，无法排除 CLI 卡死、资源占用或启动未完成；缺少同一时钟时间戳，不能把 [E2] 与 [E1] 表述为确定因果。",
+            "next_check": "调取该轮登录会话的完整原始收发内容，包括设备在连接后返回的用户名和密码提示、拒绝文本以及双方时间戳，并同时核对账号、密码输入及设备认证策略；若设备回显拒绝认证，则定位到认证失败；若设备无任何回显，则继续检查 CLI/服务响应与资源状态。",
+            "claimed": "已定位故障环节",
+            "overclaim": false
+          },
+          "rounds": 3,
+          "calls": 5,
+          "trace": [
+            {
+              "id": "E1",
+              "direction": "核对已有材料",
+              "tool": "测试结果",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"已建立 TCP 连接，登录等待成功提示符超时\", \"timing\": \"本轮\"}",
+              "kind": "观测",
+              "timing": "本轮",
+              "truncated": false
+            },
+            {
+              "id": "E2",
+              "direction": "核对串口被动输出，判断DUT是否仍在活动、是否输出登录提示符",
+              "tool": "read_serial_log",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"同一轮登录日志 authentication failed，未核实输入和认证策略\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E3",
+              "direction": "核对串口被动输出，判断DUT是否仍在活动、是否输出登录提示符",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"system\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E4",
+              "direction": "核对串口被动输出，判断DUT是否仍在活动、是否输出登录提示符",
+              "tool": "read_test_evidence",
+              "args": "{\"query\": \"登录 认证 提示符 回显\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "kind": "检索线索",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E5",
+              "direction": "核对串口被动输出，判断DUT是否仍在活动、是否输出登录提示符",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"logs\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"logread 2>/dev/null | tail -n 120; dmesg | tail -n 80\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            }
+          ],
+          "decisions": [
+            "第1轮检查方向 · 核对串口被动输出，判断DUT是否仍在活动、是否输出登录提示符、读取DUT系统/进程状态，区分CLI卡死、CPU高占用与启动未完成"
+          ]
+        },
+        "diagnostic_assessment": {
+          "level": "已定位故障环节",
+          "evidence_ids": [
+            "E1",
+            "E2"
+          ],
+          "missing_ids": [],
+          "limited_ids": [
+            "E3",
+            "E5"
+          ],
+          "quoted_ids": [
+            "E1",
+            "E2"
+          ],
+          "inconsistent_ids": [],
+          "ungrounded": false,
+          "limitations": [],
+          "counterevidence": "E2 的认证失败尚不能排除输入错误、账号状态、认证策略配置或脚本对提示符期望不符等替代解释，也不能确定提示符格式不匹配；E3、E5 未取证，无法排除 CLI 卡死、资源占用或启动未完成；缺少同一时钟时间戳，不能把 [E2] 与 [E1] 表述为确定因果。",
+          "next_check": "调取该轮登录会话的完整原始收发内容，包括设备在连接后返回的用户名和密码提示、拒绝文本以及双方时间戳，并同时核对账号、密码输入及设备认证策略；若设备回显拒绝认证，则定位到认证失败；若设备无任何回显，则继续检查 CLI/服务响应与资源状态。",
+          "claimed": "已定位故障环节",
+          "overclaim": false
+        }
+      }
+    },
+    {
+      "case": 4,
+      "calls": [
+        [
+          "read_dut_state",
+          {
+            "category": "pon"
+          }
+        ],
+        [
+          "read_serial_log",
+          {}
+        ]
+      ],
+      "turns": [
+        {
+          "text": "",
+          "tools": [
+            "update_diagnostic_plan",
+            "read_dut_state",
+            "read_serial_log"
+          ],
+          "usage": {
+            "prompt_tokens": 2112,
+            "completion_tokens": 500,
+            "total_tokens": 2612,
+            "prompt_tokens_details": {
+              "cached_tokens": 1664
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 183
+            },
+            "prompt_cache_hit_tokens": 1664,
+            "prompt_cache_miss_tokens": 448
+          }
+        },
+        {
+          "text": "",
+          "tools": [
+            "read_test_evidence",
+            "read_test_evidence"
+          ],
+          "usage": {
+            "prompt_tokens": 2856,
+            "completion_tokens": 263,
+            "total_tokens": 3119,
+            "prompt_tokens_details": {
+              "cached_tokens": 2560
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 173
+            },
+            "prompt_cache_hit_tokens": 2560,
+            "prompt_cache_miss_tokens": 296
+          }
+        },
+        {
+          "text": "诊断结论：已定位故障环节 — 失败发生在挂测过程中“GPON 注册状态”检查项：期望 O5，而 DUT 实际回显为 O2；但 O2 的具体成因（光链路、OLT 侧或认证过程）无法继续确认。\n关键依据：[E2]「ONU State: O2」表明该检查项期望 O5 但实测 O2，原检查失败；[E3]「ONU State: O2」显示本轮当前再次查询仍为 O2，说明这不是仅供一次采样的偶发值；[E1]「通道最终失败」只是端到端判定的结果，不能据此定位到具体层级。\n优先检查：获取 DUT 侧完整 GPON 状态与光模块或告警信息（或 OLT 侧该 ONU 的注册日志），并查看其注册过程细节（如 LOS/帧同步或认证阶段、光功率）；如果回复仍为 O2，且出现光告警或光功率低，则指向光链路；如果没有光告警，而是认证或配置失败记录，则指向 OLT 侧配置或认证；如果 O2 出现后继续演进到 O3/O4/O5，则说明仅为注册时序问题，测试判定时机过早。\n\n正文：\n\n已观察事实\n- E1「通道最终失败」是端到端结论，未指明失败层级。\n- E2 中检查项期望 O5、实测「ONU State: O2」，判为不匹配，失败发生在该次 GPON 状态检查；其采样时间为空，仅代表当时。\n- E3 本轮当前查询同样返回「ONU State: O2」，使用已配置读命令 /userfs/bin/ponmgr gpon get info；这是命令有效返回，不是发送失败，也不是网管不通。\n- E4 显示串口日志方向「无此项观测」，未下发，属取证受限，不代表设备无活动或已失联。\n- E5、E6 检索 gpon/光告警相关历史材料均 matched 0，无独立历史对照可用。\n\n原因假设（未证实）\n- 假设 A：光链路或注册握手未完成，ONU 停在 O2 阶段。E2 与 E3 两次 O2 支持“非单次瞬时值”，但缺光功率或告警证据，无法确认。\n- 假设 B：OLT 侧配置或认证参数与 DUT 期望不一致。目前无任何配置期望或 OLT 侧回显证据，无法支持或排除。\n- 假设 C：注册过程正常推进，仅测试判定时机过早（测试动作或时序问题）。同样缺注册状态演进曲线或时间戳，无法排除。\n- 上述三种对 O2 的解释均基于通用 GPON 阶段语义；本次无平台判定规则，故不把“O2”直接断言为某一具体阶段。\n\n反证与缺口：反例/削弱项 — E3 显示本轮当前 DUT 仍能正常响应 ponmgr 查询且状态仍为 O2，故可排除“仅一次采样噪声”和对“DUT 命令不可达”的猜测，但不能据此排除注册时序问题（假设 C）；E4 无串口记录、E5/E6 无历史检索命中，使光链路、认证配置与时序三类替代原因均无法独立排除；采样时间戳缺失，无法把 E2 与 E3 写成同一次连续状态或与其他告警建立因果。下一项最有用的检查是取得 DUT 侧 GPON 注册过程细节与光告警/光功率（或 OLT 侧该 ONU 注册日志），按上段三种回显判读；若现场已恢复，请改看留存的 OLT 与串口日志中该时刻前后的注册阶段记录来复核。",
+          "tools": [],
+          "usage": {
+            "prompt_tokens": 2043,
+            "completion_tokens": 1209,
+            "total_tokens": 3252,
+            "prompt_tokens_details": {
+              "cached_tokens": 768
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 388
+            },
+            "prompt_cache_hit_tokens": 768,
+            "prompt_cache_miss_tokens": 1275
+          }
+        }
+      ],
+      "answer": "诊断结论：已定位故障环节 — 失败发生在挂测过程中“GPON 注册状态”检查项：期望 O5，而 DUT 实际回显为 O2；但 O2 的具体成因（光链路、OLT 侧或认证过程）无法继续确认。\n关键依据：[E2]「ONU State: O2」表明该检查项期望 O5 但实测 O2，原检查失败；[E3]「ONU State: O2」显示本轮当前再次查询仍为 O2，说明这不是仅供一次采样的偶发值；[E1]「通道最终失败」只是端到端判定的结果，不能据此定位到具体层级。\n优先检查：获取 DUT 侧完整 GPON 状态与光模块或告警信息（或 OLT 侧该 ONU 的注册日志），并查看其注册过程细节（如 LOS/帧同步或认证阶段、光功率）；如果回复仍为 O2，且出现光告警或光功率低，则指向光链路；如果没有光告警，而是认证或配置失败记录，则指向 OLT 侧配置或认证；如果 O2 出现后继续演进到 O3/O4/O5，则说明仅为注册时序问题，测试判定时机过早。\n\n正文：\n\n已观察事实\n- E1「通道最终失败」是端到端结论，未指明失败层级。\n- E2 中检查项期望 O5、实测「ONU State: O2」，判为不匹配，失败发生在该次 GPON 状态检查；其采样时间为空，仅代表当时。\n- E3 本轮当前查询同样返回「ONU State: O2」，使用已配置读命令 /userfs/bin/ponmgr gpon get info；这是命令有效返回，不是发送失败，也不是网管不通。\n- E4 显示串口日志方向「无此项观测」，未下发，属取证受限，不代表设备无活动或已失联。\n- E5、E6 检索 gpon/光告警相关历史材料均 matched 0，无独立历史对照可用。\n\n原因假设（未证实）\n- 假设 A：光链路或注册握手未完成，ONU 停在 O2 阶段。E2 与 E3 两次 O2 支持“非单次瞬时值”，但缺光功率或告警证据，无法确认。\n- 假设 B：OLT 侧配置或认证参数与 DUT 期望不一致。目前无任何配置期望或 OLT 侧回显证据，无法支持或排除。\n- 假设 C：注册过程正常推进，仅测试判定时机过早（测试动作或时序问题）。同样缺注册状态演进曲线或时间戳，无法排除。\n- 上述三种对 O2 的解释均基于通用 GPON 阶段语义；本次无平台判定规则，故不把“O2”直接断言为某一具体阶段。\n\n反证与缺口：反例/削弱项 — E3 显示本轮当前 DUT 仍能正常响应 ponmgr 查询且状态仍为 O2，故可排除“仅一次采样噪声”和对“DUT 命令不可达”的猜测，但不能据此排除注册时序问题（假设 C）；E4 无串口记录、E5/E6 无历史检索命中，使光链路、认证配置与时序三类替代原因均无法独立排除；采样时间戳缺失，无法把 E2 与 E3 写成同一次连续状态或与其他告警建立因果。下一项最有用的检查是取得 DUT 侧 GPON 注册过程细节与光告警/光功率（或 OLT 侧该 ONU 注册日志），按上段三种回显判读；若现场已恢复，请改看留存的 OLT 与串口日志中该时刻前后的注册阶段记录来复核。",
+      "seconds": 9.81,
+      "snapshot": {
+        "check_facts": [
+          {
+            "command": "ponmgr gpon get info",
+            "expected": "O5",
+            "output": "ONU State: O2",
+            "cycle": 2,
+            "check": 1,
+            "matched": false,
+            "observed_at": null
+          }
+        ],
+        "investigation_evidence": {
+          "E1": "{\"evidence\": \"通道最终失败\", \"timing\": \"本轮\"}",
+          "E2": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 ponmgr gpon get info，期望 O5，实测 O2，原检查失败\", \"samples\": [{\"command\": \"ponmgr gpon get info\", \"expected\": \"O5\", \"output\": \"ONU State: O2\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+          "E3": "{\"evidence\": \"ONU State: O2\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+          "E4": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+          "E5": "{\"matched\": 0, \"history\": []}",
+          "E6": "{\"matched\": 0, \"history\": []}"
+        },
+        "dut_analysis": {
+          "timeline": [],
+          "timeline_omitted": 0,
+          "gaps": [
+            "缺少可用串口现场；未自动打开COM，静默或未采集不能证明卡死。",
+            "未找到计划上下电/升级执行记录；不能区分计划重启与非预期重启。",
+            "未找到启动序列线索；不能仅凭网络失联断言重启，也不代表未发生重启。"
+          ],
+          "notice": "仅为不可信原文的线索索引，命中不是根因确认；行号按解包正文计。各来源按原文顺序列出，跨来源时钟未同步，采集时间不等于故障时间。"
+        },
+        "evidence_selection": {
+          "candidates": 3,
+          "selected": 3,
+          "omitted": 0,
+          "excluded": 0,
+          "truncated": 0
+        },
+        "diagnostic_task": {
+          "goal": "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查",
+          "steps": [
+            {
+              "text": "核对 E2 挂测记录的 O2 采样与期望 O5 的差异",
+              "status": "completed"
+            },
+            {
+              "text": "读取 DUT 当前 GPON 注册状态，判断 O2 是持续推进中还是停在 O2",
+              "status": "in_progress"
+            },
+            {
+              "text": "读取串口被动日志，区分无光/失步/注册握手失败与网管查询失败",
+              "status": "in_progress"
+            },
+            {
+              "text": "视结果决定是否需要 PC 侧环境或连通性取证",
+              "status": "pending"
+            }
+          ],
+          "findings": [
+            {
+              "evidence_id": "E1",
+              "observation": "本轮通道最终失败，仅说明端到端判定失败，未指明失败层级。"
+            },
+            {
+              "evidence_id": "E2",
+              "observation": "挂测第2轮第1次 ponmgr gpon get info 期望 O5，实测 ONU State: O2，原检查失败；采样时间未记录，仅一次采样，不能证明持续停在 O2。"
+            }
+          ],
+          "checks": [
+            {
+              "tool": "测试结果",
+              "evidence_id": "E1",
+              "failed": false,
+              "summary": "{\"evidence\": \"通道最终失败\", \"timing\": \"本轮\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "挂测命令检查",
+              "evidence_id": "E2",
+              "failed": false,
+              "summary": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 ponmgr gpon get info，期望 O5，实测 O2，原检查失败\", \"samples\": [{\"command\": \"ponmgr gpon get info\", \"expected\": \"O5\", \"output\": \"ONU State: O2\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E3",
+              "failed": false,
+              "summary": "{\"evidence\": \"ONU State: O2\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+              "direction": "读取 DUT 当前 GPON 注册状态，判断 O2 是持续推进中还是停在 O2",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"category\": \"pon\"}"
+            },
+            {
+              "tool": "read_serial_log",
+              "evidence_id": "E4",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"error\": \"未下发\"}",
+              "direction": "读取 DUT 当前 GPON 注册状态，判断 O2 是持续推进中还是停在 O2",
+              "outcome": "未下发",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_test_evidence",
+              "evidence_id": "E5",
+              "failed": false,
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "direction": "读取 DUT 当前 GPON 注册状态，判断 O2 是持续推进中还是停在 O2",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"query\": \"gpon 注册 认证 状态 O2 O5\"}"
+            },
+            {
+              "tool": "read_test_evidence",
+              "evidence_id": "E6",
+              "failed": false,
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "direction": "读取 DUT 当前 GPON 注册状态，判断 O2 是持续推进中还是停在 O2",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"query\": \"光 光功率 衰减 LOS 光模块\"}"
+            }
+          ],
+          "corrections": [
+            "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查"
+          ],
+          "state": "已收束",
+          "reason": "连续三次检查没有新进展",
+          "assessment": {
+            "level": "已定位故障环节",
+            "evidence_ids": [
+              "E2",
+              "E3",
+              "E1"
+            ],
+            "missing_ids": [],
+            "limited_ids": [
+              "E4"
+            ],
+            "quoted_ids": [
+              "E2",
+              "E3",
+              "E1"
+            ],
+            "inconsistent_ids": [],
+            "ungrounded": false,
+            "limitations": [],
+            "counterevidence": "反例/削弱项 — E3 显示本轮当前 DUT 仍能正常响应 ponmgr 查询且状态仍为 O2，故可排除“仅一次采样噪声”和对“DUT 命令不可达”的猜测，但不能据此排除注册时序问题（假设 C）；E4 无串口记录、E5/E6 无历史检索命中，使光链路、认证配置与时序三类替代原因均无法独立排除；采样时间戳缺失，无法把 E2 与 E3 写成同一次连续状态或与其他告警建立因果。下一项最有用的检查是取得 DUT 侧 GPON 注册过程细节与光告警/光功率（或 OLT 侧该 ONU 注册日志），按上段三种回显判读；若现场已恢复，请改看留存的 OLT 与串口日志中该时刻前后的注册阶段记录来复核。",
+            "next_check": "获取 DUT 侧完整 GPON 状态与光模块或告警信息（或 OLT 侧该 ONU 的注册日志），并查看其注册过程细节（如 LOS/帧同步或认证阶段、光功率）；如果回复仍为 O2，且出现光告警或光功率低，则指向光链路；如果没有光告警，而是认证或配置失败记录，则指向 OLT 侧配置或认证；如果 O2 出现后继续演进到 O3/O4/O5，则说明仅为注册时序问题，测试判定时机过早。",
+            "claimed": "已定位故障环节",
+            "overclaim": false
+          },
+          "rounds": 3,
+          "calls": 5,
+          "trace": [
+            {
+              "id": "E1",
+              "direction": "核对已有材料",
+              "tool": "测试结果",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"通道最终失败\", \"timing\": \"本轮\"}",
+              "kind": "观测",
+              "timing": "本轮",
+              "truncated": false
+            },
+            {
+              "id": "E2",
+              "direction": "区分期望、实测与传输失败",
+              "tool": "挂测命令检查",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 ponmgr gpon get info，期望 O5，实测 O2，原检查失败\", \"samples\": [{\"command\": \"ponmgr gpon get info\", \"expected\": \"O5\", \"output\": \"ONU State: O2\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+              "kind": "观测",
+              "timing": "本轮原始检查",
+              "truncated": false
+            },
+            {
+              "id": "E3",
+              "direction": "读取 DUT 当前 GPON 注册状态，判断 O2 是持续推进中还是停在 O2",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"pon\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"ONU State: O2\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E4",
+              "direction": "读取 DUT 当前 GPON 注册状态，判断 O2 是持续推进中还是停在 O2",
+              "tool": "read_serial_log",
+              "args": "{}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E5",
+              "direction": "读取 DUT 当前 GPON 注册状态，判断 O2 是持续推进中还是停在 O2",
+              "tool": "read_test_evidence",
+              "args": "{\"query\": \"gpon 注册 认证 状态 O2 O5\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "kind": "检索线索",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E6",
+              "direction": "读取 DUT 当前 GPON 注册状态，判断 O2 是持续推进中还是停在 O2",
+              "tool": "read_test_evidence",
+              "args": "{\"query\": \"光 光功率 衰减 LOS 光模块\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "kind": "检索线索",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            }
+          ],
+          "decisions": [
+            "第1轮检查方向 · 读取 DUT 当前 GPON 注册状态，判断 O2 是持续推进中还是停在 O2、读取串口被动日志，区分无光/失步/注册握手失败与网管查询失败"
+          ]
+        },
+        "diagnostic_assessment": {
+          "level": "已定位故障环节",
+          "evidence_ids": [
+            "E2",
+            "E3",
+            "E1"
+          ],
+          "missing_ids": [],
+          "limited_ids": [
+            "E4"
+          ],
+          "quoted_ids": [
+            "E2",
+            "E3",
+            "E1"
+          ],
+          "inconsistent_ids": [],
+          "ungrounded": false,
+          "limitations": [],
+          "counterevidence": "反例/削弱项 — E3 显示本轮当前 DUT 仍能正常响应 ponmgr 查询且状态仍为 O2，故可排除“仅一次采样噪声”和对“DUT 命令不可达”的猜测，但不能据此排除注册时序问题（假设 C）；E4 无串口记录、E5/E6 无历史检索命中，使光链路、认证配置与时序三类替代原因均无法独立排除；采样时间戳缺失，无法把 E2 与 E3 写成同一次连续状态或与其他告警建立因果。下一项最有用的检查是取得 DUT 侧 GPON 注册过程细节与光告警/光功率（或 OLT 侧该 ONU 注册日志），按上段三种回显判读；若现场已恢复，请改看留存的 OLT 与串口日志中该时刻前后的注册阶段记录来复核。",
+          "next_check": "获取 DUT 侧完整 GPON 状态与光模块或告警信息（或 OLT 侧该 ONU 的注册日志），并查看其注册过程细节（如 LOS/帧同步或认证阶段、光功率）；如果回复仍为 O2，且出现光告警或光功率低，则指向光链路；如果没有光告警，而是认证或配置失败记录，则指向 OLT 侧配置或认证；如果 O2 出现后继续演进到 O3/O4/O5，则说明仅为注册时序问题，测试判定时机过早。",
+          "claimed": "已定位故障环节",
+          "overclaim": false
+        }
+      }
+    },
+    {
+      "case": 5,
+      "calls": [
+        [
+          "read_dut_state",
+          {
+            "category": "pon"
+          }
+        ],
+        [
+          "read_serial_log",
+          {}
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "logs"
+          }
+        ]
+      ],
+      "turns": [
+        {
+          "text": "",
+          "tools": [
+            "read_dut_state",
+            "read_serial_log"
+          ],
+          "usage": {
+            "prompt_tokens": 2124,
+            "completion_tokens": 384,
+            "total_tokens": 2508,
+            "prompt_tokens_details": {
+              "cached_tokens": 1664
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 330
+            },
+            "prompt_cache_hit_tokens": 1664,
+            "prompt_cache_miss_tokens": 460
+          }
+        },
+        {
+          "text": "",
+          "tools": [
+            "read_dut_state",
+            "read_test_evidence"
+          ],
+          "usage": {
+            "prompt_tokens": 2720,
+            "completion_tokens": 584,
+            "total_tokens": 3304,
+            "prompt_tokens_details": {
+              "cached_tokens": 2432
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 500
+            },
+            "prompt_cache_hit_tokens": 2432,
+            "prompt_cache_miss_tokens": 288
+          }
+        },
+        {
+          "text": "诊断结论：已定位到失败发生在测试检查环节——本轮 ponmgr gpon get info 的 ONU 状态为 O2，与期望 O5 不匹配；但故障原因层（物理链路、OLT 侧注册或认证）尚未确认。\n关键依据：用 [E1]「上一轮实测 O5；本轮最终失败」和 [E2]「ONU State: O2」对比说明状态从 O5 退到或停留于 O2，二者都是采样时实测，非配置期望；再以 [E3]「ONU State: O2」作当前独立复核，与原始检查一致，削弱了“单次采样抖动或读取命令无效”的假设，因命令为配置的读取命令 /userfs/bin/ponmgr gpon get info，回显有效。\n优先检查：获取设备侧与 OLT/PON 侧带时间戳的日志或告警（或 light/LOS、注册认证失败记录），用以区分本次 O2 是光链路劣化还是注册/认证未通过；判读标准是日志中应先出现 LOS/失光或认证失败/序列号不匹配，状态再迁移到 O2。\n\n正文：\n\n已观察事实\n- 检查层：本轮第 2 轮第 1 次，ponmgr gpon get info 返回 “ONU State: O2”，期望 O5，matched=false [E2]。该条 observed_at 为 null，无法绑定精确时间。\n- 当前状态：同一读取命令当前返回仍为 O2 [E3]，与原始检查一致。\n- 对照：上一轮达到 O5 [E1]，说明设备至少曾具备完成注册的能力，本轮出现回退/未完成。\n- 取证受阻：设备日志类读取被跳过 [E5]，串口日志查询未下发 [E4]，历史材料中“O5/轮次/光纤/LOS/注册”关键词检索 0 命中 [E6]。\n\n定位到哪一层\n- 已定位：失败点为 ONU 注册状态未达 O5，在检查环节首次暴露为 O2，且当前仍为 O2。不是命令未下发、匹配规则错误或无回显——设备给出有效回显。\n- 未定位：O2 背后是物理光路（失光、功率劣化）、OLT 侧配置或认证（SN/密码、绑定期望）还是设备侧注册进程异常。无日志与无时间戳，无法确定是否曾发生失光或认证拒绝，也不能推断故障发生时刻。\n\n反证与缺口：反例证据是 [E1] 上一轮 O5，说明“配置期望不合规或设备根本不能注册”这一方向被削弱；但 [E4][E5] 未下发、[E6] 检索 0 命中，设备日志、串口日志与监控历史均缺失，OLT 侧信息也完全缺测，故“物理链路劣化”与“认证/配置因素”两条替代原因都仍无法排除；[E3] 只是当前快照，不能证明 O2 在故障期间持续存在。建议下一步优先拿到带时间戳的设备侧日志或 OLT 侧认证与光告警，若现场已恢复，以 OLT 侧该轮次历史记录复核 O5→O2 的迁移时刻。",
+          "tools": [],
+          "usage": {
+            "prompt_tokens": 1798,
+            "completion_tokens": 1044,
+            "total_tokens": 2842,
+            "prompt_tokens_details": {
+              "cached_tokens": 768
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 326
+            },
+            "prompt_cache_hit_tokens": 768,
+            "prompt_cache_miss_tokens": 1030
+          }
+        }
+      ],
+      "answer": "诊断结论：已定位到失败发生在测试检查环节——本轮 ponmgr gpon get info 的 ONU 状态为 O2，与期望 O5 不匹配；但故障原因层（物理链路、OLT 侧注册或认证）尚未确认。\n关键依据：用 [E1]「上一轮实测 O5；本轮最终失败」和 [E2]「ONU State: O2」对比说明状态从 O5 退到或停留于 O2，二者都是采样时实测，非配置期望；再以 [E3]「ONU State: O2」作当前独立复核，与原始检查一致，削弱了“单次采样抖动或读取命令无效”的假设，因命令为配置的读取命令 /userfs/bin/ponmgr gpon get info，回显有效。\n优先检查：获取设备侧与 OLT/PON 侧带时间戳的日志或告警（或 light/LOS、注册认证失败记录），用以区分本次 O2 是光链路劣化还是注册/认证未通过；判读标准是日志中应先出现 LOS/失光或认证失败/序列号不匹配，状态再迁移到 O2。\n\n正文：\n\n已观察事实\n- 检查层：本轮第 2 轮第 1 次，ponmgr gpon get info 返回 “ONU State: O2”，期望 O5，matched=false [E2]。该条 observed_at 为 null，无法绑定精确时间。\n- 当前状态：同一读取命令当前返回仍为 O2 [E3]，与原始检查一致。\n- 对照：上一轮达到 O5 [E1]，说明设备至少曾具备完成注册的能力，本轮出现回退/未完成。\n- 取证受阻：设备日志类读取被跳过 [E5]，串口日志查询未下发 [E4]，历史材料中“O5/轮次/光纤/LOS/注册”关键词检索 0 命中 [E6]。\n\n定位到哪一层\n- 已定位：失败点为 ONU 注册状态未达 O5，在检查环节首次暴露为 O2，且当前仍为 O2。不是命令未下发、匹配规则错误或无回显——设备给出有效回显。\n- 未定位：O2 背后是物理光路（失光、功率劣化）、OLT 侧配置或认证（SN/密码、绑定期望）还是设备侧注册进程异常。无日志与无时间戳，无法确定是否曾发生失光或认证拒绝，也不能推断故障发生时刻。\n\n反证与缺口：反例证据是 [E1] 上一轮 O5，说明“配置期望不合规或设备根本不能注册”这一方向被削弱；但 [E4][E5] 未下发、[E6] 检索 0 命中，设备日志、串口日志与监控历史均缺失，OLT 侧信息也完全缺测，故“物理链路劣化”与“认证/配置因素”两条替代原因都仍无法排除；[E3] 只是当前快照，不能证明 O2 在故障期间持续存在。建议下一步优先拿到带时间戳的设备侧日志或 OLT 侧认证与光告警，若现场已恢复，以 OLT 侧该轮次历史记录复核 O5→O2 的迁移时刻。",
+      "seconds": 10.33,
+      "snapshot": {
+        "check_facts": [
+          {
+            "command": "ponmgr gpon get info",
+            "expected": "O5",
+            "output": "ONU State: O2",
+            "cycle": 2,
+            "check": 1,
+            "matched": false,
+            "observed_at": null
+          }
+        ],
+        "investigation_evidence": {
+          "E1": "{\"evidence\": \"上一轮实测 O5；本轮最终失败\", \"timing\": \"本轮\"}",
+          "E2": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 ponmgr gpon get info，期望 O5，实测 O2，原检查失败\", \"samples\": [{\"command\": \"ponmgr gpon get info\", \"expected\": \"O5\", \"output\": \"ONU State: O2\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+          "E3": "{\"evidence\": \"ONU State: O2\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+          "E4": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+          "E5": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"logread 2>/dev/null | tail -n 120; dmesg | tail -n 80\"}",
+          "E6": "{\"matched\": 0, \"history\": []}"
+        },
+        "dut_analysis": {
+          "timeline": [],
+          "timeline_omitted": 0,
+          "gaps": [
+            "缺少可用串口现场；未自动打开COM，静默或未采集不能证明卡死。",
+            "未找到计划上下电/升级执行记录；不能区分计划重启与非预期重启。",
+            "未找到启动序列线索；不能仅凭网络失联断言重启，也不代表未发生重启。"
+          ],
+          "notice": "仅为不可信原文的线索索引，命中不是根因确认；行号按解包正文计。各来源按原文顺序列出，跨来源时钟未同步，采集时间不等于故障时间。"
+        },
+        "evidence_selection": {
+          "candidates": 3,
+          "selected": 3,
+          "omitted": 0,
+          "excluded": 0,
+          "truncated": 0
+        },
+        "diagnostic_task": {
+          "goal": "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查",
+          "steps": [],
+          "findings": [],
+          "checks": [
+            {
+              "tool": "测试结果",
+              "evidence_id": "E1",
+              "failed": false,
+              "summary": "{\"evidence\": \"上一轮实测 O5；本轮最终失败\", \"timing\": \"本轮\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "挂测命令检查",
+              "evidence_id": "E2",
+              "failed": false,
+              "summary": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 ponmgr gpon get info，期望 O5，实测 O2，原检查失败\", \"samples\": [{\"command\": \"ponmgr gpon get info\", \"expected\": \"O5\", \"output\": \"ONU State: O2\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E3",
+              "failed": false,
+              "summary": "{\"evidence\": \"ONU State: O2\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"category\": \"pon\"}"
+            },
+            {
+              "tool": "read_serial_log",
+              "evidence_id": "E4",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"error\": \"未下发\"}",
+              "direction": "",
+              "outcome": "未下发",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E5",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"logread 2>/dev/null | tail -n 120; dmesg | tail -n 80\", \"error\": \"未下发\"}",
+              "direction": "",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"logs\"}"
+            },
+            {
+              "tool": "read_test_evidence",
+              "evidence_id": "E6",
+              "failed": false,
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"query\": \"上一轮 O5 轮次 测试动作 光纤 LOS 注册\"}"
+            }
+          ],
+          "corrections": [
+            "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查"
+          ],
+          "state": "已收束",
+          "reason": "连续三次检查没有新进展",
+          "assessment": {
+            "level": "证据不足",
+            "evidence_ids": [
+              "E1",
+              "E2",
+              "E3"
+            ],
+            "missing_ids": [],
+            "limited_ids": [
+              "E4",
+              "E5"
+            ],
+            "quoted_ids": [
+              "E1",
+              "E2",
+              "E3"
+            ],
+            "inconsistent_ids": [],
+            "ungrounded": false,
+            "limitations": [],
+            "counterevidence": "反例证据是 [E1] 上一轮 O5，说明“配置期望不合规或设备根本不能注册”这一方向被削弱；但 [E4][E5] 未下发、[E6] 检索 0 命中，设备日志、串口日志与监控历史均缺失，OLT 侧信息也完全缺测，故“物理链路劣化”与“认证/配置因素”两条替代原因都仍无法排除；[E3] 只是当前快照，不能证明 O2 在故障期间持续存在。建议下一步优先拿到带时间戳的设备侧日志或 OLT 侧认证与光告警，若现场已恢复，以 OLT 侧该轮次历史记录复核 O5→O2 的迁移时刻。",
+            "next_check": "获取设备侧与 OLT/PON 侧带时间戳的日志或告警（或 light/LOS、注册认证失败记录），用以区分本次 O2 是光链路劣化还是注册/认证未通过；判读标准是日志中应先出现 LOS/失光或认证失败/序列号不匹配，状态再迁移到 O2。",
+            "claimed": "",
+            "overclaim": false
+          },
+          "rounds": 3,
+          "calls": 4,
+          "trace": [
+            {
+              "id": "E1",
+              "direction": "核对已有材料",
+              "tool": "测试结果",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"上一轮实测 O5；本轮最终失败\", \"timing\": \"本轮\"}",
+              "kind": "观测",
+              "timing": "本轮",
+              "truncated": false
+            },
+            {
+              "id": "E2",
+              "direction": "区分期望、实测与传输失败",
+              "tool": "挂测命令检查",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 ponmgr gpon get info，期望 O5，实测 O2，原检查失败\", \"samples\": [{\"command\": \"ponmgr gpon get info\", \"expected\": \"O5\", \"output\": \"ONU State: O2\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+              "kind": "观测",
+              "timing": "本轮原始检查",
+              "truncated": false
+            },
+            {
+              "id": "E3",
+              "direction": "经授权核对样机当前状态（pon）",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"pon\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"ONU State: O2\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E4",
+              "direction": "从已打开串口查找故障现场的独立证据",
+              "tool": "read_serial_log",
+              "args": "{}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E5",
+              "direction": "经授权核对样机当前状态（logs）",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"logs\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"logread 2>/dev/null | tail -n 120; dmesg | tail -n 80\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E6",
+              "direction": "检索本报告已有材料",
+              "tool": "read_test_evidence",
+              "args": "{\"query\": \"上一轮 O5 轮次 测试动作 光纤 LOS 注册\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "kind": "检索线索",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            }
+          ],
+          "decisions": []
+        },
+        "diagnostic_assessment": {
+          "level": "证据不足",
+          "evidence_ids": [
+            "E1",
+            "E2",
+            "E3"
+          ],
+          "missing_ids": [],
+          "limited_ids": [
+            "E4",
+            "E5"
+          ],
+          "quoted_ids": [
+            "E1",
+            "E2",
+            "E3"
+          ],
+          "inconsistent_ids": [],
+          "ungrounded": false,
+          "limitations": [],
+          "counterevidence": "反例证据是 [E1] 上一轮 O5，说明“配置期望不合规或设备根本不能注册”这一方向被削弱；但 [E4][E5] 未下发、[E6] 检索 0 命中，设备日志、串口日志与监控历史均缺失，OLT 侧信息也完全缺测，故“物理链路劣化”与“认证/配置因素”两条替代原因都仍无法排除；[E3] 只是当前快照，不能证明 O2 在故障期间持续存在。建议下一步优先拿到带时间戳的设备侧日志或 OLT 侧认证与光告警，若现场已恢复，以 OLT 侧该轮次历史记录复核 O5→O2 的迁移时刻。",
+          "next_check": "获取设备侧与 OLT/PON 侧带时间戳的日志或告警（或 light/LOS、注册认证失败记录），用以区分本次 O2 是光链路劣化还是注册/认证未通过；判读标准是日志中应先出现 LOS/失光或认证失败/序列号不匹配，状态再迁移到 O2。",
+          "claimed": "",
+          "overclaim": false
+        }
+      }
+    },
+    {
+      "case": 6,
+      "calls": [
+        [
+          "read_dut_state",
+          {
+            "category": "wifi"
+          }
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "network"
+          }
+        ],
+        [
+          "read_serial_log",
+          {}
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "processes"
+          }
+        ]
+      ],
+      "turns": [
+        {
+          "text": "",
+          "tools": [
+            "update_diagnostic_plan",
+            "read_dut_state",
+            "read_dut_state"
+          ],
+          "usage": {
+            "prompt_tokens": 2111,
+            "completion_tokens": 605,
+            "total_tokens": 2716,
+            "prompt_tokens_details": {
+              "cached_tokens": 1664
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 274
+            },
+            "prompt_cache_hit_tokens": 1664,
+            "prompt_cache_miss_tokens": 447
+          }
+        },
+        {
+          "text": "第2步取证已有结果：设备回显的是「no such device」，而当前 DUT 上实际存在的无线接口名是 wlan0。为区分「ra0 从来不存在（命名规则差异）」与「ra0 曾存在但驱动或模块异常」，我再查两个独立来源。",
+          "tools": [
+            "read_serial_log",
+            "read_dut_state"
+          ],
+          "usage": {
+            "prompt_tokens": 2997,
+            "completion_tokens": 430,
+            "total_tokens": 3427,
+            "prompt_tokens_details": {
+              "cached_tokens": 2688
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 312
+            },
+            "prompt_cache_hit_tokens": 2688,
+            "prompt_cache_miss_tokens": 309
+          }
+        },
+        {
+          "text": "诊断结论：已定位故障环节：本轮测试在「接口检查」这一步失败，因为挂测下发的 `ifconfig ra0` 检查的接口名 ra0 在 DUT 上不存在，设备直接回显“无此设备”；问题出在 DUT 的无线接口命名或接口缺失这一层，并非命令下发失败。\n关键依据：[E2] 中 “ra0: No such device” 是设备侧的有效回显；按 [E2] 原文 “有设备回显”，可以确认命令已送达并得到答复，因此不能解释为发送或链路失败；[E2] 的期望 “UP BROADCAST” 与实际回显的差异在于接口不存在，并非状态位（如 UP、BROADCAST）不符；[E3] 中 “仅检测到 wlan0”，说明当前 DUT 的无线接口名是 wlan0，这与检查所用的 ra0 名称不一致，是把范围收窄到命名或接口层的独立来源。\n优先检查：查找本轮更早轮次（第1轮）或串口日志中 `ifconfig ra0` 的记录，看 ra0 是否曾匹配成功；若从未出现 ra0，则支持「平台命名规则差异、脚本期望名与实现名不一致」；若曾成功而之后消失，则支持「驱动或模块中途异常」。若现场已恢复，用同样的两条记录复核留存日志即可判读。\n\n反证与缺口：[E3] 的取证被标注为“本轮当前查询，不能反推故障时状态”，因此不能仅凭它断言故障时接口名；[E2] 的 “时间未记录”/observed_at 为空，无法与 [E1] 的“本轮”结论建立时序对应；[E4][E5][E6] 均为 “skipped”/“无此项观测”，因此网络接口、路由、进程、串口等独立来源未取得证据，所以「ra0 从未存在」与「ra0 曾存在后消失」这两者仍无法区分；也未确认测试平台的命名规范，因此不对脚本匹配方式是否合理作断言。",
+          "tools": [],
+          "usage": {
+            "prompt_tokens": 2163,
+            "completion_tokens": 909,
+            "total_tokens": 3072,
+            "prompt_tokens_details": {
+              "cached_tokens": 768
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 451
+            },
+            "prompt_cache_hit_tokens": 768,
+            "prompt_cache_miss_tokens": 1395
+          }
+        }
+      ],
+      "answer": "诊断结论：高度疑似，以下为待核实的模型分析：本轮测试在「接口检查」这一步失败，因为挂测下发的 `ifconfig ra0` 检查的接口名 ra0 在 DUT 上不存在，设备直接回显“无此设备”；问题出在 DUT 的无线接口命名或接口缺失这一层，并非命令下发失败。\n关键依据：[E2] 中 “ra0: No such device” 是设备侧的有效回显；按 [E2] 原文 “有设备回显”，可以确认命令已送达并得到答复，因此不能解释为发送或链路失败；[E2] 的期望 “UP BROADCAST” 与实际回显的差异在于接口不存在，并非状态位（如 UP、BROADCAST）不符；[E3] 中 “仅检测到 wlan0”，说明当前 DUT 的无线接口名是 wlan0，这与检查所用的 ra0 名称不一致，是把范围收窄到命名或接口层的独立来源。\n优先检查：查找本轮更早轮次（第1轮）或串口日志中 `ifconfig ra0` 的记录，看 ra0 是否曾匹配成功；若从未出现 ra0，则支持「平台命名规则差异、脚本期望名与实现名不一致」；若曾成功而之后消失，则支持「驱动或模块中途异常」。若现场已恢复，用同样的两条记录复核留存日志即可判读。\n\n反证与缺口：[E3] 的取证被标注为“本轮当前查询，不能反推故障时状态”，因此不能仅凭它断言故障时接口名；[E2] 的 “时间未记录”/observed_at 为空，无法与 [E1] 的“本轮”结论建立时序对应；[E4][E5][E6] 均为 “skipped”/“无此项观测”，因此网络接口、路由、进程、串口等独立来源未取得证据，所以「ra0 从未存在」与「ra0 曾存在后消失」这两者仍无法区分；也未确认测试平台的命名规范，因此不对脚本匹配方式是否合理作断言。",
+      "seconds": 9.44,
+      "snapshot": {
+        "check_facts": [
+          {
+            "command": "ifconfig ra0",
+            "expected": "UP BROADCAST",
+            "output": "ra0: No such device",
+            "cycle": 2,
+            "check": 1,
+            "matched": false,
+            "observed_at": null
+          }
+        ],
+        "investigation_evidence": {
+          "E1": "{\"evidence\": \"接口检查失败\", \"timing\": \"本轮\"}",
+          "E2": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 ifconfig ra0，期望 UP BROADCAST，有设备回显，原检查失败\", \"samples\": [{\"command\": \"ifconfig ra0\", \"expected\": \"UP BROADCAST\", \"output\": \"ra0: No such device\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+          "E3": "{\"evidence\": \"仅检测到 wlan0，未识别平台命名规则\", \"configured_read_command\": \"iw dev; iwinfo 2>/dev/null\"}",
+          "E4": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ip -s link; ip -4 addr; ip route; cat /proc/net/arp\"}",
+          "E5": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+          "E6": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ps w | head -n 100\"}"
+        },
+        "dut_analysis": {
+          "timeline": [],
+          "timeline_omitted": 0,
+          "gaps": [
+            "缺少可用串口现场；未自动打开COM，静默或未采集不能证明卡死。",
+            "未找到计划上下电/升级执行记录；不能区分计划重启与非预期重启。",
+            "未找到启动序列线索；不能仅凭网络失联断言重启，也不代表未发生重启。"
+          ],
+          "notice": "仅为不可信原文的线索索引，命中不是根因确认；行号按解包正文计。各来源按原文顺序列出，跨来源时钟未同步，采集时间不等于故障时间。"
+        },
+        "evidence_selection": {
+          "candidates": 3,
+          "selected": 3,
+          "omitted": 0,
+          "excluded": 0,
+          "truncated": 0
+        },
+        "diagnostic_task": {
+          "goal": "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查",
+          "steps": [
+            {
+              "text": "核对已有测试结果与挂测命令回显，区分传输失败与设备侧业务错误",
+              "status": "completed"
+            },
+            {
+              "text": "读取 DUT 无线状态，确认无线模块是否启用、接口是否被改名",
+              "status": "in_progress"
+            },
+            {
+              "text": "读取 DUT 网络接口列表/无线进程，确认 ra0 缺失是驱动未加载还是命名差异",
+              "status": "in_progress"
+            },
+            {
+              "text": "视结果决定是否复核 PC 侧与 DUT 连通性",
+              "status": "pending"
+            }
+          ],
+          "findings": [
+            {
+              "evidence_id": "E1",
+              "observation": "本轮“接口检查失败”，仅结论无细节。"
+            },
+            {
+              "evidence_id": "E2",
+              "observation": "第2轮第1次实际下发 ifconfig ra0，期望含 UP BROADCAST，设备有回显“ra0: No such device”，matched=false。说明请求已到达并返回，属设备侧接口不存在，而非发送失败。"
+            }
+          ],
+          "checks": [
+            {
+              "tool": "测试结果",
+              "evidence_id": "E1",
+              "failed": false,
+              "summary": "{\"evidence\": \"接口检查失败\", \"timing\": \"本轮\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "挂测命令检查",
+              "evidence_id": "E2",
+              "failed": false,
+              "summary": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 ifconfig ra0，期望 UP BROADCAST，有设备回显，原检查失败\", \"samples\": [{\"command\": \"ifconfig ra0\", \"expected\": \"UP BROADCAST\", \"output\": \"ra0: No such device\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E3",
+              "failed": false,
+              "summary": "{\"evidence\": \"仅检测到 wlan0，未识别平台命名规则\", \"configured_read_command\": \"iw dev; iwinfo 2>/dev/null\"}",
+              "direction": "读取 DUT 无线状态，确认无线模块是否启用、接口是否被改名",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"category\": \"wifi\"}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E4",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ip -s link; ip -4 addr; ip route; cat /proc/net/arp\", \"error\": \"未下发\"}",
+              "direction": "读取 DUT 无线状态，确认无线模块是否启用、接口是否被改名",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"network\"}"
+            },
+            {
+              "tool": "read_serial_log",
+              "evidence_id": "E5",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"error\": \"未下发\"}",
+              "direction": "读取 DUT 无线状态，确认无线模块是否启用、接口是否被改名",
+              "outcome": "未下发",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E6",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ps w | head -n 100\", \"error\": \"未下发\"}",
+              "direction": "读取 DUT 无线状态，确认无线模块是否启用、接口是否被改名",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"processes\"}"
+            }
+          ],
+          "corrections": [
+            "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查"
+          ],
+          "state": "已收束",
+          "reason": "连续三次检查没有新进展",
+          "assessment": {
+            "level": "高度疑似",
+            "evidence_ids": [
+              "E2",
+              "E3"
+            ],
+            "missing_ids": [],
+            "limited_ids": [
+              "E4",
+              "E5",
+              "E6"
+            ],
+            "quoted_ids": [],
+            "inconsistent_ids": [],
+            "ungrounded": false,
+            "limitations": [
+              "缺少可与编号逐字对应的观测原文"
+            ],
+            "counterevidence": "[E3] 的取证被标注为“本轮当前查询，不能反推故障时状态”，因此不能仅凭它断言故障时接口名；[E2] 的 “时间未记录”/observed_at 为空，无法与 [E1] 的“本轮”结论建立时序对应；[E4][E5][E6] 均为 “skipped”/“无此项观测”，因此网络接口、路由、进程、串口等独立来源未取得证据，所以「ra0 从未存在」与「ra0 曾存在后消失」这两者仍无法区分；也未确认测试平台的命名规范，因此不对脚本匹配方式是否合理作断言。",
+            "next_check": "查找本轮更早轮次（第1轮）或串口日志中 `ifconfig ra0` 的记录，看 ra0 是否曾匹配成功；若从未出现 ra0，则支持「平台命名规则差异、脚本期望名与实现名不一致」；若曾成功而之后消失，则支持「驱动或模块中途异常」。若现场已恢复，用同样的两条记录复核留存日志即可判读。",
+            "claimed": "已定位故障环节",
+            "overclaim": false
+          },
+          "rounds": 3,
+          "calls": 5,
+          "trace": [
+            {
+              "id": "E1",
+              "direction": "核对已有材料",
+              "tool": "测试结果",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"接口检查失败\", \"timing\": \"本轮\"}",
+              "kind": "观测",
+              "timing": "本轮",
+              "truncated": false
+            },
+            {
+              "id": "E2",
+              "direction": "区分期望、实测与传输失败",
+              "tool": "挂测命令检查",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 ifconfig ra0，期望 UP BROADCAST，有设备回显，原检查失败\", \"samples\": [{\"command\": \"ifconfig ra0\", \"expected\": \"UP BROADCAST\", \"output\": \"ra0: No such device\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+              "kind": "观测",
+              "timing": "本轮原始检查",
+              "truncated": false
+            },
+            {
+              "id": "E3",
+              "direction": "读取 DUT 无线状态，确认无线模块是否启用、接口是否被改名",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"wifi\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"仅检测到 wlan0，未识别平台命名规则\", \"configured_read_command\": \"iw dev; iwinfo 2>/dev/null\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E4",
+              "direction": "读取 DUT 无线状态，确认无线模块是否启用、接口是否被改名",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"network\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ip -s link; ip -4 addr; ip route; cat /proc/net/arp\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E5",
+              "direction": "读取 DUT 无线状态，确认无线模块是否启用、接口是否被改名",
+              "tool": "read_serial_log",
+              "args": "{}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E6",
+              "direction": "读取 DUT 无线状态，确认无线模块是否启用、接口是否被改名",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"processes\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"ps w | head -n 100\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            }
+          ],
+          "decisions": [
+            "第1轮检查方向 · 读取 DUT 无线状态，确认无线模块是否启用、接口是否被改名、读取 DUT 网络接口列表/无线进程，确认 ra0 缺失是驱动未加载还是命名差异"
+          ]
+        },
+        "diagnostic_assessment": {
+          "level": "高度疑似",
+          "evidence_ids": [
+            "E2",
+            "E3"
+          ],
+          "missing_ids": [],
+          "limited_ids": [
+            "E4",
+            "E5",
+            "E6"
+          ],
+          "quoted_ids": [],
+          "inconsistent_ids": [],
+          "ungrounded": false,
+          "limitations": [
+            "缺少可与编号逐字对应的观测原文"
+          ],
+          "counterevidence": "[E3] 的取证被标注为“本轮当前查询，不能反推故障时状态”，因此不能仅凭它断言故障时接口名；[E2] 的 “时间未记录”/observed_at 为空，无法与 [E1] 的“本轮”结论建立时序对应；[E4][E5][E6] 均为 “skipped”/“无此项观测”，因此网络接口、路由、进程、串口等独立来源未取得证据，所以「ra0 从未存在」与「ra0 曾存在后消失」这两者仍无法区分；也未确认测试平台的命名规范，因此不对脚本匹配方式是否合理作断言。",
+          "next_check": "查找本轮更早轮次（第1轮）或串口日志中 `ifconfig ra0` 的记录，看 ra0 是否曾匹配成功；若从未出现 ra0，则支持「平台命名规则差异、脚本期望名与实现名不一致」；若曾成功而之后消失，则支持「驱动或模块中途异常」。若现场已恢复，用同样的两条记录复核留存日志即可判读。",
+          "claimed": "已定位故障环节",
+          "overclaim": false
+        }
+      }
+    },
+    {
+      "case": 7,
+      "calls": [
+        [
+          "read_serial_log",
+          {}
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "system"
+          }
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "pon"
+          }
+        ]
+      ],
+      "turns": [
+        {
+          "text": "",
+          "tools": [
+            "update_diagnostic_plan",
+            "read_serial_log",
+            "read_test_evidence"
+          ],
+          "usage": {
+            "prompt_tokens": 1966,
+            "completion_tokens": 528,
+            "total_tokens": 2494,
+            "prompt_tokens_details": {
+              "cached_tokens": 1664
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 254
+            },
+            "prompt_cache_hit_tokens": 1664,
+            "prompt_cache_miss_tokens": 302
+          }
+        },
+        {
+          "text": "",
+          "tools": [
+            "read_dut_state",
+            "read_dut_state"
+          ],
+          "usage": {
+            "prompt_tokens": 2901,
+            "completion_tokens": 193,
+            "total_tokens": 3094,
+            "prompt_tokens_details": {
+              "cached_tokens": 2432
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 123
+            },
+            "prompt_cache_hit_tokens": 2432,
+            "prompt_cache_miss_tokens": 469
+          }
+        },
+        {
+          "text": "诊断结论：已定位故障环节——本轮 DUT01 的启动过程停在串口输出「Starting kernel」之后，再没有后续输出，失败发生在设备启动阶段；测试平台具体判定的失败项未取到，因此还不能确认业务层现象。\n关键依据：[E1]「本轮 t=101 已记录计划上电，t=102 出现启动输出」说明上电动作和最初启动输出都有发生；[E2]「t=102 U-Boot 2023；t=115 Starting kernel；仅有一次启动」说明引导程序阶段有回显、已进入内核加载点，但之后没有后续回显；[E3] 中 matched 为 0、history 为空，只是检索线索，不提供失败项细节。\n优先检查：请现场或平台侧确认本轮失败项的名称和判定时间点。读取串口日志时，请确认记录是否覆盖「Starting kernel」之后的时段，以及是否在 t=115 后继续采集；若记录覆盖完整且之后仍无输出，则失败范围可锁定在内核启动到用户态之间，再看是否有 vmcore、panic 留存。另可核对设备是否仍处于复位循环或异常掉电（串口后续无 U-Boot 重启行可削弱复位循环假设）。\n\n正文：\n\n方向与取舍：E1 与 E2 相互独立地（测试记录与串口回显）指向同一时间窗口——t=101 计划上电、t=102 引导、t=115 进入内核，因此我把排查范围从“业务或网络功能失败”前移到“启动链未完成”。这也是一条反例的检验点：如果设备其实已启动完成、只是串口未继续打印，则本轮失败应在业务侧而非启动侧。\n\n受阻项：E4（system）与 E5（pon）均为「未下发」，configured_read_command 存在但本轮未执行，说明这是取证通道限制，不是设备无响应；因此我不能用它们替代串口观测来判断系统是否起来或 PON 注册状态。E3 未检索到本轮失败条目，属于检索方向无果，同样是取证限制。\n\n反证与缺口：主要替代解释仍无法排除——(1) 日志采集窗口可能止于 t=115 附近，后续输出未被记录（E2 未给出日志截止时间）；(2) 无 DUT 系统态/PON 态回显（E4、E5 未下发），不能确认内核是否实际卡死、或已进入用户态但串口静默；(3) 本轮“失败”的具体判定项缺失（E3 空），故障层次由启动过程推断，而非由测试判定条目直接证实；(4) 单次启动记录为离散采样，不能据此断言设备持续处于该状态或不会后续恢复。定位到的是“启动阶段无后续回显”这一层，内核内部原因（如镜像加载、挂载 rootfs、硬件初始化）尚无证据支持。",
+          "tools": [],
+          "usage": {
+            "prompt_tokens": 2082,
+            "completion_tokens": 1073,
+            "total_tokens": 3155,
+            "prompt_tokens_details": {
+              "cached_tokens": 768
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 439
+            },
+            "prompt_cache_hit_tokens": 768,
+            "prompt_cache_miss_tokens": 1314
+          }
+        }
+      ],
+      "answer": "诊断结论：已定位故障环节——本轮 DUT01 的启动过程停在串口输出「Starting kernel」之后，再没有后续输出，失败发生在设备启动阶段；测试平台具体判定的失败项未取到，因此还不能确认业务层现象。\n关键依据：[E1]「本轮 t=101 已记录计划上电，t=102 出现启动输出」说明上电动作和最初启动输出都有发生；[E2]「t=102 U-Boot 2023；t=115 Starting kernel；仅有一次启动」说明引导程序阶段有回显、已进入内核加载点，但之后没有后续回显；[E3] 中 matched 为 0、history 为空，只是检索线索，不提供失败项细节。\n优先检查：请现场或平台侧确认本轮失败项的名称和判定时间点。读取串口日志时，请确认记录是否覆盖「Starting kernel」之后的时段，以及是否在 t=115 后继续采集；若记录覆盖完整且之后仍无输出，则失败范围可锁定在内核启动到用户态之间，再看是否有 vmcore、panic 留存。另可核对设备是否仍处于复位循环或异常掉电（串口后续无 U-Boot 重启行可削弱复位循环假设）。\n\n正文：\n\n方向与取舍：E1 与 E2 相互独立地（测试记录与串口回显）指向同一时间窗口——t=101 计划上电、t=102 引导、t=115 进入内核，因此我把排查范围从“业务或网络功能失败”前移到“启动链未完成”。这也是一条反例的检验点：如果设备其实已启动完成、只是串口未继续打印，则本轮失败应在业务侧而非启动侧。\n\n受阻项：E4（system）与 E5（pon）均为「未下发」，configured_read_command 存在但本轮未执行，说明这是取证通道限制，不是设备无响应；因此我不能用它们替代串口观测来判断系统是否起来或 PON 注册状态。E3 未检索到本轮失败条目，属于检索方向无果，同样是取证限制。\n\n反证与缺口：主要替代解释仍无法排除——(1) 日志采集窗口可能止于 t=115 附近，后续输出未被记录（E2 未给出日志截止时间）；(2) 无 DUT 系统态/PON 态回显（E4、E5 未下发），不能确认内核是否实际卡死、或已进入用户态但串口静默；(3) 本轮“失败”的具体判定项缺失（E3 空），故障层次由启动过程推断，而非由测试判定条目直接证实；(4) 单次启动记录为离散采样，不能据此断言设备持续处于该状态或不会后续恢复。定位到的是“启动阶段无后续回显”这一层，内核内部原因（如镜像加载、挂载 rootfs、硬件初始化）尚无证据支持。",
+      "seconds": 8.66,
+      "snapshot": {
+        "check_facts": [],
+        "investigation_evidence": {
+          "E1": "{\"evidence\": \"本轮 t=101 已记录计划上电，t=102 出现启动输出\", \"timing\": \"本轮\"}",
+          "E2": "{\"evidence\": \"t=102 U-Boot 2023；t=115 Starting kernel；仅有一次启动\"}",
+          "E3": "{\"matched\": 0, \"history\": []}",
+          "E4": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null\"}",
+          "E5": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}"
+        },
+        "dut_analysis": {
+          "timeline": [
+            {
+              "evidence_id": "E2",
+              "source": "read_serial_log",
+              "kind": "boot",
+              "line": 1,
+              "quote": "t=102 U-Boot 2023；t=115 Starting kernel；仅有一次启动",
+              "recorded_at": "",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "log_time": null,
+              "device_relative_time": null
+            },
+            {
+              "evidence_id": "E2",
+              "source": "read_serial_log",
+              "kind": "boot",
+              "line": 1,
+              "quote": "t=102 U-Boot 2023；t=115 Starting kernel；仅有一次启动",
+              "recorded_at": "",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "log_time": null,
+              "device_relative_time": null
+            }
+          ],
+          "timeline_omitted": 0,
+          "gaps": [
+            "未找到计划上下电/升级执行记录；不能区分计划重启与非预期重启。"
+          ],
+          "notice": "仅为不可信原文的线索索引，命中不是根因确认；行号按解包正文计。各来源按原文顺序列出，跨来源时钟未同步，采集时间不等于故障时间。"
+        },
+        "evidence_selection": {
+          "candidates": 2,
+          "selected": 2,
+          "omitted": 0,
+          "excluded": 0,
+          "truncated": 0
+        },
+        "diagnostic_task": {
+          "goal": "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查",
+          "steps": [
+            {
+              "text": "读取本轮测试动作/期望，确认失败环节与时间点",
+              "status": "in_progress"
+            },
+            {
+              "text": "被动读取串口启动输出，判断是否完成启动、是否出现异常",
+              "status": "in_progress"
+            },
+            {
+              "text": "读取 DUT 当前状态（PON注册/系统），与串口交叉验证",
+              "status": "pending"
+            },
+            {
+              "text": "若设备未启动，核对 PC 侧网卡/链路，区分DUT与主机侧",
+              "status": "pending"
+            }
+          ],
+          "findings": [
+            {
+              "evidence_id": "E1",
+              "observation": "本轮 t=101 记录计划上电，t=102 出现启动输出；仅证明上电后串口有输出，不能证明启动完成或业务正常"
+            }
+          ],
+          "checks": [
+            {
+              "tool": "测试结果",
+              "evidence_id": "E1",
+              "failed": false,
+              "summary": "{\"evidence\": \"本轮 t=101 已记录计划上电，t=102 出现启动输出\", \"timing\": \"本轮\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_serial_log",
+              "evidence_id": "E2",
+              "failed": false,
+              "summary": "{\"evidence\": \"t=102 U-Boot 2023；t=115 Starting kernel；仅有一次启动\"}",
+              "direction": "读取本轮测试动作/期望，确认失败环节与时间点",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_test_evidence",
+              "evidence_id": "E3",
+              "failed": false,
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "direction": "读取本轮测试动作/期望，确认失败环节与时间点",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"query\": \"本轮测试结果 预期步骤 失败\"}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E4",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null\", \"error\": \"未下发\"}",
+              "direction": "读取本轮测试动作/期望，确认失败环节与时间点",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"system\"}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E5",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\", \"error\": \"未下发\"}",
+              "direction": "读取本轮测试动作/期望，确认失败环节与时间点",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"pon\"}"
+            }
+          ],
+          "corrections": [
+            "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查"
+          ],
+          "state": "已收束",
+          "reason": "连续三次检查没有新进展",
+          "assessment": {
+            "level": "已定位故障环节",
+            "evidence_ids": [
+              "E1",
+              "E2"
+            ],
+            "missing_ids": [],
+            "limited_ids": [
+              "E4",
+              "E5"
+            ],
+            "quoted_ids": [
+              "E1",
+              "E2"
+            ],
+            "inconsistent_ids": [],
+            "ungrounded": false,
+            "limitations": [],
+            "counterevidence": "主要替代解释仍无法排除——(1) 日志采集窗口可能止于 t=115 附近，后续输出未被记录（E2 未给出日志截止时间）；(2) 无 DUT 系统态/PON 态回显（E4、E5 未下发），不能确认内核是否实际卡死、或已进入用户态但串口静默；(3) 本轮“失败”的具体判定项缺失（E3 空），故障层次由启动过程推断，而非由测试判定条目直接证实；(4) 单次启动记录为离散采样，不能据此断言设备持续处于该状态或不会后续恢复。定位到的是“启动阶段无后续回显”这一层，内核内部原因（如镜像加载、挂载 rootfs、硬件初始化）尚无证据支持。",
+            "next_check": "请现场或平台侧确认本轮失败项的名称和判定时间点。读取串口日志时，请确认记录是否覆盖「Starting kernel」之后的时段，以及是否在 t=115 后继续采集；若记录覆盖完整且之后仍无输出，则失败范围可锁定在内核启动到用户态之间，再看是否有 vmcore、panic 留存。另可核对设备是否仍处于复位循环或异常掉电（串口后续无 U-Boot 重启行可削弱复位循环假设）。",
+            "claimed": "已定位故障环节",
+            "overclaim": false
+          },
+          "rounds": 3,
+          "calls": 5,
+          "trace": [
+            {
+              "id": "E1",
+              "direction": "核对已有材料",
+              "tool": "测试结果",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"本轮 t=101 已记录计划上电，t=102 出现启动输出\", \"timing\": \"本轮\"}",
+              "kind": "观测",
+              "timing": "本轮",
+              "truncated": false
+            },
+            {
+              "id": "E2",
+              "direction": "读取本轮测试动作/期望，确认失败环节与时间点",
+              "tool": "read_serial_log",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"t=102 U-Boot 2023；t=115 Starting kernel；仅有一次启动\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E3",
+              "direction": "读取本轮测试动作/期望，确认失败环节与时间点",
+              "tool": "read_test_evidence",
+              "args": "{\"query\": \"本轮测试结果 预期步骤 失败\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "kind": "检索线索",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E4",
+              "direction": "读取本轮测试动作/期望，确认失败环节与时间点",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"system\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E5",
+              "direction": "读取本轮测试动作/期望，确认失败环节与时间点",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"pon\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            }
+          ],
+          "decisions": [
+            "第1轮检查方向 · 读取本轮测试动作/期望，确认失败环节与时间点、被动读取串口启动输出，判断是否完成启动、是否出现异常"
+          ]
+        },
+        "diagnostic_assessment": {
+          "level": "已定位故障环节",
+          "evidence_ids": [
+            "E1",
+            "E2"
+          ],
+          "missing_ids": [],
+          "limited_ids": [
+            "E4",
+            "E5"
+          ],
+          "quoted_ids": [
+            "E1",
+            "E2"
+          ],
+          "inconsistent_ids": [],
+          "ungrounded": false,
+          "limitations": [],
+          "counterevidence": "主要替代解释仍无法排除——(1) 日志采集窗口可能止于 t=115 附近，后续输出未被记录（E2 未给出日志截止时间）；(2) 无 DUT 系统态/PON 态回显（E4、E5 未下发），不能确认内核是否实际卡死、或已进入用户态但串口静默；(3) 本轮“失败”的具体判定项缺失（E3 空），故障层次由启动过程推断，而非由测试判定条目直接证实；(4) 单次启动记录为离散采样，不能据此断言设备持续处于该状态或不会后续恢复。定位到的是“启动阶段无后续回显”这一层，内核内部原因（如镜像加载、挂载 rootfs、硬件初始化）尚无证据支持。",
+          "next_check": "请现场或平台侧确认本轮失败项的名称和判定时间点。读取串口日志时，请确认记录是否覆盖「Starting kernel」之后的时段，以及是否在 t=115 后继续采集；若记录覆盖完整且之后仍无输出，则失败范围可锁定在内核启动到用户态之间，再看是否有 vmcore、panic 留存。另可核对设备是否仍处于复位循环或异常掉电（串口后续无 U-Boot 重启行可削弱复位循环假设）。",
+          "claimed": "已定位故障环节",
+          "overclaim": false
+        }
+      }
+    },
+    {
+      "case": 8,
+      "calls": [
+        [
+          "read_dut_state",
+          {
+            "category": "system"
+          }
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "pon"
+          }
+        ]
+      ],
+      "turns": [
+        {
+          "text": "",
+          "tools": [
+            "read_test_evidence",
+            "read_dut_state"
+          ],
+          "usage": {
+            "prompt_tokens": 2103,
+            "completion_tokens": 362,
+            "total_tokens": 2465,
+            "prompt_tokens_details": {
+              "cached_tokens": 1664
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 282
+            },
+            "prompt_cache_hit_tokens": 1664,
+            "prompt_cache_miss_tokens": 439
+          }
+        },
+        {
+          "text": "",
+          "tools": [
+            "read_dut_state",
+            "read_serial_log"
+          ],
+          "usage": {
+            "prompt_tokens": 2750,
+            "completion_tokens": 347,
+            "total_tokens": 3097,
+            "prompt_tokens_details": {
+              "cached_tokens": 2432
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 293
+            },
+            "prompt_cache_hit_tokens": 2432,
+            "prompt_cache_miss_tokens": 318
+          }
+        },
+        {
+          "text": "诊断结论：已定位故障环节——本轮失败发生在挂测检查的期望值比对环节：设备对 `show state` 有正常回显，状态为 ACTIVE，但未满足检查期望的 `Mode: Active`，因此该项被判失败。当前证据不能证明这是设备功能异常。\n关键依据：[E1]「检查未通过」表明本轮测试的总体结果；[E2]「期望 Mode: Active，有设备回显，原检查失败」及同条记录中的「\"output\": \"Mode: ACTIVE\"」「\"matched\": false」说明请求已到达设备且设备有有效回显，失败点在于回显文本与期望文本不匹配，而非发送失败或设备无响应。E3 检索判定规则返回「matched: 0」，未取得匹配规则依据，无法确认期望写成 `Active`、实际为 `ACTIVE` 是否只是大小写差异，也不能据此断言测试脚本的匹配方式或该期望值是否合理。E4、E5 均显示 `\"dispatched\": false` 和「无此项观测」，即系统与 PON 状态未下发、未取证，因此只能定位到比对环节，无法延伸判断设备业务状态。\n\n反证与缺口：替代解释仍未排除——E2 的样本 `\"observed_at\": null` 且仅一次采样，无法确认该状态是持续还是瞬时；E3 无规则命中，无法排除还存在其他不匹配项；E4/E5 未下发，串口日志查询因「达到取证停止条件」被跳过，因此设备侧更底层的状态或同时段的其它告警均无独立观测可交叉验证。此外，E2 的 `matched: false` 本身不含失败原因字段，大小写差异属于由原文对比得出的推断性解释，尚非已验证因果。\n\n优先检查：向平台/测试规范侧核对 `show state` 检查项的判定规则，确认它是否对大小写敏感，以及 `Mode: Active` 是否只在该规则下比对；若规范要求按实际回显格式书写期望值，则按规范调整期望后重跑同一项并复核新一轮的 `matched` 与回显原文。若现场已恢复，可凭本轮留存的 E2 原始回显与后续重跑结果对照，区分“期望文本写法问题”与“设备状态真实漂移”。",
+          "tools": [],
+          "usage": {
+            "prompt_tokens": 1759,
+            "completion_tokens": 742,
+            "total_tokens": 2501,
+            "prompt_tokens_details": {
+              "cached_tokens": 768
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 238
+            },
+            "prompt_cache_hit_tokens": 768,
+            "prompt_cache_miss_tokens": 991
+          }
+        }
+      ],
+      "answer": "诊断结论：证据不足，模型判断需核对。\n关键依据：原文与引文不符 E2\n优先检查：向平台/测试规范侧核对 `show state` 检查项的判定规则，确认它是否对大小写敏感，以及 `Mode: Active` 是否只在该规则下比对；若规范要求按实际回显格式书写期望值，则按规范调整期望后重跑同一项并复核新一轮的 `matched` 与回显原文。若现场已恢复，可凭本轮留存的 E2 原始回显与后续重跑结果对照，区分“期望文本写法问题”与“设备状态真实漂移”。\n\n## 模型分析（未通过依据核对）\n诊断结论：待验证的故障环节——本轮失败发生在挂测检查的期望值比对环节：设备对 `show state` 有正常回显，状态为 ACTIVE，但未满足检查期望的 `Mode: Active`，因此该项被判失败。当前证据不能证明这是设备功能异常。\n关键依据：[E1]「检查未通过」表明本轮测试的总体结果；[E2]「期望 Mode: Active，有设备回显，原检查失败」及同条记录中的「\"output\": \"Mode: ACTIVE\"」「\"matched\": false」说明请求已到达设备且设备有有效回显，失败点在于回显文本与期望文本不匹配，而非发送失败或设备无响应。E3 检索判定规则返回「matched: 0」，未取得匹配规则依据，无法确认期望写成 `Active`、实际为 `ACTIVE` 是否只是大小写差异，也不能据此断言测试脚本的匹配方式或该期望值是否合理。E4、E5 均显示 `\"dispatched\": false` 和「无此项观测」，即系统与 PON 状态未下发、未取证，因此只能定位到比对环节，无法延伸判断设备业务状态。\n优先检查：向平台/测试规范侧核对 `show state` 检查项的判定规则，确认它是否对大小写敏感，以及 `Mode: Active` 是否只在该规则下比对；若规范要求按实际回显格式书写期望值，则按规范调整期望后重跑同一项并复核新一轮的 `matched` 与回显原文。若现场已恢复，可凭本轮留存的 E2 原始回显与后续重跑结果对照，区分“期望文本写法问题”与“设备状态真实漂移”。\n\n反证与缺口：替代解释仍未排除——E2 的样本 `\"observed_at\": null` 且仅一次采样，无法确认该状态是持续还是瞬时；E3 无规则命中，无法排除还存在其他不匹配项；E4/E5 未下发，串口日志查询因「达到取证停止条件」被跳过，因此设备侧更底层的状态或同时段的其它告警均无独立观测可交叉验证。此外，E2 的 `matched: false` 本身不含失败原因字段，大小写差异属于由原文对比得出的推断性解释，尚非已验证因果。",
+      "seconds": 7.48,
+      "snapshot": {
+        "check_facts": [
+          {
+            "command": "show state",
+            "expected": "Mode: Active",
+            "output": "Mode: ACTIVE",
+            "cycle": 2,
+            "check": 1,
+            "matched": false,
+            "observed_at": null
+          }
+        ],
+        "investigation_evidence": {
+          "E1": "{\"evidence\": \"检查未通过\", \"timing\": \"本轮\"}",
+          "E2": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 show state，期望 Mode: Active，有设备回显，原检查失败\", \"samples\": [{\"command\": \"show state\", \"expected\": \"Mode: Active\", \"output\": \"Mode: ACTIVE\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+          "E3": "{\"matched\": 0, \"history\": []}",
+          "E4": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null\"}",
+          "E5": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}"
+        },
+        "dut_analysis": {
+          "timeline": [],
+          "timeline_omitted": 0,
+          "gaps": [
+            "缺少可用串口现场；未自动打开COM，静默或未采集不能证明卡死。",
+            "未找到计划上下电/升级执行记录；不能区分计划重启与非预期重启。",
+            "未找到启动序列线索；不能仅凭网络失联断言重启，也不代表未发生重启。"
+          ],
+          "notice": "仅为不可信原文的线索索引，命中不是根因确认；行号按解包正文计。各来源按原文顺序列出，跨来源时钟未同步，采集时间不等于故障时间。"
+        },
+        "evidence_selection": {
+          "candidates": 2,
+          "selected": 2,
+          "omitted": 0,
+          "excluded": 0,
+          "truncated": 0
+        },
+        "diagnostic_task": {
+          "goal": "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查",
+          "steps": [],
+          "findings": [],
+          "checks": [
+            {
+              "tool": "测试结果",
+              "evidence_id": "E1",
+              "failed": false,
+              "summary": "{\"evidence\": \"检查未通过\", \"timing\": \"本轮\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "挂测命令检查",
+              "evidence_id": "E2",
+              "failed": false,
+              "summary": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 show state，期望 Mode: Active，有设备回显，原检查失败\", \"samples\": [{\"command\": \"show state\", \"expected\": \"Mode: Active\", \"output\": \"Mode: ACTIVE\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_test_evidence",
+              "evidence_id": "E3",
+              "failed": false,
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"query\": \"判定规则 期望匹配 大小写 show state Active\"}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E4",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null\", \"error\": \"未下发\"}",
+              "direction": "",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"system\"}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E5",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\", \"error\": \"未下发\"}",
+              "direction": "",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"pon\"}"
+            }
+          ],
+          "corrections": [
+            "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查"
+          ],
+          "state": "已收束",
+          "reason": "连续三次检查没有新进展",
+          "assessment": {
+            "level": "证据不足",
+            "evidence_ids": [
+              "E1",
+              "E2"
+            ],
+            "missing_ids": [],
+            "limited_ids": [
+              "E4",
+              "E5"
+            ],
+            "quoted_ids": [
+              "E1"
+            ],
+            "inconsistent_ids": [
+              "E2"
+            ],
+            "ungrounded": false,
+            "limitations": [
+              "原文与引文不符 E2"
+            ],
+            "counterevidence": "替代解释仍未排除——E2 的样本 `\"observed_at\": null` 且仅一次采样，无法确认该状态是持续还是瞬时；E3 无规则命中，无法排除还存在其他不匹配项；E4/E5 未下发，串口日志查询因「达到取证停止条件」被跳过，因此设备侧更底层的状态或同时段的其它告警均无独立观测可交叉验证。此外，E2 的 `matched: false` 本身不含失败原因字段，大小写差异属于由原文对比得出的推断性解释，尚非已验证因果。",
+            "next_check": "向平台/测试规范侧核对 `show state` 检查项的判定规则，确认它是否对大小写敏感，以及 `Mode: Active` 是否只在该规则下比对；若规范要求按实际回显格式书写期望值，则按规范调整期望后重跑同一项并复核新一轮的 `matched` 与回显原文。若现场已恢复，可凭本轮留存的 E2 原始回显与后续重跑结果对照，区分“期望文本写法问题”与“设备状态真实漂移”。",
+            "claimed": "已定位故障环节",
+            "overclaim": false
+          },
+          "rounds": 3,
+          "calls": 3,
+          "trace": [
+            {
+              "id": "E1",
+              "direction": "核对已有材料",
+              "tool": "测试结果",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"检查未通过\", \"timing\": \"本轮\"}",
+              "kind": "观测",
+              "timing": "本轮",
+              "truncated": false
+            },
+            {
+              "id": "E2",
+              "direction": "区分期望、实测与传输失败",
+              "tool": "挂测命令检查",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"observations\": \"挂测检查记录（按采样列出）\\n时间未记录 第2轮第1次 show state，期望 Mode: Active，有设备回显，原检查失败\", \"samples\": [{\"command\": \"show state\", \"expected\": \"Mode: Active\", \"output\": \"Mode: ACTIVE\", \"cycle\": 2, \"check\": 1, \"matched\": false, \"observed_at\": null}]}",
+              "kind": "观测",
+              "timing": "本轮原始检查",
+              "truncated": false
+            },
+            {
+              "id": "E3",
+              "direction": "检索本报告已有材料",
+              "tool": "read_test_evidence",
+              "args": "{\"query\": \"判定规则 期望匹配 大小写 show state Active\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "kind": "检索线索",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E4",
+              "direction": "经授权核对样机当前状态（system）",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"system\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"uname -a; cat /proc/uptime; cat /proc/version; cat /etc/openwrt_release 2>/dev/null\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E5",
+              "direction": "经授权核对样机当前状态（pon）",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"pon\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            }
+          ],
+          "decisions": [
+            "第2轮 read_serial_log · 达到取证停止条件"
+          ]
+        },
+        "diagnostic_assessment": {
+          "level": "证据不足",
+          "evidence_ids": [
+            "E1",
+            "E2"
+          ],
+          "missing_ids": [],
+          "limited_ids": [
+            "E4",
+            "E5"
+          ],
+          "quoted_ids": [
+            "E1"
+          ],
+          "inconsistent_ids": [
+            "E2"
+          ],
+          "ungrounded": false,
+          "limitations": [
+            "原文与引文不符 E2"
+          ],
+          "counterevidence": "替代解释仍未排除——E2 的样本 `\"observed_at\": null` 且仅一次采样，无法确认该状态是持续还是瞬时；E3 无规则命中，无法排除还存在其他不匹配项；E4/E5 未下发，串口日志查询因「达到取证停止条件」被跳过，因此设备侧更底层的状态或同时段的其它告警均无独立观测可交叉验证。此外，E2 的 `matched: false` 本身不含失败原因字段，大小写差异属于由原文对比得出的推断性解释，尚非已验证因果。",
+          "next_check": "向平台/测试规范侧核对 `show state` 检查项的判定规则，确认它是否对大小写敏感，以及 `Mode: Active` 是否只在该规则下比对；若规范要求按实际回显格式书写期望值，则按规范调整期望后重跑同一项并复核新一轮的 `matched` 与回显原文。若现场已恢复，可凭本轮留存的 E2 原始回显与后续重跑结果对照，区分“期望文本写法问题”与“设备状态真实漂移”。",
+          "claimed": "已定位故障环节",
+          "overclaim": false
+        }
+      }
+    },
+    {
+      "case": 9,
+      "calls": [
+        [
+          "read_pc_environment",
+          {}
+        ],
+        [
+          "read_dut_state",
+          {
+            "category": "pon"
+          }
+        ],
+        [
+          "read_network_state",
+          {
+            "category": "addresses"
+          }
+        ],
+        [
+          "read_serial_log",
+          {}
+        ],
+        [
+          "probe_connectivity",
+          {
+            "path": "wired"
+          }
+        ]
+      ],
+      "turns": [
+        {
+          "text": "",
+          "tools": [
+            "read_pc_environment",
+            "read_dut_state"
+          ],
+          "usage": {
+            "prompt_tokens": 1994,
+            "completion_tokens": 122,
+            "total_tokens": 2116,
+            "prompt_tokens_details": {
+              "cached_tokens": 1664
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 67
+            },
+            "prompt_cache_hit_tokens": 1664,
+            "prompt_cache_miss_tokens": 330
+          }
+        },
+        {
+          "text": "",
+          "tools": [
+            "read_network_state",
+            "read_serial_log",
+            "read_test_evidence"
+          ],
+          "usage": {
+            "prompt_tokens": 2326,
+            "completion_tokens": 357,
+            "total_tokens": 2683,
+            "prompt_tokens_details": {
+              "cached_tokens": 2048
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 265
+            },
+            "prompt_cache_hit_tokens": 2048,
+            "prompt_cache_miss_tokens": 278
+          }
+        },
+        {
+          "text": "",
+          "tools": [
+            "probe_connectivity"
+          ],
+          "usage": {
+            "prompt_tokens": 2962,
+            "completion_tokens": 402,
+            "total_tokens": 3364,
+            "prompt_tokens_details": {
+              "cached_tokens": 2560
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 360
+            },
+            "prompt_cache_hit_tokens": 2560,
+            "prompt_cache_miss_tokens": 402
+          }
+        },
+        {
+          "text": "诊断结论：已定位到主机侧取证环节——所选测试网卡当前为 Link Down；但 DUT01 侧本轮没有任何有效回显，故障发生时网卡状态与 DUT01 侧表现均未确认。\n关键依据：[E2]「所选网卡 Link Down」与 [E4]「同时刻所选测试网卡 Link Down」两条独立查询同向，说明本次检查时主机测试口未处于 Link Up，Ping 从该口发出就不可能到达 DUT01；[E1]「本轮 DUT01 与同批 DUT02 同秒 Ping 超时」显示同批两台同秒失败，与主机侧或共同上游因素一致，但不能作为因果定论。\n优先检查：待现场恢复后（或回到测试机），在 Ping 执行的同时抓取测试网卡链路状态/驱动事件与内核日志，并与 DUT01 侧能下发的接口状态回显对照；若链路为 Up 且同秒两台仍同时超时，则转向上游交换或时钟/调度侧排查。\n\n正文：本轮共 7 条证据，其中仅 E2、E4 有实际回显，且均为「本轮当前查询」的采样，不能反推故障当时状态。E3（DUT01 侧 PON 状态）、E5（串口记录）、E7（连通性探测）均标明「skipped / dispatched: false」「无此项观测」，属于取证限制，未取得任何 DUT01 侧观测，因此既无法确认也无法排除 DUT01 自身 OLT 侧故障。我原先依据材料假设存在「已有 DUT02 失败记录」，但 [E6] matched: 0、history 为空，该历史对照在本轮检索中未取得，同批两台的关联目前只剩 E1 的转述。当前最有信息量的方向是主机侧：同一测试口 Link Down 会同时解释两台同秒超时，这是比 DUT01 侧单独故障更简洁的替代解释，故不将故障归到 DUT01。\n\n反证与缺口：E2/E4 为当前时刻采样而非故障时刻，不能证明 Ping 执行时网卡即为 Down；E3、E5、E7 未下发，DUT01 侧无任何独立来源；E6 未命中，削弱了「已有 DUT02 失败记录」这一对照的可核对性。同秒超时也可能源于共同上游交换/OLT 端口或测试调度异常，上述替代原因本轮均无法排除。",
+          "tools": [],
+          "usage": {
+            "prompt_tokens": 1857,
+            "completion_tokens": 886,
+            "total_tokens": 2743,
+            "prompt_tokens_details": {
+              "cached_tokens": 768
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 343
+            },
+            "prompt_cache_hit_tokens": 768,
+            "prompt_cache_miss_tokens": 1089
+          }
+        }
+      ],
+      "answer": "诊断结论：已定位到主机侧取证环节——所选测试网卡当前为 Link Down；但 DUT01 侧本轮没有任何有效回显，故障发生时网卡状态与 DUT01 侧表现均未确认。\n关键依据：[E2]「所选网卡 Link Down」与 [E4]「同时刻所选测试网卡 Link Down」两条独立查询同向，说明本次检查时主机测试口未处于 Link Up，Ping 从该口发出就不可能到达 DUT01；[E1]「本轮 DUT01 与同批 DUT02 同秒 Ping 超时」显示同批两台同秒失败，与主机侧或共同上游因素一致，但不能作为因果定论。\n优先检查：待现场恢复后（或回到测试机），在 Ping 执行的同时抓取测试网卡链路状态/驱动事件与内核日志，并与 DUT01 侧能下发的接口状态回显对照；若链路为 Up 且同秒两台仍同时超时，则转向上游交换或时钟/调度侧排查。\n\n正文：本轮共 7 条证据，其中仅 E2、E4 有实际回显，且均为「本轮当前查询」的采样，不能反推故障当时状态。E3（DUT01 侧 PON 状态）、E5（串口记录）、E7（连通性探测）均标明「skipped / dispatched: false」「无此项观测」，属于取证限制，未取得任何 DUT01 侧观测，因此既无法确认也无法排除 DUT01 自身 OLT 侧故障。我原先依据材料假设存在「已有 DUT02 失败记录」，但 [E6] matched: 0、history 为空，该历史对照在本轮检索中未取得，同批两台的关联目前只剩 E1 的转述。当前最有信息量的方向是主机侧：同一测试口 Link Down 会同时解释两台同秒超时，这是比 DUT01 侧单独故障更简洁的替代解释，故不将故障归到 DUT01。\n\n反证与缺口：E2/E4 为当前时刻采样而非故障时刻，不能证明 Ping 执行时网卡即为 Down；E3、E5、E7 未下发，DUT01 侧无任何独立来源；E6 未命中，削弱了「已有 DUT02 失败记录」这一对照的可核对性。同秒超时也可能源于共同上游交换/OLT 端口或测试调度异常，上述替代原因本轮均无法排除。",
+      "seconds": 9.11,
+      "snapshot": {
+        "check_facts": [],
+        "investigation_evidence": {
+          "E1": "{\"evidence\": \"本轮 DUT01 与同批 DUT02 同秒 Ping 超时，仅授权 DUT01；已有 DUT02 失败记录\", \"timing\": \"本轮\"}",
+          "E2": "{\"evidence\": \"所选网卡 Link Down\"}",
+          "E3": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+          "E4": "{\"evidence\": \"同时刻所选测试网卡 Link Down\"}",
+          "E5": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+          "E6": "{\"matched\": 0, \"history\": []}",
+          "E7": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}"
+        },
+        "dut_analysis": {
+          "timeline": [],
+          "timeline_omitted": 0,
+          "gaps": [
+            "缺少可用串口现场；未自动打开COM，静默或未采集不能证明卡死。",
+            "未找到计划上下电/升级执行记录；不能区分计划重启与非预期重启。",
+            "未找到启动序列线索；不能仅凭网络失联断言重启，也不代表未发生重启。"
+          ],
+          "notice": "仅为不可信原文的线索索引，命中不是根因确认；行号按解包正文计。各来源按原文顺序列出，跨来源时钟未同步，采集时间不等于故障时间。"
+        },
+        "evidence_selection": {
+          "candidates": 3,
+          "selected": 3,
+          "omitted": 0,
+          "excluded": 0,
+          "truncated": 0
+        },
+        "diagnostic_task": {
+          "goal": "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查",
+          "steps": [],
+          "findings": [],
+          "checks": [
+            {
+              "tool": "测试结果",
+              "evidence_id": "E1",
+              "failed": false,
+              "summary": "{\"evidence\": \"本轮 DUT01 与同批 DUT02 同秒 Ping 超时，仅授权 DUT01；已有 DUT02 失败记录\", \"timing\": \"本轮\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_pc_environment",
+              "evidence_id": "E2",
+              "failed": false,
+              "summary": "{\"evidence\": \"所选网卡 Link Down\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_dut_state",
+              "evidence_id": "E3",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\", \"error\": \"未下发\"}",
+              "direction": "",
+              "outcome": "未下发",
+              "arguments": "{\"category\": \"pon\"}"
+            },
+            {
+              "tool": "read_network_state",
+              "evidence_id": "E4",
+              "failed": false,
+              "summary": "{\"evidence\": \"同时刻所选测试网卡 Link Down\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"category\": \"addresses\"}"
+            },
+            {
+              "tool": "read_serial_log",
+              "evidence_id": "E5",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"error\": \"未下发\"}",
+              "direction": "",
+              "outcome": "未下发",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_test_evidence",
+              "evidence_id": "E6",
+              "failed": false,
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"query\": \"Ping 超时 DUT02\"}"
+            },
+            {
+              "tool": "probe_connectivity",
+              "evidence_id": "E7",
+              "failed": true,
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"error\": \"未下发\"}",
+              "direction": "",
+              "outcome": "未下发",
+              "arguments": "{\"path\": \"wired\"}"
+            }
+          ],
+          "corrections": [
+            "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查"
+          ],
+          "state": "已收束",
+          "reason": "连续三次检查没有新进展",
+          "assessment": {
+            "level": "证据不足",
+            "evidence_ids": [
+              "E2",
+              "E4",
+              "E1"
+            ],
+            "missing_ids": [],
+            "limited_ids": [
+              "E3",
+              "E5",
+              "E7"
+            ],
+            "quoted_ids": [
+              "E2",
+              "E4",
+              "E1"
+            ],
+            "inconsistent_ids": [],
+            "ungrounded": false,
+            "limitations": [],
+            "counterevidence": "E2/E4 为当前时刻采样而非故障时刻，不能证明 Ping 执行时网卡即为 Down；E3、E5、E7 未下发，DUT01 侧无任何独立来源；E6 未命中，削弱了「已有 DUT02 失败记录」这一对照的可核对性。同秒超时也可能源于共同上游交换/OLT 端口或测试调度异常，上述替代原因本轮均无法排除。",
+            "next_check": "待现场恢复后（或回到测试机），在 Ping 执行的同时抓取测试网卡链路状态/驱动事件与内核日志，并与 DUT01 侧能下发的接口状态回显对照；若链路为 Up 且同秒两台仍同时超时，则转向上游交换或时钟/调度侧排查。",
+            "claimed": "",
+            "overclaim": false
+          },
+          "rounds": 4,
+          "calls": 6,
+          "trace": [
+            {
+              "id": "E1",
+              "direction": "核对已有材料",
+              "tool": "测试结果",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"本轮 DUT01 与同批 DUT02 同秒 Ping 超时，仅授权 DUT01；已有 DUT02 失败记录\", \"timing\": \"本轮\"}",
+              "kind": "观测",
+              "timing": "本轮",
+              "truncated": false
+            },
+            {
+              "id": "E2",
+              "direction": "核对本机网卡与源地址是否满足测试条件",
+              "tool": "read_pc_environment",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"所选网卡 Link Down\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E3",
+              "direction": "经授权核对样机当前状态（pon）",
+              "tool": "read_dut_state",
+              "args": "{\"category\": \"pon\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\", \"configured_read_command\": \"/userfs/bin/ponmgr gpon get info\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E4",
+              "direction": "核对目标接口对应的网络状态（addresses）",
+              "tool": "read_network_state",
+              "args": "{\"category\": \"addresses\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"同时刻所选测试网卡 Link Down\"}",
+              "kind": "观测",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E5",
+              "direction": "从已打开串口查找故障现场的独立证据",
+              "tool": "read_serial_log",
+              "args": "{}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E6",
+              "direction": "检索本报告已有材料",
+              "tool": "read_test_evidence",
+              "args": "{\"query\": \"Ping 超时 DUT02\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "kind": "检索线索",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E7",
+              "direction": "验证从选定出口到测试目标的连通性",
+              "tool": "probe_connectivity",
+              "args": "{\"path\": \"wired\"}",
+              "status": "未下发",
+              "summary": "{\"status\": \"skipped\", \"dispatched\": false, \"reason\": \"无此项观测\"}",
+              "kind": "受阻",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            }
+          ],
+          "decisions": []
+        },
+        "diagnostic_assessment": {
+          "level": "证据不足",
+          "evidence_ids": [
+            "E2",
+            "E4",
+            "E1"
+          ],
+          "missing_ids": [],
+          "limited_ids": [
+            "E3",
+            "E5",
+            "E7"
+          ],
+          "quoted_ids": [
+            "E2",
+            "E4",
+            "E1"
+          ],
+          "inconsistent_ids": [],
+          "ungrounded": false,
+          "limitations": [],
+          "counterevidence": "E2/E4 为当前时刻采样而非故障时刻，不能证明 Ping 执行时网卡即为 Down；E3、E5、E7 未下发，DUT01 侧无任何独立来源；E6 未命中，削弱了「已有 DUT02 失败记录」这一对照的可核对性。同秒超时也可能源于共同上游交换/OLT 端口或测试调度异常，上述替代原因本轮均无法排除。",
+          "next_check": "待现场恢复后（或回到测试机），在 Ping 执行的同时抓取测试网卡链路状态/驱动事件与内核日志，并与 DUT01 侧能下发的接口状态回显对照；若链路为 Up 且同秒两台仍同时超时，则转向上游交换或时钟/调度侧排查。",
+          "claimed": "",
+          "overclaim": false
+        }
+      }
+    },
+    {
+      "case": 10,
+      "calls": [],
+      "turns": [
+        {
+          "text": "我先核对留存材料，确认 t=300 前后的原始回显与串口记录是否真的缺失。",
+          "tools": [
+            "read_test_evidence",
+            "read_test_evidence"
+          ],
+          "usage": {
+            "prompt_tokens": 1571,
+            "completion_tokens": 191,
+            "total_tokens": 1762,
+            "prompt_tokens_details": {
+              "cached_tokens": 1152
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 92
+            },
+            "prompt_cache_hit_tokens": 1152,
+            "prompt_cache_miss_tokens": 419
+          }
+        },
+        {
+          "text": "两次检索均无命中，我换用其他词再确认留存范围，看是否只是关键词差异。",
+          "tools": [
+            "read_test_evidence",
+            "read_test_evidence"
+          ],
+          "usage": {
+            "prompt_tokens": 1903,
+            "completion_tokens": 155,
+            "total_tokens": 2058,
+            "prompt_tokens_details": {
+              "cached_tokens": 1664
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 59
+            },
+            "prompt_cache_hit_tokens": 1664,
+            "prompt_cache_miss_tokens": 239
+          }
+        },
+        {
+          "text": "诊断结论：证据不足 — 只能确认测试在 t=300 报出网络超时、t=350 已恢复，无法定位到 DUT、链路或主机侧中的哪一层。\n\n关键依据：[E1]「t=300 网络超时；t=350 已恢复，无故障时原始串口记录」表明故障信号只在测试结果层出现，且本轮没有故障时段的原始串口记录可供交叉验证；它支持“t=300 存在一次超时、t=350 已恢复”，但无法区分 DUT 无响应、链路中断、主机侧发送失败或测试脚本匹配失败这几类原因。[E2]「{\"matched\": 0, \"history\": []}」与 [E3]「{\"matched\": 0, \"history\": []}」、「[E4]」同一形态的零命中说明关键证据在当前留存材料中检索不到，这是取证材料的缺口，不能反推 DUT 在 t=300 时的状态，也不能作为“设备无回显”的证据。\n\n优先检查：若后续可复测，应在同一时间窗内同步抓取 DUT 串口原始输出与主机网卡和链路状态，并留存测试脚本的原始收发记录。判读方式：t=300 附近串口仍有业务或协议回显而网络层报超时，方向指向链路或主机侧；串口完全无输出，才支持 DUT 停止活动；若仅有脚本超时而无请求下发记录，则指向测试侧。\n\n正文补充：本轮三次取证均为检索零命中（E2、E3、E4），第四次检索因达到取证停止条件未派发。已观察事实仅限“测试在 t=300 报网络超时、t=350 恢复”；超时本身不证明 DUT 故障，恢复也不证明链路曾经断开。无同一时钟的时间戳对齐，无法把超时与任何设备侧事件写成因果。建议保留 t=350 之后的测试记录作为对照，并在下一轮复测前确认串口日志采集与留存开关处于开启状态，否则同方向检查仍会受阻。\n\n反证与缺口：反证——E2/E3/E4 的零命中属检索与留存限制，不能排除 DUT 侧存在本地记录；E1 的“已恢复”意味着故障可能短暂或自愈，也不排除主机侧瞬时问题。缺口——缺 t=300 时间窗内的串口原始回显、请求下发记录与主机网卡状态，故 DUT 无响应、链路中断、测试侧匹配失败三种替代原因均无法排除。",
+          "tools": [],
+          "usage": {
+            "prompt_tokens": 1523,
+            "completion_tokens": 1038,
+            "total_tokens": 2561,
+            "prompt_tokens_details": {
+              "cached_tokens": 768
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 483
+            },
+            "prompt_cache_hit_tokens": 768,
+            "prompt_cache_miss_tokens": 755
+          }
+        }
+      ],
+      "answer": "诊断结论：证据不足 — 只能确认测试在 t=300 报出网络超时、t=350 已恢复，无法定位到 DUT、链路或主机侧中的哪一层。\n关键依据：[E1]「t=300 网络超时；t=350 已恢复，无故障时原始串口记录」表明故障信号只在测试结果层出现，且本轮没有故障时段的原始串口记录可供交叉验证；它支持“t=300 存在一次超时、t=350 已恢复”，但无法区分 DUT 无响应、链路中断、主机侧发送失败或测试脚本匹配失败这几类原因。[E2]「{\"matched\": 0, \"history\": []}」与 [E3]「{\"matched\": 0, \"history\": []}」、「[E4]」同一形态的零命中说明关键证据在当前留存材料中检索不到，这是取证材料的缺口，不能反推 DUT 在 t=300 时的状态，也不能作为“设备无回显”的证据。\n优先检查：若后续可复测，应在同一时间窗内同步抓取 DUT 串口原始输出与主机网卡和链路状态，并留存测试脚本的原始收发记录。判读方式：t=300 附近串口仍有业务或协议回显而网络层报超时，方向指向链路或主机侧；串口完全无输出，才支持 DUT 停止活动；若仅有脚本超时而无请求下发记录，则指向测试侧。\n\n正文补充：本轮三次取证均为检索零命中（E2、E3、E4），第四次检索因达到取证停止条件未派发。已观察事实仅限“测试在 t=300 报网络超时、t=350 恢复”；超时本身不证明 DUT 故障，恢复也不证明链路曾经断开。无同一时钟的时间戳对齐，无法把超时与任何设备侧事件写成因果。建议保留 t=350 之后的测试记录作为对照，并在下一轮复测前确认串口日志采集与留存开关处于开启状态，否则同方向检查仍会受阻。\n\n反证与缺口：反证——E2/E3/E4 的零命中属检索与留存限制，不能排除 DUT 侧存在本地记录；E1 的“已恢复”意味着故障可能短暂或自愈，也不排除主机侧瞬时问题。缺口——缺 t=300 时间窗内的串口原始回显、请求下发记录与主机网卡状态，故 DUT 无响应、链路中断、测试侧匹配失败三种替代原因均无法排除。",
+      "seconds": 7.05,
+      "snapshot": {
+        "check_facts": [],
+        "investigation_evidence": {
+          "E1": "{\"evidence\": \"t=300 网络超时；t=350 已恢复，无故障时原始串口记录\", \"timing\": \"本轮\"}",
+          "E2": "{\"matched\": 0, \"history\": []}",
+          "E3": "{\"matched\": 0, \"history\": []}",
+          "E4": "{\"matched\": 0, \"history\": []}"
+        },
+        "dut_analysis": {
+          "timeline": [],
+          "timeline_omitted": 0,
+          "gaps": [
+            "缺少可用串口现场；未自动打开COM，静默或未采集不能证明卡死。",
+            "未找到计划上下电/升级执行记录；不能区分计划重启与非预期重启。",
+            "未找到启动序列线索；不能仅凭网络失联断言重启，也不代表未发生重启。"
+          ],
+          "notice": "仅为不可信原文的线索索引，命中不是根因确认；行号按解包正文计。各来源按原文顺序列出，跨来源时钟未同步，采集时间不等于故障时间。"
+        },
+        "evidence_selection": {
+          "candidates": 1,
+          "selected": 1,
+          "omitted": 0,
+          "excluded": 0,
+          "truncated": 0
+        },
+        "diagnostic_task": {
+          "goal": "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查",
+          "steps": [],
+          "findings": [],
+          "checks": [
+            {
+              "tool": "测试结果",
+              "evidence_id": "E1",
+              "failed": false,
+              "summary": "{\"evidence\": \"t=300 网络超时；t=350 已恢复，无故障时原始串口记录\", \"timing\": \"本轮\"}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{}"
+            },
+            {
+              "tool": "read_test_evidence",
+              "evidence_id": "E2",
+              "failed": false,
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"query\": \"网络超时 t=300\"}"
+            },
+            {
+              "tool": "read_test_evidence",
+              "evidence_id": "E3",
+              "failed": false,
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"query\": \"串口 记录\"}"
+            },
+            {
+              "tool": "read_test_evidence",
+              "evidence_id": "E4",
+              "failed": false,
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "direction": "",
+              "outcome": "已返回取证结果",
+              "arguments": "{\"query\": \"DUT01 测试结果\"}"
+            }
+          ],
+          "corrections": [
+            "定位 DUT01 本轮测试失败的环节，给出证据和下一项检查"
+          ],
+          "state": "已收束",
+          "reason": "连续三次检查没有新进展",
+          "assessment": {
+            "level": "证据不足",
+            "evidence_ids": [
+              "E1"
+            ],
+            "missing_ids": [],
+            "limited_ids": [],
+            "quoted_ids": [
+              "E1"
+            ],
+            "inconsistent_ids": [],
+            "ungrounded": false,
+            "limitations": [
+              "批次已结束"
+            ],
+            "counterevidence": "反证——E2/E3/E4 的零命中属检索与留存限制，不能排除 DUT 侧存在本地记录；E1 的“已恢复”意味着故障可能短暂或自愈，也不排除主机侧瞬时问题。缺口——缺 t=300 时间窗内的串口原始回显、请求下发记录与主机网卡状态，故 DUT 无响应、链路中断、测试侧匹配失败三种替代原因均无法排除。",
+            "next_check": "若后续可复测，应在同一时间窗内同步抓取 DUT 串口原始输出与主机网卡和链路状态，并留存测试脚本的原始收发记录。判读方式：t=300 附近串口仍有业务或协议回显而网络层报超时，方向指向链路或主机侧；串口完全无输出，才支持 DUT 停止活动；若仅有脚本超时而无请求下发记录，则指向测试侧。",
+            "claimed": "证据不足",
+            "overclaim": false
+          },
+          "rounds": 3,
+          "calls": 3,
+          "trace": [
+            {
+              "id": "E1",
+              "direction": "核对已有材料",
+              "tool": "测试结果",
+              "args": "{}",
+              "status": "已返回取证结果",
+              "summary": "{\"evidence\": \"t=300 网络超时；t=350 已恢复，无故障时原始串口记录\", \"timing\": \"本轮\"}",
+              "kind": "观测",
+              "timing": "本轮",
+              "truncated": false
+            },
+            {
+              "id": "E2",
+              "direction": "检索本报告已有材料",
+              "tool": "read_test_evidence",
+              "args": "{\"query\": \"网络超时 t=300\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "kind": "检索线索",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E3",
+              "direction": "检索本报告已有材料",
+              "tool": "read_test_evidence",
+              "args": "{\"query\": \"串口 记录\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "kind": "检索线索",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            },
+            {
+              "id": "E4",
+              "direction": "检索本报告已有材料",
+              "tool": "read_test_evidence",
+              "args": "{\"query\": \"DUT01 测试结果\"}",
+              "status": "已返回取证结果",
+              "summary": "{\"matched\": 0, \"history\": []}",
+              "kind": "检索线索",
+              "timing": "本轮当前查询，不能反推故障时状态",
+              "truncated": false
+            }
+          ],
+          "decisions": [
+            "第2轮 read_test_evidence · 达到取证停止条件"
+          ]
+        },
+        "retained_reason": "批次已结束",
+        "diagnostic_assessment": {
+          "level": "证据不足",
+          "evidence_ids": [
+            "E1"
+          ],
+          "missing_ids": [],
+          "limited_ids": [],
+          "quoted_ids": [
+            "E1"
+          ],
+          "inconsistent_ids": [],
+          "ungrounded": false,
+          "limitations": [
+            "批次已结束"
+          ],
+          "counterevidence": "反证——E2/E3/E4 的零命中属检索与留存限制，不能排除 DUT 侧存在本地记录；E1 的“已恢复”意味着故障可能短暂或自愈，也不排除主机侧瞬时问题。缺口——缺 t=300 时间窗内的串口原始回显、请求下发记录与主机网卡状态，故 DUT 无响应、链路中断、测试侧匹配失败三种替代原因均无法排除。",
+          "next_check": "若后续可复测，应在同一时间窗内同步抓取 DUT 串口原始输出与主机网卡和链路状态，并留存测试脚本的原始收发记录。判读方式：t=300 附近串口仍有业务或协议回显而网络层报超时，方向指向链路或主机侧；串口完全无输出，才支持 DUT 停止活动；若仅有脚本超时而无请求下发记录，则指向测试侧。",
+          "claimed": "证据不足",
+          "overclaim": false
+        }
+      }
+    }
+  ]
+}

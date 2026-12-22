@@ -1,16 +1,22 @@
-"""Bind the local six-tab editor draft to one original pretest job."""
-from dataclasses import asdict, dataclass, replace
+"""Bind the editor draft and this confirmation's selected DUTs to one pretest job."""
+from dataclasses import asdict, dataclass, field, replace
 import time
 import uuid
 
 from line_check_assistant.config_store import ChannelConfig
 from line_check_assistant.test_item_config_store import ExpectedSegment, OrderConfig, OrderItem, TelnetSettings
+from src.models.ai_session_scope import dut_labels
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
 from src.models.test_item_pretest_models import PretestRequest
 from src.services.capability_configuration_service import configuration_schema
+from src.services.capability_device_services import CHANNEL_PROPERTIES
 from src.services.project_status_service import result_state
 from src.services.telnet_post_login_service import describe_telnet_post_login
-from src.services.test_item_pretest_service import prepare_pretest_request, run_pretest
+from src.services.test_item_pretest_service import prepare_pretest_draft, prepare_pretest_request, run_pretest
+
+
+def _channel_number(channel):
+    return int(channel.section.rsplit('_', 1)[1])
 
 
 @dataclass(frozen=True)
@@ -19,7 +25,7 @@ class PretestConfirmation:
     editor: str
     binding: str
     created: float
-    request: PretestRequest
+    request: PretestRequest = field(repr=False)
 
 
 class QtPretest:
@@ -33,7 +39,7 @@ class QtPretest:
         for name, handler, fields, risk in (
             ('preview', self.preview, dict(session, revision=dict(type='string', minLength=64, maxLength=64),
                 telnet=configuration_schema('telnet'), order=configuration_schema('order')), 'read'),
-            ('execute', self.execute, dict(session, confirmation=text), 'dangerous'),
+            ('execute', self.execute, dict(session, confirmation=text, **CHANNEL_PROPERTIES), 'dangerous'),
             ('cancel', self.cancel, session, 'read'),
             ('stop', self.stop, session, 'modify'),
         ):
@@ -53,6 +59,12 @@ class QtPretest:
         if self.execution.other_jobs_active():
             raise CapabilityError('resource_busy', '其它项目正在执行设备任务，请等待安全收尾')
 
+    @property
+    def candidate_ids(self):
+        if self.pending is None:
+            raise CapabilityError('confirmation_expired', '预备测试确认已失效，请重新核对')
+        return tuple(_channel_number(channel) for channel in self.pending.request.channels)
+
     def preview(self, arguments, authority):
         token = arguments['token']
         self.pending = None
@@ -67,21 +79,23 @@ class QtPretest:
             expected_segments=[ExpectedSegment(**segment) for segment in item.get('expected_segments', ())])
             for item in arguments['order'].get('items', ())])
         try:
-            request = prepare_pretest_request(channels, order, telnet)
+            request = prepare_pretest_draft(channels, order, telnet)
         except ValueError as error:
             raise CapabilityError('configuration_incomplete', str(error)) from None
         if self.execution._binding() != binding:
             raise CapabilityError('configuration_changed', '预检期间项目配置已变化')
+        targets = tuple(dict(number=_channel_number(channel), adapter=channel.vlan_name or channel.adapter_alias,
+            source=channel.network_card_ip, destination=f'{channel.device_manage_ip}:{telnet.port}')
+            for channel in request.channels)
+        numbers = {target['number'] for target in targets}
+        if len(numbers) != len(targets) or not numbers.issubset(range(1, 17)):
+            raise CapabilityError('invalid_target', '样机编号重复或超出范围，请核对通道配置')
         confirmation = uuid.uuid4().hex
         self.pending = PretestConfirmation(confirmation, token, binding, time.monotonic(), request)
-        targets = '\n'.join(f'{channel.section} / {channel.vlan_name or channel.adapter_alias}'
-            f' · {channel.network_card_ip} → {channel.device_manage_ip}:{telnet.port}' for channel in request.channels)
-        summary = '\n'.join((self.execution.context.identity.name,
-            f'按当前窗口顺序执行 {len(order.items)} 条测试命令，每通道每条一次。',
-            targets, describe_telnet_post_login(telnet),
-            '将准备网卡并登录样机，命令可能改变设备状态。当前草稿不会自动保存。是否执行？'))
-        self.execution._log('[Qt预备测试] 已校验草稿及通道，等待本机确认')
-        return dict(confirmation=confirmation, summary=summary)
+        self.execution._log(f'[Qt预备测试] 已校验草稿，等待本机确认本次测试样机（可选 {len(targets)} 台）')
+        return dict(confirmation=confirmation, project_name=self.execution.context.identity.name,
+            command_count=len(order.items), post_login=describe_telnet_post_login(telnet),
+            risk='将准备网卡并登录所选样机，命令可能改变设备状态。当前草稿不会自动保存。', targets=targets)
 
     def execute(self, arguments, authority):
         pending, self.pending = self.pending, None
@@ -90,14 +104,22 @@ class QtPretest:
         if (not pending or pending.token != arguments['confirmation'] or pending.editor != token
                 or time.monotonic() - pending.created > 120):
             raise CapabilityError('confirmation_expired', '预备测试确认已失效，请重新核对')
-        request = pending.request
-        numbers = tuple(int(channel.section.rsplit('_', 1)[1]) for channel in request.channels)
+        draft = pending.request
+        selected = set(arguments['channel_ids'])
+        channels = tuple(channel for channel in draft.channels if _channel_number(channel) in selected)
+        if len(channels) != len(selected):
+            raise CapabilityError('invalid_target', '所选样机不在本次预备测试的候选范围内，请重新核对')
+        try:
+            request = prepare_pretest_request(channels, draft.order, draft.telnet)
+        except ValueError as error:
+            raise CapabilityError('configuration_incomplete', str(error)) from None
+        numbers = tuple(_channel_number(channel) for channel in request.channels)
         self.execution._verify_nics(numbers, pending.binding)
         operator = replace(authority, operation_id=pending.token, channels=numbers)
 
         def run(context, snapshot, channels):
             context.stop.checkpoint()
-            context.event('pretest', '使用已确认的编辑器草稿调用原预备测试，每条一次', dispatched=True)
+            context.event('pretest', f'对 {dut_labels(numbers)} 执行已确认的测试命令，每条一次', dispatched=True)
             result = run_pretest(request, context.stop.event,
                 lambda text, tag: context.event('pretest.' + tag if tag else 'pretest', text))
             outcome = result_state(result)
@@ -116,7 +138,7 @@ class QtPretest:
             title='预备测试', result_view='查看测试项配置和项目日志')
         self.latest = self.execution.latest = identifier
         self.execution.parameters = ()
-        self.execution._log('[Qt预备测试] 本机确认后提交原任务', job_id=identifier)
+        self.execution._log(f'[Qt预备测试] 已确认并提交 {dut_labels(numbers)}，共 {len(numbers)} 台', job_id=identifier)
         return identifier
 
     def cancel(self, arguments, authority):

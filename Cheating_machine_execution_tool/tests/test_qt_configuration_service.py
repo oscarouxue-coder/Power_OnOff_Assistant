@@ -146,6 +146,19 @@ class QtConfigurationTests(unittest.TestCase):
         self.assertFalse(recovery.exists())
         self.assertEqual(legacy.read_bytes(), b'{"legacy_fixture": true}')
 
+    def test_legacy_property_draft_preserves_input_and_restores_the_default_login(self):
+        draft = self.open()
+        raw = deepcopy(draft.values)
+        raw['telnet'].update(port='23', timeout='10')
+        raw['order'] = dict(command_fail_retry_interval_time='60', items=[])
+        raw['property_consistency'].pop('login_method')
+        raw['property_consistency']['ubus_credentials']['username'] = 'fixture-editor'
+        self.command('configuration_checkpoint', self.identifier,
+            dict(token=draft.token, revision=draft.revision, values=raw))
+        self.command('configuration_close', self.identifier, dict(token=draft.token))
+        restored = self.open().recovered_values
+        self.assertEqual(restored['property_consistency'], dict(raw['property_consistency'], login_method='ubus'))
+
     def test_stale_recovery_is_preserved_until_explicit_reload(self):
         draft = self.open()
         raw = deepcopy(draft.values)

@@ -4,7 +4,7 @@ No device commands or test verdict logic live here. The pipeline projection owns
 only data and events; it is intentionally not a Tk application or GUI callback.
 """
 from contextlib import nullcontext
-from dataclasses import asdict, fields, is_dataclass, MISSING
+from dataclasses import asdict, fields, is_dataclass, MISSING, replace
 from pathlib import Path
 import json
 import re
@@ -19,8 +19,9 @@ from line_check_assistant.paths import resolve_config_dir
 from line_check_assistant.test_item_config_store import TestItemConfigStore
 from line_check_assistant.network_ops import adapter_alias_from_display
 from src.models.capabilities import CapabilitySpec, CapabilityError, object_schema, fingerprint
-from src.models.dut_config_models import (DutTelnetEnableRequest, DutAdvancedConfigRequest, DutWanSettings,
+from src.models.dut_config_models import (DUT_WIFI_BANDS, DutTelnetEnableRequest, DutAdvancedConfigRequest, DutWanSettings,
     DutVoiceSettings, DutTr069Settings, DutWifiSettings, DutWifiRadioSettings)
+from src.models.dut_wifi_6g import SECURITY_6G, validate_6g_target
 from src.models.serial_models import SerialSettings
 from src.services.pipeline_orchestrator import PipelineContext, PipelineOrchestrator, PipelineError
 from src.services.physical_resource_guards import PowerAdmissionError
@@ -30,7 +31,8 @@ from src.services.test_item_pretest_service import prepare_pretest_request, run_
 from src.services.dut_config_service import run_dut_telnet_enable_batch
 from src.services.dut_wan_query_service import run_dut_wan_query_batch
 from src.services.dut_status_query_service import run_dut_status_query_batch
-from src.services.dut_advanced_config_service import run_dut_advanced_config_batch, validate_dut_advanced_request
+from src.services.dut_advanced_config_service import (build_dut_wifi_settings_sequence,
+    run_dut_advanced_config_batch, validate_dut_advanced_request)
 from src.models.project_profile import dut_resource_keys
 from src.models.power_channel_mapping import index_power_bindings, resolve_power_bindings
 from src.services.power_on_service import set_mapped_channels_power
@@ -57,7 +59,7 @@ CHANNEL_PROPERTIES = {"channel_ids": dict(type="array", minItems=1, maxItems=16,
 def settings_schema(model):
     properties = {}
     for item in fields(model):
-        if item.name.startswith("supported_"):
+        if item.name.startswith("supported_") or item.name in ("wifi_6g_info", "wifi_info", "original"):
             continue  # Device-reported support lists are never supplied by the model.
         value = item.default if item.default is not MISSING else ""
         if item.name == "peer_radio":
@@ -94,6 +96,113 @@ def merge_live_wan_settings(requests, changes, reads):
             raise CapabilityError('wan_readback', f'{request.channel} PPPoE 密码已遮盖，无法沿用。')
         result.append(DutAdvancedConfigRequest(**asdict(request), feature='wan', settings=DutWanSettings(**current)))
     return result
+
+
+def _wifi_6g_requests(requests, reads, arguments):
+    """Keep each target's own unchanged fields, including its private key."""
+    changes = arguments["settings"]
+    index = changes.get("ssid_index", "1")
+    if not changes.keys() - {"band", "ssid_index"}:
+        raise CapabilityError("invalid_parameters", "请明确要修改的 6G WiFi 参数")
+    if len(reads) != len(requests):
+        raise CapabilityError("query_incomplete", "6G WiFi 查询结果不完整，未下发配置")
+    targets = []
+    for request, row in zip(requests, reads):
+        current = row.settings
+        if (row.request != request or not row.ok or row.feature != "wifi_6g"
+                or not isinstance(current, DutWifiSettings) or current.band != "6G" or current.ssid_index != index):
+            raise CapabilityError("query_incomplete", f"{request.channel} 未能核实 6G WiFi，整批未下发配置")
+        # Raw support lists can omit the current value (e.g. 'auto'). The
+        # shared 6G validator below uses the same choices as the editor.
+        editable = {k: v for k, v in asdict(current).items()
+                    if not k.startswith("supported_") and k not in ("wifi_6g_info", "wifi_info")}
+        expected = DutWifiSettings(**dict(editable, **changes))
+        if expected.security_mode == "OWE":
+            if changes.get("password"):
+                raise CapabilityError("invalid_parameters", "OWE 模式无需提供 WiFi 密码")
+            expected = replace(expected, password="")
+        elif "password" not in changes and (current.security_mode != expected.security_mode
+                                             or not current.password.strip("*•●")):
+            raise CapabilityError("invalid_parameters", f"{request.channel} 无法沿用原密码，请明确新密码")
+        targets.append(DutAdvancedConfigRequest(**asdict(request), feature="wifi_6g", settings=expected))
+    if arguments.get("increment_ssid"):
+        if not changes.get("ssid"):
+            raise CapabilityError("invalid_parameters", "启用 SSID 递增时请明确起始 WiFi 名称")
+        names = build_dut_wifi_settings_sequence(targets[0].settings, len(targets), increment_enabled=True,
+                                                increment_segment=arguments.get("ssid_increment_segment"))
+        targets = [replace(item, settings=replace(item.settings, ssid=name.ssid))
+                   for item, name in zip(targets, names)]
+    for item, row in zip(targets, reads):
+        errors = validate_dut_advanced_request(item) + validate_6g_target(item.settings, row.settings)
+        if errors:
+            raise CapabilityError("invalid_parameters", item.channel + "：" + "；".join(errors))
+    return targets
+
+
+def _run_wifi(context, requests, arguments, feature, query):
+    """Run WiFi in the admitted job. Only redacted projections enter the job store."""
+    band = DUT_WIFI_BANDS[feature]
+    settings = arguments.get("settings", {})
+    index = arguments.get("ssid_index", "1") if query else settings.get("ssid_index", "1")
+    secrets = {requests[0].password, settings.get("password", "")}
+
+    def clean(line):
+        text = str(line)
+        # Raw UBUS responses can contain keys that were not in the request.
+        if "RX UBUS" in text:
+            text = text.partition("：")[0] + "（已接收）"
+        text = re.sub(r'''(?i)(['"]?(?:password|X_SDMC_Key|KeyPassphrase|PreSharedKey)['"]?\s*[:=]\s*).*''',
+                      r'\1<已隐藏>', text, flags=re.DOTALL)
+        for secret in sorted(filter(None, secrets), key=len, reverse=True):
+            text = text.replace(secret, "<已隐藏>")
+        return text
+
+    def output(line):
+        context.event("dut", clean(line))
+
+    kwargs = dict(max_workers=arguments.get("parallel_count", 1), stop_event=context.stop.event, on_output=output)
+    try:
+        if query or feature == "wifi_6g":
+            output(f"只读查询 {band} WiFi，SSID 索引 {index}")
+            rows = run_dut_status_query_batch(requests, feature, ssid_index=index, **kwargs)
+            secrets.update(row.settings.password for row in rows if isinstance(row.settings, DutWifiSettings))
+        if not query:
+            context.stop.checkpoint()
+            if feature == "wifi_6g":
+                targets = _wifi_6g_requests(requests, rows, arguments)
+            else:
+                from src.services.qt_dut_wifi import wifi_editor_settings
+                # Do not turn absent fields into dataclass defaults. Each DUT
+                # checks its retained settings in its own bound session before set.
+                expected, write_fields = wifi_editor_settings(settings, band, index)
+                targets = [DutAdvancedConfigRequest(**asdict(r), feature=feature, settings=expected,
+                                                    write_fields=write_fields) for r in requests]
+                errors = dict.fromkeys(e for item in targets for e in validate_dut_advanced_request(item))
+                if errors:
+                    raise CapabilityError("invalid_parameters", "；".join(errors))
+                output(f"{band} WiFi 仅下发已指定的 {len(write_fields)} 项参数，写入前逐台复核能力")
+            for item in targets:
+                if item.settings.ssid:
+                    output(f"{band} WiFi {item.channel} / {item.vlan} → SSID={item.settings.ssid}")
+            context.stop.checkpoint()
+            context.dispatched = True
+            rows = run_dut_advanced_config_batch(targets,
+                shared_wifi_settle=bool(arguments.get("increment_ssid") and len(targets) > 1), **kwargs)
+    except Exception as exc:
+        context.stop.checkpoint()
+        raise CapabilityError(feature + "_failed", clean(exc)) from None
+    items = []
+    for channel, row in zip(arguments["channel_ids"], rows):
+        item = dict(channel=channel, ok=row.ok, stage=row.stage, message=clean(row.message))
+        if query and row.ok and isinstance(row.settings, DutWifiSettings):
+            item["settings"] = asdict(row.settings)
+            item["settings"].pop("password")
+        elif not query and row.ok and row.request.settings.ssid:
+            item["ssid"] = row.request.settings.ssid
+        items.append(item)
+    ok = len(rows) == len(requests) and all(row.ok for row in rows)
+    state = "stopped" if context.stop.is_set() else "succeeded" if ok else "failed" if query else "unknown"
+    return dict(ok=ok and state == "succeeded", state=state, items=items)
 
 
 class PipelineProjection:
@@ -157,6 +266,7 @@ class DeviceCapabilities:
         self.gui_diagnostic_observer = None
         self.gui_pipeline_power_scope = None
         self.gui_batch_workspace = None
+        self.gui_batch_feishu_notify = None
         self.gui_batch_feishu_blocked = lambda: False
         self._register()
 
@@ -195,6 +305,18 @@ class DeviceCapabilities:
             self._add("dut." + feature + ".query", "查询DUT " + feature,
                 lambda a, auth, f=feature: self._dut(a, auth, f, True),
                 {"line_index": dict(type="string", minLength=1), "ssid_index": dict(type="string", minLength=1)}, risk="modify")
+        wifi_index = dict(type="string", enum=[str(i) for i in range(1, 9)])
+        parallel = dict(type="integer", minimum=1, maximum=8)
+        wifi_fields = settings_schema(DutWifiSettings)["properties"]
+        del wifi_fields["dual_band_enabled"], wifi_fields["peer_radio"]
+        wifi_fields.update(band=dict(type="string", enum=["6G"]), ssid_index=wifi_index,
+                           security_mode=dict(type="string", enum=list(SECURITY_6G)))
+        self._add("dut.wifi_6g.query", "查询 DUT 6G WiFi", lambda a, auth: self._dut(a, auth, "wifi_6g", True),
+                  dict(ssid_index=wifi_index, parallel_count=parallel), risk="modify")
+        self._add("dut.wifi_6g.configure", "配置 DUT 6G WiFi，自动先查询并保留未指定参数。聊天请省略密码，修改密码请使用本机 DUT 配置",
+                  lambda a, auth: self._dut(a, auth, "wifi_6g", False),
+                  dict(settings=object_schema(wifi_fields), parallel_count=parallel, increment_ssid=dict(type="boolean"),
+                       ssid_increment_segment=dict(type="integer", minimum=1)))
 
     def selected(self, arguments, authority, snapshot=None):
         authority.check(arguments["channel_ids"])
@@ -331,6 +453,10 @@ class DeviceCapabilities:
                     raise CapabilityError('configuration_changed', '挂测方案的无线资源已变化，请重新确认')
             return run(context, snapshot, channels)
         request = dict(arguments, **(recorded_extra or {}), target_binding=binding)
+        if identifier in ("dut.wifi_2g.configure", "dut.wifi_5g.configure", "dut.wifi_6g.configure"):
+            # A changed private key must not reuse a prior job for the same operation.
+            request["target_binding"] = fingerprint((binding, arguments["settings"]))
+            request["settings"] = {key: value for key, value in arguments["settings"].items() if key != "password"}
         if profile:
             request['project_profile_digest'] = project_profile_digest(profile)
         return self.service.jobs.start(identifier, request, authority, resources,
@@ -379,7 +505,7 @@ class DeviceCapabilities:
                 notifier = BatchPowerNotifications(self.gui_batch_workspace,
                     Path(context.configuration_root) / 'Auto_power_on_off_tool/config', policy, context.job_id,
                     lambda message: self.service.emit('[挂测通知] ' + message),
-                    blocked=self.gui_batch_feishu_blocked)
+                    blocked=self.gui_batch_feishu_blocked, feishu_notify=self.gui_batch_feishu_notify)
             projection = PipelineProjection(context, channels, self.service.manager,
                 snapshot.get("serial_log_dir") or self.service.jobs.directory / "serial",
                 serial_prestart=self.gui_pipeline_serial_prestart if authority.source == "gui" else None,
@@ -512,6 +638,9 @@ class DeviceCapabilities:
                         row.update(asdict(value), status="succeeded")
                     except Exception as exc:
                         row.update(status="failed", error=str(exc))
+                        if isinstance(exc, TimeoutError) or (type(exc) is RuntimeError and
+                                str(exc).startswith(("登录超时：", "免密登录超时：", "命令执行超时："))):
+                            row["failure_kind"] = "timeout"
                 values.append(row)
                 context.event("version_item", json.dumps(row, ensure_ascii=False))
             ok = all(row["status"] == "succeeded" for row in values)
@@ -530,6 +659,14 @@ class DeviceCapabilities:
 
     def _dut(self, arguments, authority, feature, query):
         identifier = "dut." + feature + (".query" if query else ".enable" if feature == "telnet" else ".configure")
+        if feature in DUT_WIFI_BANDS:
+            arguments = dict(arguments, channel_ids=list(arguments["channel_ids"]))
+            if not query:
+                if not arguments.get("settings"):
+                    raise CapabilityError("invalid_parameters", "请明确要修改的 WiFi 参数")
+                arguments["settings"] = dict(arguments["settings"])
+                if "peer_radio" in arguments["settings"]:
+                    arguments["settings"]["peer_radio"] = dict(arguments["settings"]["peer_radio"])
         def run(context, snapshot, channels):
             options = snapshot["upgrade_settings"]
             requests = [DutTelnetEnableRequest(channel=c.label, vlan=adapter_alias_from_display(c.vlan_name or c.adapter_alias).lower(),
@@ -538,6 +675,8 @@ class DeviceCapabilities:
                 username=options.get("parameter_initial_username", ""), password=options.get("parameter_initial_password", "")) for c in channels]
             kwargs = dict(stop_event=context.stop.event, on_output=lambda line: context.event("dut", line))
             context.event("dut", "准备调用原DUT业务服务")
+            if feature in DUT_WIFI_BANDS:
+                return _run_wifi(context, requests, arguments, feature, query)
             if query and feature == "wan":
                 values = run_dut_wan_query_batch(requests, **kwargs)
             elif query:
@@ -549,13 +688,8 @@ class DeviceCapabilities:
             else:
                 if "settings" not in arguments:
                     raise CapabilityError("invalid_parameters", "必须明确配置参数，不能自动提交空白表单")
-                model = {"wan": DutWanSettings, "voice": DutVoiceSettings, "tr069": DutTr069Settings,
-                         "wifi_2g": DutWifiSettings, "wifi_5g": DutWifiSettings}[feature]
+                model = {"wan": DutWanSettings, "voice": DutVoiceSettings, "tr069": DutTr069Settings}[feature]
                 settings = dict(arguments["settings"])
-                if feature.startswith("wifi_"):
-                    settings["band"] = "2.4G" if feature == "wifi_2g" else "5G"
-                    if "peer_radio" in settings:
-                        settings["peer_radio"] = DutWifiRadioSettings(**settings["peer_radio"])
                 if feature == 'wan' and arguments.get('preserve_existing'):
                     context.event('dut', '回读各目标现有 WAN，仅合并本次明确修改的字段')
                     advanced = merge_live_wan_settings(requests, settings, run_dut_wan_query_batch(requests, **kwargs))

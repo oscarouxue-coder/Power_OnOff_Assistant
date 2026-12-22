@@ -416,6 +416,10 @@ class TelnetConnectionTests(unittest.TestCase):
 
 
 class EnableAdapterTests(unittest.TestCase):
+    def setUp(self):
+        from qt_execution_fakes import install_native_fixture_locks
+        install_native_fixture_locks(self)
+
     @patch("line_check_assistant.network_ops.subprocess.run")
     def test_enables_selected_vlan_adapter(self, run):
         run.return_value.returncode = 0
@@ -454,6 +458,10 @@ class EnableAdapterTests(unittest.TestCase):
 
 
 class PrepareNetworkForSampleTests(unittest.TestCase):
+    def setUp(self):
+        from qt_execution_fakes import install_native_fixture_locks
+        install_native_fixture_locks(self)
+
     @patch("line_check_assistant.network_ops.subprocess.run")
     def test_reads_adapter_enabled_state_and_ipv4_prefix(self, run):
         run.return_value.returncode = 0

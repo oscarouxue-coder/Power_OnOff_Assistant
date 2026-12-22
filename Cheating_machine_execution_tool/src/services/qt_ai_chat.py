@@ -42,7 +42,7 @@ from src.services.qt_native_business import (BUSINESS_OPERATIONS, OPERATION_LABE
                                              business_list_entry, job_label, local_business_request, reconciliation_request)
 from src.services.qt_incident_review import HISTORY_TOOL, bound_channel_report, saved_channels
 from src.services.qt_business_intent import available_operations, finish_business, respond
-from src.models.qt_ai_chat import ChatOperationReview
+from src.models.qt_ai_chat import ChatOperationReview, ReportSupplement
 from src.services.qt_chat_operations import QtChatOperations, is_operator_command
 from src.services.qt_version_chat_receipts import present_version_history
 
@@ -1113,8 +1113,24 @@ class QtAiChat:
         return self.snapshot()
 
     def _send_global(self, session, text, access, *, target_resolved=False):
+        from src.services import qt_version_tasks as versions
         targets = self.handoff.configured_targets()
         selection = self.conversation.router.chat_targets
+        user_text = text
+        version_intent = None
+        if not target_resolved and not self._intent and not self._is_running():
+            if session.get('qt_operator_jobs') and not versions.adjusts_next_step(text):
+                self.operator_actions.publish_jobs(session['id'], session)
+                session = self.store.chat(session['id'])
+                if self._is_running():
+                    raise ValueError('正在按原要求重试版本查询，请稍后再发送。')
+            version_intent = versions.resolve(self, session, text, targets)
+            if version_intent is True:
+                return
+            if version_intent:
+                if version_intent.parent:
+                    return versions.send_retry(self, session, targets, version_intent, text)
+                text = '查询' + dut_labels(version_intent.channels) + '的软件版本'
         control = selection_command(text)
         if not control and re.fullmatch(r'(?:DUT|CH|通道)\s*\d+', text.strip(), re.I):
             control = ('set', requested_project_duts(text))
@@ -1130,10 +1146,6 @@ class QtAiChat:
                 return
         if self._is_running() or self._intent:
             raise ValueError('上一条消息正在处理，请等待本次请求收尾')
-        if session.get('qt_operator_jobs'):
-            self.operator_actions.publish_jobs(session['id'], session)
-            session = self.store.chat(session['id'])
-        user_text = text
         text, clarify = selection.local_version_followup(session, text, targets)
         if clarify:
             respond(self, session, user_text, clarify)
@@ -1222,7 +1234,7 @@ class QtAiChat:
                               r'(?:近期|最近|当前)?(?:日志|输出)[。？?]?', query.strip())
         if passive and len(numbers) != 1:
             raise ValueError('读取已打开串口需要一个明确的 DUT 通道。')
-        access.freeze(session, tuple(selected[n] for n in numbers), text, fixed=fixed,
+        access.freeze(session, tuple(selected[n] for n in numbers), text, fixed=fixed, version_intent=version_intent,
                       read_scope='serial' if passive else '')
         self.conversation.send(session['id'], text, diagnosis_only=False, _batch_dispatch=True, _user_text=user_text)
         self.cursor = None
@@ -1479,11 +1491,32 @@ class QtAiChat:
             self.conversation.permissions.forget(identifier)
             self.conversation.notify(identifier)
 
+    def _report_supplement(self, session):
+        if (not session.get('diagnosis_only') or not session.get('source_report_id')
+                or (session.get('profile') or {}).get('protocol') == 'zcode'
+                or self.conversation.local_mode(session) != 'report'):
+            return None
+        identifier = session['id']
+        with self.conversation.lock:
+            stop = self.conversation.running.get(identifier)
+            task = self.conversation.tasks.get(identifier)
+            if stop is not None and not stop.is_set() and task is not None and task.accepting:
+                return ReportSupplement(identifier, session['source_report_id'], task.turn_id)
+        return None
+
     def execute(self, operation, args):
         if operation == 'ai_chat_poll':
             return None if self.closing else self._poll()
         if self.closing:
             raise ValueError('AI 会话正在关闭')
+        if operation == 'ai_chat_send' and len(args) == 3 and isinstance(args[2], ReportSupplement):
+            root, text, ticket = args
+            session = self._selected_session(ticket.session)
+            if root != thread_id(session) or ticket != self._report_supplement(session):
+                raise ValueError('原报告排查已结束或切换，本条补充未发送。')
+            self.conversation.supplement_report(ticket.session, ticket.report, ticket.turn, text)
+            self.cursor = None
+            return self.snapshot()
         pending = getattr(self, '_authorization', None)
         if operation == 'ai_chat_cancel_authorization':
             if pending and args == (pending.token,):
@@ -2017,6 +2050,9 @@ class QtAiChat:
         inputs = getattr(self.conversation, 'business_inputs', None)
         input_request = inputs.pending(root_id) if inputs else None
         links = [(label, job) for job, label in (selected.get('qt_operator_jobs') or {}).items()]
+        if links and global_access and not running and self.cursor is None and not input_request:
+            from src.services.qt_version_tasks import activity as version_activity
+            activity = version_activity(global_access, selected, root_id) or activity
         previous_job = (selected.get('last_product_job') or {}).get('job')
         if previous_job and not links and not selected.get('native_job_id') and not running:
             links.append(('最近业务任务', previous_job))
@@ -2027,6 +2063,7 @@ class QtAiChat:
             deleted=deleted, latest_status=latest_status, pc_diagnosis=(mode == 'pc'), passive_serial=passive,
             global_read_scope=global_access.read_scope(self.selected) if global_access else '',
             business_input_token=input_request.token if input_request else '',
+            business_password_pending=bool(input_request and input_request.wants_password),
             task_links=tuple(links) if self.cursor is None else (),
             project_question=self.pending_project_question(selected),
             routing=self._intent is not None, retry_input=self._route_errors.get(self.selected, ('', ''))[0],
@@ -2036,6 +2073,7 @@ class QtAiChat:
             operator_review=operator_review,
             ordinary_chat=mode == 'general', snapshot_generation=generation,
             activity=activity, source_run=selected.get('run_id') or '', source_report=selected.get('source_report_id') or '',
+            report_supplement=self._report_supplement(selected) if running else None,
             target_choices=tuple(t.channel for t in self.handoff.configured_targets())
                            if mode in ('general', 'business', 'channel', 'batch', 'pc_regular') else (),
             selected_targets=selected_channels(roots[root_id]), execution_id=self.selected,

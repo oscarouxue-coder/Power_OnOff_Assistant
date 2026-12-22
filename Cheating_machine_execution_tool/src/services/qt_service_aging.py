@@ -48,8 +48,11 @@ class QtServiceAging:
         plan = self.plan()
         if sorted(arguments['channel_ids']) != plan['channel_ids'] or any(d['channel'] is None for d in plan['duts']):
             raise CapabilityError('target_changed', '请在环境配置中绑定所有 DUT，并明确选择本批全部通道。')
-        return dict(id='service-aging:' + plan['binding'], 项目=self.execution.context.identity.name,
-                    通道=plan['channel_ids'], 目标小时=plan['target_hours'], 采集项=plan['collectors'])
+        scope = dict(id='service-aging:' + plan['binding'], 项目=self.execution.context.identity.name,
+                     通道=plan['channel_ids'], 目标小时=plan['target_hours'], 采集项=plan['collectors'])
+        if plan.get('property_summary'):
+            scope['属性检测'] = plan['property_summary']
+        return scope
 
     def _start_chat(self, arguments, authority):
         scope = self._chat_scope(arguments)

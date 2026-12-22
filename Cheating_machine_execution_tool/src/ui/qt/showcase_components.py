@@ -6,14 +6,15 @@ import sys
 from ctypes import byref, c_short, wintypes
 import ctypes
 
-from PySide6.QtCore import QByteArray, QEvent, QPoint, QRectF, QSize, Qt, Slot
-from PySide6.QtGui import QAction, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, QRectF, QSize, Qt, Slot
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QBoxLayout, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QToolButton, QVBoxLayout, QWidget
-from PySide6.QtWidgets import QComboBox, QStyle, QStyleOptionComboBox, QStyleOptionFrame, QStylePainter
+from PySide6.QtWidgets import QComboBox, QPushButton, QStyle, QStyleOptionComboBox, QStyleOptionFrame, QStylePainter, QTabBar
 
 from src.models.project_profile import TEST_TYPES
-from src.ui.qt.theme import CARD_PADDING, GAP, V13_PALETTE, assert_gui_thread, button, label
+from src.ui.qt.theme import CARD_PADDING, GAP, V13_PALETTE, assert_gui_thread, button, install_tab_motion, label
+from src.ui.qt.typography import set_sized_style
 
 
 BRAND = V13_PALETTE.brand
@@ -22,6 +23,42 @@ TEXT = V13_PALETTE.text
 BORDER = V13_PALETTE.border
 BACKGROUND = V13_PALETTE.background
 SURFACE = V13_PALETTE.surface
+
+
+class ConnectionHeader(QPushButton):
+    """Keep the connection panel accessible even when its fields are locked."""
+
+    def __init__(self):
+        super().__init__('连接配置')
+        self.setCheckable(True)
+        self.setAutoDefault(False)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        set_sized_style(self, f'''
+            QPushButton {{
+                background: #EDF5F4; color: {V13_PALETTE.text}; border: 1px solid transparent;
+                border-radius: 5px; padding: 5px 32px 5px 12px; min-height: 20px;
+                text-align: left; font-size: 14px; font-weight: 600;
+            }}
+            QPushButton:hover {{ background: #E2F0EE; }}
+            QPushButton:pressed {{ background: {V13_PALETTE.selected_background}; }}
+        ''')
+
+    def bind_panel(self, panel, expanded):
+        self.setChecked(expanded)
+        panel.setVisible(expanded)
+        self.toggled.connect(panel.setVisible)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(self.width() - 19, self.height() / 2)
+        if not self.isChecked():
+            painter.rotate(-90)
+        painter.setPen(QPen(QColor(V13_PALETTE.muted), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPolyline(QPolygonF([QPointF(-4.5, -2.25), QPointF(0, 2.25), QPointF(4.5, -2.25)]))
+        painter.end()
 
 
 def editable_combo_width(combo, sample):
@@ -142,6 +179,23 @@ _SYMBOLS = {
     'caption-maximize': '<rect x="6" y="6" width="12" height="12"/>',
     'caption-close': '<path d="m6 6 12 12M18 6 6 18"/>',
     'inspect': '<circle cx="10" cy="10" r="6"/><path d="m14.5 14.5 6 6m-13-10.5h5"/>',
+    'inspect-check': '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10l2 2 4-4"/>',
+    'dashboard': '<path d="M4 19a10 10 0 1 1 16 0zM12 6v1M5 13h1m12 0h1m-6 0 4-5"/>'
+                 '<circle cx="12" cy="14" r="1.5"/>',
+    'toolbox': '<rect x="2" y="7" width="20" height="13" rx="2"/>'
+               '<path d="M8 7V4h8v3M2 12h20M7 11v3m10-3v3"/>',
+    'project-tools': '<path d="M7 19H3V5h7l2 2h8v2M10 21l5-5a4 4 0 0 1 4-5l-2 2 2 2 2-2a4 4 0 0 1-5 5l-3 3"/>',
+    'topology': '<path d="M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4"/>',
+    'sliders': '<path d="M5 3v4m0 4v10M12 3v11m0 4v3M19 3v6m0 4v8"/>'
+               '<circle cx="5" cy="9" r="2"/><circle cx="12" cy="16" r="2"/><circle cx="19" cy="11" r="2"/>',
+    'workflow': '<path d="M3 3h6v6H3zM15 15h6v6h-6zM9 6h9v5m-3-3 3 3 3-3M6 13v5h5"/>',
+    'report': '<path d="M4 3h11l5 5v13H4zM15 3v5h5M8 17v-3m4 3v-7m4 7v-5"/>',
+    'diagnostic': '<path d="M5 21V3h10l4 4v3M9 8h3m-3 4h1m-1 4h1m10 3 2 2"/>'
+                  '<circle cx="16.5" cy="16" r="4"/>',
+    'compact': '<path d="M3 4h7M14 4h7M3 9h7m4 0h7M3 14h7m4 0h7M3 19h7m4 0h7"/>',
+    'history': '<path d="M3 5v5h5M3 10a9 9 0 1 1 1 7M12 7v5l4 2"/>',
+    'cases': '<path d="M5 3h14v18H5zM3 7h3m-3 5h3m-3 5h3m3-5 2 2 5-5"/>',
+    'archive': '<path d="M3 3h18v5H3zM5 8v12h14V8m-9 5h4"/>',
     'projects': '<path d="M3 7V5h7l2 2h9v12H3z"/>',
     'grid': '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>',
     'upload': '<path d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6"/>',
@@ -191,7 +245,7 @@ def _render_symbol(renderer, size):
     return pixmap
 
 
-@lru_cache(maxsize=48)
+@lru_cache(maxsize=80)
 def semantic_icon(name, color=BRAND, *, on_dark=False, checked_color=None):
     """Build a Qt icon for 16–24 px controls, including scaled Windows displays."""
     assert_gui_thread()
@@ -625,6 +679,11 @@ class ModuleHeader(QFrame):
         self.actions = _HeaderActions()
         self.line.addLayout(self.actions)
         self.set_caption(parent.windowTitle() if caption is None else caption)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        for tabs in self.parentWidget().findChildren(QTabBar):
+            install_tab_motion(tabs)
 
     def set_caption(self, caption):
         if caption == self.accessibleName():

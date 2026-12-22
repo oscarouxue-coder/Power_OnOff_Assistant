@@ -1,12 +1,13 @@
-"""Only the fixed, allowlisted UBUS read paths used by property checks."""
+"""Shared property reads over HTTP UBUS or a bound, read-only Telnet session."""
 import re
 import socket
 import threading
 import time
 
-from src.services.property_consistency_config import load_property_settings
+from src.services.property_consistency_config import load_property_login, load_property_settings
 from src.core.dut_ubus_config import WEB_OPTIONAL
 from src.core.dut_wifi_config import resolve_wifi_paths
+from src.core.property_telnet import PropertyTelnetClient, PropertyTelnetError
 from src.core.ubus_http_client import UbusError, UbusHttpClient, UbusTransportError
 
 
@@ -54,45 +55,64 @@ _DEVICE_FIELDS = {'software_version': 'SoftwareVersion', 'hardware_version': 'Ha
 
 
 def query_properties(config_dir, binding, items, deadline, cancelled, emit, client_factory=UbusHttpClient):
-    credentials = load_property_settings(config_dir)['ubus_credentials']
-    username, password = credentials['username'], credentials['password']
-    if not username or not password:
+    settings = load_property_settings(config_dir)
+    try:
+        telnet = load_property_login(config_dir, settings)
+    except ValueError as error:
+        emit(str(error))
+        reason = 'telnet_settings_invalid' if settings['login_method'] == 'telnet' else 'credentials_unconfigured'
+        return {}, reason, False
+    if not settings['enabled']:
         return {}, 'credentials_unconfigured', False
     values = {}
     with QueryBudget(deadline, cancelled) as budget:
+        client = None
         try:
-            client = client_factory(binding['source'], binding['target'], timeout=budget.remaining(), read_budget=budget)
-        except (OSError, UbusError):
-            return {}, 'connection_failed', True
-        try:
-            emit('下发 UBUS session.login')
-            session = client.login(username, password)
-            cache = {}
-
-            def read(path):
-                if path not in cache:
-                    emit('下发只读 UBUS bbfdm.get ' + path)
-                    result = client.bbfdm_get(session, path, WEB_OPTIONAL)
-                    if not isinstance(result, list) or not result or result[0] != 0:
-                        cache[path] = {}
-                    elif len(result) > 1 and isinstance(result[1], dict):
-                        cache[path] = result[1]
-                    else:
-                        cache[path] = {}
-                return cache[path]
-
-            for item in items:
-                budget.remaining()
-                value = _extract(item, read, client, session, cache, emit, budget)
-                if value is not None:
-                    values[item['id']] = value
-        except (TimeoutError, UbusTransportError, OSError):
+            budget.remaining()
+            if telnet is not None:
+                client = PropertyTelnetClient(binding['source'], binding['target'], telnet, budget, emit)
+                client.login()
+                session = None
+            else:
+                credentials = settings['ubus_credentials']
+                client = client_factory(binding['source'], binding['target'], timeout=budget.remaining(), read_budget=budget)
+                emit('下发 UBUS session.login')
+                session = client.login(credentials['username'], credentials['password'])
+            # Telnet logs the actual commands, including the firmware-specific service name.
+            _read_items(items, values, client, session, emit if telnet is None else None, budget)
+        except PropertyTelnetError as error:
+            return values, error.reason, True
+        except TimeoutError:
+            return values, 'stop_requested' if cancelled() else 'timeout', client is not None
+        except (UbusTransportError, OSError):
             return values, 'timeout' if time.monotonic() >= deadline else 'connection_failed', True
         except (UbusError, ValueError, TypeError):
-            return values, 'protocol_error', True
+            return values, 'protocol_error' if client is not None else 'connection_failed', True
         finally:
-            client.close()
+            if client is not None:
+                client.close()
     return values, 'field_missing', True
+
+
+def _read_items(items, values, client, session, emit, budget):
+    cache = {}
+
+    def read(path):
+        if path not in cache:
+            if emit:
+                emit('下发只读 UBUS bbfdm.get ' + path)
+            result = client.bbfdm_get(session, path, WEB_OPTIONAL)
+            if isinstance(result, list) and len(result) > 1 and result[0] == 0 and isinstance(result[1], dict):
+                cache[path] = result[1]
+            else:
+                cache[path] = {}
+        return cache[path]
+
+    for item in items:
+        budget.remaining()
+        value = _extract(item, read, client, session, cache, emit, budget)
+        if value is not None:
+            values[item['id']] = value
 
 
 def _named_row(payload, list_name, selector):
@@ -124,7 +144,7 @@ def _extract(item, read, client, session, cache, emit, budget):
         if cache_key not in cache:
             try:
                 def query_log(message):
-                    if message.startswith('TX '):
+                    if emit and message.startswith('TX '):
                         emit(message)
                 mapping = resolve_wifi_paths(client, session, band, index, on_log=query_log,
                                              sleep_fn=lambda _: budget.remaining(), ssid_only=True)

@@ -16,6 +16,7 @@ from src.core.dut_ubus_config import (
     query_wan_connections,
 )
 from src.models import DutTr069Settings, DutVoiceSettings, DutWanSettings
+from src.core.ubus_http_client import UbusError
 
 
 class _FakeClient:
@@ -416,6 +417,59 @@ class DutUbusConfigTests(unittest.TestCase):
         self.assertEqual(sum(1 for call in client.calls if call[0] == "get"), 11)
         self.assertTrue(all(call[0] == "get" for call in client.calls))
         self.assertTrue(any("语音当前状态" in item and "voice-pass" in item for item in logs))
+
+    def test_sparse_voice_preflights_missing_credentials_without_writing_them(self) -> None:
+        client = _FakeClient()
+        credentials = {"RegisterURI": "1002", "AuthUserName": "line-2"}
+
+        def get_account(session, path, optional=None):
+            client.calls.append(("get", session, path, optional))
+            return [0, credentials]
+
+        client.bbfdm_get = get_account  # type: ignore[method-assign]
+        settings = DutVoiceSettings(line_index="2", account_enabled=True, proxy_port="5080", register_expires="")
+        selected = frozenset({"account_enabled", "proxy_port"})
+        with self.assertRaisesRegex(UbusError, "启用 SIP 账号"):
+            configure_voice(client, "session", settings, write_fields=selected)
+        self.assertEqual([c[0] for c in client.calls], ["get"])
+        self.assertTrue(client.calls[0][2].endswith(".SIP.Client.2."))
+        credentials["X_SDMC_AuthPassword"] = "********"
+        with self.assertRaisesRegex(InterruptedError, "未下发"):
+            configure_voice(client, "session", settings, write_fields=selected,
+                            stop_requested=lambda: len(client.calls) == 2)
+        self.assertEqual([c[0] for c in client.calls], ["get", "get"])
+        configure_voice(client, "session", settings, write_fields=selected)
+        self.assertEqual([c[3] for c in client.calls if c[0] == "set"],
+                         [{"ProxyServerPort": 5080}, {"Enable": "1"}])
+        self.assertTrue(client.calls[-1][2].endswith(".SIP."))
+
+    def test_management_queries_distinguish_unknown_switches_from_explicit_off(self) -> None:
+        client = _FakeClient()
+        client.management_values = {"PeriodicInformEnable": "disabled", "HTTPConnectionRequestEnable": "?",
+                                    "X_SDMC_CertificateEnable": None}
+        tr069 = query_tr069_status(client, "session")
+        self.assertIs(tr069.periodic_inform_enabled, False)
+        self.assertIsNone(tr069.connection_request_enabled)
+        self.assertIsNone(tr069.certificate_enabled)
+        self.assertIsNone(query_voice_status(client, "session").account_enabled)
+        self.assertTrue(all(c[0] == "get" for c in client.calls))
+
+    def test_stop_during_manual_inform_preflight_never_writes(self) -> None:
+        client = _FakeClient()
+        client.management_values = {"X_SDMC_ManualInformStage": "3_finish_inform"}
+        settings = DutTr069Settings(acs_url="https://acs.example.test", manual_inform=True)
+        with self.assertRaisesRegex(InterruptedError, "未下发"):
+            configure_tr069(client, "session", settings, write_fields=frozenset({"acs_url"}),
+                            stop_requested=lambda: bool(client.calls))
+        self.assertEqual([c[0] for c in client.calls], ["get"])
+
+    def test_empty_patch_rejected_without_any_device_call(self) -> None:
+        client = _FakeClient()
+        for configure, settings in ((configure_tr069, DutTr069Settings(manual_inform=True)),
+                                    (configure_voice, DutVoiceSettings())):
+            with self.assertRaises(UbusError):
+                configure(client, "session", settings, write_fields=frozenset())
+        self.assertFalse(client.calls)
 
     def test_tr069_config_sets_plaintext_credentials_and_verifies_readback(self) -> None:
         client = _FakeClient()

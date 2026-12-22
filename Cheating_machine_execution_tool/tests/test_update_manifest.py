@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 import requests
 
 from scripts.publish_update_manifest import publish
-from src.core.github_release_client import GitHubReleaseClient, GitHubReleaseError
+from src.core.github_release_client import DEFAULT_TIMEOUT, GitHubReleaseClient, GitHubReleaseError
 from src.core.setup_package import SETUP_NAME
 from src.services.app_update_service import AppUpdateService, AppUpdateError, AppUpdateCancelled, UpdateCheckCache
 from src.utils.update_manifest import MAX_MANIFEST_BYTES, REPOSITORY, manifest_bytes
@@ -81,6 +81,80 @@ class UpdateFeedTests(unittest.TestCase):
         self.assertTrue(self.service.check_for_update("1.3.4").update_available)
         self.assertFalse(self.service.check_for_update("1.4.0").update_available)
         self.assertNotIn(API, self.urls())
+
+    def test_manifest_only_shares_cache_and_scopes_timeout_to_automatic_request(self):
+        self.session.get.side_effect = [feed(), feed("v1.4.1"), redirect("v1.4.1"), feed("v1.4.1")]
+        other = AppUpdateService(GitHubReleaseClient(session=self.session), cache=self.cache)
+        result = self.service.check_for_update("1.3.4", manifest_only=True)
+        self.assertTrue(result.update_available)
+        self.assertEqual(result.checksum_asset.name, SETUP_NAME + ".sha256.txt")
+        self.assertIs(other.check_for_update("1.3.4"), result)
+        self.assertIs(other.check_for_update("1.3.4", manifest_only=True), result)
+        newer = self.service.check_for_update("1.3.4", manifest_only=True, refresh=True)
+        self.assertEqual(newer.latest_version, "v1.4.1")
+        self.assertEqual(self.urls(), [RAW + "/latest.json"] * 2)
+        self.assertEqual(self.service.check_for_update("1.3.4", refresh=True), newer)
+        self.assertEqual(self.urls()[2:], [BASE + "/latest", RAW + "/versions/v1.4.1.json"])
+        self.assertEqual([call.kwargs["timeout"] for call in self.session.get.call_args_list],
+                         [(3, 5), (3, 5), DEFAULT_TIMEOUT, DEFAULT_TIMEOUT])
+
+    def test_manifest_only_fails_closed_without_a_feed_or_on_static_errors(self):
+        api_only = Mock()
+        with self.assertRaisesRegex(AppUpdateError, "不支持静态版本清单"):
+            AppUpdateService(api_only).check_for_update("1.3.4", manifest_only=True)
+        self.assertFalse(api_only.method_calls)
+        for error in (response(404), requests.Timeout(), redirect(), response(chunks=[b"not json"])):
+            self.session.reset_mock()
+            self.session.get.side_effect = [error]
+            with self.assertRaises(AppUpdateError):
+                self.service.check_for_update("1.3.4", manifest_only=True)
+            self.assertIsNone(self.cache.result)
+            self.assertEqual(self.urls(), [RAW + "/latest.json"])
+
+    def test_manifest_only_rejects_stale_cache_and_feed_across_sessions(self):
+        self.session.get.side_effect = [feed("v1.4.9"), feed("v1.4.9"), feed("V1.4.10"), feed("v1.4.9")]
+        first = self.service.check_for_update("1.4.9")
+        with self.assertRaisesRegex(AppUpdateError, "早于"):
+            self.service.check_for_update("1.4.9", manifest_only=True, minimum_latest_version="1.4.10")
+        self.assertIs(self.cache.result, first)
+        fresh = self.service.check_for_update("1.4.9", manifest_only=True, minimum_latest_version="1.4.10")
+        self.assertEqual(fresh.latest_version, "V1.4.10")
+        self.cache.expires = 0
+        with self.assertRaisesRegex(AppUpdateError, "早于.*V1.4.10"):
+            self.service.check_for_update("1.4.9", manifest_only=True)
+        self.assertIs(self.cache.result, fresh)
+        self.assertEqual(self.urls(), [RAW + "/latest.json"] * 4)
+
+    def test_manifest_only_cancelled_while_reading_preserves_last_success(self):
+        event = threading.Event()
+
+        class Feed:
+            def read_manifest(self, tag, cancel_event, log):
+                cancel_event.set()
+                return published("v1.4.2")
+
+        self.session.get.return_value = feed()
+        previous = self.service.check_for_update("1.3.4")
+        other = AppUpdateService(Feed(), cache=self.cache)
+        with self.assertRaises(AppUpdateCancelled):
+            other.check_for_update("1.3.4", event, manifest_only=True, refresh=True)
+        self.assertTrue(event.is_set())
+        self.assertIs(self.cache.result, previous)
+        self.assertFalse(self.cache.lock.locked())
+
+    def test_manifest_only_respects_shared_cooldown_and_allows_manual_api_fallback(self):
+        self.session.get.side_effect = [response(429, headers={"Retry-After": "120"}),
+                                        response(payload=published()), feed("v1.4.1")]
+        with patch("time.time", return_value=1000):
+            for _ in range(2):
+                with self.assertRaisesRegex(AppUpdateError, "上限"):
+                    self.service.check_for_update("1.4.0", manifest_only=True)
+            self.assertEqual(self.urls(), [RAW + "/latest.json"])
+            self.assertFalse(self.service.check_for_update("1.4.0").update_available)
+        with patch("time.time", return_value=1121):
+            self.cache.expires = 0
+            self.assertTrue(self.service.check_for_update("1.4.0", manifest_only=True).update_available)
+        self.assertEqual(self.urls(), [RAW + "/latest.json", API, RAW + "/latest.json"])
 
     def test_static_unavailable_uses_one_api_request(self):
         for first in (response(404), requests.Timeout(), response(chunks=[b"not json"])):

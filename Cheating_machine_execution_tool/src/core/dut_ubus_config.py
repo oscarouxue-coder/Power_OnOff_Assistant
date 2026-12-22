@@ -628,75 +628,74 @@ def configure_voice(
     settings: DutVoiceSettings,
     *,
     on_log: LogCallback | None = None,
+    write_fields: frozenset[str] | None = None,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    profile_path = VOICE_PROFILE_PATH
-    network_path = VOICE_NETWORK_PATH
-    sip_path = VOICE_SIP_PATH
     client_path = f"Device.Services.VoiceService.1.SIP.Client.{int(settings.line_index)}."
-    digit_map_path = VOICE_DIGIT_MAP_PATH
-
-    responses = {
-        "profile": _set_and_log(
-            client, session_id, profile_path, {"DTMFMethod": settings.dtmf_method}, on_log
-        ),
-        "network": _set_and_log(
-            client,
-            session_id,
-            network_path,
-            {
-                "ProxyServer": settings.proxy_server,
-                "ProxyServerPort": int(settings.proxy_port),
-                "OutboundProxy": settings.outbound_proxy,
-                "OutboundProxyPort": int(settings.outbound_proxy_port),
-                "RegistrarServer": settings.registrar_server,
-                "RegistrarServerPort": int(settings.registrar_server_port),
-                "RegisterExpires": int(settings.register_expires),
-            },
-            on_log,
-        ),
-        "sip": _set_and_log(
-            client,
-            session_id,
-            sip_path,
-            {f"{VENDOR_PREFIX}SIPMode": settings.sip_mode},
-            on_log,
-        ),
-        "account": _set_and_log(
-            client,
-            session_id,
-            client_path,
-            {
-                "Enable": "1" if settings.account_enabled else "0",
-                "AuthUserName": settings.auth_username,
-                f"{VENDOR_PREFIX}AuthPassword": settings.auth_password,
-                "RegisterURI": settings.display_name,
-            },
-            on_log,
-        ),
-    }
-    codec_paths = [
-        {
-            "addr": (
-                f"Device.Services.VoiceService.1.SIP.Client.{int(settings.line_index)}."
-                f"{VENDOR_PREFIX}Codec.{index}.Codec"
-            ),
-            "value": codec,
+    if write_fields is not None and "account_enabled" in write_fields and settings.account_enabled:
+        # Only read missing prerequisites. A masked existing password proves presence
+        # but neither it nor any other omitted field belongs in the write payload.
+        required = {
+            "display_name": ("RegisterURI", "DisplayName"),
+            "auth_username": ("AuthUserName", "AuthUsername"),
+            "auth_password": (f"{VENDOR_PREFIX}AuthPassword", "AuthPassword"),
         }
-        for index, codec in enumerate(settings.codecs, 1)
-    ]
-    codec_payload = {"paths": codec_paths, "optional": WEB_OPTIONAL}
-    _emit(on_log, f"TX UBUS bbfdm.set paths={codec_paths}")
-    responses["codecs"] = _require_rpc_ok(
-        client.call(session_id, UBUS_SERVICE_BBFDM, "set", codec_payload),
-        "VoIP codec set",
+        missing = required.keys() - write_fields
+        if missing:
+            account = _query_payload(
+                client, session_id, client_path, on_log=on_log, action="VoIP account preflight"
+            )
+            if any(not _text_parameter(account, *required[key]).strip() for key in missing):
+                raise UbusError("启用 SIP 账号前无法核实显示名称、认证账号和密码，请补充缺失项")
+
+    if stop_requested is not None and stop_requested():
+        raise InterruptedError("用户已请求停止，未下发语音配置")
+    groups = (
+        ("profile", VOICE_PROFILE_PATH, (("dtmf_method", "DTMFMethod", str),)),
+        ("network", VOICE_NETWORK_PATH, (
+            ("proxy_server", "ProxyServer", str), ("proxy_port", "ProxyServerPort", int),
+            ("outbound_proxy", "OutboundProxy", str), ("outbound_proxy_port", "OutboundProxyPort", int),
+            ("registrar_server", "RegistrarServer", str), ("registrar_server_port", "RegistrarServerPort", int),
+            ("register_expires", "RegisterExpires", int),
+        )),
+        ("sip", VOICE_SIP_PATH, (("sip_mode", f"{VENDOR_PREFIX}SIPMode", str),)),
+        ("account", client_path, (
+            ("account_enabled", "Enable", lambda enabled: "1" if enabled else "0"),
+            ("auth_username", "AuthUserName", str),
+            ("auth_password", f"{VENDOR_PREFIX}AuthPassword", str),
+            ("display_name", "RegisterURI", str),
+        )),
     )
-    if settings.digit_map:
-        responses["digit_map"] = _set_and_log(
-            client, session_id, digit_map_path, {"DigitMap": settings.digit_map}, on_log
+    responses = {}
+    for group, path, fields in groups:
+        values = {
+            parameter: convert(getattr(settings, field))
+            for field, parameter, convert in fields
+            if write_fields is None or field in write_fields
+        }
+        if values:
+            responses[group] = _set_and_log(client, session_id, path, values, on_log)
+    codec_paths = [
+        {"addr": f"{client_path}{VENDOR_PREFIX}Codec.{index}.Codec", "value": codec}
+        for index, codec in enumerate(settings.codecs, 1)
+        if write_fields is None or f"codec_{index}" in write_fields
+    ]
+    if codec_paths:
+        codec_payload = {"paths": codec_paths, "optional": WEB_OPTIONAL}
+        _emit(on_log, f"TX UBUS bbfdm.set paths={codec_paths}")
+        responses["codecs"] = _require_rpc_ok(
+            client.call(session_id, UBUS_SERVICE_BBFDM, "set", codec_payload),
+            "VoIP codec set",
         )
-    _emit(on_log, f"TX UBUS bbfdm.get path={sip_path}")
+    if settings.digit_map and (write_fields is None or "digit_map" in write_fields):
+        responses["digit_map"] = _set_and_log(
+            client, session_id, VOICE_DIGIT_MAP_PATH, {"DigitMap": settings.digit_map}, on_log
+        )
+    if not responses:
+        raise UbusError("未选择有效的语音配置项")
+    _emit(on_log, f"TX UBUS bbfdm.get path={VOICE_SIP_PATH}")
     responses["readback"] = _require_rpc_ok(
-        client.bbfdm_get(session_id, sip_path, WEB_OPTIONAL), "VoIP readback"
+        client.bbfdm_get(session_id, VOICE_SIP_PATH, WEB_OPTIONAL), "VoIP readback"
     )
     _emit(on_log, "成功：语音配置已下发并完成 SIP 路径回读")
     return responses
@@ -774,15 +773,14 @@ def _collect_parameter_values(payload: Any, *names: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(values))
 
 
-def _bool_parameter(payload: Any, *names: str) -> bool:
+def _bool_parameter(payload: Any, *names: str) -> bool | None:
     value = _find_parameter(payload, *names)
-    if value is _MISSING or value is None:
+    text = str(value).strip().casefold()
+    if text in {"1", "true", "yes", "on", "enable", "enabled"}:
+        return True
+    if text in {"0", "false", "no", "off", "disable", "disabled"}:
         return False
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().casefold() in {
-        "1", "true", "yes", "on", "enable", "enabled",
-    }
+    return None
 
 
 def query_voice_status(
@@ -892,9 +890,14 @@ def query_voice_status(
     return settings
 
 
-def _management_server_payload(settings: DutTr069Settings) -> dict[str, Any]:
+def _management_server_payload(
+    settings: DutTr069Settings, write_fields: frozenset[str] | None = None
+) -> dict[str, Any]:
     supported = set(settings.supported_fields)
-    allowed = lambda field: not supported or field in supported
+
+    def allowed(field):
+        return (write_fields is None or field in write_fields) and (not supported or field in supported)
+
     values: dict[str, Any] = {}
     if allowed("periodic_inform_enabled"):
         values["PeriodicInformEnable"] = bool(settings.periodic_inform_enabled)
@@ -1003,8 +1006,21 @@ def configure_tr069(
     stop_requested: Callable[[], bool] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     inform_timeout: float = 60.0,
+    write_fields: frozenset[str] | None = None,
 ) -> dict[str, Any]:
-    values = _management_server_payload(settings)
+    values = _management_server_payload(settings, write_fields)
+    if write_fields is not None:
+        if not values:
+            raise UbusError("未选择有效的 TR069 配置项")
+        if settings.manual_inform and not settings.supported_fields:
+            current = _query_payload(
+                client, session_id, MANAGEMENT_SERVER_PATH,
+                on_log=on_log, action="TR069 manual Inform preflight",
+            )
+            if not _parameter_present(current, f"{VENDOR_PREFIX}ManualInformStage", "ManualInformStage"):
+                raise UbusError("当前 DUT 未报告手动 Inform 能力，未下发配置")
+        if stop_requested is not None and stop_requested():
+            raise InterruptedError("用户已请求停止，未下发 TR069 配置")
     response = _set_and_log(client, session_id, MANAGEMENT_SERVER_PATH, values, on_log)
     _emit(on_log, f"TX UBUS bbfdm.get path={MANAGEMENT_SERVER_PATH}")
     readback_response = client.bbfdm_get(session_id, MANAGEMENT_SERVER_PATH, WEB_OPTIONAL)

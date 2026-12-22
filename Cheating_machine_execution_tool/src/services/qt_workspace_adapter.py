@@ -35,6 +35,7 @@ from src.services.qt_project_wizard_service import QtProjectWizardService, WIZAR
 from src.services.project_store import WizardCreateError
 from src.services.qt_power_setup import OPERATIONS as POWER_SETUP_OPERATIONS
 from src.services.qt_workspace_chat import WORKSPACE_CHAT_OPERATIONS
+from src.services.qt_version_tasks import advance as advance_version_tasks
 from src.services.qt_window_state import (MODULE_WINDOW_NAMES, read_dut_window_state, read_module_window_sizes,
     read_window_placement, save_window_placement)
 
@@ -58,6 +59,8 @@ PLATFORM_CONFIG_OPERATIONS = {
     'platform_binding_cancel': 'cancel_binding',
     'platform_trial_start': 'start_trial',
     'platform_notifications_set': 'set_notifications',
+    'platform_notification_network_open': 'network_open',
+    'platform_notification_network_save': 'network_save',
     'platform_direct_set': 'set_direct',
     'platform_trial_state': 'trial_state',
 }
@@ -759,6 +762,12 @@ class QtWorkspaceAdapter:
         if execution is not None and not execution.ready_to_close:
             raise ValueError('测试业务仍在安全收尾，项目未关闭')
         self._settle_close_draft(context, choice)
+        if execution is not None and execution.feishu_notifications.service is not None:
+            if not execution.closing:
+                execution.begin_close()
+            if execution.feishu_notifications.busy:
+                self._project_closes[project_id] = choice
+                return
         if not self._service.prepare_project_close(context) or self._cancel_history(project_id):
             self._project_closes[project_id] = choice
             return
@@ -1006,6 +1015,9 @@ class QtWorkspaceAdapter:
             if identifier is None:
                 continue
             payload = dict(adapters=list(self._inventory_adapters), ports=list(self._inventory_ports), errors=list(errors))
+            if errors:
+                # A retained list may come from a previous scan. Report only freshly read candidates.
+                payload['updated'] = tuple(key for key in ('ports', 'adapters') if getattr(reading, key) is not None)
             self.results.put_nowait(ProjectCommandResult(identifier, operation, project_id, payload=payload))
 
     def _poll_inventory(self):
@@ -1158,7 +1170,7 @@ class QtWorkspaceAdapter:
                 except Exception:
                     error = ('保存报告失败，请核对项目存储目录后重试' if operation == 'history_material_report_save' else
                              '项目历史暂时无法读取，请核对数据库后重试')
-            if operation in ('channel_evidence', 'platform_peer_check'):
+            if operation in ('channel_evidence', 'platform_peer_check', 'platform_notification_network_open'):
                 if operation == 'platform_peer_check' and error:
                     self._emit('[项目路由] ' + error, 'WARN')
                 self.results.put_nowait(ProjectCommandResult(identifier, operation, project.project_id if project else '', error, page))
@@ -1373,7 +1385,9 @@ class QtWorkspaceAdapter:
             project_id, kind = args[:2]
             if self._closing.is_set() or project_id in self._project_closes:
                 raise ValueError('项目正在关闭，请重新打开后再编辑远程配置。')
-            workspace_only = operation in ('platform_configuration_open', 'platform_peer_edit', 'platform_peer_check', 'platform_peer_save')
+            workspace_only = operation in ('platform_configuration_open', 'platform_peer_edit', 'platform_peer_check',
+                                           'platform_peer_save', 'platform_notification_network_open',
+                                           'platform_notification_network_save')
             context = None if not project_id and workspace_only else self._context(project_id)
             execution = self._executions.get(project_id)
             if operation in ('platform_configuration_save', 'platform_binding_start', 'platform_trial_start') and (
@@ -1620,8 +1634,8 @@ class QtWorkspaceAdapter:
         if operation == 'confirm_execution':
             if self._closing.is_set():
                 raise ValueError('工作区正在退出，本次测试未启动')
-            self._execution(context).confirm(args[1])
-            return context.identity.project_id
+            job_id = self._execution(context).confirm(args[1])
+            return context.identity.project_id, job_id
         if operation == 'cancel_confirmation':
             self._execution(context).discard_confirmation(args[1])
             return context.identity.project_id
@@ -1893,6 +1907,8 @@ class QtWorkspaceAdapter:
                 record = (next((row for row in records if row.get('owner') == project.run_id), {})
                           if execution and project.run_id in execution.jobs else latest)
                 project = replace(project, started_text=_started_text(record),
+                                  task_operation=record.get('operation', '') if project.run_id in
+                                  (record.get('owner'), record.get('run_id')) else '',
                                   finished_text=_started_text(record, finished=True),
                                   history_job=record.get('owner', '') if project.run_id in
                                   (record.get('owner'), record.get('run_id')) else '')
@@ -2086,6 +2102,7 @@ class QtWorkspaceAdapter:
                 for project_id, chat in self._ai_chats.items():
                     if not self._closing.is_set() and project_id not in self._project_closes:
                         chat.finish_intent()
+                        advance_version_tasks(chat)
                 if self._workspace_chat is not None and not self._closing.is_set():
                     self._workspace_chat.poll()
                 if self._model_settings is not None:
@@ -2166,11 +2183,12 @@ class QtWorkspaceAdapter:
                         continue
                     if operation in PLATFORM_CONFIG_OPERATIONS:
                         project_id = args[0]
-                        if operation == 'platform_peer_check':
+                        if operation in ('platform_peer_check', 'platform_notification_network_open'):
                             context = self._context(project_id) if project_id else None
                             if project_id in self._project_closes or self._closing.is_set():
                                 raise ValueError('项目正在关闭，请稍后检查连接')
-                            future = self._history_reader.submit(self._platform_settings().peer_check, context, args[1])
+                            handler = getattr(self._platform_settings(), PLATFORM_CONFIG_OPERATIONS[operation])
+                            future = self._history_reader.submit(handler, context, args[1])
                             self._history_reads[identifier] = (operation, context.identity if context else None, threading.Event(), future)
                             deferred = True
                             continue
@@ -2264,6 +2282,8 @@ class QtWorkspaceAdapter:
                         payload = value
                     elif operation == 'prepare_execution':
                         payload, project_id = value, value.project_id
+                    elif operation == 'confirm_execution':
+                        project_id, payload = value
                     elif operation == 'job_stop_active':
                         payload, project_id = value, args[0]
                     elif operation in ('pipeline_status', 'single_power_options') or operation.startswith(('tool_', 'configuration_', 'channels_editor_', 'serial_', 'dut_', 'upgrade_', 'parameter_', 'onu_')):

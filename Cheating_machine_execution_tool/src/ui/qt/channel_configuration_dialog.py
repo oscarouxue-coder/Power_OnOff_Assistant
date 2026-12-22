@@ -228,7 +228,7 @@ class ChannelConfigurationDialog(QDialog):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(*((0, 0, 0, 0) if embedded else (16, 14, 16, 14)))
         if not embedded:
-            outer.addWidget(ModuleHeader(self, 'settings'))
+            outer.addWidget(ModuleHeader(self, 'topology'))
         globals_card = card()
         form = QHBoxLayout(globals_card)
         form.setContentsMargins(9, 6, 9, 6)

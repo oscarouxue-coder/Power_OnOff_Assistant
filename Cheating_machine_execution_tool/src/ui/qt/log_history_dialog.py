@@ -42,7 +42,7 @@ class HistoryResultFilesDialog(QDialog):
         available = self.screen().availableGeometry()
         self.resize(min(760, int(available.width() * .94)), min(390, int(available.height() * .90)))
         layout = QVBoxLayout(self)
-        layout.addWidget(ModuleHeader(self, 'projects'))
+        layout.addWidget(ModuleHeader(self, 'report'))
         batch = label('任务 ' + job[:8], 'section')
         batch.setToolTip(job)
         layout.addWidget(batch)
@@ -187,7 +187,7 @@ class SavedMaterialReportsDialog(QDialog):
         available = self.screen().availableGeometry()
         self.resize(min(850, int(available.width() * .94)), min(660, int(available.height() * .90)))
         layout = QVBoxLayout(self)
-        layout.addWidget(ModuleHeader(self, 'projects'))
+        layout.addWidget(ModuleHeader(self, 'report'))
         self.reports = QListWidget()
         self.reports.setAccessibleName('已保存留存报告')
         self.body = QPlainTextEdit()
@@ -237,7 +237,7 @@ class LogHistoryDialog(QDialog):
         self.resize(min(1050, int(available.width() * .94)), min(680, int(available.height() * .90)))
 
         layout = QVBoxLayout(self)
-        bar = ModuleHeader(self, 'clock')
+        bar = ModuleHeader(self, 'history')
         heading = bar.actions
         heading.addWidget(label('来源'))
         self.source = QComboBox()

@@ -527,13 +527,16 @@ class DutMainLogFilterTests(unittest.TestCase):
     def test_real_core_query_logs_are_filtered_without_changing_query_results(self):
         from src.core.dut_wifi_config import query_wifi_status
         from test_dut_wifi_config import _FakeWifiClient
-        for band in ('2.4G', '5G'):
+        for band in ('2.4G', '5G', '6G'):
             with self.subTest(band=band):
                 client = _FakeWifiClient()
                 logs = []
                 result = query_wifi_status(client, 'session', band, on_log=logs.append)
                 self.assertEqual(result.band, band)
-                self.assertIsNotNone(result.peer_radio)
+                if band == '6G':
+                    self.assertIsNone(result.peer_radio)
+                else:
+                    self.assertIsNotNone(result.peer_radio)
                 self.assertTrue(all(call[0] == 'get' for call in client.calls))
                 for body in logs:
                     shown = format_main_log_message(dut_message(body))

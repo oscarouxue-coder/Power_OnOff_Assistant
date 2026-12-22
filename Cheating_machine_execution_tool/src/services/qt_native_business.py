@@ -1,9 +1,10 @@
 """One explicit local business request, frozen target set and original job receipt."""
 import re
 
-from src.models.ai_session_scope import DUT_PREFIX, dut_labels, source_identity
+from src.models.ai_session_scope import DUT_PREFIX, dut_label, dut_labels, source_identity
 from src.models.ai_actions import ActionAssessment
 from src.models.ai_diagnostics import DiagnosticTarget
+from src.models.dut_config_models import DUT_WIFI_BANDS
 from src.services.ai_chat_targets import fingerprint as target_fingerprint, same_thread
 from src.models.capabilities import CapabilityError, object_schema
 from src.services.ai_capability_adapter import AiCapabilityAdapter, FAST_CAPABILITIES
@@ -20,6 +21,7 @@ BUSINESS_OPERATIONS = {'查询版本': 'query_device_version', '固件升级': '
                '查询TELNET': 'dut.telnet.query', '开启TELNET': 'dut.telnet.enable',
                '查询2.4G': 'dut.wifi_2g.query', '配置2.4G': 'dut.wifi_2g.configure',
                '查询5G': 'dut.wifi_5g.query', '配置5G': 'dut.wifi_5g.configure',
+               '查询6G': 'dut.wifi_6g.query', '配置6G': 'dut.wifi_6g.configure',
                '查询语音': 'dut.voice.query', '配置语音': 'dut.voice.configure',
                '查询TR069': 'dut.tr069.query', '配置TR069': 'dut.tr069.configure'}
 _CHANNELS = rf'{DUT_PREFIX}\s*[0-9]+(?:\s*[、,，和与及]\s*{DUT_PREFIX}\s*[0-9]+)*'
@@ -416,6 +418,26 @@ class QtNativeBusinessAdapter(AiCapabilityAdapter):
         lines = [f"原任务 {row['job_id']} · {row['state']} · {row.get('stage', '')}"]
         result = row.get('result') or {}
         if isinstance(result, dict):
+            operation = row['capability_id'].split('.')
+            if (len(operation) == 3 and operation[0] == 'dut' and operation[1] in DUT_WIFI_BANDS
+                    and operation[2] in ('query', 'configure')):
+                band = DUT_WIFI_BANDS[operation[1]]
+                summaries = []
+                for item in result.get('items', ()):
+                    status = item.get('settings')
+                    detail = item.get('message', '')
+                    if status:
+                        detail = (f"SSID {status['ssid_index']} · {status['ssid']} · {status['security_mode']} · "
+                                  f"信道 {status['channel']} · {status['channel_bandwidth']} · "
+                                  f"{status['operating_mode']} · 功率 {status['transmit_power']}%")
+                    elif item.get('ssid'):
+                        detail = f"{item['ssid']} · {detail}"
+                    if 'channel' in item:
+                        summaries.append(f"{dut_label(item['channel'])} · {band} WiFi · {detail}")
+                if summaries:
+                    return '\n'.join(summaries)
+                if result.get('error'):
+                    return str(result['error'])
             if row['capability_id'] == 'dut.wan.query':
                 for item in result.get('items', ()):
                     lines.append('WAN 连接：' + ('、'.join(item.get('connection_names', ())) or item.get('message', '无连接')))

@@ -112,6 +112,9 @@ class PlatformConfigurationDialog(QDialog):
         self.cancel_binding_action = menu.addAction('取消当前绑定', self.cancel_binding)
         self.trial_action = menu.addAction('发送飞书测试消息…', self.start_trial)
         self.trial_action.setVisible(kind == 'feishu')
+        self.network_action = menu.addAction('通知网络设置…', self.open_notification_network)
+        self.network_action.setVisible(kind == 'feishu')
+        self.network_editor = None
         self.notify_action = menu.addAction('启用飞书挂测通知…', self.change_notifications)
         self.notify_action.setVisible(kind == 'feishu')
         self.direct_actions = {}
@@ -131,7 +134,7 @@ class PlatformConfigurationDialog(QDialog):
         self._sync()
 
     def _sync(self):
-        settling = self.request is not None or self.trial_busy
+        settling = self.request is not None or self.trial_busy or self.network_editor is not None
         editable = not settling and self.view is not None and not self.view['blocked'] and not self.binding
         for field in self.fields.values():
             field.setEnabled(editable)
@@ -139,6 +142,7 @@ class PlatformConfigurationDialog(QDialog):
         peer_available = not settling and self.binding is None and self.view is not None
         self.peer_check.setEnabled(peer_available)
         self.peer_edit.setEnabled(peer_available and self.view['values'] == self._values())
+        self.network_action.setEnabled(self.kind == 'feishu' and peer_available)
         changed = self.view is not None and self.view['values'] != self._values()
         self.bind_button.setText('确认群绑定…' if self.binding and self.binding['candidate'] else '开始绑定群…')
         self.bind_button.setEnabled(not settling and (bool(self.binding['candidate']) if self.binding else editable and not changed))
@@ -232,7 +236,7 @@ class PlatformConfigurationDialog(QDialog):
             self._binding_request('platform_binding_state')
         elif self.trial_busy:
             self._binding_request('platform_trial_state')
-        elif self._closing_since is not None and self.request is None and self.peer_editor is None:
+        elif self._closing_since is not None and self.request is None and self.peer_editor is None and self.network_editor is None:
             if not self._slow_close and monotonic() - self._closing_since >= 15:
                 self._slow_close = True
                 self.timer.setInterval(2000)
@@ -333,6 +337,21 @@ class PlatformConfigurationDialog(QDialog):
         if answer == QMessageBox.StandardButton.Yes:
             self._binding_request('platform_trial_start', self.view['revision'], trial)
 
+    def open_notification_network(self):
+        if self.network_action.isEnabled():
+            self.feedback.setText('正在读取飞书通知网络设置…', state='running')
+            self._binding_request('platform_notification_network_open')
+
+    def _save_notification_network(self, revision, mode, guid):
+        self._binding_request('platform_notification_network_save', revision, mode, guid)
+
+    def _network_finished(self, result):
+        self.network_editor.deleteLater()
+        self.network_editor = None
+        if result != QDialog.DialogCode.Accepted:
+            self.feedback.setText('已取消修改飞书通知网络设置。', state='stopped')
+        self._sync()
+
     def change_direct(self, channel):
         action, title = self.direct_actions[channel]
         if not action.isEnabled():
@@ -372,6 +391,9 @@ class PlatformConfigurationDialog(QDialog):
             return
         self.request = None
         if result.error:
+            if result.operation == 'platform_notification_network_save' and self.network_editor is not None:
+                self.network_editor.save_error(result)
+                return
             if result.operation == 'platform_peer_save' and self.peer_editor is not None:
                 for feedback in (self.feedback, self.peer_editor.feedback):
                     feedback.show_result_error(result)
@@ -387,6 +409,19 @@ class PlatformConfigurationDialog(QDialog):
             self.close_after_cancel = False
             self.workspace.blocker_review.inline(self, result, self.project_id)
             self._sync()
+            return
+        if result.operation == 'platform_notification_network_open':
+            from src.ui.qt.feishu_notification_network_dialog import FeishuNotificationNetworkDialog
+            self.network_editor = FeishuNotificationNetworkDialog(self, result.payload)
+            self.network_editor.save_requested.connect(self._save_notification_network)
+            self.network_editor.finished.connect(self._network_finished)
+            self.network_editor.open()
+            self._sync()
+            return
+        if result.operation == 'platform_notification_network_save':
+            mode = self.network_editor.mode.currentText()
+            self.network_editor.accept()
+            self.feedback.setText(f"已保存飞书通知网络设置 · {mode} · 待补发 {result.payload['pending']} 条", state='completed')
             return
         if result.operation == 'platform_peer_edit':
             from src.ui.qt.peer_configuration_dialog import PeerConfigurationDialog
@@ -449,7 +484,7 @@ class PlatformConfigurationDialog(QDialog):
             self._sync()
 
     def _can_close(self):
-        if self.request is not None or self.trial_busy:
+        if self.request is not None or self.trial_busy or self.network_editor is not None:
             return False
         if self.binding is not None:
             self.close_after_cancel = True

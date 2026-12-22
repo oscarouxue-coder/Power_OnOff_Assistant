@@ -27,7 +27,7 @@ class AiCaseDialog(QDialog):
         self.rows = {}
 
         layout = QVBoxLayout(self)
-        bar = ModuleHeader(self, 'projects')
+        bar = ModuleHeader(self, 'cases')
         header = bar.actions
         self.refresh_button = button('刷新案例', self._refresh)
         header.addWidget(self.refresh_button)

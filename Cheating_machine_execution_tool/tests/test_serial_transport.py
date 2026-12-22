@@ -302,6 +302,8 @@ class SerialTransportTests(unittest.TestCase):
         self.assertFalse(SerialSettings("COM1").rtscts)
 
     def test_single_reader_matches_marker_across_chunks_and_close_is_idempotent(self):
+        from qt_execution_fakes import install_native_fixture_locks
+        install_native_fixture_locks(self)
         created = []
 
         def factory(**kwargs):
@@ -322,6 +324,8 @@ class SerialTransportTests(unittest.TestCase):
         self.assertTrue(created[0].closed)
 
     def test_manager_locks_manual_writer_while_upgrade_controls_port(self):
+        from qt_execution_fakes import install_native_fixture_locks
+        install_native_fixture_locks(self)
         manager = SerialSessionManager()
         fake = FakeSerial()
         original = PySerialSession.__init__

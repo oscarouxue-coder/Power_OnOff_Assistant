@@ -1,0 +1,53 @@
+"""Assertions called inside the existing isolated native Qt chat probe."""
+from dataclasses import replace
+import json
+
+
+def check_password_prompt(case, dialog, view, actions):
+    from src.services.chat_business_inputs import PASSWORD_REPLY
+    field = dialog.business_password
+    case.assertFalse(field.isVisible())
+    dialog.finish_send_preview(1)
+    prompting = replace(view, business_input_token='fixture-ticket', business_password_pending=True)
+    dialog.show_view(prompting)
+    case.app.processEvents()
+    case.assertTrue(field.isVisible() and field.isEnabled())
+    case.assertFalse(dialog.submit_password_button.isEnabled())
+    case.assertEqual(field.echoMode(), field.EchoMode.Password)
+    case.assertGreater(field.width(), 80)
+    case.assertFalse(field.geometry().intersects(dialog.submit_password_button.geometry()))
+    secret = 'temporary-fixture-secret'
+    field.setText(secret)
+    eye = next(a for a in field.actions() if a.objectName() == 'PasswordVisibility')
+    eye.trigger()
+    case.assertEqual(field.echoMode(), field.EchoMode.Normal)
+    dialog.show_view(prompting)
+    case.assertEqual(field.text(), secret)
+    dialog.composer.setPlainText('查询进度')
+    count = len(actions)
+    dialog.submit_password_button.click()
+    case.assertEqual(len(actions), count + 1)
+    case.assertEqual(actions[-1], ('ai_chat_send', (view.selected, '/补参 fixture-ticket ' + PASSWORD_REPLY + json.dumps(secret))))
+    case.assertEqual(field.text(), '')
+    case.assertEqual(field.echoMode(), field.EchoMode.Password)
+    case.assertEqual(dialog.composer.toPlainText(), '查询进度')
+    dialog.begin_send_preview(2, view.selected, actions[-1][1][1])
+    case.assertNotIn(secret, dialog.transcript.toPlainText())
+    dialog.finish_send_preview(2)
+    dialog.composer.clear()
+    field.setText(secret)
+    dialog.show_view(replace(prompting, business_input_token='changed-ticket'))
+    case.assertEqual(field.text(), '')
+    field.setText(secret)
+    dialog.composer.setPlainText('密码=' + secret)
+    dialog.show_view(view)
+    case.assertTrue(field.isHidden() or dialog.password_row.isHidden())
+    case.assertEqual(field.text(), '')
+    case.assertEqual(dialog.composer.toPlainText(), '')
+    count = len(actions)
+    dialog.composer.setPlainText('密码=' + secret)
+    dialog.send_button.click()
+    case.assertEqual(len(actions), count)
+    case.assertNotIn(secret, dialog.transcript.toPlainText())
+    dialog.composer.clear()
+    case.assertNotIn(secret, repr((dialog.input_drafts, dialog.pending_inputs)))

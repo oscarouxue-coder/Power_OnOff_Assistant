@@ -115,9 +115,9 @@ _TEXT_FAILURE = re.compile(
 _DUT_PREFIX = re.compile(r'^\[DUT配置\](?= |\[)')
 _DUT_MESSAGE = re.compile(r'^\[DUT配置\](?:\[[^\]\r\n]+\])* (?P<body>[^\r\n]*)')
 _DUT_DETAILS = tuple(re.compile(pattern) for pattern in (
-    r'RX UBUS Device\.WiFi\.(?:X_SDMC_(?:Mapping_2G|Mapping_5G|DualBandEnable)|'
+    r'RX UBUS Device\.WiFi\.(?:X_SDMC_(?:Mapping_2G|Mapping_5G|Mapping_6G|DualBandEnable)|'
     r'(?:SSID|Radio)\.(?:\d+\.)?|AccessPoint\.(?:\d+\.(?:Security\.)?)?)：\{.*\}',
-    r"RX UBUS (?:2\.4G|5G) WiFi当前状态：DutWifiSettings\(band='(?:2\.4G|5G)', .*peer_radio=None\)",
+    r"RX UBUS (?:2\.4G|5G|6G) WiFi当前状态：DutWifiSettings\(band='(?:2\.4G|5G|6G)', .*peer_radio=None\)",
     r"RX UBUS 双频Radio当前状态：(?:2\.4G|5G)=DutWifiRadioSettings\(band='(?:2\.4G|5G)', .*\)，"
     r"(?:2\.4G|5G)=DutWifiRadioSettings\(band='(?:2\.4G|5G)', .*\)",
     r'RX UBUS WAN 完整信息：\[.*\]',

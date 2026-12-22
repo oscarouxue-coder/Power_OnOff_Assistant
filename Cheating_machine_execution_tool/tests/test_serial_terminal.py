@@ -43,6 +43,8 @@ class QuietSerial:
 class SerialTerminalCloseTests(unittest.TestCase):
     def setUp(self):
         install_offscreen_windows(self)
+        from qt_execution_fakes import install_native_fixture_locks
+        install_native_fixture_locks(self)
         gc.collect()
         self.addCleanup(self._collect_tk)
         self.temp = tempfile.TemporaryDirectory()

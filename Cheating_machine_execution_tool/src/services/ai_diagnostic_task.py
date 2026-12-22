@@ -38,7 +38,7 @@ def outcome(result):
     if any(r.get('dispatched') is False for r in items):
         return '未下发'
     if any(r.get('action_state') in ('failed', 'unknown', 'blocked', 'cancelled', 'rejected') or
-           r.get('error') or r.get('status') in ('blocked', 'skipped', 'unknown', '待核对',
+           r.get('error') or r.get('status') in ('blocked', 'skipped', 'unknown', '待核对', 'failed', 'cancelled', 'not_executed',
                                                   'rejected_or_cancelled') for r in items):
         return '受阻或结果待核对'
     if any(r.get('dispatched') is True for r in items):
@@ -70,6 +70,8 @@ class DiagnosticTask:
                        "checks": saved.get("checks", [])[-12:],
                        "corrections": saved.get("corrections", [])[-7:] + [question[:4000]],
                        "state": "处理中", "reason": ""}
+        if saved.get('assessment'):
+            self.memory['assessment'] = saved['assessment']
 
     def snapshot(self):
         return dict(self.memory, rounds=self.rounds, calls=self.calls)

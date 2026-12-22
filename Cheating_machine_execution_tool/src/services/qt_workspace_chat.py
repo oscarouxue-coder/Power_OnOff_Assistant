@@ -128,11 +128,23 @@ def workspace_read_question(text):
                  and not re.search(r'修改|改成|保存到|更新|删除|密码', text)))
 
 
+def power_request_mode(text):
+    """Cap the authority of a model-selected launch using the original wording."""
+    phrase = re.sub(r'\s+', '', text)
+    if re.search(r'先别|不要|暂不|不用|不想|能否不|别帮我|如何|怎么|假设|假如|翻译|如果|还缺|条件|是否具备|核对|检查|判断|看看|看一下', phrase):
+        return 'readiness'
+    if re.search(r'能不能|可不可以|能否|可以|是否|能(?=帮|替|请|现在|启动|开始|进行|执行|跑|开关机|挂测)|吗|么|[?？]', phrase):
+        return 'preview' if re.search(r'帮我|替我|麻烦你|请你', phrase) else 'readiness'
+    return 'command'
+
+
 def explicit_power_start(text, target):
     """Only a direct request can submit a power job without an operator preview."""
     for name in (target.project_id, target.name):
         if name:
             text = text.replace(name, '当前项目')
+    if power_request_mode(text) != 'command':
+        return False
     parts = re.split(r'[，,。！!\n]+', text.strip().strip('。！!？?'))
     ready = r'(?:样机|环境|接线|线路|配置|我|已经|已|都|准备|连接|搭建|接|保存|完成|好了|好|了|到位)+'
     if any(not re.fullmatch(ready, part.strip()) for part in parts[:-1]):
@@ -140,9 +152,9 @@ def explicit_power_start(text, target):
     target_words = r'(?:当前项目|这个项目|该项目|本项目|项目|在|对|给|从|的|上|按当前配置|按已保存配置|按配置|用当前配置|DUT\d{1,2}|通道\d{1,2}|、|和|与)'
     verbs = r'(?:启动|开始|执行|发起|进行|跑起来|跑)'
     operation = r'(?:开关机(?:测试|挂测|循环|老化)?|上下电循环(?:测试)?|挂测)'
-    qualifiers = r'(?:请|你|能否|可以|能|帮我|麻烦|给我|我要|我想|想要|现在|马上|立即|直接|一下|先|' + target_words + r')*'
+    qualifiers = r'(?:请|你|帮我|麻烦|给我|我要|我想|想要|现在|马上|立即|直接|一下|先|' + target_words + r')*'
     return bool(re.fullmatch(qualifiers + r'(?:' + verbs + qualifiers + operation + r'|' + operation +
-                             qualifiers + verbs + r')(?:一下|吗|好吗|吧|了)?', re.sub(r'\s+', '', parts[-1]), re.I))
+                             qualifiers + verbs + r')(?:一下|吧|了)?', re.sub(r'\s+', '', parts[-1]), re.I))
 
 
 def temporary_project_query(text):
@@ -841,6 +853,16 @@ class WorkspaceChat:
         projects = tuple(p for p in self.projects() if p.project_id in self.host._service.projects.opened
                          and p.project_id not in self.host._project_closes)
         _, named = project_match(text, projects)
+        power_mode = 'command'
+        if kind == 'power' and row.get('engine') != 'zcode':
+            original = text
+            for project in named:
+                if project.name:
+                    original = original.replace(project.name, '当前项目')
+            power_mode = power_request_mode(original)
+            if power_mode == 'readiness':
+                kind = 'readiness'
+                self.host._emit('[AI助手] 仅核对挂测启动条件，不提交启动请求。')
         temporary = kind == 'project' and temporary_project_query(text)
         if kind.startswith('skill.') or kind == 'power_rounds':
             named = self.skills.named_projects(text, projects)
@@ -965,7 +987,7 @@ class WorkspaceChat:
                       operation_state='forwarding',
                       forwarded_project=target.project_id if kind == 'project' else '', **metadata)
         if kind == 'power':
-            if row.get('engine') != 'zcode' and self.permission(identifier)[0] == FULL:
+            if row.get('engine') != 'zcode' and power_mode == 'command' and self.permission(identifier)[0] == FULL:
                 if not request_id or not explicit_power_start(text, target):
                     self._message(identifier, 'assistant', '请明确说明是否现在启动目标项目的开关机挂测。', 'workspace_local')
                     return self.snapshot()
@@ -1006,6 +1028,14 @@ class WorkspaceChat:
         row = self._row(identifier)
         if identifier != self.selected:
             raise ValueError('会话已切换。')
+        # A pending or expired local envelope never belongs to a setup draft,
+        # another project question, a model request, or ordinary chat history.
+        if text.lstrip().startswith('/补参'):
+            pending = self._business_input(row)
+            if pending:
+                manager, req = pending
+                manager.local(req.root, text.lstrip())
+            return
         if project_question is not None:
             if (not isinstance(project_question, ProjectQuestion) or row.get('active_link') != project_question.project
                     or row.get('links', {}).get(project_question.project) != project_question.session
@@ -1047,8 +1077,6 @@ class WorkspaceChat:
             manager, req = pending
             if manager.local(req.root, text):
                 return
-        if text.lstrip().startswith('/补参'):
-            return
         text = text.strip()
         if not 1 <= len(text) <= 32768:
             raise ValueError('请输入 1 至 32768 字符')
@@ -1073,6 +1101,31 @@ class WorkspaceChat:
             return self.snapshot()
         if identifier in self.pending:
             raise ValueError('上一轮仍在执行。')
+        if (row.get('engine') != 'zcode' and not row.get('public_target') and not row.get('setup_id')
+                and not row.get('pending_project_choices') and not row.get('round_choice')):
+            from src.services.qt_version_tasks import control, batch_request
+            project = row.get('project')
+            child = (row.get('links') or {}).get(project)
+            continuation = False
+            if (child and project in self.host._service.projects.opened and project not in self.host._project_closes
+                    and re.fullmatch(r'(?:DUT|通道|CH)?\s*\d{1,2}(?:[、,，]\s*(?:DUT|通道|CH)?\s*\d{1,2})*', text, re.I)):
+                chat = self.host._project_chat(self.host._context(project))
+                execution = chat.store.chat(child).get('thread_execution', child)
+                continuation = bool(chat.store.chat(execution).get('version_choice'))
+            if continuation or batch_request(text) or (child and control(text)):
+                request_id = uuid4().hex
+                self._message(identifier, 'user', text, 'workspace_local',
+                              workspace_request_id=request_id, context_usage=None)
+                previous = self.applying
+                self.applying = identifier, SimpleNamespace(request_id=request_id, usage=None,
+                    binding=(None, None, project), profile=None, generation=generation)
+                try:
+                    return self._business(row, text, 'project', request_id=request_id)
+                except (ValueError, OSError) as error:
+                    self._message(identifier, 'system', str(error), 'error', operation_state='failed')
+                    raise
+                finally:
+                    self.applying = previous
         if row.get('pending_project_choices') and (row.get('engine') == 'zcode' or not self._profile()):
             chosen = self._operator_choice(text, row['pending_project_choices'])
             if chosen:
@@ -1223,6 +1276,8 @@ class WorkspaceChat:
 
     def _apply(self, row, turn, decision):
         identifier, action = row['id'], decision.action
+        if action == 'power_preview' and not turn.candidates and power_request_mode(turn.text) == 'readiness':
+            return self._business(row, turn.text, 'power')
         if action == 'clarify':
             self._message(identifier, 'assistant', decision.text, 'workspace_local', operation_state='waiting_input')
             self._updated_transcripts.add(identifier)
@@ -1925,6 +1980,7 @@ class WorkspaceChat:
                                  writable=bool(selected and (not selected.get('setup_id') or selected.get('setup_paused') or setup)),
                                  ordinary_chat=True, deleted=deleted,
                                  business_input_token=business_input[1].token if business_input else '',
+                                 business_password_pending=bool(business_input and business_input[1].wants_password),
                                  project_question=project_question,
                                  project_permission=mode if revision else '', permission_revision=revision,
                                  web_search_enabled=web_enabled, web_search_revision=web_revision,

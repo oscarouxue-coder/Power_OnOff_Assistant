@@ -90,12 +90,20 @@ class QtDiagnosticMonitor(AiMonitorService):
             return any(self.get(key)['target']['channel'] == channel and self.collection_status(key)['enabled']
                        for key in self.running)
 
-    def before_dispatch(self, identifier, name, target, stop):
-        super().before_dispatch(identifier, name, target, stop)
+    def _require_live_event(self, identifier):
         report_id = self.get(identifier)['report_id']
         incident = self.store.report(report_id).get('incident')
-        if not self.diagnostic.run_active or (incident and incident.get('recovered')):
-            raise ValueError('事件随后已恢复或批次已结束，继续分析留存材料')
+        reason = self.diagnostic.retained_reason(report_id)
+        if reason or not self.diagnostic.run_active or (incident and incident.get('recovered')):
+            raise ValueError((reason or '事件随后已恢复或批次已结束') + '，继续分析留存材料')
+
+    def execute(self, identifier, name, arguments, stop, executor):
+        self._require_live_event(identifier)  # Network/PC queries do not pass through action review.
+        return super().execute(identifier, name, arguments, stop, executor)
+
+    def before_dispatch(self, identifier, name, target, stop):
+        super().before_dispatch(identifier, name, target, stop)
+        self._require_live_event(identifier)
 
     def admission_profile(self):
         profile = self.refresh_selection()

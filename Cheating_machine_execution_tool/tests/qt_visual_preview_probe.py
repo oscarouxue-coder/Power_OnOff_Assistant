@@ -4,6 +4,7 @@ import os
 from itertools import combinations
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QTextDocumentFragment
@@ -545,6 +546,82 @@ class ProjectOverviewTests(unittest.TestCase):
         self.window.select_project(POWER)
         log.clear_display()
         self.assertEqual(log.text.toPlainText(), '')
+
+    def test_live_log_pauses_for_reading_and_keeps_scoped_error_count(self):
+        self.window.select_project(POWER)
+        log = self.window.logs
+        self.window.resize(820, 720)
+        QTest.qWait(40)
+        if not log.expanded:
+            log.toggle_expanded()
+        log.scope.setCurrentIndex(log.scope.findData(3))
+        log.clear_display()
+        QTest.qWait(40)
+        entry = LogView('14:40:00', 'INFO', POWER, self.power.name, '检查', self.power.run_id, 3)
+        log.append_batch(tuple(replace(entry, message=f'检查 {n}') for n in range(180)))
+        bar = log.text.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 10)
+        self.assertEqual(bar.value(), bar.maximum())
+        bar.setValue(bar.maximum() // 2)
+        previous = bar.value()
+        log.append_batch((entry, replace(entry, channel=4), entry))
+        QTest.qWait(20)
+        self.assertEqual(bar.value(), previous)
+        self.assertTrue(log.auto_scroll.isChecked())
+        self.assertTrue(log.latest_button.isVisible())
+        self.assertIn('新增 2 条', log.latest_button.text())
+        for button in (log.latest_button, log.clear_button, log.fold_button):
+            self.assertTrue(log.rect().contains(button.mapTo(log, button.rect().bottomRight())))
+        reading = log.text.firstVisibleBlock().text()
+        with patch.object(log, 'MAX_LINES', 182):
+            log.append_batch((entry, entry))
+        self.assertEqual(log.text.firstVisibleBlock().text(), reading)
+        self.assertIn('新增 4 条', log.latest_button.text())
+        bar.setValue(bar.maximum())
+        self.assertTrue(log.latest_button.isHidden())
+        log.append_batch((entry,))
+        self.assertEqual(bar.value(), bar.maximum())
+        cursor = log.text.textCursor()
+        end = log.text.document().characterCount() - 1
+        cursor.setPosition(end - 2)
+        cursor.setPosition(end, cursor.MoveMode.KeepAnchor)
+        log.text.setTextCursor(cursor)
+        log.append_batch((replace(entry, message='不应选中'),))
+        self.assertEqual(log.text.textCursor().selectedText(), '检查')
+        self.assertTrue(log.latest_button.isVisible())
+        log.latest_button.click()
+        self.assertFalse(log.text.textCursor().hasSelection())
+        self.assertEqual(bar.value(), bar.maximum())
+        log.auto_scroll.setChecked(False)
+        log.append_batch((entry,))
+        self.assertLess(bar.value(), bar.maximum())
+        log.latest_button.click()
+        self.assertFalse(log.auto_scroll.isChecked())
+        self.assertEqual(bar.value(), bar.maximum())
+        log.search.setText('检查')
+        log.toggle_expanded()
+        error = replace(entry, level='ERROR')
+        log.append_batch((error, replace(error, channel=4), replace(error, message='其他'),
+                          replace(error, run_id='old'), entry))
+        self.assertIn('DUT03', log.preview.text())
+        self.assertIn('关键词“检查”', log.preview.text())
+        self.assertEqual(log.error_count.text(), '新增 1 条错误')
+        self.assertTrue(log.error_count.isVisible())
+        QTest.qWait(20)
+        self.assertGreater(log.preview.width(), 20)
+        self.assertTrue(log.rect().contains(log.fold_button.mapTo(log, log.fold_button.rect().bottomRight())))
+        log.level.setCurrentText('ERROR')
+        self.assertTrue(log.error_count.isHidden())
+        self.assertIn('ERROR', log.preview.text())
+        log.append_batch((error,))
+        self.assertTrue(log.error_count.isVisible())
+        log.clear_display()
+        self.assertTrue(log.error_count.isHidden())
+        self.assertIn('暂无日志', log.preview.text())
+        log.append_batch((error,))
+        log.toggle_expanded()
+        self.assertTrue(log.error_count.isHidden())
+        self.assertFalse(log.auto_scroll.isChecked())
 
 
 class DashboardPriorityTests(unittest.TestCase):

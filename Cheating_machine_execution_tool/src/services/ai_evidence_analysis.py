@@ -41,6 +41,16 @@ _ALIASES = (
 _COMMON = frozenset(("分析", "本次", "异常", "问题", "原因", "排查", "为什么", "一下", "请问", "看看", "怎么", "什么", "失败", "debug", "test"))
 
 
+def diagnosis_query(question, event, check_facts):
+    """Rank local material by this failure, never by an inferred cause or a prior run."""
+    fields = ('feature', 'stage', 'band', 'error_code', 'detail')
+    tokens = [str(getattr(event, field, '') or '')[:160] for field in fields]
+    # Omit raw output here. It is untrusted, can be very long, and is kept separately.
+    failed = next((row for row in reversed(check_facts or ()) if row.get('matched') is False), {})
+    tokens.extend(str(failed.get(key) or '')[:96] for key in ('command', 'expected'))
+    return ' '.join([str(question), *filter(None, tokens)])
+
+
 def query_terms(query):
     """英文/错误码保留词项，中文采用相邻双字，兼容无空格自然提问。"""
     query = str(query).casefold()

@@ -4,11 +4,67 @@ from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit,
     QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QTabBar, QVBoxLayout, QWidget)
 from src.models.ai_session_scope import dut_label
+from src.models.dut_config_models import DUT_WIFI_BANDS
 from src.models.qt_window_placement import (DUT_STATUS_DEFAULT_ROWS, DUT_STATUS_FEATURES, DUT_STATUS_MAX_ROWS,
                                              DUT_STATUS_MIN_ROWS, dut_status_rows)
 from src.ui.qt.blocker_review import FeedbackText, focus_widget
-from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
-from src.ui.qt.theme import BACKGROUND, assert_gui_thread, button, card, label
+from src.ui.qt.showcase_components import ConnectionHeader, ModuleHeader, configure_password_field
+from src.ui.qt.theme import BACKGROUND, V13_PALETTE, assert_gui_thread, button, card, label
+
+
+_INCREMENT_REQUIRED = 'WiFi 名称包含多个数字段，请选择递增位置。'
+_CONFIG_REQUIRED = '请至少填写一项需要下发的配置'
+_DUT_TITLES = {'telnet': 'Telnet', 'wan': 'WAN', 'voice': '语音', 'tr069': 'TR069',
+               **{feature: band + ' WiFi' for feature, band in DUT_WIFI_BANDS.items()}}
+_SELECTED_TARGET_STYLE = f'''
+QFrame[card="true"] {{
+    background: {V13_PALETTE.selected_background};
+    border-color: {V13_PALETTE.brand};
+}}
+QFrame[card="true"] > QCheckBox {{ color: {V13_PALETTE.selected}; font-weight: 700; }}
+'''
+
+
+def _bind_target_highlight(row, check):
+    def update_highlight(checked):
+        row.setStyleSheet(_SELECTED_TARGET_STYLE if checked else '')
+
+    update_highlight(check.isChecked())
+    check.toggled.connect(update_highlight)
+
+
+def _radio_detail(radio, info):
+    utilization = info.get('utilization')
+    usage = f'{utilization}%' if utilization is not None else '未报告'
+    power = f"{radio['transmit_power']}%" if radio.get('transmit_power') else '未报告'
+    return (
+        f"信道 {radio.get('channel') or '未报告'}（实际 {info.get('current_channel') or '未报告'}）"
+        f" · 带宽 {radio.get('channel_bandwidth') or '未报告'}（实际 {info.get('current_bandwidth') or '未报告'}）"
+        f" · 协议 {radio.get('operating_mode') or '未报告'} · 功率 {power} · 信道利用率 {usage}"
+    )
+
+
+def _wifi_detail(settings):
+    info = settings.get('wifi_info') or settings.get('wifi_6g_info') or {}
+    enabled = {True: '开启', False: '关闭'}.get(settings.get('enabled'), '未报告')
+    kind = next((s.get('kind') for s in info.get('slots', ()) if s['index'] == settings['ssid_index']), '')
+    description = ' · '.join(filter(None, (kind, enabled)))
+    detail = (
+        f"\n{settings['band']} WiFi · SSID {settings['ssid_index']}（{description}） · {settings['ssid']}"
+        f" · AP {info.get('ap_status') or '未报告'}"
+        f" · {settings.get('security_mode') or '未报告'} / {info.get('encryption') or '未报告'}"
+        f" · 最大接入 {settings.get('max_associations') or '未报告'}"
+        f"\n{_radio_detail(settings, info)}"
+    )
+    if settings['band'] != '6G':
+        dual = {True: '开启', False: '关闭'}.get(settings.get('dual_band_enabled'), '未报告')
+        peer = settings.get('peer_radio')
+        detail += f"\n双频合一 {dual} · "
+        if peer:
+            detail += f"{peer['band']} · {_radio_detail(peer, peer.get('wifi_info') or {})}"
+        else:
+            detail += '另一频段无对应 SSID 索引'
+    return detail
 
 
 class DutConfigurationDialog(QDialog):
@@ -57,12 +113,23 @@ class DutConfigurationDialog(QDialog):
         body.setProperty('moduleWorkspace', True)
         page.setWidget(body)
         tabs.addTab('Telnet')
-        for title in ('WAN', '2.4G WiFi', '5G WiFi', '语音', 'TR069'):
-            index = tabs.addTab(title)
+        for feature in DUT_STATUS_FEATURES[1:]:
+            index = tabs.addTab(_DUT_TITLES[feature])
             tabs.setTabToolTip(index, '调用原DUT业务服务')
         layout.addWidget(tabs)
-        layout.addWidget(page, 1)
+        # Only the form and targets scroll away. Keep the handle and status above the actions.
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        self.status_splitter = splitter
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(12)
+        splitter.addWidget(page)
+        layout.addWidget(splitter, 1)
         content = QVBoxLayout(body)
+        margins = content.contentsMargins()
+        splitter.setContentsMargins(margins.left(), 0, margins.right(), 0)
+        content.setContentsMargins(0, margins.top(), 0, 0)
+        self.profile_toggle = ConnectionHeader()
+        content.addWidget(self.profile_toggle)
         self.form_card = card()
         form = QFormLayout(self.form_card)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -79,24 +146,33 @@ class DutConfigurationDialog(QDialog):
             field.setMinimumWidth(0)
             form.addRow(title, field)
         content.addWidget(self.form_card)
+        self.profile_toggle.bind_panel(self.form_card, self._layout_store.dut_connection_expanded())
+        self.finished.connect(self._remember_connection_layout)
         from src.ui.qt.dut_wan_panel import DutWanPanel
         self.wan = DutWanPanel()
         content.addWidget(self.wan)
         self.wan.hide()
         from src.ui.qt.dut_wifi_panel import DutWifiPanel
         self.wifi_panels={}
-        for feature in ('wifi_2g','wifi_5g'):
+        for feature in DUT_WIFI_BANDS:
             panel=DutWifiPanel(feature)
             self.wifi_panels[feature]=panel
             content.addWidget(panel)
             panel.hide()
-            panel.dual_changed.connect(lambda checked,name=feature:self._sync_dual(name,checked))
+            if panel.peer_band:
+                panel.dual_changed.connect(lambda checked,name=feature:self._sync_dual(name,checked))
+            panel.conflict_changed.connect(self._sync_controls)
             panel.query_index_changed.connect(lambda name=feature:self._invalidate_feature(name))
+            panel.input_changed.connect(self._clear_config_prompt)
+            panel.inputs['ssid'].textChanged.connect(self._clear_increment_prompt)
+            panel.inputs['ssid_increment'].toggled.connect(self._clear_increment_prompt)
+            panel.inputs['ssid_increment_segment'].currentIndexChanged.connect(self._clear_increment_prompt)
         from src.ui.qt.dut_voice_tr069_panel import DutVoiceTr069Panel
         self.voice_tr069_panels = {}
         for feature in ('voice', 'tr069'):
             panel = DutVoiceTr069Panel(feature)
             self.voice_tr069_panels[feature] = panel
+            panel.input_changed.connect(self._clear_config_prompt)
             content.addWidget(panel)
             panel.hide()
             if feature == 'voice':
@@ -109,9 +185,6 @@ class DutConfigurationDialog(QDialog):
         tools.addWidget(self.select_all)
         tools.addWidget(self.clear_all)
         content.addLayout(tools)
-        splitter = QSplitter(Qt.Orientation.Vertical)
-        self.status_splitter = splitter
-        splitter.setChildrenCollapsible(False)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -121,25 +194,32 @@ class DutConfigurationDialog(QDialog):
         self.target_layout.addStretch()
         self.target_area.setProperty('moduleSurface', True)
         self.scroll.setWidget(self.target_area)
-        splitter.addWidget(self.scroll)
+        content.addWidget(self.scroll, 1)
         self.status = QPlainTextEdit()
         self.status.setReadOnly(True)
         self.status.setMaximumBlockCount(300)
+        # Keep padding outside the scrolling viewport so the next line doesn't peek through.
+        self.status.document().setDocumentMargin(0)
+        self.status.setStyleSheet('QPlainTextEdit { padding: 8px; }')
         self.status.setPlaceholderText('尚未查询当前 Telnet 状态')
         self.status.setAccessibleName('当前 DUT 状态')
         self.status.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         splitter.addWidget(self.status)
-        self.status.setMinimumHeight(self._status_pixels(DUT_STATUS_MIN_ROWS))
-        self.status.setMaximumHeight(self._status_pixels(DUT_STATUS_MAX_ROWS))
         splitter.setStretchFactor(0, 2)
         splitter.setStretchFactor(1, 1)
         self._status_handle = splitter.handle(1)
+        grip = QWidget(self._status_handle)
+        grip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        grip.setFixedSize(44, 4)
+        grip.setStyleSheet(f'background: {V13_PALETTE.disabled}; border-radius: 2px;')
+        handle_layout = QHBoxLayout(self._status_handle)
+        handle_layout.setContentsMargins(0, 0, 0, 0)
+        handle_layout.addWidget(grip, alignment=Qt.AlignmentFlag.AlignCenter)
         self._status_handle.setToolTip('拖动调整本页状态区高度')
         self._status_handle.setAccessibleName('当前状态高度调节条')
         self._status_handle.installEventFilter(self)
         splitter.installEventFilter(self)
         splitter.splitterMoved.connect(self._status_dragged)
-        content.addWidget(splitter, 1)
         self.feedback = FeedbackText('')
         layout.addWidget(self.feedback)
         actions = QHBoxLayout()
@@ -156,8 +236,11 @@ class DutConfigurationDialog(QDialog):
         layout.addLayout(actions)
         self.apply_snapshot(snapshot)
 
+    def _remember_connection_layout(self):
+        self._layout_store.remember_dut_connection_expanded(self.profile_toggle.isChecked())
+
     def _status_padding(self):
-        return 2 * self.status.frameWidth() + round(2 * self.status.document().documentMargin())
+        return 2 * self.status.frameWidth()
 
     def _status_pixels(self, rows):
         return rows * self.status.fontMetrics().lineSpacing() + self._status_padding()
@@ -165,14 +248,22 @@ class DutConfigurationDialog(QDialog):
     def _status_ratio_key(self):
         return f'splitters/v1/projects/{self.project_id}/dut/{self.feature}'
 
+    def refresh_typography(self):
+        # Reserve space for the target controls and one complete card on long pages.
+        self.scroll.setMinimumHeight(6 * self.scroll.fontMetrics().lineSpacing() + 12)
+        self.page_scroll.setMinimumHeight(self.scroll.minimumHeight() + self.select_all.sizeHint().height()
+                                          + self.page_scroll.widget().layout().spacing())
+        self.status.setMinimumHeight(self._status_pixels(DUT_STATUS_MIN_ROWS))
+        self.status.setMaximumHeight(self._status_pixels(DUT_STATUS_MAX_ROWS))
+        self._status_layout_timer.start(0)
+
     def _fit_status_height(self):
         if not self.isVisible() or self._dragging_status:
             return
         height = sum(self.status_splitter.sizes())
         if height <= 0:
             return
-        target_minimum = self.scroll.minimumSizeHint().expandedTo(self.scroll.minimumSize()).height()
-        max_pixels = min(height - target_minimum, self.page_scroll.viewport().height())
+        max_pixels = height - self.page_scroll.minimumHeight()
         max_rows = dut_status_rows((max_pixels - self._status_padding()) // self.status.fontMetrics().lineSpacing())
         feature = self.feature
         requested = self.status_heights.get(feature, DUT_STATUS_DEFAULT_ROWS)
@@ -213,7 +304,7 @@ class DutConfigurationDialog(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._status_layout_timer.start(0)
+        self.refresh_typography()
 
     def select_targets(self, checked):
         for view in self.targets.values():
@@ -235,20 +326,24 @@ class DutConfigurationDialog(QDialog):
         if target.field in DUT_STATUS_FEATURES:
             self.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index(target.field))
             return focus_widget(self.query_button)
-        return focus_widget(getattr(self, target.field, None))
+        widget = getattr(self, target.field, None)
+        if isinstance(widget, QWidget) and self.form_card.isAncestorOf(widget):
+            self.profile_toggle.setChecked(True)
+        return focus_widget(widget)
 
     def _switch_feature(self, index):
+        self._clear_config_prompt()
+        self._clear_increment_prompt()
         self.wan.setVisible(index == 1)
         for panels in (self.wifi_panels, self.voice_tr069_panels):
             for feature, panel in panels.items():
                 panel.setVisible(feature == self.feature)
-        names = {'telnet': 'Telnet', 'wan': 'WAN', 'wifi_2g': '2.4G WiFi', 'wifi_5g': '5G WiFi',
-                 'voice': '语音', 'tr069': 'TR069'}
-        feature_name = names[self.feature]
+        feature_name = _DUT_TITLES[self.feature]
         self.enable_button.setText('开启 Telnet' if self.feature == 'telnet' else f'执行 {feature_name} 配置')
         query_names = {'wan': '查询现有 WAN', 'voice': '查询当前语音', 'tr069': '查询当前TR069'}
         self.query_button.setText(query_names.get(self.feature, '查询当前状态'))
-        self.status.setPlaceholderText(f'尚未查询当前 {feature_name} 状态')
+        self.status.setPlaceholderText('请先查询当前状态，加载所选样机的 6G WiFi 参数' if self.feature == 'wifi_6g'
+                                       else f'尚未查询当前 {feature_name} 状态')
         self.page_scroll.verticalScrollBar().setValue(0)
         self._status_layout_timer.start(0)
         for view in self.targets.values(): view['result'].setText('待查询 / 执行', state='waiting')
@@ -256,13 +351,20 @@ class DutConfigurationDialog(QDialog):
 
     def _sync_dual(self,source,checked):
         for feature,panel in self.wifi_panels.items():
-            if feature!=source:panel.set_dual(checked)
+            if (feature != source and panel.peer_band and
+                    panel.text('ssid_index') == self.wifi_panels[source].text('ssid_index')):
+                panel.set_dual(checked)
+        self._sync_controls()
 
     def _invalidate_feature(self,feature):
         snapshot=self._snapshots.get(feature)
         if snapshot and snapshot['job_id']:self._blocked_jobs.add(snapshot['job_id'])
         panels = self.wifi_panels if feature in self.wifi_panels else self.voice_tr069_panels
-        panels[feature].invalidate_query()
+        if feature in self.wifi_panels:
+            panels[feature].invalidate_query(keep_slots=True)
+        else:
+            panels[feature].invalidate_query()
+        self._sync_controls()
         if self.feature==feature:
             self.status.clear()
             for view in self.targets.values():view['result'].setText('待查询 / 执行', state='waiting')
@@ -275,11 +377,24 @@ class DutConfigurationDialog(QDialog):
             for panel in panels.values():
                 panel.invalidate_query()
         self.status.clear()
+        self._sync_controls()
         for view in self.targets.values():
             view['result'].setText('待查询 / 执行', state='waiting')
 
+    def _clear_increment_prompt(self, *_):
+        if self.feedback.text() == _INCREMENT_REQUIRED:
+            self.feedback.clear()
+
+    def _clear_config_prompt(self):
+        if self.feedback.text() == _CONFIG_REQUIRED:
+            self.feedback.clear()
+        elif self.feedback.text() == _INCREMENT_REQUIRED and self.feature in self.wifi_panels:
+            if not self.wifi_panels[self.feature].inputs['ssid_increment_segment'].count():
+                self.feedback.clear()
+
     def preview(self, action):
-        self.set_busy(True)
+        self._clear_config_prompt()
+        self._clear_increment_prompt()
         if self.feature == 'wan': action = 'wan_query' if action == 'query' else 'wan_configure'
         elif self.feature in self.wifi_panels or self.feature in self.voice_tr069_panels:
             action = self.feature + ('_query' if action == 'query' else '_configure')
@@ -291,6 +406,15 @@ class DutConfigurationDialog(QDialog):
             panel=self.wifi_panels[self.feature]
             arguments['ssid_index']=panel.text('ssid_index')
             if action.endswith('_configure'):
+                if not panel.ready:
+                    return
+                segment = panel.inputs['ssid_increment_segment']
+                if segment.count():
+                    if segment.currentIndex() < 0:
+                        self.feedback.show_required(_INCREMENT_REQUIRED)
+                        focus_widget(segment)
+                        return
+                    arguments['ssid_increment_segment'] = segment.currentData()
                 arguments.update(settings=panel.settings(),query_id=panel.query_id,
                     increment_ssid=panel.inputs['ssid_increment'].isChecked())
         elif self.feature in self.voice_tr069_panels:
@@ -299,6 +423,11 @@ class DutConfigurationDialog(QDialog):
                 arguments['line_index'] = panel.line_index
             if action.endswith('_configure'):
                 arguments.update(settings=panel.settings(), query_id=panel.query_id)
+        if action.endswith('_configure') and self.feature != 'wan':
+            if not arguments['settings'].keys() - {'band', 'ssid_index', 'line_index', 'manual_inform'}:
+                self.feedback.show_required(_CONFIG_REQUIRED)
+                return
+        self.set_busy(True)
         self.command_requested.emit('preview', arguments)
 
     def command(self, action):
@@ -319,13 +448,22 @@ class DutConfigurationDialog(QDialog):
             for panel in panels.values():
                 panel.setEnabled(allowed)
         self.query_button.setEnabled(allowed and self.can_execute)
-        self.enable_button.setEnabled(allowed and self.can_execute)
+        panel = self.wifi_panels.get(self.feature)
+        ready = panel is None or panel.ready
+        self.enable_button.setEnabled(allowed and self.can_execute and ready)
+        self.enable_button.setToolTip('' if ready else panel.feedback.text() or '请先查询全部所选样机的 6G WiFi 当前状态')
         self.stop_button.setEnabled(self.active and not self.busy and not self.detaching)
         self.close_button.setEnabled(not self.busy and not self.detaching)
         self.login_editability_changed.emit()
 
     def apply_snapshot(self, snapshot):
         assert_gui_thread()
+        if snapshot.get('token', self.token) != self.token:
+            return
+        if snapshot.get('configuration_changed'):
+            self._invalidate_status()
+            # A tab change displays the last snapshot again. Consume this event once.
+            snapshot = dict(snapshot, configuration_changed=False)
         self._last_snapshot = snapshot
         signature = tuple(tuple(t.items()) for t in snapshot['targets'])
         if signature != self._binding:
@@ -353,13 +491,26 @@ class DutConfigurationDialog(QDialog):
                 box.addWidget(check)
                 box.addWidget(text)
                 box.addWidget(result)
+                _bind_target_highlight(row, check)
                 self.target_layout.insertWidget(self.target_layout.count() - 1, row)
                 self.targets[target['number']] = dict(card=row, selected=check, result=result)
             self._binding = signature
         self.active = snapshot['active']
         self.can_execute = snapshot['can_execute']
         snapshot_feature = snapshot.get('feature', 'telnet')
+        previous = self._snapshots.get(snapshot_feature, {})
+        completed = (snapshot['job_id'] and not self.active and
+                     (previous.get('job_id') != snapshot['job_id'] or previous.get('active')))
         self._snapshots[snapshot_feature] = snapshot
+        invalidated = snapshot.get('invalidated_wifi_query')
+        if invalidated:
+            for feature, panel in self.wifi_panels.items():
+                if panel.peer_band and panel.last_query_id == invalidated:
+                    # A later poll or tab switch must not restore old status or
+                    # clear a draft entered after the other tab's write.
+                    self._snapshots.pop(feature, None)
+                    panel.last_query_id = ''
+                    panel.invalidate_from_peer()
         self._blocked_jobs.intersection_update(s['job_id'] for s in self._snapshots.values())
         display = self._snapshots.get(self.feature)
         display_job = display['job_id'] if display else ''
@@ -369,26 +520,30 @@ class DutConfigurationDialog(QDialog):
                 self.wan.set_connections(snapshot['wan_query'])
         elif snapshot_feature == 'wan' and not snapshot.get('wan_query'):
             self.wan.invalidate_query()
-        for feature,panel in self.wifi_panels.items():
-            query=snapshot.get('wifi_queries',{}).get(feature)
-            if query and (self._snapshots.get(feature,{}).get('job_id') not in self._blocked_jobs):
-                if query['channel_ids']==[n for n,v in self.targets.items() if v['selected'].isChecked()] and query['ssid_index']==panel.text('ssid_index'):
-                    panel.set_query(query)
-            elif snapshot_feature==feature and not query:
-                panel.invalidate_query()
         selected = [n for n, view in self.targets.items() if view['selected'].isChecked()]
-        for feature, panel in self.voice_tr069_panels.items():
-            query = snapshot.get('voice_tr069_queries', {}).get(feature)
-            if query and self._snapshots.get(feature, {}).get('job_id') not in self._blocked_jobs:
-                if query['channel_ids'] == selected and query['line_index'] == panel.line_index:
-                    panel.set_query(query)
-            elif snapshot_feature == feature and not query:
-                panel.invalidate_query()
+        # The service drops its cache on admission. Keep the disabled draft until
+        # completion so a successful re-query can preserve explicit action choices.
+        if not self.active:
+            for panels, key in ((self.wifi_panels, 'wifi_queries'), (self.voice_tr069_panels, 'voice_tr069_queries')):
+                for feature, panel in panels.items():
+                    query = snapshot.get(key, {}).get(feature)
+                    receipt = self._snapshots.get(feature, {})
+                    if not query or (query['all_succeeded'] and receipt.get('state') != 'succeeded'):
+                        if feature == snapshot_feature and completed:
+                            panel.invalidate_query()
+                        continue
+                    if receipt.get('job_id') in self._blocked_jobs:
+                        continue
+                    matches = (query['ssid_index'] == panel.text('ssid_index') if feature in self.wifi_panels
+                               else query['line_index'] == panel.line_index)
+                    if query['channel_ids'] == selected and matches:
+                        panel.set_query(query)
         states = {'idle': '尚未执行', 'queued': '等待执行', 'running': '执行中', 'stop_requested': '停止中',
             'succeeded': '已完成', 'failed': '失败', 'unknown': '结果未知，需人工核实', 'stopped': '已停止'}
-        self.feedback.setText(states.get(snapshot['state'], snapshot['state']) +
-            (' · 任务 ' + snapshot['job_id'][:8] if snapshot['job_id'] else '') +
-            (' · ' + snapshot['error'] if snapshot['error'] else ''), state=snapshot['state'])
+        if self.active or completed or self.feedback.text() not in (_CONFIG_REQUIRED, _INCREMENT_REQUIRED):
+            self.feedback.setText(states.get(snapshot['state'], snapshot['state']) +
+                (' · 任务 ' + snapshot['job_id'][:8] if snapshot['job_id'] else '') +
+                (' · ' + snapshot['error'] if snapshot['error'] else ''), state=snapshot['state'])
         details = []
         for row in (() if self._suppressed or display is None else display['rows']):
             stage = {'queued': '等待执行', 'completed': '已完成', 'stopped': '已停止',
@@ -401,9 +556,11 @@ class DutConfigurationDialog(QDialog):
             if row['number'] in self.targets and (same or row['stage'] == 'queued'):
                 self.targets[row['number']]['result'].setText(text, state=row.get('state', 'info'))
             detail = f"{dut_label(row['number'])} · {text}"
-            if row.get('source'):
-                detail += f"\n任务目标：{row['vlan']} · {row['source']} → {row['host']}"
             settings = row.get('settings')
+            if row.get('source'):
+                # Leave one of the four default receipt lines for the other radio.
+                separator = ' · ' if settings and settings.get('band') in ('2.4G', '5G') else '\n'
+                detail += f"{separator}任务目标：{row['vlan']} · {row['source']} → {row['host']}"
             if settings and 'access_control_enabled' in settings:
                 detail += '\n' + ' · '.join((
                     'AccessCtrl=' + ('启用' if settings['access_control_enabled'] else '关闭'),
@@ -411,18 +568,14 @@ class DutConfigurationDialog(QDialog):
                     'TCP 23=' + ('可达' if settings['tcp_port_open'] else '不可达'),
                     '源接口=' + ', '.join(settings['source_interfaces'])))
             elif settings and 'band' in settings:
-                detail += (f"\n{settings['band']} WiFi · SSID {settings['ssid_index']} · {settings['ssid']} · "
-                    f"{settings['channel']}/{settings['channel_bandwidth']}/{settings['operating_mode']} · 功率 {settings['transmit_power']}%")
-                if settings.get('peer_radio'):
-                    peer=settings['peer_radio']
-                    detail += f"\n{peer['band']} Radio · {peer['channel']}/{peer['channel_bandwidth']}/{peer['operating_mode']} · 功率 {peer['transmit_power']}%"
+                detail += _wifi_detail(settings)
             elif settings and 'line_index' in settings:
                 detail += (f"\n语音线路 {settings['line_index']} · {settings['sip_mode']} · {settings['dtmf_method']}"
                            f" · 编码 {', '.join(settings['codecs'])}")
             elif settings and 'acs_url' in settings:
                 supported = settings['supported_fields']
                 periodic = '未报告'
-                if 'periodic_inform_enabled' in supported:
+                if 'periodic_inform_enabled' in supported and settings.get('periodic_inform_enabled') is not None:
                     periodic = '启用' if settings['periodic_inform_enabled'] else '停用'
                 interval = settings['periodic_inform_interval']
                 detail += (f"\nACS：{settings['acs_url'] or '未报告'} · 周期 Inform：{periodic}"

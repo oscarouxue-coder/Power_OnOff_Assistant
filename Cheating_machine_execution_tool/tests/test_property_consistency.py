@@ -1,5 +1,6 @@
 """Property checks use temporary projects, synthetic DUTs and loopback-only protocol fixtures."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -225,6 +226,37 @@ class PropertyRunTests(unittest.TestCase):
         self.assertIsNone(PropertyRun.open(self.source, self.root, self.stop, self.logs.append))
         self.assertFalse((self.root / 'history').exists())
 
+    def test_telnet_capture_compares_over_http_and_keeps_the_same_dut_scope(self):
+        settings = property_settings()
+        settings.update(login_method='telnet', ubus_credentials=dict(username='', password=''))
+        settings['items'][0].update(baseline_source='pretest_capture', dut_ids=[DUT1['dut_id']])
+        atomic_json(self.root / FILE_NAME, settings)
+        (self.root / 'test_project_config.ini').write_text(
+            '[telnet]\nport=2323\ntimeout=5\ntelnet_no_user_password_flag=1\nlogin_success_flag=#\n',
+            encoding='utf-8')
+        with patch('src.services.property_consistency_run.read_project_profile', return_value={'duts': [DUT1]}), \
+                patch('src.services.property_consistency_query.PropertyTelnetClient') as telnet:
+            telnet.return_value.bbfdm_get.return_value = [0, {'Link': [{'Name': 'br-lan', 'MACAddress': MAC_A}]}]
+            rows = capture_baseline_rows('project-A', self.root, [1], self.stop, self.logs.append,
+                                         inventory=lambda: [NIC])
+            self.assertEqual([(row['state'], row['actual']) for row in rows], [('BASELINE_CAPTURED', MAC_A)])
+            telnet.return_value.close.assert_called_once()
+            history = PropertyHistory('project-A', self.source.history_dir)
+            history.save_capture('telnet-batch', rows)
+            settings['items'][0]['history_run'] = 'telnet-batch'
+            settings.update(login_method='ubus', ubus_credentials=dict(username='web', password='web-test'))
+            atomic_json(self.root / FILE_NAME, settings)
+            check_pretest_baselines('project-A', self.source.history_dir, self.root, [1])
+            from src.services.property_consistency_query import query_properties
+            web = Mock()
+            web.return_value.bbfdm_get.return_value = [0, {'Link': [{'Name': 'br-lan', 'MACAddress': MAC_A}]}]
+            run = self.make_run(lambda *args: query_properties(*args, client_factory=web), settings=settings)
+            run.power_window(1, 1, 3, ready_host='192.0.2.1')
+            run.pending.join()
+            self.assertEqual(history.page()['rows'][0]['state'], 'PASS')
+            web.return_value.login.assert_called_once_with('web', 'web-test')
+            telnet.assert_called_once()
+
     def test_confirmed_pretest_capture_is_compared_on_first_cycle_and_requires_matching_scope(self):
         settings = property_settings()
         settings['items'][0]['baseline_source'] = 'pretest_capture'
@@ -361,6 +393,126 @@ class PropertyRunTests(unittest.TestCase):
 
 
 class PropertyTransportTests(unittest.TestCase):
+    def test_telnet_loopback_closes_on_cancellation_without_using_partial_json(self):
+        import re
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        from src.services.property_consistency_query import query_properties
+
+        cancel = threading.Event()
+        def serve():
+            with listener.accept()[0] as connection:
+                connection.settimeout(3)
+                self.assertEqual(connection.recv(1), b'\r')
+                connection.sendall(b'private-banner\r\n#')
+                packet = b''
+                while not packet.endswith(b'\r'):
+                    chunk = connection.recv(1024)
+                    self.assertTrue(chunk)
+                    packet += chunk
+                self.assertIn(b'ubus call bbf.shell get', packet)
+                tag = re.search(rb'DP[0-9a-f]+B', packet)[0]
+                connection.sendall(packet + b'\r\n' + tag + b'\r\n{"SoftwareVersion":"v1"}\r\n')
+                # The command has not finished. Even valid-looking JSON is not evidence yet.
+                cancel.set()
+                self.assertEqual(connection.recv(1), b'')
+
+        with tempfile.TemporaryDirectory() as folder, socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            listener.settimeout(3)
+            root = Path(folder)
+            config = dict(property_settings('software_version'), login_method='telnet')
+            atomic_json(root / FILE_NAME, config)
+            (root / 'test_project_config.ini').write_text(
+                f'[telnet]\nport={listener.getsockname()[1]}\ntimeout=5\ntelnet_no_user_password_flag=1\n'
+                'login_success_flag=#\n', encoding='utf-8')
+            logs = []
+            with ThreadPoolExecutor(1) as pool:
+                served = pool.submit(serve)
+                result = query_properties(root, dict(source='127.0.0.1', target='127.0.0.1'), config['items'],
+                                          time.monotonic() + 5, cancel.is_set, logs.append)
+                served.result(timeout=4)
+            self.assertEqual(result, ({}, 'stop_requested', True))
+            self.assertNotIn('private-banner', str(logs))
+
+    def test_all_templates_use_one_bound_telnet_session_and_the_same_field_selection(self):
+        from functools import partial
+        from line_check_assistant.test_item_config_store import TestItemConfigStore
+        from src.core.property_telnet import PropertyTelnetClient
+        from src.services.property_consistency_query import query_properties
+        from test_property_telnet import Transcript
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            settings = dict(defaults(), enabled=True, login_method='telnet')
+            selectors = {'wan_mac': 'WAN-2', 'wan_service': 'WAN-2', 'wifi_bssid': '5G/2'}
+            for row in settings['items']:
+                row.update(enabled=True, selector=selectors.get(row['template'], row['selector']))
+            atomic_json(root / FILE_NAME, settings)
+            (root / 'test_project_config.ini').write_text(
+                '[telnet]\nport=2323\ntimeout=5\ninput_user_flag=Login:\ninput_password_flag=Password:\n'
+                'user=fake-operator\npassword=fake-secret\nlogin_success_flag=#\n', encoding='utf-8')
+            payloads = {
+                'Device.Ethernet.Link.': {'Link': [{'Name': 'br-lan', 'MACAddress': MAC_A}]},
+                'Device.IP.Interface.': {'Interface': [{'Name': 'WAN-1', 'X_SDMC_MacAddress': MAC_A},
+                    {'Name': 'WAN-2', 'X_SDMC_MacAddress': MAC_B, 'LowerLayers': 'Device.Ethernet.VLANTermination.3.'}]},
+                'Device.WiFi.X_SDMC_Mapping_5G': {'X_SDMC_Mapping_5G': '1,1,1@1,2,2'},
+                'Device.WiFi.SSID.': {'SSID': [{'X_SDMC_Instance': 7}, {'X_SDMC_Instance': 11}]},
+                'Device.WiFi.SSID.11.BSSID': {'BSSID': MAC_B},
+                'Device.DeviceInfo.SerialNumber': {'SerialNumber': '000123'},
+                'Device.DeviceInfo.SoftwareVersion': {'Device.DeviceInfo.SoftwareVersion': 'v2'},
+                'Device.DeviceInfo.HardwareVersion': {'HardwareVersion': 'HW-A'},
+                'Device.Ethernet.VLANTermination.3.VLANID': {'VLANID': '600'},
+            }
+            telnet = TestItemConfigStore(root / 'test_project_config.ini').load().telnet
+            responses = [(4, 'Object bbf.shell not found'), *((0, json.dumps(v)) for v in payloads.values())]
+            wire = Transcript(telnet, responses)
+            factory = Mock(return_value=wire)
+            logs, web = [], Mock()
+            with patch('src.services.property_consistency_query.PropertyTelnetClient',
+                       partial(PropertyTelnetClient, session_factory=factory)):
+                values, _, attempted = query_properties(root, dict(source='192.0.2.2', target='192.0.2.1'),
+                    settings['items'], time.monotonic() + 4, lambda: False, logs.append, client_factory=web)
+            self.assertTrue(attempted)
+            self.assertEqual(values, dict(lan_mac=MAC_A, wan_mac=MAC_B, wifi_bssid=MAC_B, serial_number='000123',
+                software_version='v2', hardware_version='HW-A', wan_service=dict(vlan='600', mode='router')))
+            factory.assert_called_once()
+            args = factory.call_args.kwargs
+            self.assertEqual((args['bind_ip'], args['device_host'], args['device_port']), ('192.0.2.2', '192.0.2.1', 2323))
+            self.assertLessEqual(args['connect_timeout'], 4)
+            self.assertEqual(wire.closed, 1)
+            self.assertEqual([json.loads(cmd.split("'")[1])['path'] for cmd in wire.commands[1:]], list(payloads))
+            self.assertTrue(all(cmd.startswith('ubus call bbfdm get ') for cmd in wire.commands[1:]))
+            web.assert_not_called()
+            for secret in ('fake-operator', 'fake-secret', '000123', 'TX UBUS', 'session.login'):
+                self.assertNotIn(secret, str(logs))
+
+    def test_telnet_settings_errors_and_login_failure_never_use_web_or_leak_credentials(self):
+        from src.core.property_telnet import PropertyTelnetError
+        from src.services.property_consistency_query import query_properties
+        with tempfile.TemporaryDirectory() as folder, patch('src.services.property_consistency_query.PropertyTelnetClient') as client:
+            root = Path(folder)
+            config = dict(property_settings(), login_method='telnet')
+            atomic_json(root / FILE_NAME, config)
+            logs, web = [], Mock()
+            def query(cancelled=False):
+                return query_properties(root, dict(source='192.0.2.2', target='192.0.2.1'), config['items'],
+                    time.monotonic() + 1, lambda: cancelled, logs.append, client_factory=web)
+            self.assertEqual(query(), ({}, 'telnet_settings_invalid', False))
+            client.assert_not_called()
+            (root / 'test_project_config.ini').write_text(
+                '[telnet]\nport=23\ntimeout=5\ntelnet_no_user_password_flag=1\nlogin_success_flag=#\n',
+                encoding='utf-8')
+            self.assertEqual(query(True), ({}, 'stop_requested', False))
+            client.assert_not_called()
+            client.return_value.login.side_effect = PropertyTelnetError('telnet_login_failed')
+            self.assertEqual(query(), ({}, 'telnet_login_failed', True))
+            client.return_value.close.assert_called_once()
+            client.return_value.bbfdm_get.assert_not_called()
+            web.assert_not_called()
+            self.assertNotIn('fixture-property', str(logs))
+
     def test_registered_queries_extract_only_exact_fields_and_use_saved_web_login(self):
         from dataclasses import replace
         from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettingsStore

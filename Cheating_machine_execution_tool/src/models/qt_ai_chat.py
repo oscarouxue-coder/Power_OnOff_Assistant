@@ -166,6 +166,14 @@ class ProjectQuestion:
 
 
 @dataclass(frozen=True)
+class ReportSupplement:
+    """A local input is valid only for the displayed read-only diagnostic turn."""
+    session: str
+    report: str
+    turn: str
+
+
+@dataclass(frozen=True)
 class ChatWorkspaceView:
     sessions: Tuple[ChatSessionView, ...]
     selected: str
@@ -212,6 +220,7 @@ class ChatWorkspaceView:
     web_search_enabled: bool = False
     web_search_revision: str = ''
     business_input_token: str = ''
+    business_password_pending: bool = False
     task_links: Tuple[Tuple[str, str], ...] = ()
     native_skill_aliases: Tuple[str, ...] = ()
     has_skill_review: bool = False
@@ -219,6 +228,7 @@ class ChatWorkspaceView:
     workspace_turn: Tuple[str, ...] = ()
     project_question: Optional[ProjectQuestion] = None
     decision_state: str = 'info'
+    report_supplement: Optional[ReportSupplement] = None
 
     def project_reply(self, project, view):
         """Overlay only the linked workstation request that this project panel displays."""

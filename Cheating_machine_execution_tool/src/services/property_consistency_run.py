@@ -10,9 +10,9 @@ from line_check_assistant.config_store import ChannelConfigStore
 from line_check_assistant.network_ops import adapter_alias_from_display
 from line_check_assistant.test_item_config_store import TestItemConfigStore
 from src.core.wireless_ip import adapters_ipv4
-from src.models.property_consistency import normalize as normalize_property, require_ubus_credentials
+from src.models.property_consistency import normalize as normalize_property, property_login_summary
 from src.services.project_profile_store import active_project_duts, read_project_profile
-from src.services.property_consistency_config import load_property_settings
+from src.services.property_consistency_config import load_property_login, load_property_settings
 from src.services.property_consistency_history import PropertyHistory, fingerprint
 from src.services.property_consistency_query import query_properties
 
@@ -57,14 +57,16 @@ def pretest_pairs(config_dir, channel_ids=None):
 
 
 def check_pretest_baselines(project_id, history_dir, config_dir, channel_ids=None):
+    """Check the saved login and baseline scope and return the credential-free confirmation text."""
     settings, pairs = pretest_pairs(config_dir, channel_ids)
-    require_ubus_credentials(settings)
+    telnet = load_property_login(config_dir, settings)
     store = PropertyHistory(project_id, history_dir)
     missing = [f"{target['label']} · {item['label']}" for target, item, channel in pairs
                if not store.capture_matches(item['history_run'], target, item,
                    baseline_scope(project_id, target, item, channel))]
     if missing:
         raise ValueError('挂测前手动基准缺失或失效，请重新获取并保存：' + '、'.join(missing))
+    return property_login_summary(settings, telnet)
 
 
 def capture_baseline_rows(project_id, config_dir, channel_ids, stop, emit, *,

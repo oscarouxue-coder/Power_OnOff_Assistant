@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QFram
 from src.models.ai_session_scope import dut_label
 from line_check_assistant.test_item_config_store import WIFI_AUTH_MODE_OPTIONS, WIFI_CIPHER_OPTIONS
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
-from src.models.property_consistency import validate as validate_properties
+from src.models.property_consistency import property_login_summary, validate as validate_properties
 from src.ui.qt.property_consistency_page import PropertyConsistencyPage
 from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
 from src.ui.qt.theme import BACKGROUND, DANGER, assert_gui_thread, button, card, label
@@ -63,7 +63,7 @@ class ConfigurationDialog(QDialog):
         outer.setContentsMargins(18, 16, 18, 14)
         outer.setSpacing(12)
         if not embedded:
-            outer.addWidget(ModuleHeader(self, 'settings'))
+            outer.addWidget(ModuleHeader(self, 'sliders'))
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)
         outer.addWidget(self.tabs, 1)
@@ -183,7 +183,10 @@ class ConfigurationDialog(QDialog):
         fields = self.fields['telnet']
         if not all(key in fields for key in ('telnet_no_user_password_flag', 'only_power_off_on')):
             return
-        enabled = not any(fields[key].currentData() for key in ('telnet_no_user_password_flag', 'only_power_off_on'))
+        page = self.property_page
+        property_login = page is not None and page.enabled.isChecked() and page.login_method.currentData() == 'telnet'
+        enabled = not fields['telnet_no_user_password_flag'].currentData() and (
+            not fields['only_power_off_on'].currentData() or property_login)
         for key in ('user', 'password'):
             fields[key].setEnabled(enabled)
 
@@ -414,18 +417,21 @@ class ConfigurationDialog(QDialog):
             page = self.tabs.widget(0)
             self.tabs.removeTab(0)
             page.deleteLater()
+        self.property_page = None
         self._telnet(values['telnet'])
         self._order(values['order'], recovering=restore)
         self._wifi(values['connect_wifi'])
         self._project_info(values['project_info'])
         self._runtime(values['runtime'])
         self._push(values['push'])
-        self.property_page = None
         if not self.embedded:
             self.property_page = PropertyConsistencyPage(values.get('property_consistency'),
                 draft.property_duts, draft.property_history, draft.property_error,
                 project_test_type=draft.project_test_type)
             self.property_page.edited.connect(self._changed)
+            self.property_page.enabled.toggled.connect(self._credentials_state)
+            self.property_page.login_method.currentIndexChanged.connect(self._credentials_state)
+            self._credentials_state()
             self.property_page.history_requested.connect(lambda args: self.property_history_requested.emit(
                 dict(args, token=self.draft.token)))
             self.property_page.export_requested.connect(lambda destination: self.property_export_requested.emit(
@@ -516,7 +522,8 @@ class ConfigurationDialog(QDialog):
             return dict(token=self.draft.token, revision=self.draft.revision, **values)
         if self.property_page is not None and self.property_page.values() is not None:
             try:
-                values['property_consistency'] = validate_properties(self.property_page.values(), require_credentials=True)
+                values['property_consistency'] = validate_properties(
+                    self.property_page.values(), require_credentials=True, telnet=values['telnet'])
             except ValueError:
                 self.tabs.setCurrentIndex(self.tabs.count() - 1)
                 raise
@@ -540,7 +547,15 @@ class ConfigurationDialog(QDialog):
         if self.busy or self.dirty:
             self.feedback.setText('请先保存当前检测项配置，再获取基准值', state='warning')
             return
-        if QMessageBox.question(self, '获取基准值', '请确认相关 DUT 已正常上电并就绪。将只读采集已保存的手动基准检测项，是否继续？',
+        settings = self.draft.values.get('property_consistency')
+        try:
+            login = property_login_summary(settings, self.draft.values['telnet']) if settings else ''
+        except ValueError as error:
+            self.feedback.show_required(str(error))
+            return
+        message = '\n'.join(filter(None, ('请确认相关 DUT 已正常上电并就绪。', login,
+                                           '将只读采集已保存的手动基准检测项，是否继续？')))
+        if QMessageBox.question(self, '获取基准值', message,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         self.set_busy(True)

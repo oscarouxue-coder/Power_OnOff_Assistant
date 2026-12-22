@@ -103,6 +103,34 @@ class QtPlatformConfiguration:
         self.workspace.emit('[项目路由] ' + report.replace('\n', ' · '))
         return report
 
+    def network_open(self, context, kind):
+        from src.services.feishu_notification_network import read_settings
+        if kind != 'feishu':
+            raise ValueError('仅飞书应用通知支持设置网络出口。')
+        self.workspace.emit('[飞书通知] 读取本工作台的通知网络设置及可用物理网卡')
+        try:
+            view = read_settings(self.workspace)
+        except Exception as error:
+            self.workspace.emit('[飞书通知] 读取网络设置失败 · ' + type(error).__name__)
+            raise
+        summary = view.get('error') or f"可选网卡 {len(view['adapters'])} 张"
+        self.workspace.emit(f"[飞书通知] {summary} · 待补发 {view['pending']} 条")
+        return view
+
+    def network_save(self, context, kind, revision, mode, guid):
+        from src.services.feishu_notification_network import MODES, save_settings
+        if kind != 'feishu':
+            raise ValueError('仅飞书应用通知支持设置网络出口。')
+        if kind in self.bindings or self.trials:
+            raise ValueError('请先结束飞书群绑定或等待测试消息发送完毕。')
+        try:
+            view = save_settings(self.workspace, revision, mode, guid)
+        except Exception as error:
+            self.workspace.emit('[飞书通知] 保存网络设置失败 · ' + type(error).__name__)
+            raise
+        self.workspace.emit('[飞书通知] 已保存本工作台的通知网络设置 · ' + MODES[view['mode']])
+        return view
+
     def save(self, context, kind, expected_revision, draft):
         store, current, path, _, revision = self._read(context, kind)
         if revision != expected_revision:
@@ -248,6 +276,7 @@ class QtPlatformConfiguration:
             raise ValueError('原试发尚未返回，请勿重复发送。')
         from src.services.feishu_notifications import FeishuNotificationService
         service = FeishuNotificationService(store, self._saved_project_config(context), self.workspace.emit, autostart=False)
+        service.bind_workspace(self.workspace)
         if not service.enqueue({}, test=True):
             raise ValueError(service.last_result)
         service.thread.start()

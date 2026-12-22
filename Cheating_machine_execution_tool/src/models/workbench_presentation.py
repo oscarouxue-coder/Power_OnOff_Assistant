@@ -119,6 +119,7 @@ class ProjectView:
     history_job: str = ''
     mapped_channels: Optional[Tuple[int, ...]] = None
     finished_text: str = ''
+    task_operation: str = ''  # displayed job, independent of the project's configured test type
 
     @property
     def caption(self):

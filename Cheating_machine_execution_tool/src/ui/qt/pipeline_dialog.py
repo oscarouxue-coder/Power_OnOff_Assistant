@@ -23,7 +23,7 @@ class PipelineDialog(QDialog):
         self.ready, self.reviews = {}, {}
         self.available = False
         layout = QVBoxLayout(self)
-        layout.addWidget(ModuleHeader(self, 'queue'))
+        layout.addWidget(ModuleHeader(self, 'workflow'))
         panel = card()
         grid = QGridLayout(panel)
         grid.setColumnStretch(0, 1)

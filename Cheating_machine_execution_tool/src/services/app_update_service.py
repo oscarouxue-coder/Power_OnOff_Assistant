@@ -33,6 +33,7 @@ PORTABLE_ZIP_NAME = "DUTPilot_portable.zip"
 PORTABLE_ZIP_SHA256_NAME = PORTABLE_ZIP_NAME + ".sha256.txt"
 LEGACY_PORTABLE_ZIP_NAME = "LineCheckAssistant_portable.zip"
 LEGACY_PORTABLE_ZIP_SHA256_NAME = LEGACY_PORTABLE_ZIP_NAME + ".sha256.txt"
+_BACKGROUND_TIMEOUT = (3, 5)
 _VERSION_PATTERN = re.compile(r"^[vV]?([0-9]+)\.([0-9]+)\.([0-9]+)$")
 _SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
 
@@ -133,11 +134,20 @@ class AppUpdateService:
         *,
         log: Callable[[str], None] = lambda message: None,
         refresh: bool = False,
+        manifest_only: bool = False,
+        minimum_latest_version: str = "",
     ) -> AppUpdateCheckResult:
+        """In manifest-only mode a cache miss may only request latest.json.
+
+        A saved minimum guards against stale feeds after restarting the application.
+        """
         self.parse_version(current_version)
         self._raise_if_cancelled(cancel_event)
+        minimum = self.parse_version(minimum_latest_version) if minimum_latest_version else None
         # Existing API-only adapters do not provide a static feed.
-        if not hasattr(type(self.client), "read_manifest"):
+        if not callable(getattr(type(self.client), "read_manifest", None)):
+            if manifest_only:
+                raise AppUpdateError("当前更新客户端不支持静态版本清单。")
             return self._check_api(current_version, cancel_event, log)
         cache = self.cache
         while not cache.lock.acquire(timeout=0.1):
@@ -145,12 +155,16 @@ class AppUpdateService:
         try:
             self._raise_if_cancelled(cancel_event)
             last = cache.result
-            if not refresh and last and last.current_version == current_version and time.monotonic() < cache.expires:
+            if (not refresh and last and last.current_version == current_version
+                    and time.monotonic() < cache.expires
+                    and (minimum is None or self.parse_version(last.latest_version) >= minimum)):
                 log(f"[检查更新] 使用 {cache.checked_at} 的检查结果：{last.latest_version}。")
                 return last
             cache.expires = 0
-            result = self._resolve(current_version, cancel_event, log, refresh)
+            result = self._resolve(current_version, cancel_event, log, refresh, manifest_only=manifest_only)
             self._raise_if_cancelled(cancel_event)
+            if minimum is not None and self.parse_version(result.latest_version) < minimum:
+                raise AppUpdateError("发布版本早于上次成功检查的版本，请稍后再试。")
             cache.result = result
             cache.checked_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             cache.expires = time.monotonic() + 60
@@ -165,18 +179,25 @@ class AppUpdateService:
         finally:
             cache.lock.release()
 
-    def _resolve(self, current_version, cancel_event, log, refresh):
+    def _resolve(self, current_version, cancel_event, log, refresh, *, manifest_only=False):
         cache = self.cache
         tag = None
         try:
-            if refresh:
+            if refresh and not manifest_only:
                 tag = cache.request("Latest", lambda: self.client.latest_tag(log), log)
                 self._raise_if_cancelled(cancel_event)
             # The versioned path avoids a stale latest.json after publication.
-            payload = cache.request("版本清单", lambda: self.client.read_manifest(tag, cancel_event, log), log)
+            def read():
+                if manifest_only and isinstance(self.client, GitHubReleaseClient):
+                    return self.client.read_manifest(None, cancel_event, log, timeout=_BACKGROUND_TIMEOUT)
+                return self.client.read_manifest(tag, cancel_event, log)
+
+            payload = cache.request("版本清单", read, log)
             self._raise_if_cancelled(cancel_event)
             if not tag and cache.result and (
                     self.parse_version(payload["tag_name"]) < self.parse_version(cache.result.latest_version)):
+                if manifest_only:
+                    raise AppUpdateError("静态版本清单早于上次成功检查的版本，请稍后再试。")
                 log("[检查更新] 静态清单早于上次记录，重新核对正式版本。")
                 return self._resolve(current_version, cancel_event, log, True)
             return self._check_payload(payload, current_version, cancel_event, log, manifest=True)
@@ -184,6 +205,8 @@ class AppUpdateService:
             raise AppUpdateCancelled("检查已取消。") from exc
         except GitHubReleaseError as error:
             self._raise_if_cancelled(cancel_event)
+            if manifest_only:
+                raise AppUpdateError(str(error)) from error
             log(f"[检查更新] {error} 尝试备用 GitHub API。")
             try:
                 return self._check_api(current_version, cancel_event, log, tag)

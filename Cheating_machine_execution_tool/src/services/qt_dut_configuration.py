@@ -38,7 +38,10 @@ class QtDutConfiguration:
         self.run_targets = None
         self.credentials = None
         self.feature = 'telnet'
+        self.invalidated_wifi_query = ''
         self.wan_cache = None  # Private GUI-only results, never durable job data.
+        self._editor_binding = None
+        self._next_binding_check = 0.0
         self.lock = threading.RLock()
         from src.services.qt_dut_wifi import QtDutWifi
         self.wifi = QtDutWifi(self)
@@ -58,6 +61,7 @@ class QtDutConfiguration:
                 **settings_schema(MODELS['voice'])['properties'], **settings_schema(MODELS['tr069'])['properties'])),
                 line_index=dict(type='string', maxLength=50),
                 query_id=dict(type='string', maxLength=32), increment_ssid=dict(type='boolean'),
+                ssid_increment_segment=dict(type='integer', minimum=1),
                 ssid_index=dict(type='string', enum=[str(n) for n in range(1,9)])), tuple(preview)), 'read'),
             ('execute', self.execute, object_schema(dict(base, confirmation=token), ('token', 'confirmation')), 'dangerous'),
             ('cancel', self.cancel, object_schema(base, ('token',)), 'read'),
@@ -85,6 +89,8 @@ class QtDutConfiguration:
             raise CapabilityError('closing', '项目正在收尾')
         if not self.token:
             self.token = uuid.uuid4().hex
+            self._editor_binding = self.execution._binding()
+            self._next_binding_check = time.monotonic() + 2
         values = self.poll({'token': self.token}, authority)
         options = self.execution._snapshot()['upgrade_settings']
         saved_login = (options.get('parameter_initial_username', ''), options.get('parameter_initial_password', ''))
@@ -101,7 +107,18 @@ class QtDutConfiguration:
         with self.capabilities.jobs.lock:
             thread = self.capabilities.jobs.threads.get(self.latest)
         active = bool(self.latest and (status.get('state') not in TERMINAL or thread and thread.is_alive()))
+        # Polling runs several times a second. Recheck the complete project on
+        # idle intervals and whenever a new query arrives, never in the GUI thread.
+        changed = False
+        if not active and time.monotonic() >= self._next_binding_check:
+            current = self.execution._binding()
+            changed = current != self._editor_binding
+            self._editor_binding = current
+            self._next_binding_check = time.monotonic() + 2
         with self.lock:
+            if changed:
+                self.wifi.queries.clear()
+                self.voice_tr069.queries.clear()
             rows = deepcopy(list(self.rows.values()))
             cache = deepcopy(self.wan_cache)
         targets = [{
@@ -113,8 +130,9 @@ class QtDutConfiguration:
             rows=rows, job_id=self.latest, state=status.get('state', 'idle'),
             feature=self.feature, wan_query=(dict(query_id=cache['query_id'], channel_ids=list(cache['ids']),
                 names=list(cache['names']), details=cache['details']) if cache else None),
-            wifi_queries=self.wifi.snapshot(), voice_tr069_queries=self.voice_tr069.snapshot(),
-            active=active, error=(status.get('result') or {}).get('error', ''),
+            wifi_queries=self.wifi.snapshot(), invalidated_wifi_query=self.invalidated_wifi_query,
+            voice_tr069_queries=self.voice_tr069.snapshot(),
+            active=active, configuration_changed=changed, error=(status.get('result') or {}).get('error', ''),
             can_execute=self.execution.idle and not self.execution.editor_open)
 
     def preview(self, arguments, authority):
@@ -174,8 +192,14 @@ class QtDutConfiguration:
         title = self._title(arguments['action'])
         summary = self.execution.context.identity.name + '\n' + title + '；并行数 ' + str(arguments['parallel_count']) + '\n'
         ubus = arguments['action'].startswith(('wan_', 'wifi_', 'voice_', 'tr069_'))
-        summary += '\n'.join(f'{dut_label(number)} / {r.vlan} / {"UBUS" if ubus else "TCP"} '
-            f'{r.bind_ip} → {r.device_host}:{r.ubus_port if ubus else 23}' for number, r in zip(arguments['channel_ids'], requests))
+        target_lines = []
+        for index, (number, r) in enumerate(zip(arguments['channel_ids'], requests)):
+            line = (f'{dut_label(number)} / {r.vlan} / {"UBUS" if ubus else "TCP"} '
+                    f'{r.bind_ip} → {r.device_host}:{r.ubus_port if ubus else 23}')
+            if wifi_options.get('increment'):
+                line += f' / SSID={wifi_options["advanced"][index].settings.ssid}'
+            target_lines.append(line)
+        summary += '\n'.join(target_lines)
         if isinstance(settings, DutWanSettings):
             operation_name = {'add':'新增', 'modify':'修改', 'delete':'删除'}[settings.operation]
             summary += (f'\nWAN操作={operation_name}，连接={settings.connection_index or "新增"}，'
@@ -262,6 +286,10 @@ class QtDutConfiguration:
                     if action.endswith('_query'):
                         values = run_dut_status_query_batch(requests, options['feature'], ssid_index=options['ssid_index'], **kwargs)
                     else:
+                        if options['increment']:
+                            for number, target in zip(ids, options['advanced']):
+                                context.event('dut', clean(f'SSID递增 {dut_label(number)} / {target.vlan} → SSID={target.settings.ssid}'),
+                                              channel=number)
                         values = run_dut_advanced_config_batch(options['advanced'],
                             shared_wifi_settle=options['increment'] and len(requests)>1, **kwargs)
                 elif voice_tr069:
@@ -284,10 +312,20 @@ class QtDutConfiguration:
                         credentials=(requests[0].username, requests[0].password),
                         names=common_wan_connection_names(values),
                         details={name: asdict(info) for name, info in common_wan_connection_details(values).items()})
-            if action in self.wifi.ACTIONS and action.endswith('_query'):
-                self.wifi.finish_query(options['feature'], values, ids, requests, binding, options['ssid_index'])
-            if voice_tr069 and action.endswith('_query') and not context.stop.is_set():
-                self.voice_tr069.finish_query(options, values, ids, requests, binding)
+            if action.endswith('_query') and (voice_tr069 or action in self.wifi.ACTIONS):
+                message = ''
+                with self.lock:
+                    # A detached window may leave a query running. Its private
+                    # form values must never be delivered to the next window.
+                    if self.token == arguments['token'] and not context.stop.is_set():
+                        if voice_tr069:
+                            self.voice_tr069.finish_query(options, values, ids, requests, binding)
+                        else:
+                            message = self.wifi.finish_query(options['feature'], values, ids, requests,
+                                                             binding, options['ssid_index'])
+                        self._next_binding_check = 0.0
+                if message:
+                    context.event('dut', message)
             succeeded = sum(v.ok for v in values)
             stopped = sum(v.stage == 'stopped' for v in values)
             context.event('dut', f'批次结束：成功 {succeeded}，失败 {len(values) - succeeded - stopped}，'
@@ -308,8 +346,17 @@ class QtDutConfiguration:
                 self.voice_tr069.queries.pop(options['feature'], None)
         if action.startswith('wan_'):
             self.wan_cache = None
+        invalidated = ''
         if action in self.wifi.ACTIONS:
-            self.wifi.queries.pop(options['feature'], None)
+            with self.lock:
+                self.wifi.queries.pop(options['feature'], None)
+                # Both editors cache the other radio, even when the operator
+                # configures just one band or another SSID sharing that radio.
+                if action in ('wifi_2g_configure', 'wifi_5g_configure'):
+                    peer = 'wifi_5g' if action == 'wifi_2g_configure' else 'wifi_2g'
+                    cached = self.wifi.queries.get(peer)
+                    if cached and not set(ids).isdisjoint(cached['ids']):
+                        invalidated = self.wifi.queries.pop(peer)['query_id']
         self.run_targets = None
         self.run_targets = self.poll({'token': self.token}, authority)['targets']
         self.execution._admission_binding = binding
@@ -329,8 +376,8 @@ class QtDutConfiguration:
                 self.rows = previous_rows
             self.run_targets = previous_targets
             self.wan_cache = previous_cache
-            self.wifi.queries = previous_wifi
             with self.lock:
+                self.wifi.queries = previous_wifi
                 self.voice_tr069.queries = previous_voice_tr069
             raise
         finally:
@@ -340,6 +387,9 @@ class QtDutConfiguration:
             title='DUT ' + self._title(action))
         self.latest = self.execution.latest = identifier
         self.feature = options.get('feature') or ('wan' if action.startswith('wan_') else 'telnet')
+        self.invalidated_wifi_query = invalidated
+        if invalidated:
+            self.execution._log('[Qt DUT] 已提交 WiFi 配置，另一频段的旧查询已失效')
         self.execution.parameters = ()
         self.execution._log('[Qt DUT] 本机确认后已提交原受控任务：' + identifier)
         return self.poll({'token': self.token}, authority)
@@ -350,7 +400,8 @@ class QtDutConfiguration:
             return ACTION_LABELS[action]
         return {'enable': 'Telnet开启', 'query': 'Telnet状态查询', 'wan_query': 'WAN查询',
             'wan_configure': 'WAN配置', 'wifi_2g_query':'2.4G WiFi查询', 'wifi_5g_query':'5G WiFi查询',
-            'wifi_2g_configure':'2.4G WiFi配置', 'wifi_5g_configure':'5G WiFi配置'}[action]
+            'wifi_2g_configure':'2.4G WiFi配置', 'wifi_5g_configure':'5G WiFi配置',
+            'wifi_6g_query':'6G WiFi查询', 'wifi_6g_configure':'6G WiFi配置'}[action]
 
     def _check_wan_query(self, arguments, requests):
         cache = self.wan_cache
@@ -377,10 +428,10 @@ class QtDutConfiguration:
         if 'username' in arguments and 'password' in arguments and 'parallel_count' in arguments:
             self.credentials = {key: arguments[key] for key in ('username', 'password', 'parallel_count')}
         self.pending = None
-        self.token = ''
         self.wan_cache = None
-        self.wifi.queries.clear()
         with self.lock:
+            self.token = ''
+            self.wifi.queries.clear()
             self.voice_tr069.queries.clear()
         # Closing a presentation never cancels the real business job.
         self.execution._log('[Qt DUT] 已关闭显示窗口；真实任务按原生命周期运行')

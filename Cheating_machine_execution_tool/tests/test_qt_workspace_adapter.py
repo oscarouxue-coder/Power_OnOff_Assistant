@@ -1575,6 +1575,44 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.assertEqual(api.send_text.call_args.args[0], 'confirmed-group')
         self.assertIn('DUT04', api.send_text.call_args.args[1])
 
+    def test_notification_retries_cancel_on_project_close_and_reimport_without_affecting_other_project(self):
+        from src.core.feishu_network import FeishuNetworkError
+        from src.services.feishu_remote_store import FeishuConfigStore
+        from src.services.feishu_notification_network import read_settings
+
+        workspace = self.adapter._service
+        first, second = [self.command('create', self.root / name, name).project_id for name in ('alpha', 'beta')]
+        store = workspace.platform_config('feishu')
+        binding = dict(app_id='cli_fixture', app_secret='test-secret', group='confirmed-group', corp='tenant')
+        store.save(dict(binding, push_revision=7, push_enabled=True))
+        candidate = FeishuConfigStore(SOURCE, directory=workspace.directory / 'platforms/imported/copy')
+        candidate.save(dict(binding, push_revision=6))
+        (candidate.directory / 'source.json').write_text('{"name":"copy"}', encoding='utf-8')
+        choice = self.command('imported_connection_choices').payload[0][0]
+        def count():
+            return read_settings(workspace, enumerate_adapters=False)['pending']
+
+        with patch('src.core.feishu_network.DirectRequester.__call__',
+                   side_effect=FeishuNetworkError('DNS 失败')) as request:
+            for key in (first, second):
+                context = workspace.projects.opened[key]
+                (context.config_dir / 'test_project_config.ini').write_text(
+                    '[project_info]\nproject_name=' + context.identity.name, encoding='utf-8')
+                self.command('save', key)
+                execution = self.adapter._execution(context)
+                execution.observe_ai_event(dict(type='test_notification', id='notice-' + key, channel=1))
+            self.wait_for(lambda: count() == 2)
+            self.command('close', first)
+            self.assertNotIn(first, workspace.projects.opened)
+            self.assertEqual(count(), 1)
+            self.assertFalse(execution.closing)
+            self.assertTrue(execution.ready_to_close)
+            self.assertEqual(self.command('imported_connection_select', choice).payload, '飞书')
+            self.assertGreater(store.load()['push_revision'], 7)
+            self.assertFalse(store.load()['push_enabled'])
+            self.assertEqual(count(), 0)
+            self.assertEqual(request.call_count, 2)
+
     def test_controlled_extension_review_binds_project_hash_and_local_decision(self):
         first = self.command('create', self.root / 'first', '原项目').project_id
         second = self.command('create', self.root / 'second', '其它项目').project_id

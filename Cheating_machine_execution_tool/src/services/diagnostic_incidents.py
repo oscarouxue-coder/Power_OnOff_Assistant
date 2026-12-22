@@ -163,7 +163,7 @@ class IncidentAnalysis:
 
     def read(self, name, arguments):
         data = self.data()
-        if data.get('recovered') or not self.d.run_active:
+        if self.d.retained_reason(self.report_id) or data.get('recovered') or not self.d.run_active:
             return {'status': 'skipped', 'reason': '已恢复或批次已结束，使用留存材料'}
         monitor = self.d.monitor
         if (name == 'read_dut_state' and self.executor.transport is None and not data['notes']
@@ -188,7 +188,7 @@ class IncidentAnalysis:
         for step in pending:
             if self.stop.is_set():
                 raise InterruptedError('诊断已取消')
-            if self.data().get('recovered') or not self.d.run_active:
+            if self.d.retained_reason(self.report_id) or self.data().get('recovered') or not self.d.run_active:
                 break
             result = self.read('read_dut_state', {'category': ACTIVE_READS[step]})
             if on_read:
@@ -219,6 +219,16 @@ class DiagnosticIncidents:
         self.power = {}
         self.boot = {}
         self.wireless = {}
+
+    def begin_cycle(self, channel, restart):
+        # Normal samples are explicit controls for other rounds. A resume invalidates them too.
+        if restart:
+            for key in [(channel, 'ra0'), (channel, 'reboot')]:
+                self.events.pop(key, None)
+                self.normal.pop(key, None)
+        self.power.pop(channel, None)
+        self.boot.pop(channel, None)
+        self.wireless.pop(channel, None)
 
     def update(self, identifier, change):
         with self.store.lock:
@@ -265,6 +275,7 @@ class DiagnosticIncidents:
             rows.extend(r for r in self.wireless.get(channel, ()) if 0 <= row['time'] - r['time'] <= 120)
             rows.sort(key=lambda r: r['time'])
         data = dict(id=identifier, scenario=scenario, scope=scope, cycle=cycle, rows=rows,
+                    attempt=self.d.adapter.attempts.get(channel, '0'),
                     normal=self.normal.get(key, []), notes=[], method=method)
         profile = self.d.profile
         recent = self.d.trigger.context(channel)
@@ -287,12 +298,7 @@ class DiagnosticIncidents:
         now = msg.get('observed_at') or time.time()
         cycle = int(msg.get('cycle') or d.adapter.cycles.get(channel, 1))
         if kind == 'channel_started':
-            for key in [(channel, 'ra0'), (channel, 'reboot')]:
-                self.events.pop(key, None)
-                self.normal.pop(key, None)
-            self.power.pop(channel, None)
-            self.boot.pop(channel, None)
-            self.wireless.pop(channel, None)
+            self.begin_cycle(channel, True)
             return
         if kind == 'power_dispatch':
             row = dict(kind='power', time=now, enabled=msg['enabled'])
@@ -318,8 +324,11 @@ class DiagnosticIncidents:
                         if not data['normal']:
                             data['normal'] = self.normal[key]
                     self.update(self.events[key][1], add_normal)
-                return
-            self.record('ra0', channel, cycle, row)
+            else:
+                self.record('ra0', channel, cycle, row)
+            if row['matched'] and getattr(d.monitor, 'goal_directed', False):
+                # A keyword-triggered retry has its own job, separate from the incident report.
+                return DiagnosticEvent(d.run_id, channel, stage[0], 'success', '', cycle, feature='telnet')
         if kind == 'serial_signal':
             line = msg['text']
             row = dict(kind='serial', time=now, text=line)
@@ -367,17 +376,20 @@ class DiagnosticIncidents:
 
     def end_pending_reads(self, report_id, reason='后续业务已恢复，结束主动查询'):
         with self.d.lock:
+            if getattr(self.d.monitor, 'goal_directed', False):
+                self.d.retain_only(report_id, reason)
+                return
             for context in tuple(self.d.monitor.running):
                 if self.d.monitor.get(context).get('report_id') == report_id:
                     self.d.monitor.actions.invalidate(context, reason, revoke=False)
 
-    def recovered(self, event):
+    def recovered(self, event, *, final=False):
         keep = set()
         for scenario in ('ra0', 'reboot'):
             current = self.events.get((event.channel, scenario))
             if current and current[0] == event.cycle:
                 keep.add(current[1])
-                if event.stage == 'power' or event.attempt.endswith(':final'):
+                if final:
                     self.update(current[1], lambda data: data.update(recovered=True))
                     self.end_pending_reads(current[1])
         return keep

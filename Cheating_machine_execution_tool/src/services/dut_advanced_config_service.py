@@ -21,6 +21,7 @@ from src.core.dut_wifi_config import (
 )
 from src.core.ubus_http_client import UbusHttpClient
 from src.models.dut_config_models import (
+    DUT_WIFI_BANDS,
     DutAdvancedConfigRequest,
     DutAdvancedConfigResult,
     DutTr069Settings,
@@ -28,6 +29,7 @@ from src.models.dut_config_models import (
     DutWanSettings,
     DutWifiSettings,
 )
+from src.models.dut_wifi_6g import SECURITY_6G
 
 from .dut_config_service import BIND_READY_TIMEOUT_SECONDS, clamp_dut_parallel_count
 
@@ -49,6 +51,7 @@ VOICE_DTMF_OPTIONS = ("RFC2833", "InBand", "SIPINFO")
 VOICE_SIP_MODE_OPTIONS = ("SIP", "IMSSIP", "UDP", "TCP", "TLS")
 WIFI_SECURITY_MODE_OPTIONS = (
     "None",
+    "OWE",
     "WPA2-Personal",
     "WPA3-Personal",
     "WPA3-Personal-Transition",
@@ -71,13 +74,39 @@ class _DutAdvancedConfigCancelled(RuntimeError):
     pass
 
 
+# 先整体识别频段，避免把 2.4GHz 拆成两个序号。其它数字按连续整段匹配。
+_SSID_TOKEN = re.compile(r"(?:2(?:\.4)?|5|6)G(?:Hz)?(?![a-z])|(?P<number>\d+)", re.IGNORECASE)
+_LEGACY_SSID_SUFFIX = object()
+
+
+def _ssid_numbers(ssid: str) -> tuple[re.Match[str], ...]:
+    return tuple(match for match in _SSID_TOKEN.finditer(ssid) if match["number"] is not None)
+
+
+def _ssid_at_offset(number: re.Match[str], offset: int) -> str:
+    ssid = number.string
+    if not offset:
+        return ssid
+    digits = number.group()
+    value = str(int(digits) + offset).zfill(len(digits))
+    return ssid[:number.start()] + value + ssid[number.end():]
+
+
+def wifi_ssid_increment_choices(ssid: str) -> tuple[tuple[str, str], ...]:
+    """按出现顺序给出可选数字和第二台名称，超长输入由执行预检提示。"""
+    if len(ssid.encode("utf-8")) > 32:
+        return ()
+    return tuple((number.group(), _ssid_at_offset(number, 1)) for number in _ssid_numbers(ssid))
+
+
 def build_dut_wifi_settings_sequence(
     settings: DutWifiSettings,
     target_count: int,
     *,
     increment_enabled: bool,
+    increment_segment=_LEGACY_SSID_SUFFIX,
 ) -> tuple[DutWifiSettings, ...]:
-    """按固定目标顺序生成逐台WiFi参数，递增时保留SSID数字尾缀宽度。"""
+    """递增位置从 1 起，传 None 时仅自动采用唯一候选。旧入口省略此参数时仍优先用末尾数字。"""
     if target_count < 0:
         raise ValueError(f"目标数量不能为负数：{target_count}")
     if target_count == 0:
@@ -85,17 +114,23 @@ def build_dut_wifi_settings_sequence(
     if not increment_enabled:
         return tuple(settings for _index in range(target_count))
 
-    match = re.fullmatch(r"(.*?)(\d+)", settings.ssid)
-    if match is None:
-        raise ValueError(
-            "已勾选“SSID递增”，WiFi名称必须以数字结尾，例如 Test_2G_01。"
-        )
-    prefix, suffix = match.groups()
-    start_number = int(suffix)
-    suffix_width = len(suffix)
+    if len(settings.ssid.encode("utf-8")) > 32:
+        raise ValueError("WiFi名称按UTF-8编码后超过32字节。")
+    numbers = _ssid_numbers(settings.ssid)
+    if not numbers:
+        raise ValueError("WiFi名称缺少可递增的序号，请添加数字，例如 Test01_5G。")
+    if increment_segment is _LEGACY_SSID_SUFFIX:
+        increment_segment = len(numbers) if numbers[-1].end() == len(settings.ssid) else None
+    if increment_segment is None:
+        if len(numbers) > 1:
+            raise ValueError("WiFi名称包含多个数字段，请选择递增位置。")
+        increment_segment = 1
+    if type(increment_segment) is not int or not 1 <= increment_segment <= len(numbers):
+        raise ValueError("递增位置无效，请重新选择。")
+    number = numbers[increment_segment - 1]
     sequence: list[DutWifiSettings] = []
     for offset in range(target_count):
-        ssid = f"{prefix}{str(start_number + offset).zfill(suffix_width)}"
+        ssid = _ssid_at_offset(number, offset)
         if len(ssid.encode("utf-8")) > 32:
             raise ValueError(
                 f"SSID递增生成的名称“{ssid}”按UTF-8编码后超过32字节。"
@@ -333,20 +368,27 @@ def _validate_wifi_radio(
     supported_bandwidths: tuple[str, ...],
     supported_modes: tuple[str, ...],
     supported_transmit_powers: tuple[str, ...],
+    write_fields: frozenset[str] | None = None,
+    prefix: str = "",
 ) -> list[str]:
     errors: list[str] = []
+    def selected(field: str) -> bool:
+        return write_fields is None or prefix + field in write_fields
+
     normalized_channel = channel.strip().lower()
     normalized_supported_channels = tuple(
         value.lower() for value in supported_channels
     )
-    if normalized_supported_channels and normalized_channel not in normalized_supported_channels:
+    if selected("channel") and normalized_supported_channels and normalized_channel not in normalized_supported_channels:
         errors.append(f"{band} WiFi 信道不在DUT支持列表：{channel}")
-    elif not normalized_supported_channels and normalized_channel != "auto":
+    elif selected("channel") and not normalized_supported_channels and normalized_channel != "auto":
         try:
             channel_number = int(normalized_channel)
         except ValueError:
             errors.append(f"{band} WiFi 信道无效：{channel}")
         else:
+            if band == "6G" and channel_number < 1:
+                errors.append(f"6G WiFi 信道无效：{channel}")
             if band == "2.4G" and not 1 <= channel_number <= 14:
                 errors.append(f"2.4G WiFi 信道必须为 auto 或 1–14：{channel}")
             if band == "5G" and channel_number not in {
@@ -355,42 +397,58 @@ def _validate_wifi_radio(
                 144, 149, 153, 157, 161, 165,
             }:
                 errors.append(f"5G WiFi 信道不受支持：{channel}")
-    bandwidths = supported_bandwidths or WIFI_BANDWIDTH_OPTIONS[band]
-    if channel_bandwidth not in bandwidths:
+    # 6G has no static defaults. Check exact pairs against live data before set.
+    bandwidths = supported_bandwidths or WIFI_BANDWIDTH_OPTIONS.get(band, ())
+    if selected("channel_bandwidth") and (not channel_bandwidth or (bandwidths and channel_bandwidth not in bandwidths)):
         errors.append(f"{band} WiFi 信道带宽无效：{channel_bandwidth}")
-    modes = supported_modes or WIFI_MODE_OPTIONS[band]
-    if operating_mode not in modes:
+    modes = supported_modes or WIFI_MODE_OPTIONS.get(band, ())
+    if selected("operating_mode") and (not operating_mode or (modes and operating_mode not in modes)):
         errors.append(f"{band} WiFi 协议类型无效：{operating_mode}")
-    if supported_transmit_powers and transmit_power not in supported_transmit_powers:
+    if (write_fields is None or "transmit_power" in write_fields) and supported_transmit_powers and transmit_power not in supported_transmit_powers:
         errors.append(
             f"{band} WiFi 发射功率不在DUT支持列表：{transmit_power}"
         )
     return errors
 
 
-def validate_wifi_settings(settings: DutWifiSettings) -> tuple[str, ...]:
-    """校验首版 WiFi 页面支持且能由参考 UBUS 模型稳定表达的组合。"""
+def validate_wifi_settings(settings: DutWifiSettings, *, write_fields: frozenset[str] | None = None) -> tuple[str, ...]:
+    """完整表单沿用原校验。局部配置只校验实际写入项，依赖设备的组合在写前复核。"""
+    def selected(field: str) -> bool:
+        return write_fields is None or field in write_fields
+
     errors: list[str] = []
-    if settings.band not in {"2.4G", "5G"}:
+    if settings.band not in DUT_WIFI_BANDS.values():
         return (f"WiFi 频段无效：{settings.band}",)
+    six_ghz = settings.band == "6G"
+    if six_ghz and (settings.dual_band_enabled or settings.peer_radio is not None):
+        return ("6G WiFi 不支持双频合一或其他频段的射频参数",)
     try:
         ssid_index = int(settings.ssid_index)
         if not 1 <= ssid_index <= 8:
             raise ValueError
     except (TypeError, ValueError):
         errors.append(f"SSID 索引必须为 1–8：{settings.ssid_index}")
-    if not settings.ssid:
+    if selected("ssid") and not settings.ssid:
         errors.append("WiFi 名称为空")
-    elif len(settings.ssid.encode("utf-8")) > 32:
+    elif selected("ssid") and len(settings.ssid.encode("utf-8")) > 32:
         errors.append("WiFi 名称按 UTF-8 编码后不能超过 32 字节")
-    security_modes = settings.supported_security_modes or WIFI_SECURITY_MODE_OPTIONS
-    if settings.security_mode not in security_modes:
+    security_modes = settings.supported_security_modes or (SECURITY_6G if six_ghz else WIFI_SECURITY_MODE_OPTIONS)
+    if selected("security_mode") and (settings.security_mode not in security_modes or (six_ghz and settings.security_mode not in SECURITY_6G)):
         errors.append(f"WiFi 认证/加密模式无效：{settings.security_mode}")
-    elif settings.security_mode != "None":
+    elif selected("password") and (not selected("security_mode") or settings.security_mode not in ("None", "OWE")):
         password = settings.password
         is_hex_key = len(password) == 64 and all(char in "0123456789abcdefABCDEF" for char in password)
-        if not (8 <= len(password) <= 63 or is_hex_key):
+        if six_ghz and (not 8 <= len(password) <= 63 or not password.strip().strip("*•●")):
+            errors.append("请填写 8–63 个字符的 6G WiFi 实际密码")
+        elif write_fields is not None and not password.strip().strip("*•●"):
+            errors.append("请填写实际 WiFi 密码，不能使用掩码")
+        elif not (8 <= len(password) <= 63 or is_hex_key):
             errors.append("WiFi 密码必须为 8–63 个字符，或 64 位十六进制密钥")
+
+    if six_ghz and selected("operating_mode") and selected("channel_bandwidth") and settings.supported_mode_bandwidths and (
+        settings.operating_mode, settings.channel_bandwidth
+    ) not in settings.supported_mode_bandwidths:
+        errors.append("6G WiFi 协议和带宽组合不受支持")
 
     errors.extend(
         _validate_wifi_radio(
@@ -403,9 +461,10 @@ def validate_wifi_settings(settings: DutWifiSettings) -> tuple[str, ...]:
             supported_bandwidths=settings.supported_bandwidths,
             supported_modes=settings.supported_modes,
             supported_transmit_powers=settings.supported_transmit_powers,
+            write_fields=write_fields,
         )
     )
-    if settings.dual_band_enabled:
+    if selected("dual_band_enabled") and settings.dual_band_enabled:
         expected_peer_band = "5G" if settings.band == "2.4G" else "2.4G"
         if settings.peer_radio is None:
             errors.append(f"双频合一缺少{expected_peer_band}射频参数")
@@ -415,7 +474,7 @@ def validate_wifi_settings(settings: DutWifiSettings) -> tuple[str, ...]:
                 errors.append(
                     f"双频合一另一频段应为{expected_peer_band}，实际为{peer.band}"
                 )
-            if peer.transmit_power != settings.transmit_power:
+            if selected("transmit_power") and peer.transmit_power != settings.transmit_power:
                 errors.append(
                     "双频合一的发射功率是公共参数，两个Radio必须使用同一值"
                 )
@@ -430,40 +489,48 @@ def validate_wifi_settings(settings: DutWifiSettings) -> tuple[str, ...]:
                     supported_bandwidths=peer.supported_bandwidths,
                     supported_modes=peer.supported_modes,
                     supported_transmit_powers=peer.supported_transmit_powers,
+                    write_fields=write_fields,
+                    prefix="peer_",
                 )
             )
-    try:
-        transmit_power = int(settings.transmit_power)
-        if not 1 <= transmit_power <= 100:
-            raise ValueError
-    except ValueError:
-        errors.append(f"WiFi 发射功率必须为 1–100：{settings.transmit_power}")
-    try:
-        max_associations = int(settings.max_associations)
-        if not 0 <= max_associations <= 32:
-            raise ValueError
-    except ValueError:
-        errors.append(f"WiFi 最大接入数必须为 0–32：{settings.max_associations}")
+    for key, label, minimum, maximum in (("transmit_power", "发射功率", 1, 100),
+                                         ("max_associations", "最大接入数", 0, 32)):
+        if selected(key):
+            value = getattr(settings, key)
+            try:
+                if not minimum <= int(value) <= maximum:
+                    raise ValueError
+            except (ValueError, TypeError):
+                errors.append(f"WiFi {label}必须为 {minimum}–{maximum}：{value}")
     return tuple(errors)
 
 
 def validate_dut_advanced_request(request: DutAdvancedConfigRequest) -> tuple[str, ...]:
     errors = _validate_common(request)
+    if request.write_fields is not None:
+        if not request.write_fields:
+            return (*errors, "请至少填写一项需要下发的配置")
+        if ((request.feature == "voice" and isinstance(request.settings, DutVoiceSettings))
+                or (request.feature == "tr069" and isinstance(request.settings, DutTr069Settings))):
+            from .dut_management_patch import validate_management_patch
+            return (*errors, *validate_management_patch(request.settings, request.write_fields))
+        if request.feature not in DUT_WIFI_BANDS:
+            return (*errors, "当前功能不支持按字段配置")
     if request.feature == "wan" and isinstance(request.settings, DutWanSettings):
         errors.extend(validate_wan_settings(request.settings))
     elif request.feature == "voice" and isinstance(request.settings, DutVoiceSettings):
         errors.extend(validate_voice_settings(request.settings))
     elif request.feature == "tr069" and isinstance(request.settings, DutTr069Settings):
         errors.extend(validate_tr069_settings(request.settings))
-    elif request.feature in {"wifi_2g", "wifi_5g"} and isinstance(
+    elif request.feature in DUT_WIFI_BANDS and isinstance(
         request.settings, DutWifiSettings
     ):
-        expected_band = "2.4G" if request.feature == "wifi_2g" else "5G"
+        expected_band = DUT_WIFI_BANDS[request.feature]
         if request.settings.band != expected_band:
             errors.append(
                 f"{request.feature} 与 WiFi 频段 {request.settings.band} 不匹配"
             )
-        errors.extend(validate_wifi_settings(request.settings))
+        errors.extend(validate_wifi_settings(request.settings, write_fields=request.write_fields))
     else:
         errors.append(f"DUT 配置功能与参数类型不匹配：{request.feature}")
     return tuple(errors)
@@ -489,7 +556,7 @@ def run_single_dut_advanced_config(
     label = request.channel or request.vlan or request.device_host or "DUT"
     feature_label = {
         "wan": "WAN配置", "voice": "语音配置", "tr069": "TR069配置",
-        "wifi_2g": "2.4G WiFi配置", "wifi_5g": "5G WiFi配置",
+        **{feature: f"{band} WiFi配置" for feature, band in DUT_WIFI_BANDS.items()},
     }.get(
         request.feature, request.feature
     )
@@ -575,11 +642,17 @@ def run_single_dut_advanced_config(
             return DutAdvancedConfigResult(request, False, "login", message)
 
         ensure_not_stopped()
+        partial = {} if request.write_fields is None else {"write_fields": request.write_fields}
+        before_write = {}
+        if partial or request.feature in DUT_WIFI_BANDS:
+            before_write["stop_requested"] = lambda: bool(stop_event and stop_event.is_set())
+        if partial and wifi_phase != "verify":
+            emit(f"本次下发 {len(request.write_fields)} 项参数，未填写项跳过")
         if request.feature == "wan":
             details = wan_fn(client, session_id, request.settings, on_log=emit)
             success_message = "WAN 操作成功"
         elif request.feature == "voice":
-            details = voice_fn(client, session_id, request.settings, on_log=emit)
+            details = voice_fn(client, session_id, request.settings, on_log=emit, **partial, **before_write)
             success_message = "语音配置成功"
         elif request.feature == "tr069":
             details = tr069_fn(
@@ -589,6 +662,7 @@ def run_single_dut_advanced_config(
                 on_log=emit,
                 stop_requested=lambda: bool(stop_event and stop_event.is_set()),
                 sleep_fn=pause,
+                **partial,
             )
             success_message = "TR069 配置成功"
         elif wifi_phase == "apply":
@@ -598,6 +672,8 @@ def run_single_dut_advanced_config(
                 request.settings,
                 on_log=emit,
                 sleep_fn=pause,
+                **partial,
+                **before_write,
             )
             success_message = (
                 f"{request.settings.band} WiFi 参数已下发，等待批次统一稳定后回读"
@@ -609,6 +685,7 @@ def run_single_dut_advanced_config(
                 request.settings,
                 on_log=emit,
                 sleep_fn=pause,
+                **partial,
             )
             success_message = f"{request.settings.band} WiFi 回读校验成功"
         elif wifi_phase == "configure":
@@ -618,6 +695,8 @@ def run_single_dut_advanced_config(
                 request.settings,
                 on_log=emit,
                 sleep_fn=pause,
+                **partial,
+                **before_write,
             )
             success_message = f"{request.settings.band} WiFi 配置成功"
         else:
@@ -734,7 +813,7 @@ def run_dut_advanced_config_batch(
     use_shared_wifi_settle = (
         shared_wifi_settle
         and len(items) > 1
-        and all(item.feature in {"wifi_2g", "wifi_5g"} for item in items)
+        and all(item.feature in DUT_WIFI_BANDS for item in items)
     )
     all_indexes = list(range(len(items)))
     if not use_shared_wifi_settle:
@@ -785,9 +864,7 @@ def run_dut_advanced_config_batch(
         or last_request.device_host
         or "DUT"
     )
-    feature_label = (
-        "2.4G WiFi配置" if last_request.feature == "wifi_2g" else "5G WiFi配置"
-    )
+    feature_label = f"{DUT_WIFI_BANDS[last_request.feature]} WiFi配置"
     if on_output is not None:
         on_output(
             f"[DUT配置][{feature_label}][{last_label}] "

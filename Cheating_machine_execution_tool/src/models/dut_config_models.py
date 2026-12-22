@@ -1,8 +1,11 @@
 """DUT 配置业务模型。"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+
+DUT_WIFI_BANDS = {"wifi_2g": "2.4G", "wifi_5g": "5G", "wifi_6g": "6G"}
 
 
 @dataclass(frozen=True)
@@ -124,7 +127,7 @@ class DutVoiceSettings:
     """一批 DUT 共用的 SIP/VoIP 参数。"""
 
     line_index: str = "1"
-    account_enabled: bool = True
+    account_enabled: bool | None = True
     display_name: str = ""
     auth_username: str = ""
     auth_password: str = ""
@@ -157,14 +160,26 @@ class DutTr069Settings:
     acs_url: str = ""
     acs_username: str = ""
     acs_password: str = ""
-    periodic_inform_enabled: bool = True
+    periodic_inform_enabled: bool | None = True
     periodic_inform_interval: str = "86400"
-    connection_request_enabled: bool = True
+    connection_request_enabled: bool | None = True
     connection_request_username: str = ""
     connection_request_password: str = ""
-    certificate_enabled: bool = False
+    certificate_enabled: bool | None = False
     manual_inform: bool = False
     supported_fields: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class DutWifiOriginal:
+    """预览双频公共项时使用的对侧原值，密钥不进入快照。"""
+
+    ssid: str = ""
+    enabled: bool | None = None
+    hidden: bool | None = None
+    security_mode: str = ""
+    max_associations: str = ""
+    wmm_enabled: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -180,32 +195,69 @@ class DutWifiRadioSettings:
     supported_bandwidths: tuple[str, ...] = ()
     supported_modes: tuple[str, ...] = ()
     supported_transmit_powers: tuple[str, ...] = ()
+    supported_mode_bandwidths: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    supported_security_modes: tuple[str, ...] = ()
+    wifi_info: DutWifiInfo | None = field(default=None, compare=False, repr=False)
+    original: DutWifiOriginal | None = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class DutWifiSlot:
+    """通过厂商 Mapping 核对的 SSID 索引及共享射频。"""
+
+    index: str
+    radio: str
+    enabled: bool | None
+    kind: str
+
+
+@dataclass(frozen=True)
+class DutWifiInfo:
+    """只读能力和瞬时状态。缺少带宽信道表时使用旧固件逻辑，空表表示未能确认组合。"""
+
+    bandwidth_channels: tuple[tuple[str, tuple[str, ...]], ...] | None = None
+    slots: tuple[DutWifiSlot, ...] = ()
+    current_channel: str = ""
+    current_bandwidth: str = ""
+    ap_status: str = ""
+    encryption: str = ""
+    utilization: int | None = None
+    mode_map_invalid: bool = False
+
+
+# 保留独立 6G 页已有的导入名和查询字段。
+DutWifi6GSlot = DutWifiSlot
+DutWifi6GInfo = DutWifiInfo
 
 
 @dataclass(frozen=True)
 class DutWifiSettings:
     """一批 DUT 共用的单个频段、单个 SSID 配置与查询快照。"""
 
-    band: str = "2.4G"  # 2.4G / 5G
+    band: str = "2.4G"  # 2.4G / 5G / 6G
     ssid_index: str = "1"
     ssid: str = ""
     password: str = ""
     channel: str = "auto"
     channel_bandwidth: str = "20/40MHz"
-    dual_band_enabled: bool = False
-    enabled: bool = True
-    hidden: bool = False
+    dual_band_enabled: bool | None = False
+    enabled: bool | None = True
+    hidden: bool | None = False
     security_mode: str = "WPA2-Personal"
     operating_mode: str = "b,g,n,ax"
     transmit_power: str = "100"
     max_associations: str = "32"
-    wmm_enabled: bool = True
+    wmm_enabled: bool | None = True
     supported_channels: tuple[str, ...] = ()
     supported_bandwidths: tuple[str, ...] = ()
     supported_modes: tuple[str, ...] = ()
     supported_security_modes: tuple[str, ...] = ()
     supported_transmit_powers: tuple[str, ...] = ()
     peer_radio: DutWifiRadioSettings | None = None
+    # 各频段均保留协议与带宽的配对，不能把带宽并集用于任意协议。
+    supported_mode_bandwidths: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    wifi_6g_info: DutWifi6GInfo | None = field(default=None, compare=False, repr=False)
+    wifi_info: DutWifiInfo | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -223,6 +275,8 @@ class DutAdvancedConfigRequest:
     feature: str
     settings: DutWanSettings | DutVoiceSettings | DutTr069Settings | DutWifiSettings
     ubus_port: int = 80
+    # None 保留原完整配置调用。Qt 预览按实际输入冻结字段，空集合禁止执行。
+    write_fields: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -257,6 +311,11 @@ __all__ = [
     "DutTelnetStatus",
     "DutTr069Settings",
     "DutVoiceSettings",
+    "DutWifi6GInfo",
+    "DutWifi6GSlot",
+    "DutWifiInfo",
+    "DutWifiSlot",
+    "DutWifiOriginal",
     "DutWifiSettings",
     "DutWanConnectionInfo",
     "DutWanQueryResult",

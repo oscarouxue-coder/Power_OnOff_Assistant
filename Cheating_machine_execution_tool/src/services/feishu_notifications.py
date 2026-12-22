@@ -1,12 +1,16 @@
 """测试通知代理与独立飞书发送队列；不改变旧钉钉返回值和业务判据。"""
 from collections import deque
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 import queue
 import threading
+import time
 import uuid
 
 from src.models.ai_session_scope import dut_label
-from src.core.feishu_client import FeishuApi
+from src.core.feishu_client import FeishuApi, NotificationError, send_notification
+from src.models.capabilities import fingerprint
 from src.services.feishu_output import sanitize
 from src.services.message_push_config_service import load_push_project_name
 
@@ -35,45 +39,128 @@ class TestNotificationProxy:
         return self.original.webhook_send_message(device_type, message, normal_flag)
 
 
+RETRY_LIMIT = 55 * 60
+RETRY_DELAYS = (5, 15, 30, 60)
+
+
+def destination(config):
+    # Same identity as the batch confirmation, independent of the network exit.
+    return fingerprint([config[key] for key in ('push_revision', 'app_id', 'group', 'corp')])
+
+
+def _binding(config):
+    return fingerprint([destination(config), config['app_secret']])
+
+
+@dataclass
+class _Notice:
+    identifier: str
+    binding: str
+    label: str
+    body: str
+    test: bool
+    sequence: tuple
+    due: float
+    expires: float
+    retries: int = 0
+
+
+def _content(event, test, project_path, secret, occurred):
+    channel = event.get('channel')
+    dut = dut_label(channel) if type(channel) is int and 1 <= channel <= 16 else ''
+    header = (' | ' + dut) if dut else ''
+    normal = bool(event.get('normal'))
+    kind = event.get('kind')
+    if test:
+        title, text = '手动试发', 'DUTPilot 飞书测试消息。'
+    elif kind == 'property':
+        title = '属性一致性检测已确认恢复' if normal else '属性一致性检测出现异常'
+        text = title + ('。' if normal else '，请查看本地检测记录。')
+    elif kind in ('retry', 'failure'):
+        title = '开关机重试' if kind == 'retry' else '开关机最终失败'
+        if type(event.get('cycle')) is int:
+            title += f" · 第 {event['cycle']} 轮"
+        text = title + '\n请在本机任务历史查看原回执。'
+    else:
+        title = '挂测开关机完成' if normal else '挂测开关机出现异常'
+        text = title + ('。' if normal else '，请查看本地主执行日志。')
+    # Freeze the saved name and sanitised text before handing off to the background worker.
+    label = (dut + ' ' + title).strip()
+    try:
+        name = load_push_project_name(project_path)
+    except ValueError:
+        return label, ''
+    body = '项目：' + name + header + '\n' + text
+    if not test:
+        body += '\n发生时间：' + occurred
+    return label, sanitize(body, project_path, (secret,))
+
+
 class FeishuNotificationService:
-    def __init__(self, config_store, project_path, emit, *, api_factory=FeishuApi, autostart=True):
+    """One project, one worker. Delayed retries never sleep ahead of another channel."""
+    def __init__(self, config_store, project_path, emit, *, api_factory=FeishuApi,
+                 autostart=True, clock=time.monotonic):
         self.config_store, self.project_path, self.emit = config_store, Path(project_path), emit
-        self.api_factory = api_factory
+        self.api_factory, self.clock = api_factory, clock
+        self.network = None
         self.queue = queue.Queue(maxsize=128)
         self.lock = threading.RLock()
         self.seen, self.order = set(), deque()
-        self.stop = threading.Event()
-        self.auto_blocked = threading.Event()
-        self.active = False
+        self.waiting = {}
+        self.wake, self.stop, self.auto_blocked = threading.Event(), threading.Event(), threading.Event()
+        self.active = None
+        self.interrupt = threading.Event()
         self.last_result_state = 'idle'
         self.last_result = "尚未试发"
         self.thread = threading.Thread(target=self._loop, name="feishu-notification", daemon=True)
         if autostart:
             self.thread.start()
 
+    def bind_workspace(self, workspace):
+        self.network = workspace.feishu_notification_network
+        self.network.register(self)
+
     @property
     def busy(self):
-        return self.active or not self.queue.empty()
+        return bool(self.queue.unfinished_tasks)
 
-    def enqueue(self, event, *, test=False):
+    @property
+    def pending_retries(self):
+        with self.lock:
+            return sum(bool(row.retries) for row in self.waiting.values())
+
+    def enqueue(self, event, *, test=False, project_path=None, target=None):
         if self.stop.is_set():
             return False
+        now = self.clock()
         try:
             config = self.config_store.load()
             if not test and (self.auto_blocked.is_set() or not config["push_enabled"]):
                 self.emit("[飞书通知] 自动推送关闭，跳过发送")
                 return False
-            if not config["app_id"] or not config["app_secret"] or not config["group"] or not config["corp"]:
+            if target is not None and target != destination(config):
+                self.emit("[飞书通知] 批次已确认的通知目标已变化，取消发送")
+                return False
+            if not all(config[key] for key in ("app_id", "app_secret", "group", "corp")):
                 raise ValueError("请先保存飞书凭据并绑定通知群")
             identifier = str(event.get("id") or uuid.uuid4().hex)
+            sequence = ()
+            if event.get('kind') == 'property':
+                sequence = ('property', identifier.rpartition(':')[0], event.get('channel'))
+            elif target is not None:
+                sequence = ('batch', event.get('batch'), event.get('channel'))
+            if len(identifier) > 50:
+                identifier = fingerprint(identifier)[:32]
+            label, body = _content(event, test, project_path or self.project_path, config['app_secret'],
+                                   datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+            job = _Notice(identifier, _binding(config), label, body, test, sequence, now, now + RETRY_LIMIT)
             with self.lock:
-                if identifier in self.seen:
+                if (self.stop.is_set() or (not test and self.auto_blocked.is_set())
+                        or identifier in self.seen or identifier in self.waiting):
                     return False
-                # 不携带旧通知正文：旧正文可能包含设备命令或远程访问凭据。
-                job = dict(id=identifier, channel=event.get("channel"), normal=bool(event.get("normal")),
-                           test=test, revision=config["push_revision"], app=config["app_id"], group=config["group"])
-                if event.get('kind') == 'property':
-                    job['kind'] = 'property'
+                if self.queue.unfinished_tasks >= self.queue.maxsize:
+                    self.emit(f"[飞书通知] {label}，通知队列已满，未发送")
+                    return False
                 self.queue.put_nowait(job)
                 self.seen.add(identifier)
                 self.order.append(identifier)
@@ -82,7 +169,8 @@ class FeishuNotificationService:
                 if test:
                     self.last_result_state = 'sending'
                     self.last_result = "正在发送飞书测试消息…"
-            self.emit("[飞书通知] 已接收" + ("手动试发" if test else "测试结果") + "，等待独立发送")
+                self.emit(f"[飞书通知] {label}，已加入发送队列")
+                self.wake.set()
             return True
         except Exception:
             self.last_result_state = 'failed'
@@ -90,56 +178,139 @@ class FeishuNotificationService:
             self.emit("[飞书通知] " + self.last_result)
             return False
 
+    def _valid(self, job, config):
+        return (not self.stop.is_set() and not self.interrupt.is_set() and self.clock() < job.expires
+                and job.binding == _binding(config)
+                and (job.test or (not self.auto_blocked.is_set() and config['push_enabled'])))
+
     def _send(self, job):
         config = self.config_store.load()
-        if (self.stop.is_set() or job["revision"] != config["push_revision"]
-                or job["app"] != config["app_id"] or job["group"] != config["group"]
-                or (not job["test"] and (self.auto_blocked.is_set() or not config["push_enabled"]))):
-            self.emit("[飞书通知] 配置已变更或通知关闭，跳过旧队列消息")
-            if job["test"]:
-                self.last_result_state = 'cancelled'
-                self.last_result = "配置已变更，已取消本次试发"
+
+        def log(detail):
+            self.emit(f'[飞书通知] {job.label} · {detail}')
+
+        def guard():
+            return self._valid(job, self.config_store.load())
+
+        if not self._valid(job, config):
+            reason = ('超过55分钟，取消补发' if self.clock() >= job.expires else '配置已变更或通知关闭，取消发送')
+            log(reason)
+            if job.test:
+                self.last_result_state, self.last_result = 'cancelled', reason
             return
-        project = load_push_project_name(self.project_path)
-        header = "项目：" + project
-        if type(job["channel"]) is int and 1 <= job["channel"] <= 16:
-            header += " | " + dut_label(job["channel"])
-        body = header + "\n" + ("DUTPilot 飞书测试消息。" if job["test"] else
-                                 ("挂测开关机完成。" if job["normal"] else "挂测开关机出现异常，请查看本地主执行日志。"))
-        if job.get('kind') == 'property' and not job['test']:
-            body = header + '\n' + ('属性一致性检测已确认恢复。' if job['normal']
-                                  else '属性一致性检测出现异常，请查看本地检测记录。')
-        body = sanitize(body, self.project_path, (config["app_secret"],))
-        self.emit("[飞书通知] 下发" + ("测试消息" if job["test"] else "测试结果") +
-                  "：POST /open-apis/im/v1/messages（凭据省略）")
-        self.api_factory(config["app_id"], config["app_secret"]).send_text(config["group"], body, job["id"])
-        if job["test"]:
+        if not job.body:
+            raise ValueError('已保存项目名称无效')
+        if job.retries:
+            log(f'开始第{job.retries}次补发')
+        requester = self.network.request(self.interrupt, log, guard=guard) if self.network else None
+        try:
+            send_notification(self.api_factory, config, job.body, job.identifier,
+                              requester=requester, emit=log, guard=guard)
+        finally:
+            if self.network:
+                self.network.record(requester)
+        if job.test:
             self.last_result_state = 'accepted'
             self.last_result = "飞书已接受测试消息，请在绑定群核对收到"
-        self.emit("[飞书通知] 发送成功（飞书已接受），请在绑定群核对")
+        log(('补发成功' if job.retries else '发送成功') + '（飞书已接受），请在绑定群核对')
+
+    def _attempt(self, job):
+        try:
+            self._send(job)
+        except NotificationError as error:
+            detail = str(error)
+            if error.unknown:
+                detail += '，投递结果待核实'
+            if job.test:
+                self.last_result_state = 'cancelled' if error.cancelled else 'unknown' if error.unknown else 'failed'
+                self.last_result = detail
+            elif error.retryable and not self.interrupt.is_set():
+                delay = RETRY_DELAYS[min(job.retries, len(RETRY_DELAYS) - 1)]
+                now = self.clock()
+                if now < job.expires:
+                    job.retries += 1
+                    job.due = min(job.expires, now + delay)
+                    if job.due < job.expires:
+                        detail += f'，{delay}秒后第{job.retries}次补发'
+                    else:
+                        detail += '，即将达到55分钟补发期限'
+                    self.emit(f'[飞书通知] {job.label} · {detail}')
+                    return True
+                detail += '，超过55分钟，取消补发'
+            self.emit(f'[飞书通知] {job.label} · {detail}')
+        except Exception:
+            reason = '已保存项目名称无效' if not job.body else '请检查飞书凭据及通知网络设置'
+            if job.test:
+                self.last_result_state, self.last_result = 'failed', reason
+            self.emit(f'[飞书通知] {job.label} · 无法发送，{reason}')
+        return False
+
+    def _collect(self):
+        while True:
+            try:
+                job = self.queue.get_nowait()
+            except queue.Empty:
+                return
+            self.waiting[job.identifier] = job
+
+    def _next(self):
+        # Order an incident's alert/recovery and a batch channel's retry/failure separately.
+        self._collect()
+        sequences = set()
+        candidate = None
+        for job in self.waiting.values():
+            if job.sequence:
+                if job.sequence in sequences:
+                    continue
+                sequences.add(job.sequence)
+            if candidate is None or job.due < candidate.due:
+                candidate = job
+        return candidate
 
     def _loop(self):
         while not self.stop.is_set():
-            try:
-                job = self.queue.get(timeout=.2)
-            except queue.Empty:
+            with self.lock:
+                self.wake.clear()
+                if self.stop.is_set():
+                    return
+                job = self._next()
+                delay = max(0, job.due - self.clock()) if job else None
+                if job and not delay:
+                    self.active = job
+                    self.interrupt.clear()
+            if not job or delay:
+                self.wake.wait(delay)
                 continue
-            self.active = True
+            retry = False
             try:
-                self._send(job)
-            except Exception:
-                if job["test"]:
-                    self.last_result_state = 'unknown'
-                    self.last_result = "飞书试发失败或结果未知，请先在群中核对"
-                self.emit("[飞书通知] 发送失败或结果未知；未重试测试操作，原挂测及钉钉流程继续")
+                retry = self._attempt(job)
             finally:
-                self.active = False
-                self.queue.task_done()
+                with self.lock:
+                    self.active = None
+                    if not retry or self.interrupt.is_set():
+                        del self.waiting[job.identifier]
+                        self.queue.task_done()
             self.stop.wait(.35)
+
+    def _discard(self, include_tests):
+        with self.lock:
+            self._collect()
+            if self.active and (include_tests or not self.active.test):
+                self.interrupt.set()
+            cancelled = [key for key, job in self.waiting.items()
+                         if job is not self.active and (include_tests or not job.test)]
+            for key in cancelled:
+                del self.waiting[key]
+                self.queue.task_done()
+            self.wake.set()
+            return len(cancelled)
 
     def set_auto_blocked(self, blocked):
         if blocked:
             self.auto_blocked.set()
+            count = self._discard(False) if self.thread.ident is not None else 0
+            if count:
+                self.emit(f'[飞书通知] 自动通知已停用，取消{count}条待发通知')
         else:
             self.auto_blocked.clear()
 
@@ -147,15 +318,8 @@ class FeishuNotificationService:
         if self.stop.is_set():
             return
         self.stop.set()
-        discarded = 0
-        while True:
-            try:
-                self.queue.get_nowait()
-                self.queue.task_done()
-                discarded += 1
-            except queue.Empty:
-                break
-        self.emit(f"[飞书通知] 程序退出，取消{discarded}条排队通知并等待正在进行的网络请求")
+        discarded = self._discard(True)
+        self.emit(f"[飞书通知] 关闭时取消{discarded}条待发通知，等待在途请求收尾")
 
     @property
     def idle(self):

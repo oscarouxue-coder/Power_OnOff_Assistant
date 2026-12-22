@@ -32,7 +32,7 @@ class AiReportDialog(QDialog):
         self._busy_appearance = BusyButtonAppearance(self)
 
         layout = QVBoxLayout(self)
-        bar = ModuleHeader(self, 'projects')
+        bar = ModuleHeader(self, 'diagnostic')
         header = bar.actions
         self.handoff_button = button('继续排查…', self._handoff)
         header.addWidget(self.handoff_button)

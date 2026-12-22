@@ -1,4 +1,5 @@
 """Trusted session/permission bridge. Model arguments never carry identity or grants."""
+from copy import deepcopy
 from dataclasses import replace, asdict
 import re
 
@@ -135,6 +136,12 @@ class AiCapabilityAdapter:
             return self.service.jobs.status(params["job_id"], authority, params.get("after_event", 0))
         capability = FAST_CAPABILITIES[name][0] if name in FAST_CAPABILITIES else params.get("capability_id")
         arguments = params if name in FAST_CAPABILITIES else params.get("arguments", {})
+        # Approval cards for device operations include their submitted arguments.
+        # A 6 GHz update can retain the on-device key without putting it in chat.
+        if capability == "dut.wifi_6g.configure" and isinstance(arguments.get("settings"), dict):
+            if arguments["settings"].get("password"):
+                raise CapabilityError("private_input_required",
+                    "修改 6G WiFi 密码请在本机「DUT 配置 → 6G WiFi」中输入。沿用设备原密码时请省略密码字段。")
         if name == "validate_capability":
             if authority.peer_capabilities and capability not in authority.peer_capabilities:
                 raise CapabilityError('relay_capability_forbidden', '该项目对等入口未开放此业务。')
@@ -191,7 +198,16 @@ class AiCapabilityAdapter:
         # Preflight errors/compatibility requests must be resolved before asking to approve execution.
         if name != "cancel_job" and authority.mode != FULL:
             self.service.validate(capability, arguments, authority, check_scope=False)
-        action = self.owner.actions._prepare(identifier, name, params)
+        approval_params = params
+        if capability in ("dut.wifi_2g.configure", "dut.wifi_5g.configure") and arguments.get("settings", {}).get("password"):
+            # Keep the original bound input private and detached from the action
+            # record. Preserve the API-key guard before masking the approval copy.
+            if self.owner.redactor.object(params) != params:
+                raise ValueError("操作参数包含模型API密钥，未记录或执行")
+            arguments = deepcopy(arguments)
+            masked = dict(arguments["settings"], password="<已隐藏>")
+            approval_params = dict(params, arguments=dict(arguments, settings=masked))
+        action = self.owner.actions._prepare(identifier, name, approval_params)
         action.update(permission_mode=authority.mode, authorization_id=authority.grant_id,
                       authorization_source=authority.source, principal=authority.principal)
         from src.services.chat_project_management import LOCAL_REVIEW

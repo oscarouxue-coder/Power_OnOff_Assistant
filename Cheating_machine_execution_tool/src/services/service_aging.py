@@ -130,19 +130,20 @@ class ServiceAging:
                     resources=sorted(resources), channel_ids=sorted(row['channel'] for row in duts if row['channel'] is not None))
         if feed_collectors:
             data['feed_collectors'] = list(feed_collectors)
+        property_summary = self._check_property_baselines(directory, data)
+        if property_summary:
+            data['property_summary'] = property_summary
         data['binding'] = hashlib.sha256((configuration_digest(directory) + json.dumps(data, sort_keys=True)).encode()).hexdigest()
         return data
 
     def prepare(self, *, require_legacy_identity=False):
         directory = self.context.saved_root / 'Auto_power_on_off_tool/config'
-        plan = self._plan(directory, require_legacy_identity=require_legacy_identity)
-        self._check_property_baselines(directory, plan)
-        return plan
+        return self._plan(directory, require_legacy_identity=require_legacy_identity)
 
     def _check_property_baselines(self, directory, plan):
         from src.services.property_consistency_run import check_pretest_baselines
         try:
-            check_pretest_baselines(self.context.identity.project_id, self.context.history, directory,
+            return check_pretest_baselines(self.context.identity.project_id, self.context.history, directory,
                 plan['channel_ids'])
         except (OSError, ValueError) as error:
             raise ReviewRequired('configuration_incomplete', str(error), 'configuration', 'property_consistency') from None
@@ -171,7 +172,6 @@ class ServiceAging:
         frozen = self._plan(Path(job.configuration_root) / 'Auto_power_on_off_tool/config')
         if frozen != plan:
             raise ValueError('运行快照或网卡身份已变化，请重新核对')
-        self._check_property_baselines(Path(job.configuration_root) / 'Auto_power_on_off_tool/config', plan)
         start = self.monotonic()
         probes = [d for d in plan['duts'] if d['binding']]
         freshness = self.interval * 2 + len(probes) * 2

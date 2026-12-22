@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer
-from PySide6.QtGui import QHoverEvent, QIcon, QImage
+from PySide6.QtGui import QColor, QEnterEvent, QHoverEvent, QIcon, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QTabWidget, QToolBar, QToolButton, QWidget
 from qt_test_guard import install_qt_test_scope
@@ -319,6 +319,28 @@ class FunctionIconTests(unittest.TestCase):
         self.assertTrue(project.isVisible())
         self.assertTrue(window.settings_button.isVisible())
         chat = self.toolbar.widgetForAction(window.ai_chat_action)
+        settings_controls = (window.settings_button, window.sidebar_settings_button)
+
+        def settings_state():
+            return [(control.geometry(), control.sizeHint(), control.focusPolicy(), control.accessibleName(),
+                     control.text()) for control in settings_controls]
+
+        def update_dot(control):
+            image = control.grab().toImage()
+            inset = round(6 * image.devicePixelRatio())
+            return image.pixelColor(image.width() - inset, inset).name()
+
+        original = settings_state()
+        tips = [(control.toolTip(), control.accessibleDescription()) for control in settings_controls]
+        ink = QColor(V13_PALETTE.brand).lighter(170).name()
+        window.set_update_badge(True, 'v1.3.6')
+        self.scope.app.processEvents()
+        self.assertEqual(settings_state(), original)
+        for control in settings_controls:
+            self.assertEqual(update_dot(control), ink)
+            self.assertIn('v1.3.6', control.toolTip())
+            self.assertIn('v1.3.6', control.accessibleDescription())
+            self.assertIsNone(control.childAt(control.width() - 6, 6))
         for control in (window.settings_button, project, window.project_management_button,
                         window.history_button, window.sidebar_settings_button):
             with self.subTest(chevron=control.text(), location=control.parentWidget().objectName()):
@@ -354,13 +376,26 @@ class FunctionIconTests(unittest.TestCase):
         more = self.toolbar.findChild(QToolButton, 'qt_toolbar_ext_button')
         self.assertIsNotNone(more)
         self.assertTrue(more.isVisible())
-        self.assertFalse(project.isVisible())
+        self.assertTrue(project.isVisible())
+        self.assertFalse(window.settings_button.isVisible())
         self.assertEqual(more.accessibleName(), '更多工具栏操作')
         self.assertEqual((window.width(), window.height()), (800, 520))
         check_single_row()
         self.capture(window, 'workspace-narrow')
-        # Reserve only the space before Ai助手 so this exercises overflow on every font/DPI.
-        self.toolbar.setMaximumWidth(self.toolbar.actionGeometry(window.ai_chat_action).left())
+        window.resize(1440, 900)
+        QTest.qWait(100)
+        window.set_update_badge(True, 'v1.3.7')
+        for control in settings_controls:
+            self.assertEqual(update_dot(control), ink)
+            self.assertIn('v1.3.7', control.toolTip())
+        window.set_update_badge(False)
+        self.assertEqual([(control.toolTip(), control.accessibleDescription()) for control in settings_controls], tips)
+        for control in settings_controls:
+            self.assertNotEqual(update_dot(control), ink)
+        window.resize(800, 520)
+        QTest.qWait(100)
+        # Deliberately overflow even the first command on every font/DPI.
+        self.toolbar.setMaximumWidth(self.toolbar.actionGeometry(controller.menu.menuAction()).right())
         window.mode_label.setText('正在等待测试、串口、项目和更新操作收尾…')
         QTest.qWait(50)
         self.assertFalse(chat.isVisible())
@@ -445,7 +480,9 @@ class FunctionIconTests(unittest.TestCase):
         for width in (920, 1760):
             window.resize(width, 760)
             self.scope.app.processEvents()
-            controls = (detail.overview_title, detail.tools, detail.quick_environment, detail.quick_config, detail.results)
+            controls = (detail.phase_tabs, detail.tools, detail.quick_environment, detail.quick_config, detail.results)
+            self.assertEqual([detail.phase_tabs.tabText(i) for i in range(detail.phase_tabs.count())],
+                             ['测试准备', '运行监控', '测试结果'])
             for index, widget in enumerate(controls):
                 self.assertTrue(widget.isVisible())
                 self.assertTrue(detail.rect().contains(widget.geometry()))
@@ -472,7 +509,7 @@ class FunctionIconTests(unittest.TestCase):
             with self.subTest(dialog=type(dialog).__name__):
                 dialog.show()
                 self.scope.app.processEvents()
-                self.assertEqual(tabs.count(), 7 if dialog is configuration else 6)
+                self.assertEqual(tabs.count(), 7)
                 tabs.setCurrentIndex(0)
                 tabs.setTabEnabled(2, False)
                 outside = QPoint(-5, -5)
@@ -515,11 +552,97 @@ class FunctionIconTests(unittest.TestCase):
                 self.assertEqual(tabs.currentIndex(), 0)
                 QTest.mouseClick(tabs, Qt.MouseButton.LeftButton, pos=tabs.tabRect(1).center())
                 self.assertEqual(tabs.currentIndex(), 1)
+                self.assertEqual(fill(hover(None), 1), V13_PALETTE.selected_background.lower())
+                slide = tabs._slide
+                self.assertEqual(slide.animation.duration(), 150)
+                self.assertTrue(slide.isVisible())
+                self.assertEqual(slide.animation.startValue().left(), tabs.tabRect(0).left())
+                self.assertEqual(slide.animation.endValue().left(), tabs.tabRect(1).left())
+                QTest.qWait(230)
+                self.assertTrue(slide.isHidden())
                 selected = hover(None)
                 self.assertEqual(fill(selected, 1), V13_PALETTE.selected_background.lower())
                 self.assertIn(V13_PALETTE.brand.lower(), column(selected, 1))
                 self.assertNotEqual(fill(selected, 0), V13_PALETTE.selected_background.lower())
                 dialog.hide()
+
+    def test_short_button_status_and_progress_transitions(self):
+        from PySide6.QtWidgets import QStyleOptionProgressBar, QVBoxLayout
+        from src.ui.qt.progress_widgets import CircularProgress, SyncedProgressBar
+        from src.ui.qt.theme import button, flash_status
+
+        panel = QWidget()
+        self.addCleanup(panel.close)
+        layout = QVBoxLayout(panel)
+        control = button('确认', kind='primary')
+        layout.addWidget(control)
+        ring = CircularProgress()
+        bar = SyncedProgressBar(ring)
+        bar.setTextVisible(False)
+        layout.addWidget(ring)
+        layout.addWidget(bar)
+        panel.show()
+        self.scope.app.processEvents()
+
+        def fill():
+            image = control.grab().toImage()
+            return image.pixelColor(round(9 * image.devicePixelRatio()), image.height() // 2).name()
+
+        control.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+        point = control.rect().center()
+        self.scope.app.sendEvent(control, QEnterEvent(point, point, control.mapToGlobal(point)))
+        self.assertEqual(control._hover.duration(), 100)
+        self.assertEqual(fill(), V13_PALETTE.brand.lower())
+        control._hover.setCurrentTime(22)
+        self.assertNotIn(fill(), (V13_PALETTE.brand.lower(), V13_PALETTE.hover.lower()))
+        control.setDown(True)
+        self.assertEqual(fill(), V13_PALETTE.selected.lower())
+        control.setDown(False)
+        QTest.qWait(140)
+        control.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+        self.scope.app.sendEvent(control, QHoverEvent(QEvent.HoverMove, point, control.mapToGlobal(point), QPoint(-1, -1)))
+        self.assertEqual(fill(), V13_PALETTE.hover.lower())
+        flash_status(control, 'error')
+        self.assertTrue(control._status_flash.isVisible())
+        self.assertTrue(control._status_flash.testAttribute(Qt.WA_TransparentForMouseEvents))
+        self.assertNotEqual(fill(), V13_PALETTE.hover.lower())
+        flash_status(control, None)
+        self.assertTrue(control._status_flash.isHidden())
+        flash_status(control, 'recovered')
+        ring.set_progress(20)
+        bar.setValue(20)
+        ring.set_progress(80)
+        bar.setValue(80)
+        ring._animation.setCurrentTime(60)
+        option = QStyleOptionProgressBar()
+        bar.initStyleOption(option)
+        self.assertEqual(bar.value(), 80)
+        self.assertLess(20, ring.paintedProgress)
+        self.assertLess(ring.paintedProgress, 80)
+        self.assertAlmostEqual(option.progress / option.maximum, ring.paintedProgress / 100, places=3)
+        # A style option alone would not catch a native paint path bypassing the ring.
+        image = bar.grab().toImage()
+        x = round((ring.paintedProgress + bar.value()) * image.width() / 200)
+        self.assertNotEqual(image.pixelColor(x, image.height() // 2).name(), V13_PALETTE.brand.lower())
+        panel.hide()
+        panel.show()
+        self.assertTrue(control._status_flash.isHidden())
+        self.assertFalse(ring.is_animating)
+        self.assertEqual(ring.paintedProgress, 80)
+        image = bar.grab().toImage()
+        self.assertEqual(image.pixelColor(x, image.height() // 2).name(), V13_PALETTE.brand.lower())
+
+    def test_stage_icon_family_is_distinct_and_readable(self):
+        from src.ui.qt.showcase_components import semantic_icon
+
+        rendered = []
+        for name in ('dashboard', 'toolbox', 'project-tools', 'topology', 'sliders', 'inspect-check', 'workflow',
+                     'report', 'diagnostic', 'compact', 'grid', 'history', 'cases', 'archive'):
+            image = semantic_icon(name).pixmap(QSize(16, 16), self.window.devicePixelRatioF()).toImage()
+            self.assertTrue(any(image.pixelColor(x, y).alpha() > 190
+                                for x in range(image.width()) for y in range(image.height())), name)
+            self.assertNotIn(image, rendered, name)
+            rendered.append(image)
 
     def test_global_subtabs_keep_narrow_scroll_navigation(self):
         widget = QTabWidget()

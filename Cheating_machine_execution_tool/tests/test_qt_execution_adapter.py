@@ -1253,11 +1253,18 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertTrue(any('previous history' in event['message'] for event in old_record['events']))
 
     def test_qt_resume_live_uses_original_queue_only_once(self):
+        from src.models.property_consistency import FILE_NAME
+        from src.services.project_store import atomic_json
+        from test_property_consistency import property_settings
+        atomic_json(self.context.config_dir / FILE_NAME, property_settings())
+        self.workspace.projects.save(self.context)
         harness, parent = self.resume_pipeline(acknowledge_live=True)
         self.assertEqual([row.number for row in self.resume_view().channels if row.can_resume], [7])
         prepared = self.adapter.prepare('aging.resume', (7,))
         self.assertIn('DUT07', prepared.summary)
         self.assertIn('第 4/100 轮', prepared.summary)
+        self.assertIn('属性一致性检测 · UBUS', prepared.summary)
+        self.assertNotIn('fixture-property', prepared.summary)
         self.assertEqual(self.adapter.confirm(prepared.token), parent)
         self.wait_for(lambda: len(harness.live_commands) == 1 and not harness.session.is_recovering)
         command = harness.live_commands[0]
@@ -1592,6 +1599,44 @@ class QtExecutionAdapterTests(unittest.TestCase):
             login_after_input_str='fixture shell', password='version-private-fixture', port=2323)
         return dict(token=draft.token, revision=draft.revision, channel=channel, telnet=telnet)
 
+    def test_telnet_property_login_is_checked_for_save_capture_and_both_run_previews(self):
+        from src.models.property_consistency import FILE_NAME, defaults
+        from src.services.project_store import atomic_json
+        from line_check_assistant.test_item_config_store import TestItemConfigStore
+
+        self.save_target_profile()
+        config = dict(defaults(), login_method='telnet', enabled=True)
+        config['items'][0]['enabled'] = True
+        atomic_json(self.context.config_dir / FILE_NAME, config)
+        store = TestItemConfigStore(self.context.config_dir / 'test_project_config.ini')
+        original = store.load()
+        store.save(replace(original, telnet=replace(original.telnet, user='test-telnet-operator',
+            password='test-telnet-secret', telnet_no_user_password_flag=0,
+            login_success_flag='>', login_after_input_str='unapproved')))
+        self.workspace.projects.save(self.context)
+        with self.assertRaisesRegex(CapabilityError, '登录后命令'):
+            self.adapter.prepare('aging.start')
+        draft = self.adapter.configuration_command('open', {})
+        args = dict(token=draft.token, revision=draft.revision)
+        with self.assertRaisesRegex(CapabilityError, '登录后命令'):
+            self.adapter.configuration_command('save', dict(args, values=draft.values))
+        draft.values['telnet']['login_after_input_str'] = 'sh'
+        with self.assertRaisesRegex(CapabilityError, '登录后命令'):
+            self.adapter.configuration_command('property_capture', args)
+        saved = self.adapter.configuration_command('save', dict(args, values=draft.values))
+        self.adapter.configuration_command('close', dict(token=saved.token))
+        self.assertNotIn('test-telnet-', (self.context.config_dir / FILE_NAME).read_text(encoding='utf-8'))
+        power = self.adapter.prepare('aging.start')
+        self.adapter.discard_confirmation(power.token)
+        self.save_target_profile('service_aging')
+        aging = self.adapter.prepare('service_aging.start')
+        for preview in (power.summary, power.overview, aging.summary):
+            self.assertIn('Telnet 登录', preview)
+            self.assertIn('发送 sh', preview)
+            self.assertNotIn('test-telnet-', preview)
+        self.assertFalse(self.engine.calls)
+        self.assertNotIn('test-telnet-', str(self.events))
+
     def test_property_capture_uses_saved_scope_and_confirmation_then_configuration_save(self):
         from src.models.property_consistency import FILE_NAME, defaults, template_item
         from src.services.property_consistency_history import PropertyHistory
@@ -1769,16 +1814,20 @@ class QtExecutionAdapterTests(unittest.TestCase):
         with patch('src.services.test_item_pretest_service.TelnetSession', side_effect=sessions) as telnet, \
                 patch('src.services.test_item_pretest_service.prepare_network_for_sample', return_value=SimpleNamespace(ok=True)) as net:
             prompt = self.adapter.configuration_command('pretest_preview', payload)
-            self.assertIn('channel_1', prompt['summary'])
-            self.assertIn('channel_7', prompt['summary'])
-            self.assertNotIn('fixture-private-password', prompt['summary'])
+            self.assertEqual(prompt['project_name'], self.context.identity.name)
+            self.assertEqual(prompt['command_count'], 1)
+            self.assertIn('登录后指令', prompt['post_login'])
+            self.assertIn('不会自动保存', prompt['risk'])
+            self.assertEqual(prompt['targets'], tuple(dict(number=n, adapter=f'VLAN{100 + n}',
+                source=f'192.0.2.{n}', destination='192.0.2.200:23') for n in (1, 7)))
+            self.assertNotIn('fixture-private-password', str(prompt))
             self.assertFalse(telnet.called)
             pending = self.adapter.pretest.pending.request
             self.assertEqual(pending.order.items[0].retry_times, 1)
             self.assertEqual(pending.order.command_fail_retry_interval_time, 0)
             payload['order']['items'][0]['command'] = 'different command after confirmation'
             run = self.adapter.configuration_command('pretest_execute',
-                dict(token=payload['token'], confirmation=prompt['confirmation']))
+                dict(token=payload['token'], confirmation=prompt['confirmation'], channel_ids=[7, 1]))
             self.wait_for(lambda: self.adapter.idle)
         self.adapter.poll()
         self.assertEqual([session.sent[-1] for session in sessions], ['fixture draft command'] * 2)
@@ -1786,6 +1835,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertEqual(net.call_count, 2)
         self.assertEqual([call.kwargs['bind_ip'] for call in telnet.call_args_list],
                          [channel.network_card_ip for channel in pending.channels])
+        self.assertEqual(self.adapter.jobs[run]['status']['request']['arguments']['channel_ids'], [1, 7])
         result = self.adapter.jobs[run]['status']['result']['result']
         self.assertEqual((result['executed'], result['passed'], result['failed']), (2, 1, 1))
         view = self.resume_view()
@@ -1796,17 +1846,113 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertEqual(config.read_bytes(), original)
         self.assertNotIn('fixture-private-password', str(self.adapter.jobs[run]['status']['request']))
 
+    def test_pretest_only_validates_and_dispatches_selected_dut_without_changing_project(self):
+        from types import SimpleNamespace
+        from line_check_assistant.config_store import ChannelConfigStore
+        from test_test_item_pretest import Session
+        network = self.context.config_dir / 'network_card_ip.ini'
+        store = ChannelConfigStore(network)
+        rows = store.load()
+        rows[0].network_card_ip = 'unconfigured'
+        store.save(rows, store.load_power_serial_port())
+        self.workspace.projects.save(self.context)
+        original = network.read_bytes()
+        revision = self.context.identity.revision
+        payload = self.pretest_payload()
+        payload['telnet']['port'] = 2323
+        session = Session({'fixture draft command': 'MATCHED\n#'})
+        with patch('src.core.network_adapter.read_adapter_identities', return_value=self.identities[1:]) as scan, \
+                patch('src.services.test_item_pretest_service.TelnetSession', return_value=session) as telnet, \
+                patch('src.services.test_item_pretest_service.prepare_network_for_sample', return_value=SimpleNamespace(ok=True)) as net:
+            prompt = self.adapter.configuration_command('pretest_preview', payload)
+            self.assertEqual([row['number'] for row in prompt['targets']], [1, 7])
+            self.assertEqual(prompt['targets'][1]['destination'], '192.0.2.200:2323')
+            with self.assertRaisesRegex(CapabilityError, '源 IP'):
+                self.adapter.configuration_command('pretest_execute',
+                    dict(token=payload['token'], confirmation=prompt['confirmation'], channel_ids=[1, 7]))
+            scan.assert_not_called()
+            net.assert_not_called()
+            telnet.assert_not_called()
+            prompt = self.adapter.configuration_command('pretest_preview', payload)
+            approval = dict(token=payload['token'], confirmation=prompt['confirmation'], channel_ids=[7])
+            run = self.adapter.configuration_command('pretest_execute', approval)
+            self.wait_for(lambda: self.adapter.idle)
+            with self.assertRaisesRegex(CapabilityError, '确认已失效'):
+                self.adapter.configuration_command('pretest_execute', approval)
+        self.adapter.poll()
+        net.assert_called_once()
+        self.assertEqual(net.call_args.args[:2], ('VLAN107', '192.0.2.7'))
+        telnet.assert_called_once_with(bind_ip='192.0.2.7', device_host='192.0.2.200',
+                                       device_port=2323, connect_timeout=3.0)
+        self.assertEqual(session.sent.count('fixture draft command'), 1)
+        self.assertEqual(self.adapter.jobs[run]['authority'].channels, (7,))
+        status = self.adapter.jobs[run]['status']
+        self.assertEqual(status['request']['arguments']['channel_ids'], [7])
+        self.assertIn('channel:7', status['request']['resources'])
+        self.assertNotIn('channel:1', status['request']['resources'])
+        counts = status['result']['result']
+        self.assertEqual((counts['total'], counts['executed'], counts['passed']), (1, 1, 1))
+        self.assertTrue(any('DUT07' in entry.message and '共 1 台' in entry.message for entry in self.events))
+        self.assertEqual(network.read_bytes(), original)
+        self.assertEqual(self.context.identity.revision, revision)
+        repeated = self.adapter.configuration_command('pretest_preview', payload)
+        self.assertEqual(repeated['targets'], prompt['targets'])
+
+    def test_pretest_three_of_eight_uses_the_same_ordered_subset_for_every_stage(self):
+        from src.models.test_item_pretest_models import PretestResult
+        identities = configure_project(self.workspace, self.context, numbers=range(1, 9))
+        payload = self.pretest_payload()
+        draft = self.adapter.configuration_command('pretest_preview', payload)
+        self.assertEqual([row['number'] for row in draft['targets']], list(range(1, 9)))
+        with patch('src.core.network_adapter.read_adapter_identities', return_value=identities), \
+                patch.object(self.adapter, '_verify_nics', wraps=self.adapter._verify_nics) as verify, \
+                patch('src.services.qt_pretest.run_pretest', return_value=PretestResult(3, 3, passed=3)) as runner:
+            job = self.adapter.configuration_command('pretest_execute', dict(token=payload['token'],
+                confirmation=draft['confirmation'], channel_ids=[8, 1, 5]))
+            self.wait_for(lambda: self.adapter.idle)
+        self.adapter.poll()
+        verify.assert_called_once()
+        self.assertEqual(verify.call_args.args[0], (1, 5, 8))
+        runner.assert_called_once()
+        self.assertEqual([row.section for row in runner.call_args.args[0].channels],
+                         ['channel_1', 'channel_5', 'channel_8'])
+        record = self.adapter.jobs[job]['status']['request']
+        self.assertEqual(record['arguments']['channel_ids'], [1, 5, 8])
+        self.assertEqual({key for key in record['resources'] if key.startswith('channel:')},
+                         {'channel:1', 'channel:5', 'channel:8'})
+
+    def test_pretest_requires_explicit_unique_enabled_ids_and_fresh_confirmation(self):
+        payload = self.pretest_payload()
+        with patch.object(self.adapter, '_verify_nics') as verify, patch('src.services.qt_pretest.run_pretest') as run:
+            for numbers in (None, [], [1, 1], [0], [17], [True], ['7'], [7, 2]):
+                with self.subTest(numbers=numbers):
+                    prompt = self.adapter.configuration_command('pretest_preview', payload)
+                    approval = dict(token=payload['token'], confirmation=prompt['confirmation'])
+                    if numbers is not None:
+                        approval['channel_ids'] = numbers
+                    with self.assertRaises(CapabilityError):
+                        self.adapter.configuration_command('pretest_execute', approval)
+            prompt = self.adapter.configuration_command('pretest_preview', payload)
+            pending = self.adapter.pretest.pending
+            self.adapter.pretest.pending = replace(pending, created=pending.created - 121)
+            with self.assertRaisesRegex(CapabilityError, '确认已失效'):
+                self.adapter.configuration_command('pretest_execute',
+                    dict(token=payload['token'], confirmation=prompt['confirmation'], channel_ids=[1]))
+            verify.assert_not_called()
+            run.assert_not_called()
+            self.assertFalse(self.adapter.jobs)
+
     def test_pretest_decline_and_stale_configuration_prevent_dispatch_and_gate_remote_source(self):
         payload = self.pretest_payload()
         token = payload['token']
         draft = self.adapter.configuration_command('pretest_preview', payload)
         self.adapter.configuration_command('pretest_cancel', dict(token=token))
-        approval = dict(token=token, confirmation=draft['confirmation'])
+        approval = dict(token=token, confirmation=draft['confirmation'], channel_ids=[1])
         with self.assertRaisesRegex(CapabilityError, '确认已失效'):
             self.adapter.configuration_command('pretest_execute', approval)
         draft = self.adapter.configuration_command('pretest_preview', payload)
         approval['confirmation'] = draft['confirmation']
-        remote = CapabilityAuthority('remote', 'session', 'operation', (), source='feishu', approved=True)
+        remote = CapabilityAuthority('remote', 'session', 'operation', (1,), source='feishu', approved=True)
         with self.assertRaisesRegex(CapabilityError, '来源'):
             self.adapter.capabilities.execute('pretest.editor.execute', approval, remote)
         config = self.context.config_dir / 'test_project_config.ini'
@@ -1833,7 +1979,8 @@ class QtExecutionAdapterTests(unittest.TestCase):
 
         with patch('src.services.qt_pretest.run_pretest', side_effect=runner):
             draft = self.adapter.configuration_command('pretest_preview', payload)
-            run = self.adapter.configuration_command('pretest_execute', dict(token, confirmation=draft['confirmation']))
+            run = self.adapter.configuration_command('pretest_execute',
+                dict(token, confirmation=draft['confirmation'], channel_ids=[1, 7]))
             self.assertTrue(entered.wait(2))
             self.assertEqual(self.adapter.configuration_command('pretest_stop', token)['state'], 'stop_requested')
             self.assertTrue(stopping.wait(2))
@@ -1854,7 +2001,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         with patch('src.services.qt_pretest.run_pretest', return_value=PretestResult(2, 2, unchecked=2)):
             draft = self.adapter.configuration_command('pretest_preview', payload)
             run = self.adapter.configuration_command('pretest_execute',
-                dict(token=payload['token'], confirmation=draft['confirmation']))
+                dict(token=payload['token'], confirmation=draft['confirmation'], channel_ids=[1, 7]))
             self.wait_for(lambda: self.adapter.idle)
         self.adapter.poll()
         result = self.adapter.jobs[run]['status']['result']

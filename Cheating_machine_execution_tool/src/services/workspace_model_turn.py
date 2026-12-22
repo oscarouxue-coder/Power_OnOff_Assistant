@@ -14,7 +14,7 @@ from src.services.native_skill_catalog import SKILL_IDS
 
 
 CREDENTIAL_INPUT = re.compile(
-    r'https?://\S*(?:webhook|access_token=)|(?:密码|密钥|口令|password|secret|api[_-]?key)'
+    r'https?://\S*(?:webhook|access_token=)|(?:密码|用户名|账号|密钥|口令|password|username|secret|api[_-]?key)'
     r'["\x27]?\s*(?:是|为|[:：=])', re.I)
 
 
@@ -53,7 +53,8 @@ RULES = """你是 DUTPilot 全局原生助手。会话可以更换项目和样�
 需要前文中的公开主题才能联网时，请用户在本轮明确检索词（或已有来源编号）。明确要求离线时仅用已有事实回答。
 公网授权由执行端检查；即使尚未授权，对明确的联网意图仍选择对应 web 工具。每轮最多请求一次 workspace_request。
 不要猜测本地状态、声称自己已执行或将模型回答当作设备回执。
-“可以帮我执行挂测吗”是请求 power_preview；“怎么挂测”是咨询；“先别启动，看看缺什么”是 readiness。
+“现在能启动挂测吗”“可以开始挂测吗”“先别启动，看看缺什么”只用 readiness 检查条件。
+“可以帮我执行挂测吗”用 power_preview 预览待确认。“请立即启动挂测”用 power_preview 按当前权限办理。“怎么挂测”是咨询。
 power_preview 请求执行原开关机启动预检。服务按本会话权限办理确认或提交。progress 查询进度，configuration 查询项目配置，list_projects 查看项目。
 setup 引导从头或继续准备；已有准备阶段的配置输入用 setup_fields。从零开始或新建项目时给 setup 设置 new_project=true，新建项目资料用 fields.create={name,directory}。只在明确给出准备字段时附 fields。
 select_candidate 的 choice 是已展示列表中的序号，不能改写原请求。switch_project 仅用于明确切换项目。

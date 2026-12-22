@@ -223,6 +223,8 @@ class ProjectManagementTests(unittest.TestCase):
 
 class WorkspaceResourcesTests(unittest.TestCase):
     def setUp(self):
+        from qt_execution_fakes import install_native_fixture_locks
+        install_native_fixture_locks(self)
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.resources = WorkspaceResources(self.temporary.name)

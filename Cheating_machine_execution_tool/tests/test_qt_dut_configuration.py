@@ -303,3 +303,42 @@ class QtDutConfigurationTests(unittest.TestCase):
         self.assertEqual(current['rows'], previous['rows'])
         self.assertEqual(current['job_id'], previous['job_id'])
         self.assertEqual(len(self.fake.calls), 2)
+
+    def test_dual_radio_admission_rolls_back_both_queries_and_preserves_6g(self):
+        from qt_wifi_fakes import WifiHarness
+        wifi = WifiHarness()
+        with patch('src.services.qt_dut_configuration.run_dut_status_query_batch', wifi.query_batch), \
+                patch('src.services.qt_dut_configuration.run_dut_advanced_config_batch', wifi.configure_batch):
+            for feature in ('wifi_6g', 'wifi_2g', 'wifi_5g'):
+                self.start(feature + '_query', ids=[1])
+                previous = self.finish()
+                self.assertEqual(previous['state'], 'succeeded')
+            queries = previous['wifi_queries']
+            self.assertEqual(set(queries), {'wifi_2g', 'wifi_5g', 'wifi_6g'})
+            args = dict(token=self.token, action='wifi_2g_configure', channel_ids=[1], parallel_count=1,
+                        username='fixture-user', password='fixture-private-password', ssid_index='1',
+                        query_id=queries['wifi_2g']['query_id'], settings=dict(channel='6'), increment_ssid=False)
+
+            def submit():
+                preview = self.execution.dut_command('preview', args)
+                self.execution.dut_command('execute', dict(token=self.token, confirmation=preview['confirmation']))
+
+            resources = self.execution.capabilities.resources
+            resources.acquire('fixture-competing-job', ('device-business',))
+            try:
+                with self.assertRaises(CapabilityError):
+                    submit()
+            finally:
+                resources.release('fixture-competing-job')
+            restored = self.execution.dut_command('poll', dict(token=self.token))
+            self.assertEqual(restored['wifi_queries'], queries)
+            self.assertFalse(restored['invalidated_wifi_query'])
+            self.assertFalse(wifi.events)
+            submit()
+            final = self.finish()
+            self.assertEqual(final['state'], 'succeeded')
+            self.assertEqual(final['invalidated_wifi_query'], queries['wifi_5g']['query_id'])
+            self.assertEqual(final['wifi_queries'], {'wifi_6g': queries['wifi_6g']})
+            with self.assertRaisesRegex(CapabilityError, '已变化'):
+                self.execution.dut_command('preview', dict(args, action='wifi_5g_configure',
+                    query_id=queries['wifi_5g']['query_id'], settings={'channel': '36'}))

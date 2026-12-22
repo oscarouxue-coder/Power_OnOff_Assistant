@@ -71,7 +71,7 @@ class GitHubReleaseClient:
             "User-Agent": "DUTPilot-UpdateClient",
         }
 
-    def _get(self, url: str, *, stream: bool, redirect_only=False, static=False):
+    def _get(self, url: str, *, stream: bool, redirect_only=False, static=False, timeout=None):
         try:
             # GitHub 附件会跳转到资源 CDN；每一跳都必须保持 HTTPS。
             for _ in range(6):
@@ -81,7 +81,7 @@ class GitHubReleaseClient:
                 response = self.session.get(
                     url,
                     headers={"User-Agent": self.headers["User-Agent"]} if static else self.headers,
-                    timeout=self.timeout,
+                    timeout=self.timeout if timeout is None else timeout,
                     allow_redirects=False,
                     stream=stream,
                     verify=True,
@@ -138,13 +138,13 @@ class GitHubReleaseClient:
             raise GitHubReleaseError("GitHub Latest 跳转的仓库或版本无效。")
         return tag
 
-    def read_manifest(self, tag, cancel_event, log) -> dict:
+    def read_manifest(self, tag, cancel_event, log, *, timeout=None) -> dict:
         if tag is not None and not TAG.fullmatch(tag):
             raise GitHubReleaseError("版本标签无效。")
         path = "latest" if tag is None else f"versions/{tag}"
         url = f"https://raw.githubusercontent.com/{self.repository}/updates/{path}.json"
         log(f"[检查更新] 版本清单 GET {url}")
-        response = self._get(url, stream=True, static=True)
+        response = self._get(url, stream=True, static=True, timeout=timeout)
         content = bytearray()
         try:
             for chunk in response.iter_content(chunk_size=8192):

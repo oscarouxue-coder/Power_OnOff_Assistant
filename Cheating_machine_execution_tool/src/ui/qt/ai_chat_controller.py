@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from PySide6.QtCore import QSignalBlocker, Qt
 
-from src.models.qt_ai_chat import (CHAT_MANAGEMENT, ChatActivityView, ChatAuthorizationReview, LegacyChatManagement,
+from src.models.qt_ai_chat import (CHAT_MANAGEMENT, ChatActivityView, ChatAuthorizationReview, LegacyChatManagement, ReportSupplement,
                                    WorkspaceChatDeletion, WorkspaceChatRoute)
 from src.models.workbench_presentation import LogView
 from src.services.ai_chat_targets import selection_command
@@ -130,7 +130,7 @@ class AiChatController:
         if (panel.view and panel.view.writable and not panel.busy and not panel.view.running
                 and not panel.view.setup_view and not panel.composer.toPlainText().strip()):
             panel._insert_analysis()
-        self.workspace._feedback(project.project_id, '已准备通道排查问题，请核对会话与目标后发送')
+        self.workspace._feedback(project.project_id, '已准备通道排查问题，请核对会话与目标后发送', 'info')
 
     def _open_history(self, identifier, job):
         if job:
@@ -590,6 +590,13 @@ class AiChatController:
     def submit(self, dialog, operation, args, *, presentation_generation=None, model_reviewed=False, workspace_receipt=None, forward_profile=None):
         if self.workspace.closing or not self._is_open(dialog):
             return False
+        supplement = None
+        if operation == 'ai_chat_send' and len(args) == 3 and isinstance(args[2], ReportSupplement):
+            supplement = args[2]
+            if not dialog.project_id or not dialog.view or supplement != dialog.view.report_supplement:
+                dialog.feedback.setText('原报告排查已结束或切换，本条补充未发送。', state='warning')
+                return False
+            args = args[:2]
         panel = self.windows.get('')
         selected = getattr(dialog, 'workspace_selection', None)
         if operation == 'workspace_chat_stop':
@@ -648,7 +655,7 @@ class AiChatController:
                     scope_note + f'当前会话权限：{PERMISSION_LABELS[mode]}\n{PERMISSION_DESCRIPTIONS[mode]}\n'
                     + ('允许访问公开互联网：已开启' if panel.view.web_search_enabled else '允许访问公开互联网：已关闭'))
                 return True
-            if operation == 'ai_chat_send' and not model_reviewed and dialog.project_id:
+            if operation == 'ai_chat_send' and not supplement and not model_reviewed and dialog.project_id:
                 from src.services.workspace_public_tools import public_request
                 from src.services.workspace_skills import project_skill_message
                 explicit, projects = project_match(args[1], self.workspace.window.projects)
@@ -794,6 +801,8 @@ class AiChatController:
             if channel is not None and session == dialog.view.selected:
                 return self._send_chat_evidence(dialog, session, question, channel)
         submitted = (*args, forward_profile) if model_reviewed and forward_profile is not None else args
+        if supplement:
+            submitted = (*args, supplement)
         identifier = self.workspace.submit(operation, dialog.project_id, *submitted)
         if identifier is None:
             return False

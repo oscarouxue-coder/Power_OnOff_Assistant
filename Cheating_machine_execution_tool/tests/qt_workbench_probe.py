@@ -16,6 +16,7 @@ from PySide6.QtCore import QPoint, QTimer, Qt
 from PySide6.QtTest import QTest
 
 from qt_test_guard import install_qt_test_scope
+from src.models.qt_window_placement import DUT_STATUS_FEATURES
 from src.models.workbench_presentation import LogView
 from src.ui.qt.demo_data import logs, projects
 from src.ui.qt.main_window import MainWindow
@@ -719,6 +720,70 @@ class QtWorkbenchTests(unittest.TestCase):
                 self.assertEqual(row['group'].isHidden(), not row['visible'])
                 if row['visible']:
                     self.assertGreaterEqual(panel.form.grid.indexOf(row['group']), 0)
+
+    def test_dut_target_highlight_tracks_selection_and_keeps_result_colors(self):
+        from src.ui.qt.dut_configuration_dialog import DutConfigurationDialog
+        from src.ui.qt.theme import V13_PALETTE as colors
+        from src.ui.qt.visual_preview_data import module_preview_snapshots
+
+        snapshot = module_preview_snapshots()[2]
+        dialog = DutConfigurationDialog(snapshot, self.window)
+        dialog._allow_close = True
+        dialog.show()
+
+        def assert_selection(*selected):
+            self.app.processEvents()
+            for number, view in dialog.targets.items():
+                checked = number in selected
+                check = view['selected']
+                self.assertEqual(check.isChecked(), checked)
+                self.assertEqual(check.font().bold(), checked)
+                if checked:
+                    self.assertEqual(check.palette().color(check.foregroundRole()).name(), colors.selected.lower())
+                image = view['card'].grab().toImage()
+                y = image.height() // 2
+                fill = colors.selected_background if checked else colors.surface
+                edge = colors.brand if checked else colors.border
+                self.assertEqual(image.pixelColor(round(5 * image.devicePixelRatio()), y).name(), fill.lower())
+                self.assertEqual(image.pixelColor(0, y).name(), edge.lower())
+
+        assert_selection(1, 2, 3)
+        geometry = [view['card'].geometry() for view in dialog.targets.values()]
+        QTest.mouseClick(dialog.clear_all, Qt.LeftButton)
+        assert_selection()
+        QTest.keyClick(dialog.targets[2]['selected'], Qt.Key_Space)
+        assert_selection(2)
+        self.assertEqual([view['card'].geometry() for view in dialog.targets.values()], geometry)
+        for feature in (*DUT_STATUS_FEATURES[1:], 'telnet'):
+            dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index(feature))
+            assert_selection(2)
+
+        result = dict(snapshot['targets'][1], stage='completed', state='success', message='TCP 23 可达')
+        dialog.apply_snapshot(dict(snapshot, job_id='query-02', state='succeeded', error='', rows=[result]))
+        assert_selection(2)
+        for number, ink in ((1, colors.warning.text), (2, colors.success.text)):
+            message = dialog.targets[number]['result'].message
+            self.assertEqual(message.palette().color(message.foregroundRole()).name(), ink.lower())
+        directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+        if directory:
+            QTest.qWait(200)
+            self.assertTrue(dialog.grab().save(str(Path(directory) / 'dut-target-selection.png')))
+
+        dialog.apply_snapshot(dict(snapshot, active=True, job_id='query-03', state='running', rows=[]))
+        self.assertFalse(dialog.targets[2]['selected'].isEnabled())
+        assert_selection(2)
+        failed = dict(result, stage='query', state='failed', message='等待设备响应超时')
+        dialog.apply_snapshot(dict(snapshot, job_id='query-03', rows=[failed]))
+        message = dialog.targets[2]['result'].message
+        self.assertEqual(message.palette().color(message.foregroundRole()).name(), colors.error.text.lower())
+        assert_selection(2)
+        dialog.apply_snapshot(dict(snapshot, targets=snapshot['targets'][:2]))
+        self.assertEqual(set(dialog.targets), {1, 2})
+        assert_selection(2)
+        dialog.apply_snapshot(snapshot)
+        assert_selection(2, 3)
+        QTest.mouseClick(dialog.select_all, Qt.LeftButton)
+        assert_selection(1, 2, 3)
 
     def test_qt_initial_display_only_shows_intended_top_level_windows(self):
         from ctypes import WinDLL, create_unicode_buffer, wintypes
@@ -1455,7 +1520,7 @@ class QtWorkbenchTests(unittest.TestCase):
 
         dialog = AiChatDialog(self.window.projects[0], self.window)
         self.assertFalse(dialog.monitor_button.isEnabled())
-        self.assertEqual(dialog.monitor_button.text(), '实时诊断与监控（● 加载中）')
+        self.assertEqual(dialog.monitor_button.text(), '实时监控与诊断（● 加载中）')
         self.assertTrue(dialog.monitor_status.isHidden())
         from dataclasses import replace
         view = ChatWorkspaceView((), '', (), project_permission='ask', permission_revision='fixture-revision')
@@ -1480,7 +1545,7 @@ class QtWorkbenchTests(unittest.TestCase):
                 dialog.show_view(replace(view, monitor_status=status))
                 self.app.processEvents()
                 self.assertTrue(dialog.monitor_button.isVisible())
-                self.assertEqual(dialog.monitor_button.text(), f'实时诊断与监控（● {state}）')
+                self.assertEqual(dialog.monitor_button.text(), f'实时监控与诊断（● {state}）')
                 self.assertIn(color, dialog.monitor_button.styleSheet())
                 self.assertEqual(dialog.monitor_button.palette().color(QPalette.ColorRole.ButtonText).name(),
                                  color.lower())
@@ -1502,7 +1567,7 @@ class QtWorkbenchTests(unittest.TestCase):
                                             dialog.monitor_status.heightForWidth(dialog.monitor_status.width()))
         dialog.show_view(replace(view, snapshot_generation=2, monitor_status=MonitorStatus(enabled=True)))
         dialog.show_view(replace(view, snapshot_generation=1, monitor_status=MonitorStatus()))
-        self.assertEqual(dialog.monitor_button.text(), '实时诊断与监控（● 已启用）')
+        self.assertEqual(dialog.monitor_button.text(), '实时监控与诊断（● 已启用）')
         self.assertTrue(dialog.monitor_status.isHidden())
         dialog.set_busy(True)
         self.assertFalse(dialog.monitor_button.isEnabled())
@@ -2000,6 +2065,8 @@ class QtWorkbenchTests(unittest.TestCase):
         self.assertEqual(dialog.composer.toPlainText(), '')
         dialog.track_reply((view.selected, submitted), replace(view, running=True))
         self.assertNotIn('fixture', dialog.pending_inputs)
+        from qt_agent_input_probe import check_password_prompt
+        check_password_prompt(self, dialog, view, actions)
         dialog.close()
 
     def test_qt_report_and_chat_share_reply_formatting(self):
@@ -2084,6 +2151,21 @@ class QtWorkbenchTests(unittest.TestCase):
         self.assertFalse(editor.textCursor().hasSelection())
         report.show_detail(None)
         self.assertEqual(editor.toPlainText(), '')
+
+        from src.models.qt_ai_chat import ReportSupplement
+        ticket = ReportSupplement('chat', row.identifier, 'fixture-turn')
+        running = replace(chat.view, source_report=row.identifier, history_analysis=True, running=True)
+        actions = []
+        chat.action_requested.connect(lambda operation, args: actions.append((operation, args)))
+        chat.show_view(running)
+        chat.composer.setPlainText('补充现场时间')
+        self.assertFalse(chat.send_button.isVisible())
+        chat.show_view(replace(running, report_supplement=ticket))
+        self.app.processEvents()
+        self.assertTrue(chat.send_button.isVisible() and chat.send_button.isEnabled())
+        self.assertTrue(chat.stop_button.isVisible() and chat.stop_button.isEnabled())
+        chat.send_button.click()
+        self.assertEqual(actions, [('ai_chat_send', ('chat', '补充现场时间', ticket))])
 
     def test_qt_reading_summary_and_tables_survive_streaming_and_resize(self):
         from dataclasses import replace
@@ -2698,6 +2780,9 @@ class QtWorkbenchTests(unittest.TestCase):
                     if resume_detail:
                         expected += f' · {resume_detail}'
                     self.assertEqual(stage.text(), expected)
+                    # The phase description may contain an error while the task keeps running.
+                    # Only the lifecycle badge carries the project colour.
+                    palette = V13_PALETTE.neutral
                     self.assertEqual(stage.palette().color(stage.foregroundRole()), QColor(palette.text))
                     image = stage.grab().toImage()
                     middle = image.height() // 2
@@ -2833,7 +2918,7 @@ class QtWorkbenchTests(unittest.TestCase):
         QTest.mouseClick(first, Qt.MouseButton.LeftButton)
         dialog = detail.dialogs[-1]
         self.assertTrue(dialog.isVisible())
-        self.assertEqual(dialog.windowTitle(), 'DUT01 · 通道快照')
+        self.assertEqual(dialog.windowTitle(), f'DUT01 · 通道快照 · {detail.project.caption}')
         dialog.close()
 
         for state, style, caption in (('running', 'running', '运行中'), ('success', 'healthy', '正常'),
@@ -2846,7 +2931,8 @@ class QtWorkbenchTests(unittest.TestCase):
             self.assertTrue(tile.isVisible())
             self.assertEqual(tile.text().splitlines(),
                              [f'DUT01  {caption}', '已选', '已完成 4 轮 · 检测线路', 'VLAN116 / COM16'])
-            self.assertEqual(tile_colors(tile), (STATUS_STYLES[style].background.lower(), V13_PALETTE.brand.lower()))
+            fill = {'running': '#f4fbf8', 'success': '#ecf9f1'}.get(state, STATUS_STYLES[style].background.lower())
+            self.assertEqual(tile_colors(tile), (fill, V13_PALETTE.brand.lower()))
 
         empty = replace(idle, channels=tuple(replace(channel, selected=False) for channel in idle.channels))
         self.window.set_projects((empty, *before[1:]))
@@ -2858,6 +2944,129 @@ class QtWorkbenchTests(unittest.TestCase):
         self.assertEqual(len(detail.channels.tiles), 3)
         self.assertTrue(detail.channel_modes.isVisible())
         self.assertFalse(detail.no_channels.isVisible())
+
+    def test_channel_snapshot_reuses_project_and_dut(self):
+        from dataclasses import replace
+        from src.models.project_review import ReviewTarget
+        from src.ui.qt.blocker_review import BlockerReview
+        from src.ui.qt.showcase_components import ModuleHeader
+
+        first, second = self.window.projects[:2]
+        first = replace(first, directory=r'C:\A\项目')
+        second = replace(second, name=first.name, directory=r'C:\B\项目', channels=first.channels)
+        self.window.set_projects((first, second))
+        self.window.select_project(first.project_id)
+        detail = self.window.detail
+        tile = detail.channels.tiles[0]
+        QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
+        dialog, = detail.dialogs
+        self.assertFalse(dialog.isModal())
+        scope = dialog.findChild(ModuleHeader).scope
+        self.assertGreaterEqual(scope.contentsRect().width(), scope.fontMetrics().horizontalAdvance(scope.text()))
+        dialog.setGeometry(64, 64, 674, 370)
+        self.app.processEvents()
+        geometry = dialog.geometry()
+        for _ in range(9):
+            QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
+        self.assertEqual(list(detail.dialogs), [dialog])
+        self.assertEqual(dialog.geometry(), geometry)
+
+        detail.table_button.click()
+        dialog.showMinimized()
+        self.app.processEvents()
+        self.assertTrue(dialog.isMinimized())
+        with patch.object(dialog, 'activateWindow', wraps=dialog.activateWindow) as activate:
+            detail.channel_table.doubleClicked.emit(detail.channel_model.index(0, 0))
+            activate.assert_called_once()
+        self.assertFalse(dialog.isMinimized())
+        self.assertTrue(dialog.isVisible())
+        self.assertTrue(BlockerReview(self)._show_workspace_page(first.project_id, ReviewTarget('project', 'channel', (1,))))
+        self.assertEqual(list(detail.dialogs), [dialog])
+        detail.matrix_button.click()
+        detail.channels.tiles[1].click()
+        other_dut = detail.dialogs[-1]
+        self.assertTrue(other_dut.windowTitle().startswith('DUT02 · '))
+        self.window.select_project(second.project_id)
+        detail.channels.tiles[0].click()
+        other_project = detail.dialogs[-1]
+        self.assertEqual(len(detail.dialogs), 3)
+        self.assertTrue(all(item.isVisible() for item in detail.dialogs))
+        self.assertNotEqual(dialog.windowTitle(), other_project.windowTitle())
+        for item, project in zip((dialog, other_project), self.window.projects):
+            self.assertEqual(item.windowTitle(), f'DUT01 · 通道快照 · {project.caption}')
+
+        self.window.set_projects((replace(first, name='新项目名'), second))
+        self.assertEqual(dialog.windowTitle(), 'DUT01 · 通道快照 · 新项目名')
+        self.assertEqual(dialog.findChild(ModuleHeader).accessibleName(), dialog.windowTitle())
+        self.window.select_project(first.project_id)
+        detail.channels.tiles[0].click()
+        self.assertEqual(set(detail.dialogs), {dialog, other_dut, other_project})
+        self.window.set_projects((second,))
+        self.assertEqual(list(detail.dialogs), [other_project])
+        self.window.select_project(second.project_id)
+        other_project.close()
+        detail.channels.tiles[0].click()
+        self.app.processEvents()
+        reopened, = detail.dialogs
+        self.assertIsNot(reopened, other_project)
+        self.assertTrue(reopened.isVisible())
+        self.window.show_dashboard()
+        self.assertTrue(reopened.isVisible())
+        self.window.set_projects(())
+        self.assertFalse(detail.dialogs)
+
+    def test_channel_snapshot_refreshes_fields_and_actions(self):
+        from dataclasses import replace
+        from PySide6.QtWidgets import QLabel, QPushButton
+
+        project = self.window.projects[0]
+        self.window.select_project(project.project_id)
+        detail = self.window.detail
+        history, resumes = [], []
+        detail.channel_history_requested.connect(lambda *args: history.append(args))
+        detail.resume_requested.connect(lambda *args: resumes.append(args))
+        detail.channels.tiles[0].click()
+        dialog, = detail.dialogs
+
+        def visible_text(kind):
+            return {w.text(): w for w in dialog.findChildren(kind) if w.isVisible()}
+
+        failed = replace(project.channels[0], state='failed', cycle=71, total=200, vlan='VLAN103', port='COM3',
+                         power_output='COM101/CH16', stage='检测线路', detail='超时 <原始原因>', can_resume=True)
+        updated = replace(project, channels=(failed,), power_history_job='job-a', power_history_events=((1, 2),))
+        self.window.set_projects((updated,))
+        self.assertIn('68', visible_text(QLabel))
+        self.assertNotIn('重试/失败历史…', visible_text(QPushButton))
+        detail.channels.tiles[0].click()
+        self.assertTrue({'异常', '71', '200', 'VLAN103', 'COM3', 'COM101/CH16', '检测线路', '超时 <原始原因>'}
+                        <= visible_text(QLabel).keys())
+        actions = visible_text(QPushButton)
+        actions['重试/失败历史…'].click()
+        resume = actions['从失败轮次继续…']
+        self.window.show_dashboard()
+        self.assertFalse(resume.isEnabled())
+        self.window.select_project(project.project_id)
+        self.assertTrue(resume.isEnabled())
+        self.window.set_projects((replace(updated, power_history_job='job-b'),))
+        self.assertFalse(resume.isEnabled())
+        self.assertFalse(actions['重试/失败历史…'].isEnabled())
+        resume.click()
+        actions['重试/失败历史…'].click()
+        self.assertFalse(resumes)
+        self.assertEqual(history, [(project.project_id, 'job-a', 1)])
+        self.window.set_projects((project,))
+        detail.channels.tiles[0].click()
+        self.assertFalse({'程控电源输出', '状态详情', '超时 <原始原因>'} & visible_text(QLabel).keys())
+        self.assertFalse({'重试/失败历史…', '从失败轮次继续…'} & visible_text(QPushButton).keys())
+        self.window.set_projects((replace(updated, power_history_job='job-b'),))
+        for _ in range(3):
+            detail.channels.tiles[0].click()
+        self.assertEqual(list(detail.dialogs), [dialog])
+        visible_text(QPushButton)['重试/失败历史…'].click()
+        self.assertEqual(history, [(project.project_id, 'job-a', 1), (project.project_id, 'job-b', 1)])
+        visible_text(QPushButton)['从失败轮次继续…'].click()
+        self.assertEqual(resumes, [(project.project_id, 1)])
+        self.assertFalse(detail.dialogs)
 
     def test_live_refresh_preserves_navigation_selection_and_config_controls(self):
         from dataclasses import replace
@@ -3264,7 +3473,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         from src.ui.qt.typography import base_points
 
         engine, project = self._configured_execution()
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+        with patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes):
             self.wait_for(self.window.detail.start_button.isEnabled)
             self.window.detail.start_button.click()
             self.wait_for(lambda: engine.started.is_set() and self.window.projects[0].state == 'running')
@@ -3906,6 +4115,84 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertIn('local_fixture', dialog.rows.item(0).text())
         self.assertTrue(dialog.close())
 
+    def test_feishu_notification_network_preserves_drafts_and_checks_adapter(self):
+        from PySide6.QtWidgets import QMessageBox
+        from unittest.mock import Mock
+
+        service = self.controller.adapter._service
+        network = service.feishu_notification_network
+        network.actual = '办公有线（192.0.2.21）'
+        sender = Mock(pending_retries=3)
+        network.register(sender)
+        adapter = dict(name='办公有线', ip='192.0.2.21', index=8, guid='abcd-1234')
+        self.controller.open_platform_configuration('feishu')
+        dialog = self.controller.platform_configuration_dialog
+        self.wait_for(dialog.network_action.isEnabled)
+        self.assertFalse(dialog.project_id)
+        self.assertFalse(dialog.save_button.isEnabled())
+        with patch('src.core.feishu_network.list_adapters', return_value=[adapter]):
+            dialog.network_action.trigger()
+            self.wait_for(lambda: dialog.network_editor is not None and dialog.network_editor.isVisible())
+        editor = dialog.network_editor
+        self.assertEqual(editor.mode.currentData(), 'auto')
+        self.assertEqual(editor.actual.text(), network.actual)
+        self.assertEqual(editor.pending.text(), '3 条')
+        self.assertFalse(editor.adapter.isVisible())
+        editor.mode.setCurrentIndex(editor.mode.findData('fixed'))
+        self.app.processEvents()
+        self.assertTrue(editor.adapter.isVisible())
+        self.assertFalse(editor.save_button.isEnabled())
+        editor.adapter.setCurrentIndex(0)
+        self.assertIn(adapter['ip'], editor.adapter.currentText())
+        self.assertIn(adapter['name'], editor.adapter.currentText())
+        self.assertNotIn(adapter['guid'], editor.adapter.currentText())
+        self.assertFalse(editor.adapter.geometry().intersects(editor.actual.geometry()))
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as question:
+            editor.save_button.click()
+        self.assertEqual(question.call_args.args[-1], QMessageBox.StandardButton.No)
+        self.assertFalse(network.path.exists())
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
+                patch('src.core.feishu_network.adapters_ipv4', return_value=[]) as current:
+            editor.save_button.click()
+            self.assertFalse(editor.save_button.isEnabled())
+            self.wait_for(lambda: editor.feedback.state == 'error')
+            self.assertFalse(network.path.exists())
+            self.assertTrue(editor.isVisible())
+            current.return_value = [dict(adapter, up=True, addresses=[(adapter['ip'], 24)])]
+            editor.save_button.click()
+            self.wait_for(lambda: dialog.network_editor is None)
+        self.assertEqual(json.loads(network.path.read_text(encoding='utf-8')), dict(mode='fixed', guid=adapter['guid']))
+        self.assertEqual(dialog.feedback.state, 'completed')
+        self.assertTrue(dialog.close())
+
+        self.controller.submit('create', self.root / 'connection-project', '通知出口')
+        self.wait_for(lambda: self.controller._current() is not None)
+        self.controller.open_platform_configuration('feishu')
+        dialog = self.controller.platform_configuration_dialog
+        self.wait_for(dialog.network_action.isEnabled)
+        dialog.fields['app_id'].setText('cli_unsaved')
+        with patch('src.core.feishu_network.list_adapters', return_value=[]):
+            dialog.network_action.trigger()
+            self.wait_for(lambda: dialog.network_editor is not None)
+        editor = dialog.network_editor
+        self.assertEqual(editor.mode.currentData(), 'fixed')
+        self.assertFalse(editor.save_button.isEnabled())
+        self.assertEqual(editor.feedback.state, 'warning')
+        editor.mode.setCurrentIndex(editor.mode.findData('system'))
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            editor.save_button.click()
+            self.wait_for(lambda: dialog.network_editor is None)
+        self.assertEqual(json.loads(network.path.read_text(encoding='utf-8')), dict(mode='system', guid=''))
+        self.assertEqual(dialog.fields['app_id'].text(), 'cli_unsaved')
+        self.assertFalse(service.platform_config('feishu').path.exists())
+        dialog.fields['app_id'].clear()
+        self.assertTrue(dialog.close())
+        self.controller.open_platform_configuration('dingtalk')
+        dialog = self.controller.platform_configuration_dialog
+        self.wait_for(lambda: dialog.view is not None)
+        self.assertFalse(dialog.network_action.isVisible())
+        self.assertTrue(dialog.close())
+
     def test_qt_feishu_automatic_notifications_require_local_confirmation(self):
         from PySide6.QtWidgets import QMessageBox
 
@@ -4019,10 +4306,14 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertIn('DUTPilot · 交接摘要', summary)
         self.assertIn('快捷操作', summary)
         self.assertNotIn('已通过', summary)
+        self.assertEqual(window.statusBar().feedback.state, 'completed')
+        detail.feedback_requested.emit(key, '交接摘要已复制')
+        self.assertEqual(window.statusBar().feedback.state, 'completed')
         origin = replace(project, run_id='older')
         with patch.object(controller.log_history, 'locate') as locate:
             controller._shortcut('logs', origin, 1, None)
             locate.assert_not_called()
+            self.assertEqual(window.statusBar().feedback.state, 'error')
         row = SavedChannelBinding(1, True, '', 'COM3', '')
         window.set_projects((replace(project, dut='Model-A', saved_channel_bindings=(row,)),))
         self.assertIn('DUT01', detail.preparation.text())
@@ -4541,7 +4832,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         owner = self.controller.app_update
         portable = PortableUpdate(self.root)
         owner.worker.portable = portable
-        (self.root / 'VERSION_INFO.txt').write_text('DUTPilot V1.3.5')
+        (self.root / 'VERSION_INFO.txt').write_text('DUTPilot V1.3.6')
         data = release_archive()
         client = Mock()
         package_name = 'DUTPilot_Setup.exe' if setup else 'DUTPilot_portable.zip'
@@ -4607,6 +4898,195 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(session['selected_project'], identifier)
         self.assertEqual(session['projects'][0]['project_id'], identifier)
 
+    def _offline_auto_updates(self):
+        from unittest.mock import Mock
+        from src.core.github_release_client import GitHubReleaseClient
+        from src.services.app_update_service import AppUpdateService
+        from test_update_manifest import published
+
+        owner = self.controller.app_update
+        client = GitHubReleaseClient(session=Mock())
+        client.read_manifest = Mock(return_value=published())
+        client.latest_tag = Mock(return_value='v1.4.0')
+        # A fresh cache per task models checks separated by hours without real sleeps.
+        owner.worker.service_factory = lambda: AppUpdateService(client)
+        settings = self.window.settings_action.menu()
+        self.assertIs(settings, self.window.sidebar_settings_button.menu())
+        self.assertIn(self.controller.update_action, settings.actions())
+        self.assertFalse(any('自动检查' in action.text() for action in settings.actions()))
+        self.assertEqual(owner.schedule.interval_hours, 0)
+        return owner, client
+
+    def test_qt_auto_update_unread_and_busy_status(self):
+        from test_update_manifest import published
+
+        owner, client = self._offline_auto_updates()
+        bar = self.window.statusBar()
+        buttons = (self.window.settings_button, self.window.sidebar_settings_button)
+        notices = []
+        bar.messageChanged.connect(lambda text: notices.append(text) if '发现 DUTPilot v' in text else None)
+        owner.schedule.next_due_at = 0
+        owner.poll()
+        self.assertTrue(owner.worker.idle)
+        client.read_manifest.assert_not_called()
+
+        def due():
+            previous = client.read_manifest.call_count
+            owner.schedule.next_due_at = 0
+            self.wait_for(lambda: client.read_manifest.call_count > previous and owner.worker.idle)
+            self.assertEqual(client.read_manifest.call_count, previous + 1)
+            self.assertIsNone(owner.dialog)
+
+        owner.schedule.interval_hours = 24
+        bar.showMessage('正在执行预备测试', state='running')
+        due()
+        self.assertEqual(bar.currentMessage(), '正在执行预备测试')
+        self.assertFalse(notices)
+        self.assertIn('v1.4.0', self.controller.update_action.text())
+        for button in buttons:
+            self.assertIn('v1.4.0', button.toolTip())
+        self.assertEqual(len(self.window._update_badges), 2)
+        for badge in self.window._update_badges:
+            self.assertFalse(badge.isHidden())
+            self.assertTrue(badge.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        bar.clearMessage()
+        self.wait_for(lambda: '发现 DUTPilot v1.4.0' in bar.currentMessage())
+        bar.clearMessage()
+        due()
+        self.assertEqual(len(notices), 1)
+        self.controller.update_action.trigger()
+        self.wait_for(lambda: owner.dialog is not None and owner.dialog.update is not None)
+        self.assertEqual(owner.dialog.latest_version.text(), 'v1.4.0')
+        self.assertEqual(owner.schedule.read_version, 'v1.4.0')
+        self.assertIn('v1.4.0', self.controller.update_action.text())
+        self.assertTrue(all(badge.isHidden() for badge in self.window._update_badges))
+        owner.dialog.dismiss.click()
+        due()
+        self.assertEqual(len(notices), 1)
+        self.assertTrue(all(badge.isHidden() for badge in self.window._update_badges))
+
+        client.read_manifest.return_value = published('v1.4.1')
+        bar.clearMessage()
+        due()
+        self.wait_for(lambda: '发现 DUTPilot v1.4.1' in bar.currentMessage())
+        self.assertEqual(len(notices), 2)
+        for button in buttons:
+            self.assertIn('v1.4.1', button.toolTip())
+        client.session.get.assert_not_called()
+        self.wait_for(lambda: not owner.worker.pending_work)
+
+    def test_qt_auto_update_waits_for_first_import_and_keeps_notice_on_failure(self):
+        from PySide6.QtWidgets import QMessageBox
+        from src.core.github_release_client import GitHubReleaseError
+        from src.services.app_update_schedule import UpdateSchedule
+        from src.services.portable_update import PortableUpdate
+        from src.services.project_store import atomic_json
+
+        owner, client = self._offline_auto_updates()
+        owner.worker.portable = PortableUpdate(self.root / 'installation')
+        now = 1_800_000_000
+        directory = self.root / 'workspace'
+        atomic_json(directory / 'update_discovery.json', dict(
+            last_check=now - 90000, available_version='v1.4.0', notified_version='v1.4.0'))
+        owner.schedule = UpdateSchedule(directory, owner.worker.save_discovery, owner.worker.log,
+                                        clock=lambda: now, packaged=True)
+        client.read_manifest.side_effect = GitHubReleaseError('模拟网络不可用')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
+                patch.object(self.controller, 'import_legacy_project', return_value=1234) as submit:
+            owner.workspace_ready()
+            self.wait_for(lambda: submit.called)
+        now += 120
+        owner.import_finished(1233)
+        owner.discover_if_due()
+        client.read_manifest.assert_not_called()
+        self.assertNotIn('v1.4.0', self.controller.update_action.text())
+        owner.import_finished(1234)
+        self.assertIn('v1.4.0', self.controller.update_action.text())
+        self.assertTrue(owner.schedule.unread)
+        self.assertFalse(owner.schedule.needs_notice)
+        now += 29
+        owner.discover_if_due()
+        self.assertTrue(owner.worker.idle)
+        now += 31
+        self.wait_for(lambda: client.read_manifest.called and not owner.worker.pending_work)
+        self.assertEqual(client.read_manifest.call_count, 1)
+        client.session.get.assert_not_called()
+        self.assertIsNone(owner.dialog)
+        self.assertIn('v1.4.0', self.window.settings_button.toolTip())
+        self.assertNotIn('v1.4.0', self.window.statusBar().currentMessage())
+        self.assertEqual(owner.schedule.next_due_at, now + 86400)
+        self.assertFalse(owner.worker.portable.receipt.exists())
+
+    def test_qt_auto_update_manual_join_and_cached_priority(self):
+        from src.services.portable_update import PortableUpdate
+        from test_update_manifest import published
+
+        owner, client = self._offline_auto_updates()
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def blocked_manifest(tag, cancel_event, log, **options):
+            entered.set()
+            if not release.wait(8):
+                raise RuntimeError('fixture manifest was not released')
+            return published(client.latest_tag.return_value)
+
+        client.read_manifest.side_effect = blocked_manifest
+        owner.schedule.interval_hours = 24
+        owner.schedule.next_due_at = 0
+        self.wait_for(entered.is_set)
+        self.assertEqual(owner.worker.task.kind, 'auto_check')
+        self.assertIsNone(owner.dialog)
+        self.controller.update_action.trigger()
+        self.assertTrue(owner.dialog.isVisible())
+        self.assertEqual(owner.dialog.badge_text.text(), '检查中')
+        release.set()
+        self.wait_for(lambda: owner.worker.idle and owner.dialog.update is not None)
+        self.assertEqual(owner.dialog.latest_version.text(), 'v1.4.0')
+        self.assertEqual(owner.schedule.read_version, 'v1.4.0')
+        client.read_manifest.assert_called_once()
+        client.latest_tag.assert_not_called()
+
+        portable = PortableUpdate(self.root)
+        owner.worker.portable = portable
+        package = portable.cache_path('1.4.0', setup=True)
+        package.parent.mkdir(parents=True, exist_ok=True)
+        package.write_bytes(b'test setup')
+        portable.remember(owner.dialog.update)
+        owner.dialog.dismiss.click()
+        entered.clear()
+        release.clear()
+        client.latest_tag.return_value = 'v1.4.1'
+        owner.schedule.next_due_at = 0
+        self.wait_for(entered.is_set)
+        self.controller.update_action.trigger()
+        self.assertEqual(owner.dialog.latest_caption.text(), '已下载版本')
+        self.assertEqual(owner.dialog.latest_version.text(), 'v1.4.0')
+        self.assertFalse(owner.dialog.primary.isEnabled())
+        owner.dialog.dismiss.click()
+        self.assertIsNone(owner.dialog)
+        self.assertFalse(owner.worker.task.cancel.is_set())
+        self.controller.update_action.trigger()
+        self.assertEqual(owner.dialog.latest_version.text(), 'v1.4.0')
+        release.set()
+        self.wait_for(lambda: owner.worker.idle and owner.dialog.primary.isEnabled())
+        self.assertEqual(owner.dialog.badge_text.text(), '待重启')
+        self.assertEqual(owner.dialog.latest_version.text(), 'v1.4.0')
+        self.assertEqual(owner.schedule.read_version, 'v1.4.0')
+        self.assertIn('v1.4.1', self.window.settings_button.toolTip())
+        self.assertEqual(client.read_manifest.call_count, 2)
+        owner.dialog.refresh.click()
+        self.wait_for(lambda: owner.worker.idle and owner.dialog.update is not None)
+        client.latest_tag.assert_called_once()
+        self.assertEqual(owner.dialog.latest_version.text(), 'v1.4.1')
+        self.assertEqual(owner.schedule.read_version, 'v1.4.1')
+        self.assertTrue(all(badge.isHidden() for badge in self.window._update_badges))
+        self.assertEqual(package.read_bytes(), b'test setup')
+        self.assertFalse(portable.journal.exists())
+        client.session.get.assert_not_called()
+        owner.dialog.dismiss.click()
+        self.wait_for(lambda: not owner.worker.pending_work)
+
     def test_qt_manual_update_uses_verified_download_and_waits_for_cancel_cleanup(self):
         from unittest.mock import Mock
         from PySide6.QtGui import QDesktopServices
@@ -4619,7 +5099,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
         app_update = self.controller.app_update
         client = Mock()
-        current = release_payload(version='v1.3.5')
+        current = release_payload(version='v1.3.6')
         current['body'] = ('## 本版更新\n\n'
                            '- 使用 Qt 多项目工作台集中查看各项目的挂测进度、设备状态和串口日志。\n'
                            '- 开关机挂测支持同一项目组合多台程控电源，并按 DUT 查看历史轮次。\n\n'
@@ -4636,12 +5116,12 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         client.latest_release.assert_not_called()
         self.controller.update_action.trigger()
         dialog = app_update.dialog
-        self.assertEqual(dialog.current_version.text(), 'v1.3.5')
+        self.assertEqual(dialog.current_version.text(), 'v1.3.6')
         self.assertEqual(dialog.latest_version.text(), '查询中…')
         self.assertEqual(dialog.badge_text.text(), '检查中')
         self.wait_for(lambda: app_update.worker.idle)
         self.assertEqual(dialog.badge_text.text(), '已是最新')
-        self.assertEqual(dialog.latest_version.text(), 'v1.3.5')
+        self.assertEqual(dialog.latest_version.text(), 'v1.3.6')
         self.assertFalse(dialog.latest_version.property('highlight'))
         self.assertTrue(dialog.progress.isHidden())
         self.assertFalse(any('先备份旧版配置' in w.text() for w in dialog.findChildren(QLabel)))
@@ -5403,10 +5883,13 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 patch.object(adapter, 'take_updates', side_effect=observe), \
                 patch.object(QMessageBox, 'warning', return_value=QMessageBox.StandardButton.Ok) as modal:
             self.wait_for(lambda: any(refreshes) and '自动刷新失败' in self.window.statusBar().currentMessage())
+            self.assertTrue(self.window.refresh_warning.isVisible())
             self.assertEqual(failures, [selected])
             self.assertEqual(self.window.selected_project, selected)
             self.assertEqual([p.project_id for p in self.window.projects], [selected])
             self.wait_for(lambda: refreshes and not refreshes[-1])
+            self.assertTrue(self.window.refresh_warning.isHidden())
+            self.assertNotIn('自动刷新失败', self.window.statusBar().currentMessage())
             modal.assert_not_called()
             self.controller.submit('open', self.root / 'missing-project')
             self.wait_for(lambda: modal.called)
@@ -8913,6 +9396,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         dialog = windows[identifier]
         execution = self.controller.adapter._executions[identifier]
         execution.capabilities.onu.registration_factory = harness.factory
+        dialog.profile_toggle.setChecked(True)
         self.assertEqual(dialog.family.currentText(), 'C300')
         self.assertEqual(dialog.inputs['olt_ip'].text(), '192.0.2.153')
         self.assertEqual(dialog.inputs['password'].echoMode(), QLineEdit.EchoMode.Password)
@@ -8923,15 +9407,19 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertIn('gpon-olt_1/2/1', str(confirm.call_args))
         self.assertNotIn('private', str(confirm.call_args))
         self.assertFalse(harness.calls)
+        self.assertTrue(dialog.profile.isVisible())
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
             QTest.mouseClick(dialog.buttons['unregistered'], Qt.MouseButton.LeftButton)
             self.wait_for(lambda: dialog.tables['unregistered'].rowCount() == 1 and not dialog.active)
+        self.assertTrue(dialog.profile.isHidden())
         table = dialog.tables['unregistered']
         self.assertEqual(table.item(0, 2).text(), 'SD-41（配置模板）')
         self.assertEqual(table.item(0, 3).text(), 'GPON（根据接口推断）')
         directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         if directory:
             self.assertTrue(dialog.grab().save(str(Path(directory) / 'onu-discovery-C300.png')))
+        dialog.profile_toggle.click()
+        self.assertTrue(dialog.family.isVisible())
         dialog.family.setCurrentText('C600')
         self.assertEqual(table.rowCount(), 0)
         self.assertEqual(dialog.inputs['olt_ip'].text(), '192.0.2.156')
@@ -8948,15 +9436,33 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertTrue(dialog.close_button.isVisible())
         self.assertLess(dialog.close_button.geometry().right(), dialog.width())
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
+            harness.entered.clear()
+            harness.finished.clear()
+            QTest.mouseClick(dialog.buttons['onu_type'], Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: harness.entered.is_set() and not dialog.busy and dialog.stoppable)
+            self.assertTrue(dialog.profile.isHidden())
+            dialog.profile_toggle.click()
+            self.assertTrue(dialog.profile.isVisible())
+            self.assertFalse(dialog.family.isEnabled())
+            harness.finished.set()
+            templates = dialog.tables['templates']
+            self.wait_for(lambda: templates.rowCount() == 1 and not dialog.active)
+            self.assertEqual(templates.item(0, 0).text(), 'ONU 类型')
+            self.assertTrue(dialog.profile.isVisible())
             QTest.mouseClick(dialog.buttons['dba'], Qt.MouseButton.LeftButton)
-            self.wait_for(lambda: dialog.tables['templates'].rowCount() == 1 and not dialog.active)
-            self.assertIn('Fixture template（1G）', dialog.tables['templates'].item(0, 1).text())
+            self.wait_for(lambda: not dialog.busy and not dialog.active and templates.rowCount() == 1
+                          and templates.item(0, 0).text() == 'DBA')
+            self.assertTrue(dialog.profile.isHidden())
+            self.assertIn('Fixture template（1G）', templates.item(0, 1).text())
             if directory:
                 self.assertTrue(dialog.grab().save(str(Path(directory) / 'onu-templates-C600-small.png')))
+            dialog.profile_toggle.click()
+            self.assertTrue(dialog.buttons['connection'].isVisible())
             harness.entered.clear()
             harness.finished.clear()
             QTest.mouseClick(dialog.buttons['connection'], Qt.MouseButton.LeftButton)
             self.wait_for(lambda: harness.entered.is_set() and not dialog.busy and dialog.stoppable)
+            self.assertTrue(dialog.profile.isVisible())
             dialog.close()
             self.assertIs(windows[identifier], dialog)
             QTest.mouseClick(dialog.stop_button, Qt.MouseButton.LeftButton)
@@ -8965,6 +9471,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         harness.finished.set()
         self.wait_for(lambda: execution.idle and not dialog.busy and not dialog.stoppable
                       and '已停止' in dialog.feedback.text())
+        self.assertTrue(dialog.profile.isVisible())
         from src.ui.qt.theme import V13_PALETTE
         self.assertEqual(dialog.feedback.state, 'stopped')
         dialog.tabs.setCurrentIndex(0)
@@ -9006,7 +9513,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(reopened.scope['pon'].value(), 6)
         self.assertEqual(reopened.provision.fields['services'].toPlainText(), '1,171,170')
         self.assertEqual([call[0:2] for call in harness.calls],
-                         [('unregistered', 'C300'), ('templates', 'C600'), ('connection', 'C600')])
+                         [('unregistered', 'C300'), ('templates', 'C600'), ('templates', 'C600'),
+                          ('connection', 'C600')])
 
     def test_qt_onu_batch_registration_uses_readonly_preview_and_confirmed_ids(self):
         from PySide6.QtWidgets import QMessageBox
@@ -9022,10 +9530,13 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         dialog = windows[identifier]
         execution = self.controller.adapter._executions[identifier]
         execution.capabilities.onu.registration_factory = harness.factory
+        dialog.profile_toggle.setChecked(True)
         dialog.family.setCurrentText('C600')
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
             QTest.mouseClick(dialog.buttons['unregistered'], Qt.MouseButton.LeftButton)
             self.wait_for(lambda: len(dialog.provision.targets) == 2 and not dialog.active)
+        self.assertTrue(dialog.profile.isHidden())
+        dialog.profile_toggle.click()
         dialog.tabs.setCurrentWidget(dialog.provision)
         table = dialog.provision.table
         table.horizontalHeader().sectionClicked.emit(1)
@@ -9056,6 +9567,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
             dialog.provision.preview_button.click()
             self.wait_for(lambda: harness.lookup_entered.is_set() and dialog.stop_button.isEnabled())
+            self.assertTrue(dialog.profile.isVisible())
             self.assertFalse(dialog.register_button.isEnabled())
             dialog.stop_button.click()
             self.wait_for(lambda: not dialog.active and not dialog.busy and '停止' in dialog.feedback.text())
@@ -9109,6 +9621,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             QTest.mouseClick(dialog.register_button, Qt.MouseButton.LeftButton)
             self.wait_for(lambda: not dialog.busy and not dialog.active and bool(harness.registrations))
         self.assertIn('模拟注册与回读完成', dialog.feedback.text())
+        self.assertTrue(dialog.profile.isVisible())
         self.assertEqual([item.onu_id for item in harness.registrations[0][1]], [3, 4])
         self.assertFalse(dialog.register_button.isEnabled())
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Discard):
@@ -9152,8 +9665,10 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             page.allow_cleanup.setChecked(True)
             self.assertTrue(page.cleanup_row.isVisible())
             self.assertFalse(page.preview_button.isEnabled())
+            dialog.profile_toggle.setChecked(True)
             page.cleanup_lookup.click()
             self.wait_for(lambda: page.cleanup_candidates.count() == 2 and not dialog.active and not dialog.busy)
+            self.assertTrue(dialog.profile.isHidden())
             self.assertFalse(page.preview_button.isEnabled())
             page.cleanup_candidates.setCurrentIndex(1)
             self.assertTrue(page.preview_button.isEnabled())
@@ -9171,22 +9686,122 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         dialog.close()
         self.wait_for(lambda: identifier not in windows)
 
-    def test_qt_onu_save_keeps_c300_prompt_and_c600_explicit_option(self):
+    def test_qt_independent_onu_confirms_without_project_and_with_another_project(self):
         from PySide6.QtWidgets import QMessageBox
+        from test_qt_onu_query import SaveHarness
+        tools = self.controller.independent
+        identifier = 'independent-onu'
+        tools.open(identifier)
+        self.wait_for(lambda: identifier in tools.editors)
+        editor = tools.editors[identifier]
+        editor.data['settings'].update(
+            c300_olt_ip='192.0.2.153', c300_source_ip='192.0.2.30',
+            c300_username='fixture-c300', c300_password='fixture-c300-private',
+            c600_olt_ip='192.0.2.156', c600_source_ip='192.0.2.60',
+            c600_username='fixture-c600', c600_password='fixture-c600-private')
+        editor.apply(False)
+        self.wait_for(lambda: tools.window(identifier) is not None)
+        dialog = tools.window(identifier)
+        harness = SaveHarness()
+        self.controller.adapter._executions[identifier].capabilities.onu.registration_factory = harness.factory
+        self.assertFalse(self.window.selected_project)
+        dialog.profile_toggle.setChecked(True)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as ask:
+            dialog.buttons['unregistered'].click()
+            self.wait_for(lambda: not dialog.busy)
+            ask.assert_called_once()
+            self.assertIn('192.0.2.153', ask.call_args.args[2])
+            self.assertIn('已取消', dialog.feedback.text())
+            self.assertFalse(harness.calls)
+            self.assertTrue(dialog.profile.isVisible())
+        self._check_onu_registration_save(dialog, harness, independent=True)
+        self.assertNotIn(identifier, self.controller.onu_query.windows)
+
+    def test_qt_onu_confirmation_rechecks_window_and_project(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from PySide6.QtWidgets import QMessageBox
+        from src.ui.qt.onu_query_controller import OnuQueryController
+        workspace = Mock(closing=False)
+        controller = OnuQueryController(workspace)
+        key = 'independent-onu'
+        old, new = Mock(token='old'), Mock(token='new')
+        controller.windows[key] = old
+        payload = dict(summary='fixture', confirmation='confirmed')
+        result = SimpleNamespace(identifier=1, error=None, payload=payload)
+        workspace.submit.return_value = 1
+
+        def preview(identifier, action='preview'):
+            controller.submit(identifier, action, dict(token=controller.windows[identifier].token))
+            workspace.submit.reset_mock()
+
+        def reopen(*args):
+            controller.windows[key] = new
+            return QMessageBox.StandardButton.Yes
+
+        for error, job in (('请求未提交', 'previous'), (None, '')):
+            preview(key, 'execute')
+            controller.handle_result(SimpleNamespace(identifier=1, error=error,
+                payload=dict(action='unregistered', job=job)))
+        old.profile_toggle.setChecked.assert_not_called()
+        preview(key, 'execute')
+        controller.windows[key] = new
+        controller.handle_result(SimpleNamespace(identifier=1, error=None,
+            payload=dict(action='unregistered', job='old-query')))
+        new.profile_toggle.setChecked.assert_not_called()
+        controller.windows[key] = old
+
+        with patch.object(QMessageBox, 'question', side_effect=reopen) as ask:
+            preview(key)
+            controller.handle_result(result)
+            ask.assert_called_once()
+            workspace.submit.assert_not_called()
+            preview(key, 'prepare_cleanup')
+            controller.windows[key] = old
+            controller.handle_result(result)
+            controller.submit(key, 'confirm_registration', dict(token='new'))
+            ask.assert_called_once()
+            workspace.submit.assert_not_called()
+
+        with patch('src.ui.qt.onu_query_controller.confirm_onu_delete', return_value=True) as confirm:
+            preview(key, 'prepare_delete')
+            controller.handle_result(result)
+            confirm.assert_called_once_with(old, payload)
+            workspace.submit.assert_called_once_with('onu_delete', key, dict(token='old', confirmation='confirmed'))
+
+        def switch_project(*args):
+            workspace.window.selected_project = 'other'
+            return QMessageBox.StandardButton.Yes
+
+        controller.windows['project'] = old
+        workspace.window.selected_project = 'project'
+        with patch.object(QMessageBox, 'question', side_effect=switch_project) as ask:
+            for _ in range(2):
+                preview('project')
+                controller.handle_result(result)
+                workspace.submit.assert_called_once_with('onu_cancel', 'project', dict(token='old'))
+            ask.assert_called_once()
+
+    def test_qt_onu_save_keeps_c300_prompt_and_c600_explicit_option(self):
         from test_qt_onu_query import SaveHarness, configure_registration
         _, identifier = self._configured_execution()
         workspace = self.controller.adapter._service
         configure_registration(workspace, workspace.projects.opened[identifier])
         harness = SaveHarness()
-        self.addCleanup(harness.finished.set)
-        self.addCleanup(harness.save_finished.set)
         self.window.detail.tool_actions[4].trigger()
         windows = self.controller.onu_query.windows
         self.wait_for(lambda: identifier in windows)
         dialog = windows[identifier]
         self.controller.adapter._executions[identifier].capabilities.onu.registration_factory = harness.factory
+        self._check_onu_registration_save(dialog, harness)
+        self.assertNotIn(identifier, windows)
+
+    def _check_onu_registration_save(self, dialog, harness, *, independent=False):
+        from PySide6.QtWidgets import QMessageBox
+        self.addCleanup(harness.finished.set)
+        self.addCleanup(harness.save_finished.set)
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
-        directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+        directory = None if independent else os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
 
         def decline(top):
             self.assertEqual(top.windowTitle(), '保存 OLT 最新配置')
@@ -9201,10 +9816,17 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
         with patch.object(QMessageBox, 'exec', new=decline), patch.object(QMessageBox, 'question', return_value=yes):
             for family, count in (('C300', 1), ('C600', 2)):
+                if independent and family == 'C600':
+                    self.assertFalse(self.window.projects)
+                    _, project = self._configured_execution()
+                    self.assertEqual(self.window.selected_project, project)
+                dialog.profile_toggle.setChecked(True)
+                self.assertTrue(dialog.family.isVisible())
                 dialog.family.setCurrentText(family)
                 dialog.tabs.setCurrentIndex(0)
                 dialog.buttons['unregistered'].click()
                 self.wait_for(lambda: len(dialog.provision.targets) == count and not dialog.active and not dialog.busy)
+                self.assertTrue(dialog.profile.isHidden())
                 dialog.tabs.setCurrentWidget(dialog.provision)
                 option = dialog.provision.write_after_success
                 self.assertEqual(option.isVisible(), family == 'C600')
@@ -9221,11 +9843,14 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 expected = '暂不保存' if family == 'C300' else '已写入启动配置'
                 self.wait_for(lambda: expected in dialog.feedback.text() and not dialog.active and not dialog.busy)
                 self.assertEqual(len(harness.save_calls), int(family == 'C600'))
+                self.assertEqual(len(harness.registrations), count)
+                if independent and family == 'C600':
+                    self.assertEqual(self.window.selected_project, project)
         if directory:
             self.assertTrue(dialog.grab().save(str(Path(directory) / 'onu-c600-save-result.png')))
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Discard):
             dialog.close()
-            self.wait_for(lambda: identifier not in windows)
+            self.wait_for(lambda: dialog not in self.controller.onu_query.windows.values())
 
     def test_qt_onu_registered_delete_follows_confirmed_batch_and_shows_each_result(self):
         from PySide6.QtCore import QItemSelectionModel
@@ -9243,9 +9868,12 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         execution.capabilities.onu.registration_factory = harness.factory
         dialog.tabs.setCurrentIndex(1)
         table = dialog.tables['registered']
+        dialog.profile_toggle.setChecked(True)
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
             dialog.buttons['registered'].click()
             self.wait_for(lambda: table.rowCount() == 2 and not dialog.busy and not dialog.active)
+        self.assertTrue(dialog.profile.isHidden())
+        dialog.profile_toggle.click()
         selected = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
         table.horizontalHeader().sectionClicked.emit(0)
         table.horizontalHeader().sectionClicked.emit(0)
@@ -9278,6 +9906,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         with patch.object(QDialog, 'exec', new=lambda top: confirm(top, QDialog.DialogCode.Accepted)):
             dialog.delete_button.click()
             self.wait_for(lambda: '成功 2 台' in dialog.feedback.text() and not dialog.busy and not dialog.active)
+        self.assertTrue(dialog.profile.isVisible())
         self.assertEqual([item.onu_id for item in harness.deleted], [3, 4])
         self.assertEqual(table.item(0, 2).text(), '成功')
         self.assertEqual(table.item(1, 2).text(), '成功')
@@ -9330,7 +9959,54 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.addCleanup(self.management.release_inform.set)
         return identifier, dialog
 
+    def _dut_status_geometry(self, dialog):
+        from PySide6.QtCore import QRect
+
+        def bounds(widget):
+            self.assertTrue(widget.isVisible())
+            area = QRect(widget.mapTo(dialog, QPoint(0, 0)), widget.size())
+            self.assertTrue(dialog.rect().contains(area), (dialog.feature, widget, area))
+            return area
+
+        page = bounds(dialog.page_scroll)
+        handle = bounds(dialog.status_splitter.handle(1))
+        status = bounds(dialog.status)
+        feedback = bounds(dialog.feedback)
+        self.assertIs(dialog.childAt(handle.center()), dialog.status_splitter.handle(1))
+        self.assertTrue(dialog.status.isReadOnly())
+        self.assertLess(page.bottom(), handle.top())
+        self.assertLess(handle.bottom(), status.top())
+        self.assertLess(status.bottom(), feedback.top())
+        for button in (dialog.query_button, dialog.enable_button, dialog.stop_button, dialog.close_button):
+            self.assertLess(feedback.bottom(), bounds(button).top())
+        return handle, status
+
+    def _assert_dut_status_pinned(self, dialog):
+        page = dialog.page_scroll.verticalScrollBar()
+        targets = dialog.scroll.verticalScrollBar()
+        page.setValue(0)
+        targets.setValue(0)
+        self.wait_for(lambda: not dialog._status_layout_timer.isActive())
+        initial = self._dut_status_geometry(dialog)
+        for bar in (page, targets):
+            self.assertGreater(bar.maximum(), 0, dialog.feature)
+            bar.setValue(bar.maximum())
+            self.app.processEvents()
+            self.assertEqual(bar.value(), bar.maximum())
+            self.assertEqual(self._dut_status_geometry(dialog), initial)
+        if dialog.feature in ('voice', 'tr069'):
+            # These query fixtures return multiple lines for each of two DUTs.
+            details = dialog.status.verticalScrollBar()
+            self.assertGreater(details.maximum(), 0)
+            details.setValue(details.maximum())
+            self.app.processEvents()
+            self.assertEqual(details.value(), details.maximum())
+            self.assertEqual((page.value(), targets.value()), (page.maximum(), targets.maximum()))
+            self.assertEqual(self._dut_status_geometry(dialog), initial)
+
     def _capture_management_layout(self, dialog, panel):
+        self.assertTrue(dialog.form_card.isHidden(), dialog.feature)
+        dialog.profile_toggle.setChecked(True)
         directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         for scenario, width, height, columns in (('wide', 1000, 740, 2), ('small', 560, 460, 1)):
             dialog.resize(width, height)
@@ -9348,17 +10024,48 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             if directory:
                 self.assertTrue(dialog.grab().save(str(Path(directory)/f'dut-{panel.feature}-{scenario}.png')))
             if scenario == 'small':
-                dialog.page_scroll.verticalScrollBar().setValue(dialog.page_scroll.verticalScrollBar().maximum())
-                self.app.processEvents()
-                viewport = dialog.page_scroll.viewport()
-                self.assertTrue(viewport.rect().contains(dialog.status.mapTo(viewport, QPoint(0,dialog.status.height()-1))))
+                self._assert_dut_status_pinned(dialog)
                 if directory:
                     self.assertTrue(dialog.grab().save(str(Path(directory)/f'dut-{panel.feature}-small-status.png')))
+
+    def test_qt_dut_management_clear_keeps_line_slots_and_supported_fields(self):
+        from PySide6.QtWidgets import QMessageBox
+        identifier, dialog = self._open_management_fixture()
+        voice = dialog.voice_tr069_panels['voice']
+        tr069 = dialog.voice_tr069_panels['tr069']
+        voice.inputs['line_index'].setText('2')
+        for key, panel in (('voice', voice), ('tr069', tr069)):
+            dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index(key))
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+                QTest.mouseClick(dialog.query_button, Qt.MouseButton.LeftButton)
+                self.wait_for(lambda: panel.query_id and not dialog.active and not dialog.busy)
+            ticket = panel.query_id
+            if key == 'voice':
+                QTest.keyClick(voice.codecs[1], Qt.Key.Key_Delete)
+                self.assertEqual(voice.settings()['codecs'], ['G.729', '', 'G.729', 'G.729', 'G.729'])
+            else:
+                self.assertFalse(tr069.inputs['certificate_enabled'].isEnabled())
+            menu = panel.create_page_menu()
+            self.assertEqual([action.text() for action in menu.actions()], ['清空本页配置'])
+            menu.actions()[0].trigger()
+            menu.deleteLater()
+            self.assertEqual(panel.query_id, ticket)
+            if key == 'voice':
+                self.assertEqual(voice.settings(), {'line_index':'2'})
+                voice.codecs[3].setCurrentText('G.729')
+            else:
+                self.assertEqual(tr069.settings(), {'manual_inform':False})
+                self.assertFalse(tr069.inputs['certificate_enabled'].isEnabled())
+                tr069.inputs['acs_url'].setText('https://acs.example.test/new')
+                self.assertEqual(tr069.settings(), {'manual_inform':False, 'acs_url':'https://acs.example.test/new'})
+        self.assertEqual(voice.settings(), {'line_index':'2', 'codecs':['', '', '', 'G.729', '']})
+        self.assertFalse(any(c[0] in ('call', 'set') for client in self.management.clients for c in client.calls))
+        dialog.close(); self.wait_for(lambda: identifier not in self.controller.dut_windows)
 
     def test_qt_voice_preserves_queried_line_and_original_ordered_codec_write(self):
         from PySide6.QtWidgets import QMessageBox, QLineEdit
         identifier, dialog = self._open_management_fixture()
-        dialog.tabs.setCurrentIndex(4)
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('voice'))
         panel = dialog.voice_tr069_panels['voice']
         panel.inputs['line_index'].setText('2')
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
@@ -9366,7 +10073,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.wait_for(lambda: bool(panel.query_id) and not dialog.active and not dialog.busy)
         self.assertEqual(panel.line_index, '2')
         self.assertEqual(panel.inputs['sip_mode'].currentText(), 'IMSSIP')
-        self.assertEqual(panel.inputs['sip_mode'].count(), 1)
+        self.assertEqual([panel.inputs['sip_mode'].itemText(i) for i in range(panel.inputs['sip_mode'].count())],
+                         ['', 'IMSSIP'])
         self.assertEqual([field.currentText() for field in panel.codecs], ['G.729'] * 5)
         self.assertEqual(panel.inputs['auth_password'].echoMode(), QLineEdit.EchoMode.Password)
         self.assertIsNotNone(password_eye(panel.inputs['auth_password']))
@@ -9380,6 +10088,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
             QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
             self.wait_for(lambda: len(self.management.clients)==4 and not dialog.active and not dialog.busy)
+        self.assertTrue(dialog.form_card.isHidden())
         for client in self.management.clients[2:]:
             call = next(c for c in client.calls if c[0]=='call')
             self.assertEqual([c['value'] for c in call[4]['paths']], ['G.729'] * 5)
@@ -9390,7 +10099,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
     def test_qt_tr069_capability_fields_keep_manual_action_separate_from_query(self):
         from PySide6.QtWidgets import QMessageBox, QLineEdit
         identifier, dialog = self._open_management_fixture()
-        dialog.tabs.setCurrentIndex(5)
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('tr069'))
         panel = dialog.voice_tr069_panels['tr069']
         manual = panel.inputs['manual_inform']
         manual.setChecked(True)
@@ -9418,8 +10127,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertTrue(manual.isEnabled())
         self.assertTrue(manual.isChecked())
         self.assertFalse(any(c[0]=='call' for client in self.management.clients for c in client.calls))
-        dialog.tabs.setCurrentIndex(4)
-        dialog.tabs.setCurrentIndex(5)
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('voice'))
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('tr069'))
         self.assertTrue(manual.isChecked())
         dialog.close(); self.wait_for(lambda: identifier not in self.controller.dut_windows)
 
@@ -9434,16 +10143,128 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             handle.start(); self.addCleanup(handle.stop)
         self.addCleanup(self.wifi_harness.release.set)
         self.addCleanup(self.wifi_harness.release_settle.set)
-        dialog.tabs.setCurrentIndex(2)
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_2g'))
         self.app.processEvents()
         return identifier, dialog
 
-    def test_qt_wifi_actual_caps_dual_sync_password_and_responsive_forms(self):
-        from PySide6.QtWidgets import QMessageBox, QLineEdit, QComboBox
-        identifier, dialog = self._open_wifi_fixture()
+    def _assert_wifi_layout(self, dialog, panel):
+        from PySide6.QtWidgets import QComboBox
+        self.assertTrue(dialog.form_card.isHidden(), dialog.feature)
+        dialog.profile_toggle.setChecked(True)
         directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
-        for feature, tab in (('wifi_2g', 2), ('wifi_5g', 3)):
-            dialog.tabs.setCurrentIndex(tab)
+        for title, width, height in (('wide', 1000, 740), ('small', 560, 460)):
+            dialog.resize(width, height)
+            expected_columns = 2 if title == 'wide' else 1
+            # Resizing the scroll viewport and then reflowing its child
+            # posts another layout request. Capture after both settle.
+            self.wait_for(lambda: panel.form.columns == expected_columns
+                and panel.height() >= panel.minimumSizeHint().height())
+            dialog.page_scroll.verticalScrollBar().setValue(0)
+            self.app.processEvents()
+            self.assertEqual((dialog.width(), dialog.height()), (width, height))
+            self.assertEqual(dialog.page_scroll.horizontalScrollBar().maximum(), 0)
+            boxes = []
+            for row in panel.form.rows:
+                if row['visible']:
+                    self.assertTrue(row['group'].rect().contains(row['field'].geometry()), 'WiFi row clips a field')
+                    geometry = row['group'].geometry()
+                    self.assertFalse(any(geometry.intersects(box) for box in boxes), 'WiFi rows overlap')
+                    boxes.append(geometry)
+                    field = row['field']
+                    if isinstance(field, QComboBox) and field.lineEdit() is not None:
+                        self.assertTrue(field.rect().contains(field.lineEdit().geometry()), 'WiFi selector clips its text editor')
+            if directory:
+                self.assertTrue(dialog.grab().save(str(Path(directory)/('dut-'+panel.feature+'-'+title+'.png'))))
+            if title == 'small':
+                self._assert_dut_status_pinned(dialog)
+                if directory:
+                    self.assertTrue(dialog.grab().save(str(Path(directory)/('dut-'+panel.feature+'-small-status.png'))))
+
+    def test_qt_dut_blank_forms_and_selective_write(self):
+        from PySide6.QtWidgets import QMessageBox
+        identifier, dialog = self._open_wifi_fixture()
+        for key, panel in {**dialog.wifi_panels, **dialog.voice_tr069_panels}.items():
+            dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index(key))
+            if key in dialog.wifi_panels:
+                expected = dict(band=panel.band, ssid_index='1')
+                self.assertFalse(panel.inputs['ssid_increment'].isChecked())
+                self.assertEqual(panel.inputs['enabled'].currentText(), '')
+            elif key == 'voice':
+                expected = dict(line_index='1')
+                self.assertTrue(all(widget.currentText() == '' for widget in panel.codecs))
+            else:
+                expected = dict(manual_inform=False)
+            self.assertEqual(panel.settings(), expected)
+            if key != 'wifi_6g':
+                with patch.object(QMessageBox, 'question') as question:
+                    QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
+                    question.assert_not_called()
+                self.assertIn('请至少填写一项', dialog.feedback.text())
+            else:
+                self.assertFalse(dialog.enable_button.isEnabled())
+        self.assertFalse(self.wifi_harness.calls)
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_2g'))
+        panel = dialog.wifi_panels['wifi_2g']
+        other = dialog.wifi_panels['wifi_5g']
+        panel.inputs['ssid_index'].setCurrentText('2')
+        panel.inputs['dual_band_enabled'].setCurrentText('开启')
+        self.assertIsNone(other.inputs['dual_band_enabled'].currentData())
+        panel.inputs['ssid_index'].setCurrentText('1')
+        self.assertIsNone(panel.inputs['dual_band_enabled'].currentData())
+        QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
+        dialog.apply_snapshot(dialog._last_snapshot)
+        self.assertIn('请至少填写一项', dialog.feedback.text())
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            QTest.mouseClick(dialog.query_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: panel.query_id and not dialog.active and not dialog.busy)
+        ticket = panel.query_id
+        status = dialog.status.toPlainText()
+        self.assertIn('Old_2G', status)
+        self.assertEqual(dialog.wifi_panels['wifi_5g'].inputs['dual_band_enabled'].currentText(), '')
+        self.assertEqual(panel.text('operating_mode'), 'b,g,n,ax')
+        QTest.keyClick(panel.inputs['operating_mode'], Qt.Key.Key_Delete)
+        self.assertEqual(panel.text('channel_bandwidth'), '20/40MHz')
+        self.assertNotIn('operating_mode', panel.settings())
+        panel.inputs['password'].clear()
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_5g'))
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_2g'))
+        self.assertEqual(panel.text('operating_mode'), '')
+        self.assertEqual(panel.text('password'), '')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as question:
+            QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: question.called and not dialog.busy)
+            self.assertNotIn('协议=', question.call_args.args[2])
+        self.assertEqual(panel.text('operating_mode'), '')
+        menu = panel.create_page_menu(panel.inputs['ssid'])
+        self.assertGreater(len(menu.actions()), 1)
+        next(action for action in menu.actions() if action.text() == '清空本页配置').trigger()
+        menu.deleteLater()
+        self.controller._dut_submit(identifier, 'poll', dict(token=dialog.token))
+        self.wait_for(lambda: not self.controller._dut_requests)
+        self.assertEqual(panel.query_id, ticket)
+        self.assertEqual(dialog.status.toPlainText(), status)
+        self.assertEqual(panel.settings(), dict(band='2.4G', ssid_index='1'))
+        self.assertEqual(panel.inputs['channel'].findText('13'), -1)
+        panel.inputs['enabled'].setCurrentText('关闭')
+        self.assertIs(panel.settings()['enabled'], False)
+        QTest.keyClick(panel.inputs['enabled'], Qt.Key.Key_Delete)
+        panel.inputs['channel'].setCurrentText('6')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as question:
+            QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: self.wifi_harness.events and not dialog.active and not dialog.busy)
+        self.assertIn('信道=6', question.call_args.args[2])
+        self.assertEqual(dialog._last_snapshot['state'], 'succeeded')
+        for state in self.wifi_harness.states.values():
+            self.assertEqual([c[4]['paths'] for c in state.calls if c[0] == 'call'],
+                             [[dict(addr='Device.WiFi.Radio.31.', obj_path={'X_SDMC_ChannelEnabled':'6'})]])
+        dialog.close(); self.wait_for(lambda: identifier not in self.controller.dut_windows)
+
+    def test_qt_wifi_actual_caps_dual_sync_password_and_responsive_forms(self):
+        from PySide6.QtWidgets import QMessageBox, QLineEdit
+        identifier, dialog = self._open_wifi_fixture()
+        for feature, password, channel, unsupported in (('wifi_2g', 'password2g', '6', '13'),
+                                                        ('wifi_5g', 'password5g', '36', '165')):
+            dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index(feature))
             panel = dialog.wifi_panels[feature]
             self.assertTrue(panel.isVisible())
             with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes), \
@@ -9451,57 +10272,664 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 QTest.mouseClick(dialog.query_button, Qt.MouseButton.LeftButton)
                 self.wait_for(lambda: blocked.called or bool(panel.query_id) and not dialog.active and not dialog.busy)
                 self.assertFalse(blocked.called, str(blocked.call_args))
-            self.assertEqual(panel.text('password'), 'password2g' if tab == 2 else 'password5g')
+            self.assertEqual(panel.text('password'), password)
             self.assertEqual(panel.inputs['password'].echoMode(), QLineEdit.EchoMode.Password)
             self.assertIsNotNone(password_eye(panel.inputs['password']))
             self.assertNotIn(panel.text('password'), self.window.logs.text.toPlainText())
             self.assertNotIn(panel.text('password'), dialog.status.toPlainText())
             channels = [panel.inputs['channel'].itemText(i) for i in range(panel.inputs['channel'].count())]
-            self.assertIn('6' if tab == 2 else '36', channels)
-            self.assertNotIn('13' if tab == 2 else '165', channels)
-            panel.inputs['dual_band_enabled'].setChecked(True)
-            self.assertTrue(all(p.inputs['dual_band_enabled'].isChecked() for p in dialog.wifi_panels.values()))
-            for title, width, height in (('wide', 1000, 740), ('small', 560, 460)):
-                dialog.resize(width, height)
-                expected_columns = 2 if title == 'wide' else 1
-                # Resizing the scroll viewport and then reflowing its child
-                # posts another layout request. Capture after both settle.
-                self.wait_for(lambda: panel.form.columns == expected_columns
-                    and panel.height() >= panel.minimumSizeHint().height())
-                dialog.page_scroll.verticalScrollBar().setValue(0)
-                self.app.processEvents()
-                self.assertEqual((dialog.width(), dialog.height()), (width, height))
-                self.assertEqual(dialog.page_scroll.horizontalScrollBar().maximum(), 0)
-                boxes = []
-                for row in panel.form.rows:
-                    if row['visible']:
-                        self.assertTrue(row['group'].rect().contains(row['field'].geometry()), 'WiFi row clips a field')
-                        geometry = row['group'].geometry()
-                        self.assertFalse(any(geometry.intersects(box) for box in boxes), 'WiFi rows overlap')
-                        boxes.append(geometry)
-                        field = row['field']
-                        if isinstance(field, QComboBox):
-                            self.assertTrue(field.rect().contains(field.lineEdit().geometry()), 'WiFi selector clips its text editor')
-                if directory:
-                    self.assertTrue(dialog.grab().save(str(Path(directory)/('dut-'+feature+'-'+title+'.png'))))
-                if title == 'small':
-                    dialog.page_scroll.verticalScrollBar().setValue(dialog.page_scroll.verticalScrollBar().maximum())
-                    self.app.processEvents()
-                    self.assertTrue(dialog.page_scroll.viewport().rect().contains(dialog.status.mapTo(
-                        dialog.page_scroll.viewport(), QPoint(0, dialog.status.height()-1))))
-                    if directory:
-                        self.assertTrue(dialog.grab().save(str(Path(directory)/('dut-'+feature+'-small-status.png'))))
+            self.assertIn(channel, channels)
+            self.assertNotIn(unsupported, channels)
+            panel.inputs['dual_band_enabled'].setCurrentText('开启')
+            for band in ('wifi_2g', 'wifi_5g'):
+                self.assertIs(dialog.wifi_panels[band].inputs['dual_band_enabled'].currentData(), True)
+            self._assert_wifi_layout(dialog, panel)
             panel.inputs['security_mode'].setCurrentText('None')
             self.assertFalse(panel.inputs['password'].isVisible())
-            self.assertEqual(panel.text('password'), 'password2g' if tab == 2 else 'password5g')
+            self.assertEqual(panel.text('password'), password)
             panel.inputs['security_mode'].setCurrentText('WPA2-Personal')
             panel.inputs['ssid_index'].setCurrentText('2')
             self.assertFalse(panel.query_id)
             self.controller._dut_submit(identifier, 'poll', dict(token=dialog.token))
             self.wait_for(lambda: not self.controller._dut_requests)
             self.assertFalse(panel.query_id)
+            # Restore the same SSID on both pages before the next sync assertion.
+            # Different-index isolation is covered by test_qt_dut_blank_forms_and_selective_write.
+            panel.inputs['ssid_index'].setCurrentText('1')
+            self.assertFalse(panel.query_id)
             dialog.resize(1000, 740)
         self.assertFalse([e for e in self.wifi_harness.events if e[0] in ('apply', 'configure')])
+        dialog.close(); self.wait_for(lambda: identifier not in self.controller.dut_windows)
+
+    def test_qt_wifi_common_choices_for_different_targets(self):
+        from PySide6.QtWidgets import QMessageBox
+        identifier, dialog = self._open_wifi_fixture()
+        first, second = (self.wifi_harness.state(name) for name in ('通道 1', '通道 7'))
+        second.ssids['Device.WiFi.SSID.11.']['SSID'] = 'Other_2G'
+        transition = 'WPA3-Personal-Transition'
+        for state, current in ((first, 'WPA3-Personal'), (second, transition)):
+            state.aps['Device.WiFi.AccessPoint.21.']['Security'].update(
+                ModeEnabled=current, ModesSupported='WPA3-Personal,' + transition)
+            state.radios['Device.WiFi.Radio.31.'].update(
+                OperatingStandards='b,g,n,ax,be', TransmitPowerSupported='20,40,60,100',
+                X_SDMC_ModeBWMap={'list': [
+                    {'standard': 'b,g,n', 'bw': '20MHz'},
+                    {'standard': 'b,g,n,ax,be', 'bw': '40MHz,20/40MHz'},
+                ]})
+            state.radios['Device.WiFi.Radio.32.']['X_SDMC_TransmitPowerSupported'] = '80,100'
+
+        def query(feature):
+            dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index(feature))
+            previous = dialog._last_snapshot['job_id']
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+                QTest.mouseClick(dialog.query_button, Qt.MouseButton.LeftButton)
+                self.wait_for(lambda: dialog._last_snapshot['job_id'] != previous
+                              and not dialog.active and not dialog.busy)
+            self.assertEqual(dialog._last_snapshot['state'], 'succeeded')
+            return dialog.wifi_panels[feature]
+
+        def choices(panel, key):
+            combo = panel.inputs[key]
+            self.assertEqual(combo.itemText(0), '')
+            return {combo.itemText(i) for i in range(1, combo.count())}
+
+        dialog.wifi_panels['wifi_2g'].inputs['ssid'].setText('Batch_01')
+        panel = query('wifi_2g')
+        fields = panel.inputs
+        self.assertEqual(panel.text('ssid'), '')
+        self.assertEqual(panel.text('channel'), 'auto')
+        status = dialog.status.toPlainText()
+        self.assertIn('Old_2G', status)
+        self.assertIn('Other_2G', status)
+        self.assertRegex(status, r'WPA3-Personal(?!-Transition)')
+        self.assertIn(transition, status)
+        self.assertNotIn('password2g', status)
+        self.assertEqual(choices(panel, 'operating_mode'), {'b,g,n', 'b,g,n,ax,be'})
+        self.assertEqual(choices(panel, 'security_mode'), {'WPA3-Personal', transition})
+        self.assertEqual(panel.text('operating_mode'), 'b,g,n,ax,be')
+        self.assertEqual(panel.text('security_mode'), '')
+        fields['operating_mode'].setCurrentText('b,g,n,ax,be')
+        self.assertEqual(choices(panel, 'channel_bandwidth'), {'40MHz', '20/40MHz'})
+        fields['channel_bandwidth'].setCurrentText('40MHz')
+        query('wifi_2g')
+        self.assertEqual(panel.text('operating_mode'), 'b,g,n,ax,be')
+        self.assertEqual(panel.text('channel_bandwidth'), '20/40MHz')
+        fields['operating_mode'].setCurrentText('b,g,n')
+        self.assertEqual(choices(panel, 'channel_bandwidth'), {'20MHz'})
+        self.assertEqual(panel.text('channel_bandwidth'), '')
+        fields['channel_bandwidth'].setCurrentText('20MHz')
+        fields['security_mode'].setCurrentText(transition)
+        self.assertEqual(choices(panel, 'transmit_power'), {'20', '40', '60', '100'})
+        fields['dual_band_enabled'].setCurrentText('开启')
+        self.assertEqual(choices(panel, 'security_mode'), {transition})
+        self.assertEqual(choices(panel, 'transmit_power'), {'100'})
+        self.assertEqual(choices(panel, 'peer_operating_mode'), {'a,n,ac,ax'})
+        fields['dual_band_enabled'].setCurrentText('关闭')
+        self.assertEqual(panel.text('security_mode'), transition)
+        self.assertTrue(dialog.enable_button.isEnabled())
+
+        other = query('wifi_5g')
+        self.assertEqual(choices(other, 'operating_mode'), {'a,n,ac,ax'})
+        self.assertEqual(choices(other, 'security_mode'), {'None', 'WPA2-Personal', transition})
+        second.aps['Device.WiFi.AccessPoint.21.']['Security'].update(
+            ModeEnabled='WPA2-Personal', ModesSupported='WPA2-Personal')
+        query('wifi_2g')
+        self.assertFalse(choices(panel, 'security_mode'))
+        self.assertFalse(fields['security_mode'].isEnabled())
+        self.assertTrue(dialog.enable_button.isEnabled())  # unrelated fields still editable
+        fields['ssid_index'].setCurrentText('2')
+        fields['ssid_index'].setCurrentText('1')
+        self.assertFalse(panel.query_id)
+        self.assertEqual(panel.settings(), dict(band='2.4G', ssid_index='1'))
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertTrue(dialog.query_button.isEnabled())
+        dialog.targets[7]['selected'].setChecked(False)
+        self.assertFalse(panel.query_id)
+        self.assertFalse(other.query_id)
+        self.assertNotIn('b,g,n,ax,be', choices(panel, 'operating_mode'))
+        query('wifi_2g')
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertEqual(panel.text('ssid'), 'Old_2G')
+        self.assertEqual(panel.text('operating_mode'), 'b,g,n,ax,be')
+        first.aps['Device.WiFi.AccessPoint.22.']['Security']['ModesSupported'] = 'WPA2-Personal'
+        query('wifi_2g')
+        fields['dual_band_enabled'].setCurrentText('开启')
+        self.assertFalse(choices(panel, 'security_mode'))
+        self.assertFalse(fields['security_mode'].isEnabled())
+        fields['dual_band_enabled'].setCurrentText('关闭')
+        self.assertEqual(choices(panel, 'security_mode'), {'WPA3-Personal', transition})
+        self.assertTrue(dialog.enable_button.isEnabled())
+        dialog.username.setText('changed-fixture-user')
+        self.assertFalse(panel.query_id)
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertEqual(panel.settings(), dict(band='2.4G', ssid_index='1'))
+        self.assertIn('WPA2-Personal', choices(panel, 'security_mode'))
+        self.assertFalse(self.wifi_harness.events)
+        dialog.close(); self.wait_for(lambda: identifier not in self.controller.dut_windows)
+
+    def _check_wifi_slots_popup(self, dialog, selector, filename):
+        dialog.activateWindow()
+        selector.setFocus()
+        self.app.processEvents()
+        self.assertTrue(selector.isEnabled() and selector.isVisible())
+        selector.showPopup()
+        try:
+            self.assertTrue(QTest.qWaitForWindowExposed(selector.view().window(), 2000))
+            self.assertTrue(selector.view().isVisible())
+            directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+            if directory:
+                self.assertTrue(selector.view().grab().save(str(Path(directory) / filename)))
+        finally:
+            selector.hidePopup()
+
+    def test_qt_wifi_dual_radio_conflicts_slots_and_cross_tab_invalidation(self):
+        from PySide6.QtWidgets import QMessageBox
+        identifier, dialog = self._open_wifi_fixture()
+        dialog.resize(1000, 740)
+        dialog.targets[7]['selected'].setChecked(False)
+        device = self.wifi_harness.dual_fixture('通道 1')
+        device.radios['Device.WiFi.Radio.31.']['TransmitPowerSupported'] = '20,40,60,75,80,100'
+        directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+
+        def query(feature):
+            dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index(feature))
+            panel = dialog.wifi_panels[feature]
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+                QTest.mouseClick(dialog.query_button, Qt.MouseButton.LeftButton)
+                self.wait_for(lambda: panel.query_id and not dialog.active and not dialog.busy)
+            self.assertEqual(dialog._last_snapshot['state'], 'succeeded')
+            self.assertEqual(panel.text('channel'), 'auto')
+            return panel
+
+        def capture(panel, name):
+            self.wait_for(lambda: panel.form.columns == 2 and panel.height() >= panel.minimumSizeHint().height())
+            dialog.page_scroll.ensureWidgetVisible(panel.feedback)
+            self.app.processEvents()
+            self.assertEqual(dialog.page_scroll.horizontalScrollBar().maximum(), 0)
+            if directory:
+                self.assertTrue(dialog.grab().save(str(Path(directory) / f'dut-dual-{name}.png')))
+
+        def conflict(panel, prefix, name):
+            channel = panel.inputs[prefix + 'channel']
+            width = panel.inputs[prefix + 'channel_bandwidth']
+            self.assertEqual(width.currentText(), '160MHz')
+            self.assertEqual(channel.findText('149'), -1)
+            width.setCurrentText('80MHz')
+            self.assertEqual(channel.findText('165'), -1)
+            channel.setCurrentText('149')
+            self.assertTrue(dialog.enable_button.isEnabled())
+            width.setCurrentText('160MHz')
+            self.assertEqual(channel.currentText(), '149')
+            self.assertEqual(width.currentText(), '160MHz')
+            for value in ('5G', '149', '160MHz', '冲突'):
+                self.assertIn(value, panel.feedback.text())
+            self.assertFalse(dialog.enable_button.isEnabled())
+            self.assertTrue(dialog.query_button.isEnabled() and width.isEnabled() and channel.isEnabled())
+            capture(panel, name)
+            return channel, width
+
+        five = query('wifi_5g')
+        for value in ('信道 auto（实际 36）', '带宽 160MHz（实际 160MHz）', '信道利用率 34%', 'AP Up', 'AES'):
+            self.assertIn(value, dialog.status.toPlainText())
+        selector = five.inputs['ssid_index']
+        self.assertEqual([selector.itemText(i) for i in range(selector.count())], ['1', '2', '3'])
+        guest = selector.itemData(1, Qt.ItemDataRole.ToolTipRole)
+        self.assertIn('访客', guest)
+        self.assertIn('关闭', guest)
+        self.assertIn('Club WiFi', selector.itemData(2, Qt.ItemDataRole.ToolTipRole))
+        capture(five, '5g-current')
+        self._check_wifi_slots_popup(dialog, selector, 'dut-dual-slots.png')
+        selector.setCurrentText('3')
+        query('wifi_5g')
+        five.inputs['dual_band_enabled'].setCurrentText('开启')
+        self.assertEqual(selector.currentText(), '3')
+        self.assertIn('共同索引', five.feedback.text())
+        self.assertFalse(dialog.enable_button.isEnabled())
+        five.inputs['dual_band_enabled'].setCurrentText('关闭')
+        selector.setCurrentText('1')
+        self.assertFalse(five.query_id)
+        five.inputs['dual_band_enabled'].setCurrentText('开启')
+        self.assertTrue(dialog.enable_button.isEnabled())
+        # OWE on just one AP must not expose or re-send a cached key on dual selection.
+        security = device.aps['Device.WiFi.AccessPoint.21.']['Security']
+        security['ModesSupported'] = 'WPA2-Personal'
+        query('wifi_5g')
+        five.inputs['security_mode'].setCurrentText('OWE')
+        self.assertTrue(five.text('password'))
+        five.inputs['dual_band_enabled'].setCurrentText('开启')
+        self.assertNotIn('password', five.settings())
+        self.assertFalse(five.text('password'))
+        security['ModesSupported'] = 'WPA2-Personal,OWE'
+        query('wifi_5g')
+        channel, width = conflict(five, '', '5g-conflict')
+        channel.setCurrentText('36')
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertEqual(channel.findText('149'), -1)
+        five.inputs['dual_band_enabled'].setCurrentText('开启')
+        self.assertEqual([selector.itemText(i) for i in range(selector.count())], ['1', '2'])
+        five.inputs['dual_band_enabled'].setCurrentText('关闭')
+        self.assertEqual(selector.count(), 3)
+        five.inputs['security_mode'].setCurrentText('OWE')
+        self.assertFalse(five.inputs['password'].isVisible())
+        self.assertNotIn('password', five.settings())
+        five.inputs['security_mode'].setCurrentText('WPA2-Personal')
+        self.assertEqual(five.text('password'), 'password5g')
+        five.inputs['ssid'].setText('Draft_05_09')
+        five.inputs['ssid_increment'].setChecked(True)
+        five.inputs['ssid_increment_segment'].setCurrentIndex(1)
+        self.assertEqual(five.inputs['ssid_increment_segment'].currentData(), 2)
+        five.inputs['transmit_power'].setCurrentText('75')
+
+        two = query('wifi_2g')
+        self.assertEqual(two.text('channel_bandwidth'), '20/40MHz')
+        for value in ('信道 auto（实际 8）', '带宽 20/40MHz（实际 20MHz）', '信道利用率 76%'):
+            self.assertIn(value, dialog.status.toPlainText())
+        dual = two.inputs['dual_band_enabled']
+        dual.setCurrentText('开启')
+        channel, width = conflict(two, 'peer_', 'peer-conflict')
+        width.setCurrentText('80MHz')
+        self.assertEqual(channel.currentText(), '149')
+        self.assertTrue(dialog.enable_button.isEnabled())
+        width.setCurrentText('160MHz')
+        self.assertFalse(dialog.enable_button.isEnabled())
+        dual.setCurrentText('关闭')
+        self.assertFalse(channel.isVisible())
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertNotIn('peer_radio', two.settings())
+        two.clear_page()
+        self.assertTrue(dialog.enable_button.isEnabled())
+        dual.setCurrentText('开启')
+        two.inputs['security_mode'].setCurrentText('OWE')
+        self.assertFalse(two.inputs['password'].isVisible())
+        self.assertTrue(two.query_id and five.query_id)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as question:
+            QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: self.wifi_harness.events and not dialog.active and not dialog.busy)
+        self.assertIn('OWE', question.call_args.args[2])
+        self.assertEqual(dialog._last_snapshot['state'], 'succeeded')
+        writes = [c[4]['paths'] for c in device.calls if c[0] == 'call']
+        self.assertEqual(len(writes), 1)
+        self.assertEqual({item['addr']: item['obj_path'] for item in writes[0]}, {
+            'Device.WiFi.': {'X_SDMC_DualBandEnable': '1,0'},
+            'Device.WiFi.AccessPoint.21.Security.': {'ModeEnabled': 'OWE'},
+            'Device.WiFi.AccessPoint.22.Security.': {'ModeEnabled': 'OWE'},
+        })
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_5g'))
+        self.assertFalse(two.query_id)
+        self.assertFalse(five.query_id)
+        self.assertEqual(five.text('ssid'), 'Draft_05_09')
+        self.assertEqual(five.inputs['ssid_increment_segment'].currentData(), 2)
+        self.assertEqual(five.text('transmit_power'), '75')
+        self.assertIn('75', five.feedback.text())
+        self.assertFalse(dialog.enable_button.isEnabled())
+        five.inputs['transmit_power'].setCurrentIndex(0)
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertEqual(five.text('password'), '')
+        self.assertNotIn('Old_5G', dialog.status.toPlainText())
+        dialog.close(); self.wait_for(lambda: identifier not in self.controller.dut_windows)
+
+    def test_qt_wifi_direct_write_rechecks_each_radio_and_keeps_other_draft(self):
+        from PySide6.QtWidgets import QMessageBox
+        identifier, dialog = self._open_wifi_fixture()
+        blocked = self.wifi_harness.dual_fixture('通道 1')
+        allowed = self.wifi_harness.dual_fixture('通道 7')
+        allowed.radios['Device.WiFi.Radio.32.']['X_SDMC_ChanBWMap']['160MHz'].append(149)
+        two = dialog.wifi_panels['wifi_2g']
+        two.inputs['ssid'].setText('Independent_2G')
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_5g'))
+        five = dialog.wifi_panels['wifi_5g']
+        five.inputs['channel'].setCurrentText('149')
+        five.inputs['channel_bandwidth'].setCurrentText('160MHz')
+        self.assertFalse(five.query_id)
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertFalse(blocked.calls or allowed.calls)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: self.wifi_harness.events and not dialog.active and not dialog.busy)
+        rows = {row['number']: row for row in dialog._last_snapshot['rows']}
+        self.assertFalse(rows[1]['ok'])
+        self.assertTrue(rows[7]['ok'])
+        self.assertIn('149', rows[1]['message'])
+        self.assertIn('160MHz', rows[1]['message'])
+        self.assertFalse(any(c[0] == 'call' for c in blocked.calls))
+        self.assertEqual([c[4]['paths'] for c in allowed.calls if c[0] == 'call'], [[{
+            'addr': 'Device.WiFi.Radio.32.',
+            'obj_path': {'X_SDMC_ChannelEnabled': '149', 'OperatingChannelBandwidth': '160MHz'},
+        }]])
+        self.assertEqual(two.settings(), dict(band='2.4G', ssid_index='1', ssid='Independent_2G'))
+        dialog.close(); self.wait_for(lambda: identifier not in self.controller.dut_windows)
+
+    def _query_wifi_6g(self, dialog):
+        from PySide6.QtWidgets import QMessageBox
+        self.assertTrue(dialog.query_button.isEnabled())
+        previous = dialog._last_snapshot['job_id']
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as question:
+            QTest.mouseClick(dialog.query_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: dialog._last_snapshot['job_id'] != previous and not dialog.active and not dialog.busy)
+        self.assertIn('6G WiFi', question.call_args.args[2])
+        self.assertFalse(self.wifi_harness.events)
+
+    def test_qt_wifi_6g_query_then_increment_isolated_from_dual_band(self):
+        from PySide6.QtWidgets import QLineEdit, QMessageBox
+        identifier, dialog = self._open_wifi_fixture()
+        self.assertEqual([dialog.tabs.tabText(i) for i in range(dialog.tabs.count())],
+                         ['Telnet', 'WAN', '2.4G WiFi', '5G WiFi', '6G WiFi', '语音', 'TR069'])
+        dual = [dialog.wifi_panels[key].inputs['dual_band_enabled'] for key in ('wifi_2g', 'wifi_5g')]
+        dual[0].setCurrentText('开启')
+        tab = DUT_STATUS_FEATURES.index('wifi_6g')
+        QTest.mouseClick(dialog.tabs, Qt.MouseButton.LeftButton, pos=dialog.tabs.tabRect(tab).center())
+        panel = dialog.wifi_panels['wifi_6g']
+        fields = panel.inputs
+        self.assertTrue(panel.isVisible())
+        self.assertNotIn('dual_band_enabled', fields)
+        self.assertFalse(any(key.startswith('peer_') for key in fields))
+        self.assertFalse(dialog.enable_button.isEnabled())
+        self.assertFalse(self.wifi_harness.calls)
+        self._query_wifi_6g(dialog)
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertTrue(all(box.currentData() is True for box in dual))
+        self.assertEqual(panel.text('ssid'), 'Old_6G')
+        self.assertEqual(panel.text('password'), 'password6g')
+        self.assertEqual(fields['password'].echoMode(), QLineEdit.EchoMode.Password)
+        self.assertIsNotNone(password_eye(fields['password']))
+        self.assertEqual(dialog.status.toPlainText().count('Old_6G'), 2)
+        self.assertNotIn('password6g', dialog.status.toPlainText())
+        self.assertNotIn('password6g', self.window.logs.text.toPlainText())
+        self._assert_wifi_layout(dialog, panel)
+        dialog.resize(1000, 740)
+
+        def choices(key):
+            self.assertEqual(fields[key].itemText(0), '')
+            return {fields[key].itemText(i) for i in range(1, fields[key].count())}
+
+        self.assertEqual(choices('channel'), {'auto', '5', '21', '37', '53'})
+        self.assertEqual(choices('transmit_power'), {'25', '50', '75', '100'})
+        self.assertEqual(choices('security_mode'), {'WPA3-Personal', 'OWE'})
+        fields['security_mode'].setCurrentText('OWE')
+        self.assertFalse(fields['password'].isVisible())
+        fields['security_mode'].setCurrentText('WPA3-Personal')
+        self.assertTrue(fields['password'].isVisible())
+        self.assertEqual(panel.text('operating_mode'), 'ax')
+        self.assertNotIn('320MHz', choices('channel_bandwidth'))
+        fields['operating_mode'].setCurrentText('ax,be')
+        self.assertEqual(choices('channel_bandwidth'), {'80MHz', '160MHz', '320MHz'})
+        fields['channel_bandwidth'].setCurrentText('320MHz')
+        fields['channel'].setCurrentText('37')
+        fields['ssid'].setText('SDMC_Agtest01_6G')
+        fields['ssid_increment'].setChecked(True)
+        self.assertFalse(fields['ssid_increment_segment'].isVisible())
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_5g'))
+        dual[1].setCurrentText('关闭')
+        dialog.tabs.setCurrentIndex(tab)
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertEqual(panel.text('ssid'), 'SDMC_Agtest01_6G')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as question:
+            QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: self.wifi_harness.shared and not dialog.active and not dialog.busy)
+        summary = question.call_args.args[2]
+        self.assertTrue(dialog.form_card.isHidden())
+        self.assertRegex(summary, r'DUT01.*SDMC_Agtest01_6G')
+        self.assertRegex(summary, r'DUT07.*SDMC_Agtest02_6G')
+        self.assertNotIn('password6g', summary)
+        self.assertEqual(self.wifi_harness.shared, [True])
+        for channel, suffix in (('通道 1', '01'), ('通道 7', '02')):
+            expected = f'SDMC_Agtest{suffix}_6G'
+            self.assertIn(('verify', channel, expected), self.wifi_harness.events)
+            state = self.wifi_harness.state(channel)
+            self.assertEqual(state.ssids['Device.WiFi.SSID.13.']['SSID'], expected)
+            self.assertEqual(state.radios['Device.WiFi.Radio.33.']['OperatingChannelBandwidth'], '320MHz')
+            self.assertEqual(state.dual, '0,0')
+        self.assertEqual(dialog._last_snapshot['state'], 'succeeded')
+        self.assertFalse(dialog.enable_button.isEnabled())
+        self.assertFalse(panel.query_id)
+        self.assertNotIn('password6g', self.window.logs.text.toPlainText())
+        dialog.close(); self.wait_for(lambda: identifier not in self.controller.dut_windows)
+
+    @staticmethod
+    def _set_wifi_6g_slots(state, count):
+        # Device mapping order is independent of both AP and SSID instance numbers.
+        ap = state.aps['Device.WiFi.AccessPoint.23.']
+        ssid = state.ssids['Device.WiFi.SSID.13.']
+        ap.update(Status='Up', Security=dict(ap['Security'], EncryptionMode='AES'))
+        ssid.update(X_SDMC_MODE='fronthaul', X_SDMC_isClubWifi='0')
+        for suffix in range(4, 7):
+            path = f'Device.WiFi.SSID.{10 + suffix}.'
+            state.ssids[path] = dict(ssid, X_SDMC_Instance=10 + suffix, SSID=f'Wifi{suffix}',
+                                      Enable=False, X_SDMC_MODE='guest' if suffix == 4 else 'fronthaul',
+                                      X_SDMC_isClubWifi='1' if suffix == 6 else '0')
+            state.aps[f'Device.WiFi.AccessPoint.{20 + suffix}.'] = dict(
+                ap, X_SDMC_Instance=20 + suffix, SSIDReference=path, Status='Down')
+        state.mapping_6g = '@'.join(('3,3,3', '3,5,5', '3,6,6', '3,4,4')[:count])
+
+    def _assert_wifi_6g_radio_choices(self, dialog, panel):
+        directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+        dialog.resize(1000, 740)
+        self.app.processEvents()
+        fields = panel.inputs
+        selector = fields['ssid_index']
+        channel = fields['channel']
+        width = fields['channel_bandwidth']
+        self.assertEqual([selector.itemText(i) for i in range(selector.count())], ['1', '2', '3', '4'])
+        self.assertIn('Club WiFi', selector.itemData(2, Qt.ItemDataRole.ToolTipRole))
+        guest = selector.itemData(3, Qt.ItemDataRole.ToolTipRole)
+        self.assertIn('访客', guest)
+        self.assertIn('关闭', guest)
+        self.assertEqual(channel.currentText(), 'auto')
+        self.assertEqual(width.currentText(), '320MHz-1')
+        status = dialog.status.toPlainText()
+        self.assertIn('auto', status)
+        self.assertRegex(status, r'实际[^0-9\n]*5\b')
+        self.assertRegex(status, r'利用率\s*0%')
+        self.assertIn('AES', status)
+        self.assertIn('普通网络', status)
+        self.assertIn('AP Up', status)
+        self.assertIn('实际 320MHz-1', status)
+        if directory:
+            self.assertTrue(dialog.grab().save(str(Path(directory) / 'dut-6g-current.png')))
+        self._check_wifi_slots_popup(dialog, selector, 'dut-6g-slots.png')
+        first = {'', 'auto', *map(str, range(1, 62, 4))}
+        second = {'', 'auto', *map(str, range(33, 94, 4))}
+
+        def channels():
+            return {channel.itemText(i) for i in range(channel.count())}
+
+        self.assertEqual(channels(), first)
+        channel.setCurrentText('5')
+        width.setCurrentText('320MHz-2')
+        self.assertEqual(width.currentText(), '320MHz-2')
+        self.assertEqual(channel.currentText(), '5')
+        self.assertTrue(panel.feedback.isVisible())
+        self.assertIn('信道', panel.feedback.text())
+        self.assertIn('320MHz-2', panel.feedback.text())
+        self.assertFalse(dialog.enable_button.isEnabled())
+        self.assertTrue(dialog.query_button.isEnabled())
+        self.assertTrue(channel.isEnabled() and width.isEnabled())
+        if directory:
+            self.app.processEvents()
+            self.assertTrue(dialog.grab().save(str(Path(directory) / 'dut-6g-conflict.png')))
+        channel.setCurrentText('33')
+        self.assertEqual(channels(), second)
+        self.assertEqual(channel.currentText(), '33')
+        self.assertTrue(dialog.enable_button.isEnabled())
+        width.setCurrentText('320MHz-1')
+        self.assertEqual(channel.currentText(), '33')
+        self.assertEqual(channels(), first)
+        channel.setCurrentText('5')
+        width.setCurrentText('320MHz-2')
+        self.assertFalse(dialog.enable_button.isEnabled())
+        width.setCurrentText('320MHz-1')
+        self.assertEqual(channel.currentText(), '5')
+        self.assertTrue(dialog.enable_button.isEnabled())
+        width.setCurrentText('320MHz-2')
+        self.assertFalse(dialog.enable_button.isEnabled())
+        channel.setCurrentText('auto')
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertEqual(panel.settings()['channel'], 'auto')
+        self.assertEqual(channels(), second)
+        width.setCurrentText('320MHz-1')
+        channel.setCurrentText('5')
+        width.setCurrentText('320MHz-2')
+        self.assertFalse(dialog.enable_button.isEnabled())
+        panel.clear_page()
+        self.assertEqual(panel.settings(), dict(band='6G', ssid_index='1'))
+        self.assertEqual(channels(), first)  # empty bandwidth retains the device's 320MHz-1
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertEqual(dialog.status.toPlainText(), status)
+        self.assertEqual(selector.count(), 4)
+
+    def test_qt_wifi_6g_partial_query_and_changed_targets_require_new_query(self):
+        identifier, dialog = self._open_wifi_fixture()
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_6g'))
+        panel = dialog.wifi_panels['wifi_6g']
+        second = self.wifi_harness.state('通道 7')
+        second.mapping_6g = ''
+        self._query_wifi_6g(dialog)
+        self.assertIn('DUT07', dialog.status.toPlainText())
+        self.assertIn('失败', dialog.status.toPlainText())
+        self.assertFalse(dialog.enable_button.isEnabled())
+        self.assertNotEqual(panel.text('ssid'), 'Old_6G')
+
+        self.wifi_harness.mapping_count = 1
+        first = self.wifi_harness.state('通道 1')
+        self._set_wifi_6g_slots(first, 4)
+        self._set_wifi_6g_slots(second, 2)
+        second.ssids['Device.WiFi.SSID.13.']['SSID'] = 'Other_6G'
+        second.radios['Device.WiFi.Radio.33.']['X_SDMC_ChannelsSupported'] = '21,53'
+        self._query_wifi_6g(dialog)
+        self.assertIn('Old_6G', dialog.status.toPlainText())
+        self.assertIn('Other_6G', dialog.status.toPlainText())
+        self.assertNotIn(panel.text('ssid'), ('Old_6G', 'Other_6G'))
+        selector = panel.inputs['ssid_index']
+        self.assertEqual([selector.itemText(i) for i in range(selector.count())], ['1', '2'])
+        channels = panel.inputs['channel']
+        self.assertEqual({channels.itemText(i) for i in range(channels.count())}, {'', 'auto', '21', '53'})
+        self.assertEqual(panel.text('ssid'), '')
+        self.assertEqual(panel.text('operating_mode'), 'ax')
+        self.assertTrue(dialog.enable_button.isEnabled())
+        ticket = panel.query_id
+        panel.clear_page()
+        self.assertEqual(panel.query_id, ticket)
+        self.assertEqual(panel.settings(), dict(band='6G', ssid_index='1'))
+        self.assertGreater(channels.findText('21'), 0)
+        channels.setCurrentText('21')
+        self.assertEqual(panel.settings(), dict(band='6G', ssid_index='1', channel='21'))
+        dialog.targets[7]['selected'].setChecked(False)
+        self.assertFalse(dialog.enable_button.isEnabled())
+        self.assertEqual(selector.count(), 8)
+        first.radios['Device.WiFi.Radio.33.'].update(
+            OperatingStandards='ax,be', OperatingChannelBandwidth='320MHz-1',
+            CurrentOperatingChannelBandwidth='320MHz-1', X_SDMC_ChannelsInfo={'Utilization': 0},
+            X_SDMC_ChannelsSupported=','.join(['auto', *map(str, range(1, 94, 4))]),
+            X_SDMC_ModeBWMap={'list': [{'standard': 'ax,be', 'bw': '320MHz-1,320MHz-2'}]},
+            X_SDMC_ChanBWMap=json.dumps({'320MHz-1': ['auto', *range(1, 62, 4)],
+                                        '320MHz-2': ['auto', *range(33, 94, 4)]}))
+        self._query_wifi_6g(dialog)
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self._assert_wifi_6g_radio_choices(dialog, panel)
+        selector.setCurrentText('2')
+        self.assertEqual(panel.text('ssid_index'), '2')
+        self.assertEqual(selector.count(), 4)
+        self.assertFalse(dialog.enable_button.isEnabled())
+        self.assertFalse(panel.query_id)
+        self._query_wifi_6g(dialog)
+        self.assertTrue(dialog.enable_button.isEnabled())
+        self.assertEqual(panel.text('ssid'), 'Wifi5')
+        dialog.password.setText('updated-login')
+        self.assertFalse(dialog.enable_button.isEnabled())
+        self.assertEqual(selector.count(), 8)
+        self.controller._dut_submit(identifier, 'poll', dict(token=dialog.token))
+        self.wait_for(lambda: not self.controller._dut_requests)
+        self.assertFalse(dialog.enable_button.isEnabled())
+        self.assertFalse(panel.query_id)
+        self.assertFalse(self.wifi_harness.events)
+        dialog.close(); self.wait_for(lambda: identifier not in self.controller.dut_windows)
+
+    def test_qt_wifi_ssid_increment_segment_selection_and_readback(self):
+        from PySide6.QtWidgets import QMessageBox
+        identifier, dialog = self._open_wifi_fixture()
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_5g'))
+        panel = dialog.wifi_panels['wifi_5g']
+        name = panel.inputs['ssid']
+        increment = panel.inputs['ssid_increment']
+        segment = panel.inputs['ssid_increment_segment']
+        name.setText('SDMC_Agtest01_5G')
+        panel.inputs['password'].setText('fixture-ssid-secret')
+        increment.setChecked(True)
+        self.assertFalse(segment.isVisible())
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as question:
+            QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: question.called and not dialog.busy)
+            self.assertRegex(question.call_args.args[2], r'DUT07.*SDMC_Agtest02_5G')
+
+        name.setText('AP01_V2_Test_5G')
+        self.assertTrue(segment.isVisible())
+        self.assertEqual(segment.currentIndex(), -1)
+        self.assertEqual([segment.itemData(i) for i in range(segment.count())], [1, 2])
+        self.assertIn('AP02_V2_Test_5G', segment.itemText(0))
+        self.assertIn('AP01_V3_Test_5G', segment.itemText(1))
+        for width, height, columns in ((560, 460, 1), (1000, 740, 2)):
+            dialog.resize(width, height)
+            self.wait_for(lambda: panel.form.columns == columns and panel.height() >= panel.minimumSizeHint().height())
+            self.app.processEvents()
+            self.assertEqual(dialog.page_scroll.horizontalScrollBar().maximum(), 0)
+            boxes = []
+            for row in panel.form.rows:
+                if row['visible']:
+                    self.assertTrue(row['group'].rect().contains(row['field'].geometry()))
+                    box = row['group'].geometry()
+                    self.assertFalse(any(box.intersects(other) for other in boxes))
+                    boxes.append(box)
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as question:
+            QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: not dialog.busy)
+            question.assert_not_called()
+            self.assertIn('递增位置', dialog.feedback.text())
+            segment.setCurrentIndex(1)
+            dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_2g'))
+            other = dialog.wifi_panels['wifi_2g'].inputs
+            other['ssid'].setText('AP01_V2_Test_2.4G')
+            self.assertFalse(other['ssid_increment'].isChecked())
+            self.assertFalse(other['ssid_increment_segment'].isVisible())
+            other['ssid_increment'].setChecked(True)
+            self.assertEqual(other['ssid_increment_segment'].count(), 2)
+            other['ssid_increment_segment'].setCurrentIndex(0)
+            dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_5g'))
+            self.assertEqual(segment.currentData(), 2)
+            directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+            if directory:
+                self.wait_for(lambda: panel.form.columns == 2 and panel.height() >= panel.minimumSizeHint().height())
+                dialog.page_scroll.ensureWidgetVisible(segment)
+                self.app.processEvents()
+                self.assertTrue(dialog.grab().save(str(Path(directory) / 'dut-wifi-ssid-segment.png')))
+            QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: question.called and not dialog.busy)
+            summary = question.call_args.args[2]
+            self.assertRegex(summary, r'DUT01.*vlan101.*AP01_V2_Test_5G')
+            self.assertRegex(summary, r'DUT07.*vlan107.*AP01_V3_Test_5G')
+            self.assertNotIn('AP02_V2_Test_5G', summary)
+            self.assertNotIn(panel.text('password'), summary)
+        self.assertFalse(self.wifi_harness.calls)
+
+        name.setText('AP01_V3_Test_5G')
+        self.assertEqual(segment.currentIndex(), -1)
+        segment.setCurrentIndex(1)
+        increment.setChecked(False)
+        self.assertFalse(segment.isVisible())
+        increment.setChecked(True)
+        self.assertEqual(segment.currentIndex(), -1)
+        segment.setCurrentIndex(0)
+        for channel in ('通道 1', '通道 7'):
+            self.wifi_harness.state(channel).ssids['Device.WiFi.SSID.12.']['SSID'] = 'Radio08_V4_5G'
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            QTest.mouseClick(dialog.query_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: bool(panel.query_id) and not dialog.active and not dialog.busy)
+        self.assertEqual(name.text(), 'Radio08_V4_5G')
+        self.assertTrue(segment.isVisible())
+        self.assertEqual(segment.currentIndex(), -1)
+        self.assertIn('Radio09_V4_5G', segment.itemText(0))
+        self.assertIn('Radio08_V5_5G', segment.itemText(1))
+        self.assertFalse(self.wifi_harness.events)
         dialog.close(); self.wait_for(lambda: identifier not in self.controller.dut_windows)
 
     def test_qt_wifi_confirm_increment_switch_and_stop_preserve_unverified_state(self):
@@ -9509,17 +10937,20 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         identifier, dialog = self._open_wifi_fixture()
         panel = dialog.wifi_panels['wifi_2g']
         panel.inputs['ssid'].setText('Gui_009')
+        panel.inputs['password'].setText('fixture-ssid-secret')
         panel.inputs['ssid_increment'].setChecked(True)
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.No) as question:
             QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
             self.wait_for(lambda: question.called and not dialog.busy)
             self.assertFalse(self.wifi_harness.calls)
             self.assertNotIn(panel.text('password'), str(question.call_args))
+        self.assertTrue(dialog.form_card.isVisible())
         self.wifi_harness.release_settle.clear()
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
             QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
             self.wait_for(self.wifi_harness.settle_entered.is_set)
             self.wait_for(lambda: dialog.active and not dialog.busy)
+        self.assertTrue(dialog.form_card.isHidden())
         self.assertEqual(self.wifi_harness.shared, [True])
         self.assertEqual(self.wifi_harness.state('通道 1').ssids['Device.WiFi.SSID.11.']['SSID'], 'Gui_009')
         self.assertEqual(self.wifi_harness.state('通道 7').ssids['Device.WiFi.SSID.11.']['SSID'], 'Gui_010')
@@ -9582,11 +11013,20 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertIsNotNone(password_eye(panel.inputs['pppoe_password']))
         panel.lan[0].setChecked(False)
         self.assertEqual(panel.port_bind(),'264')
+        self.assertTrue(dialog.form_card.isHidden())
+        query_id = panel.query_id
+        dialog.profile_toggle.setChecked(True)
+        self.assertEqual(panel.query_id, query_id)
         directory=os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         for title,width,height in (('wide',1000,740),('small',560,460)):
-            dialog.resize(width,height); self.app.processEvents()
+            dialog.resize(width, height)
+            # Wait for the long WAN form to finish reflowing before measuring its scroll range.
+            columns = 2 if title == 'wide' else 1
+            self.wait_for(lambda: panel.form.columns == columns and panel.height() >= panel.minimumSizeHint().height())
+            dialog.page_scroll.verticalScrollBar().setValue(0)
+            self.app.processEvents()
             self.assertEqual((dialog.width(),dialog.height()),(width,height))
-            self.assertEqual(panel.form.columns,2 if title=='wide' else 1)
+            self.assertEqual(panel.form.columns, columns)
             self.assertEqual(dialog.page_scroll.horizontalScrollBar().maximum(),0)
             for row in panel.form.rows:
                 if row['visible']:
@@ -9594,10 +11034,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                         'WAN row clips field: ' + str(panel.form.rows.index(row)))
             if directory: self.assertTrue(dialog.grab().save(str(Path(directory)/('dut-wan-'+title+'.png'))))
             if title=='small':
-                dialog.page_scroll.verticalScrollBar().setValue(dialog.page_scroll.verticalScrollBar().maximum())
-                self.app.processEvents()
-                self.assertTrue(dialog.page_scroll.viewport().rect().contains(dialog.status.mapTo(
-                    dialog.page_scroll.viewport(),QPoint(0,dialog.status.height()-1))))
+                self._assert_dut_status_pinned(dialog)
                 if directory: self.assertTrue(dialog.grab().save(str(Path(directory)/'dut-wan-small-status.png')))
         dialog.resize(1000,740)
         self.app.processEvents()
@@ -9611,6 +11048,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
             QTest.mouseClick(dialog.enable_button, Qt.MouseButton.LeftButton)
             self.wait_for(lambda: len(self.wan_harness.operations)==2 and not dialog.active and not dialog.busy)
+        self.assertTrue(dialog.form_card.isHidden())
         self.assertTrue(all(p['PortBind']==264 and p['Method']=='modify' for _,p in self.wan_harness.operations))
         self.assertNotIn('fixture-ppp-private',self.window.logs.text.toPlainText())
         self.assertFalse(panel.query_id)
@@ -9651,6 +11089,133 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertFalse(self.wan_harness.operations)
         dialog.close(); self.wait_for(lambda: identifier not in self.controller.dut_windows)
 
+    def test_qt_dut_connection_fold_shares_tabs_and_remembers_actual_close(self):
+        from src.ui.qt.column_widths import ColumnWidthPreferences
+
+        filename = self.root / 'dut-connection.ini'
+        store = ColumnWidthPreferences(self.app, filename)
+        with patch.object(self.app, 'dutpilot_layout', store, create=True):
+            identifier, dialog = self._open_dut_fixture()
+            toggle = dialog.profile_toggle
+            self.assertTrue(toggle.isChecked())
+            self.assertTrue(dialog.form_card.isVisible())
+            dialog.targets[1]['selected'].setChecked(False)
+            dialog.parallel.setValue(3)
+            dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wan'))
+            self.wait_for(lambda: dialog.wan.form.columns == 2 and not dialog._status_layout_timer.isActive())
+            before = self._dut_status_geometry(dialog)
+            top = dialog.wan.y()
+            directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+            if directory:
+                self.assertTrue(dialog.grab().save(str(Path(directory) / 'dut-connection-expanded.png')))
+            QTest.mouseClick(toggle, Qt.LeftButton, pos=QPoint(toggle.width() - 4, toggle.height() // 2))
+            self.wait_for(lambda: dialog.wan.y() < top)
+            self.assertEqual(self._dut_status_geometry(dialog), before)
+            self.assertFalse(toggle.isChecked())
+            if directory:
+                self.assertTrue(dialog.grab().save(str(Path(directory) / 'dut-connection-collapsed.png')))
+            for index, feature in enumerate(DUT_STATUS_FEATURES):
+                dialog.tabs.setCurrentIndex(index)
+                self.app.processEvents()
+                self.assertEqual(dialog.feature, feature)
+                self.assertTrue(toggle.isVisible())
+                for field in (dialog.form_card, dialog.username, dialog.password, dialog.parallel):
+                    self.assertFalse(field.isVisible(), feature)
+                self.assertFalse(dialog.targets[1]['selected'].isChecked())
+                self.assertTrue(dialog.targets[7]['selected'].isChecked())
+            QTest.keyClick(toggle, Qt.Key_Space)
+            self.assertTrue(dialog.form_card.isVisible())
+            self.assertEqual((dialog.username.text(), dialog.password.text(), dialog.parallel.value()),
+                             ('fixture-user', 'fixture-private-password', 3))
+            self.assertFalse(self.dut_harness.calls)
+            toggle.click()
+            self.assertTrue(store.dut_connection_expanded())
+            # The first close event must wait for the detach receipt.
+            self.assertFalse(dialog.close())
+            self.assertTrue(store.dut_connection_expanded())
+            self.wait_for(lambda: identifier not in self.controller.dut_windows)
+            self.assertFalse(store.dut_connection_expanded())
+            store.flush()
+
+        self.controller.submit('create', self.root / 'other-dut', '另一项目的连接配置')
+        self.wait_for(lambda: len(self.window.projects) == 2)
+        other = next(project.project_id for project in self.window.projects if project.project_id != identifier)
+        self.window.select_project(other)
+        reloaded = ColumnWidthPreferences(self.app, filename)
+        with patch.object(self.app, 'dutpilot_layout', reloaded, create=True):
+            self.controller.open_dut()
+            self.wait_for(lambda: other in self.controller.dut_windows)
+            reopened = self.controller.dut_windows[other]
+            self.assertFalse(reopened.profile_toggle.isChecked())
+            self.assertTrue(reopened.form_card.isHidden())
+            self.assertTrue(reloaded.onu_connection_expanded())
+            reopened.profile_toggle.click()
+            self.assertTrue(reopened.form_card.isVisible())
+            reopened.close()
+            self.wait_for(lambda: other not in self.controller.dut_windows)
+            reloaded.flush()
+        self.assertTrue(ColumnWidthPreferences(self.app, filename).dut_connection_expanded())
+
+    def test_qt_dut_connection_folds_only_on_accepted_job_and_reveals_review(self):
+        from PySide6.QtWidgets import QMessageBox
+        from src.services.qt_workspace_adapter import ProjectCommandResult
+
+        identifier, dialog = self._open_dut_fixture()
+        dialog.profile_toggle.setChecked(True)
+        review = self.controller.blocker_review
+        for name in ('username', 'password'):
+            field = getattr(dialog, name)
+            original = field.text()
+            field.clear()
+            dialog.profile_toggle.click()
+            with patch.object(review, 'warning') as warning:
+                dialog.query_button.click()
+                self.wait_for(lambda: warning.called and not dialog.busy)
+            result = warning.call_args.args[0]
+            self.assertEqual(result.review.field, name)
+            review.action(result, identifier)()
+            self.assertTrue(dialog.form_card.isVisible())
+            self.assertIs(dialog.focusWidget(), field)
+            field.setText(original)
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as confirm:
+            dialog.enable_button.click()
+            self.wait_for(lambda: confirm.called and not dialog.busy)
+        self.assertTrue(dialog.form_card.isVisible())
+        with patch.object(review, 'warning') as warning:
+            self.controller._dut_submit(identifier, 'execute', dict(token=dialog.token, confirmation='0' * 32))
+            self.wait_for(lambda: warning.called)
+        self.assertTrue(dialog.form_card.isVisible())
+        empty = ProjectCommandResult(0, 'dut_execute', identifier, payload=dict(dialog._last_snapshot, job_id=''))
+        self.controller._dut_result(empty, identifier, 'execute')
+        self.assertTrue(dialog.form_card.isVisible())
+        self.assertFalse(self.dut_harness.calls)
+
+        dialog.targets[1]['selected'].setChecked(False)
+        self.dut_harness.release.clear()
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            dialog.query_button.click()
+            self.wait_for(lambda: dialog.active and not dialog.busy and self.dut_harness.started.is_set())
+        self.assertTrue(dialog.form_card.isHidden())
+        self.assertTrue(dialog.stop_button.isEnabled())
+        dialog.profile_toggle.click()
+        self.assertTrue(dialog.form_card.isVisible())
+        self.assertFalse(dialog.username.isEnabled())
+        self.controller._dut_submit(identifier, 'poll', dict(token=dialog.token))
+        self.wait_for(lambda: not self.controller._dut_requests)
+        self.assertTrue(dialog.form_card.isVisible())
+        self.dut_harness.release.set()
+        self.wait_for(lambda: not dialog.active and 'TCP 23=可达' in dialog.status.toPlainText())
+        self.assertTrue(dialog.form_card.isVisible())
+        self.assertTrue(dialog.username.isEnabled())
+        status = dialog.status.toPlainText()
+        dialog.profile_toggle.click()
+        self.assertEqual(dialog.status.toPlainText(), status)
+        self.assertFalse(dialog.targets[1]['selected'].isChecked())
+        self.assertEqual([request.channel for request in self.dut_harness.calls], ['通道 7'])
+        dialog.close()
+        self.wait_for(lambda: identifier not in self.controller.dut_windows)
+
     def test_qt_dut_confirmation_query_and_responsive_layout(self):
         from PySide6.QtWidgets import QMessageBox, QLineEdit
         identifier, dialog = self._open_dut_fixture()
@@ -9674,6 +11239,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual([r.channel for r in self.dut_harness.calls], ['通道 7'])
         self.assertEqual(self.dut_harness.workers, [2])
         self.assertNotIn('fixture-private-password', self.window.logs.text.toPlainText())
+        self.assertTrue(dialog.form_card.isHidden())
+        dialog.profile_toggle.setChecked(True)
         directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         for title, width, height in (('wide', 1000, 740), ('small', 560, 460)):
             dialog.resize(width, height)
@@ -9692,10 +11259,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             if directory:
                 self.assertTrue(dialog.grab().save(str(Path(directory) / ('dut-telnet-' + title + '.png'))))
             if title == 'small':
-                dialog.page_scroll.verticalScrollBar().setValue(dialog.page_scroll.verticalScrollBar().maximum())
-                self.app.processEvents()
-                self.assertTrue(dialog.page_scroll.viewport().rect().contains(dialog.status.mapTo(
-                    dialog.page_scroll.viewport(), QPoint(0, dialog.status.height() - 1))))
+                self._assert_dut_status_pinned(dialog)
                 if directory:
                     self.assertTrue(dialog.grab().save(str(Path(directory) / 'dut-telnet-small-status.png')))
         dialog.targets[1]['selected'].setChecked(True)
@@ -9708,6 +11272,10 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
     def test_qt_dut_close_switch_reopen_and_stop_wait_for_original_job(self):
         from PySide6.QtWidgets import QMessageBox
+        from src.ui.qt.column_widths import ColumnWidthPreferences
+        layout = patch.object(self.app, 'dutpilot_layout', ColumnWidthPreferences(self.app), create=True)
+        layout.start()
+        self.addCleanup(layout.stop)
         identifier, dialog = self._open_dut_fixture()
         self.dut_harness.release.clear()
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
@@ -9715,6 +11283,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.wait_for(self.dut_harness.started.is_set)
             self.wait_for(lambda: dialog.active and not dialog.busy)
         job = self.controller.adapter._executions[identifier].dut.latest
+        self.assertTrue(dialog.form_card.isHidden())
         dialog.close()
         self.wait_for(lambda: identifier not in self.controller.dut_windows)
         self.assertFalse(self.dut_harness.stop_seen.is_set())
@@ -9726,6 +11295,9 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.wait_for(lambda: identifier in self.controller.dut_windows)
         dialog = self.controller.dut_windows[identifier]
         self.assertTrue(dialog.active)
+        self.assertTrue(dialog.form_card.isHidden())
+        dialog.profile_toggle.click()
+        self.assertTrue(dialog.form_card.isVisible())
         self.assertEqual(self.controller.adapter._executions[identifier].dut.latest, job)
         QTest.mouseClick(dialog.stop_button, Qt.MouseButton.LeftButton)
         self.wait_for(self.dut_harness.stop_seen.is_set)
@@ -10688,6 +12260,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
         with patch('src.services.capability_device_services.PipelineOrchestrator', harness.factory), \
                 patch('src.services.legacy_power_test_service.run_legacy_power_test', harness.run_after_exit), \
+                patch('src.ui.qt.workspace_controller.review_execution', return_value=yes), \
                 patch('PySide6.QtWidgets.QMessageBox.question', return_value=yes) as prompt:
             self.controller.start_test()
             self.wait_for(harness.started.is_set)
@@ -10731,7 +12304,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.window.select_project(identifier)
         with patch('src.services.capability_device_services.PipelineOrchestrator', harness.factory), \
                 patch('src.services.qt_power_logs.os.startfile') as shell_open:
-            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            with patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes):
                 self.controller.start_test()
                 self.wait_for(harness.started.is_set)
             session = harness.session
@@ -10803,7 +12376,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         yes = QMessageBox.StandardButton.Yes
         with patch('src.services.capability_device_services.PipelineOrchestrator', harness.factory), \
                 patch('src.services.legacy_power_test_service.run_legacy_power_test', harness.run_after_exit):
-            with patch.object(QMessageBox, 'question', return_value=yes):
+            with patch('src.ui.qt.workspace_controller.review_execution', return_value=yes):
                 self.controller.start_test()
                 self.wait_for(harness.started.is_set)
             self.wait_for(lambda: detail.project.power_history_job and detail.project.channels[6].detail == '模拟状态')
@@ -10853,7 +12426,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         devices = self.controller.adapter._executions[identifier].capabilities.devices
         self.wait_for(lambda: detail.project.can_start)
         with patch.object(devices, 'pipeline_factory', new_run.factory), \
-                patch.object(QMessageBox, 'question', return_value=yes):
+                patch('src.ui.qt.workspace_controller.review_execution', return_value=yes):
             self.controller.start_test()
             self.wait_for(lambda: new_run.started.is_set() and history.dialog is None)
             self.assertNotEqual(detail.project.power_history_job, parent)
@@ -10879,7 +12452,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
         with patch('src.services.capability_device_services.PipelineOrchestrator', harness.factory), \
                 patch('src.services.legacy_power_test_service.run_legacy_power_test', harness.run_after_exit):
-            with patch('PySide6.QtWidgets.QMessageBox.question', return_value=yes):
+            with patch('src.ui.qt.workspace_controller.review_execution', return_value=yes):
                 self.controller.start_test()
                 self.wait_for(harness.started.is_set)
             self.wait_for(ready)
@@ -10956,17 +12529,17 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         if directory:
             self.assertTrue(dialog.grab().save(str(Path(directory) / 'pipeline-options.png')))
         no, yes = QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes
-        with patch.object(QMessageBox, 'question', return_value=no) as refuse:
+        with patch('src.ui.qt.workspace_controller.review_execution', return_value=no) as refuse:
             dialog.start_button.click()
             self.wait_for(lambda: refuse.called and execution.pending is None)
         self.assertFalse(serial.sessions)
-        summary = refuse.call_args.args[2]
+        summary = refuse.call_args.args[2].summary
         self.assertIn('串口日志 → 环境线路检查', summary)
         self.assertIn('子任务', summary)
         self.assertNotIn('管道', summary)
 
         # Verification can fail after the operator has already confirmed.
-        with patch.object(QMessageBox, 'question', return_value=yes), \
+        with patch('src.ui.qt.workspace_controller.review_execution', return_value=yes), \
                 patch.object(QMessageBox, 'warning') as warn, \
                 patch.object(execution, '_verify_nics', side_effect=CapabilityError(
                     'configuration_changed', '确认后网卡配置已变化，未执行')):
@@ -10983,7 +12556,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.assertEqual(set(serial.sessions), {'COM1', 'COM7'})
             entered.append(True)
 
-        with patch.object(QMessageBox, 'question', return_value=yes), \
+        with patch('src.ui.qt.workspace_controller.review_execution', return_value=yes), \
                 patch.object(PipelineOrchestrator, '_run_env_check', environment):
             self.wait_for(dialog.start_button.isEnabled)
             dialog.start_button.click()
@@ -11000,6 +12573,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
     def test_qt_disjoint_project_power_starts_and_stop_is_project_scoped(self):
         from PySide6.QtWidgets import QMessageBox
+        from src.ui.qt.project_stages import MONITOR, PREPARE
         from line_check_assistant.config_store import ChannelConfigStore
         from qt_execution_fakes import ControlledPipeline, configure_project
 
@@ -11017,7 +12591,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.window.select_project(first)
         second_engine = ControlledPipeline()
         try:
-            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            with patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes), \
+                  patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
                 self.wait_for(self.window.detail.start_button.isEnabled)
                 self.window.detail.start_button.click()
                 self.wait_for(first_engine.started.is_set)
@@ -11030,6 +12605,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                     self.window.detail.start_button.click()
                     self.wait_for(second_engine.started.is_set)
                 self.wait_for(lambda: all(p.state == 'running' for p in self.window.projects))
+                self.wait_for(lambda: self.window.detail.phase_tabs.currentIndex() == MONITOR)
+                self.assertEqual(self.window.detail.project.task_operation, 'aging.start')
                 self.window.show_dashboard()
                 directory = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
                 if directory:
@@ -11043,8 +12620,12 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 self.window.select_project(second)
                 self.assertEqual(self.window.detail.project.state, 'running')
                 self.assertFalse(second_engine.stop_observed.is_set())
+                self.window.detail.phase_tabs.setCurrentIndex(PREPARE)
                 second_engine.finish.set()
                 self.wait_for(lambda: self.window.detail.project.state == 'completed')
+                self.wait_for(self.window.detail.view_result.isVisible)
+                self.assertEqual(self.window.detail.phase_tabs.currentIndex(), PREPARE)
+                self.assertIn('开关机挂测已结束', self.window.detail.view_result.text())
         finally:
             first_engine.finish.set()
             first_engine.release_stop.set()
@@ -11055,7 +12636,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         from datetime import datetime
         from PySide6.QtWidgets import QMessageBox
         engine, identifier = self._configured_execution()
-        with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
+        with patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes), \
+              patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
             QTest.mouseClick(self.window.detail.start_button, Qt.MouseButton.LeftButton)
             self.wait_for(lambda: engine.started.is_set())
             self.wait_for(lambda: self.window.projects[0].progress == 68)
@@ -11098,8 +12680,15 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertTrue(self.window.grab().save(str(Path(output) / 'power-test-running.png')))
             QTest.mouseClick(self.window.detail.stop_button, Qt.MouseButton.LeftButton)
+            self.assertFalse(detail.stop_button.isEnabled())
+            self.assertEqual(detail.stop_button.text(), '正在提交…')
             self.wait_for(lambda: engine.stop_observed.is_set())
             self.wait_for(lambda: self.window.projects[0].state == 'stopping')
+            self.assertEqual(detail.stop_button.text(), '安全收尾中')
+            self.assertFalse(detail.stop_button.isEnabled())
+            with patch.object(self.controller, 'submit') as submit:
+                self.controller.stop_test()
+                submit.assert_not_called()
             self.assertTrue(self.controller.adapter._service.resources.owners)
             if output:
                 self.assertTrue(self.window.grab().save(str(Path(output) / 'power-test-stopping.png')))
@@ -11144,6 +12733,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 patch('src.services.capability_device_services.PipelineOrchestrator', PipelineOrchestrator), \
                 patch.object(legacy, 'multiprocessing') as spawn, \
                 patch.object(context, 'Process', side_effect=SimulatedPowerProcess) as process, \
+                patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes), \
                 patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
             spawn.get_context.return_value = context
             self.window.detail.start_button.click()
@@ -11195,20 +12785,20 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         dialog.new_button.click()
         self.wait_for(lambda: dialog.view.selected and not dialog.busy)
         with patch('src.core.ai_client.DiagnosticModelClient.complete', return_value=workspace_action_reply('power_preview')) as model, \
-                patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as confirm:
+                patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.No) as confirm:
             dialog.composer.setPlainText('样机连接好线路了，你可以帮我执行开关机挂测吗？')
             dialog.send_button.click()
             self.wait_for(lambda: confirm.called)
-            self.assertIn('DUT01', confirm.call_args.args[2])
-            self.assertIn('DUT07', confirm.call_args.args[2])
-            self.assertIn('测试轮次=100', confirm.call_args.args[2])
+            self.assertIn('DUT01', confirm.call_args.args[2].summary)
+            self.assertIn('DUT07', confirm.call_args.args[2].summary)
+            self.assertIn('测试轮次=100', confirm.call_args.args[2].summary)
             self.assertEqual(model.call_count, 1)
         self.assertFalse(engine.calls)
         self.assertEqual(self.window.selected_project, identifier)
         panel = chat.windows[identifier]
         self.assertIs(chat.host.stack.currentWidget(), panel)
         with patch('src.core.ai_client.DiagnosticModelClient.complete', return_value=workspace_action_reply('power_preview')) as model, \
-                patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as confirm:
+                patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes) as confirm:
             panel.composer.setPlainText('开始开关机挂测')
             panel.send_button.click()
             self.wait_for(engine.started.is_set)
@@ -11218,10 +12808,45 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         engine.finish.set()
         self.wait_for(lambda: self.controller.adapter._executions[identifier].idle)
 
+    def test_qt_execution_review_keeps_full_targets_and_safe_default(self):
+        from PySide6.QtWidgets import QAbstractItemView, QDialog, QMessageBox
+        from src.ui.qt.execution_review import ExecutionReview
+        engine, project = self._configured_execution(numbers=tuple(range(1, 9)))
+        with patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.No) as ask:
+            self.controller.start_test()
+            self.wait_for(lambda: ask.called)
+        parent, title, prepared = ask.call_args.args
+        self.assertEqual(prepared.project_id, project)
+        dialog = ExecutionReview(parent, title, prepared)
+        dialog.show()
+        self.app.processEvents()
+        self.assertIn('测试轮次=100', dialog.overview.toPlainText())
+        self.assertIn('可能改变设备供电或网卡配置', dialog.risk.text())
+        self.assertTrue(dialog.back.isDefault())
+        self.assertTrue(dialog.overview.isReadOnly())
+        self.assertEqual(dialog.table.editTriggers(), QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.assertEqual(dialog.table.rowCount(), 8)
+        for number in range(1, 9):
+            cells = [dialog.table.item(number - 1, column).text() for column in range(dialog.table.columnCount())]
+            self.assertEqual(cells, [f'DUT{number:02d}', f'VLAN{100+number}', f'192.0.2.{number}',
+                                     '192.0.2.200', f'COM{number}', f'COM102/CH{number}'])
+        output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+        if output:
+            self.assertTrue(dialog.grab().save(str(Path(output) / 'execution-review-targets.png')))
+        dialog.resize(565, 420)
+        self.app.processEvents()
+        for control in (dialog.back, dialog.confirm, dialog.risk):
+            self.assertTrue(control.isVisible())
+            self.assertTrue(dialog.rect().contains(control.geometry()))
+        QTest.keyClick(dialog, Qt.Key.Key_Return)
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)
+        self.assertFalse(engine.calls)
+
     def test_qt_declined_confirmation_never_starts_a_job(self):
         from PySide6.QtWidgets import QMessageBox
         engine, identifier = self._configured_execution()
-        with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.No) as question:
+        with patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.No) as question:
             self.controller.start_test()
             self.wait_for(lambda: question.called)
         self.assertFalse(engine.calls)
@@ -11238,7 +12863,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             config = context.config_dir / 'test_project_config.ini'
             config.write_bytes(config.read_bytes() + b'\n# changed before local approval\n')
             return QMessageBox.StandardButton.Yes
-        with patch('PySide6.QtWidgets.QMessageBox.question', side_effect=change_configuration), \
+        with patch('src.ui.qt.workspace_controller.review_execution', side_effect=change_configuration), \
              patch('src.ui.qt.blocker_review.show_warning') as warning:
             self.controller.start_test()
             self.wait_for(lambda: warning.called)
@@ -11472,6 +13097,65 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertTrue(dialog.dirty)
         self.assertFalse(page.confirm_capture_button.isVisible())
 
+    def _check_property_telnet_login(self, dialog, directory):
+        from PySide6.QtWidgets import QMessageBox
+        from src.services.property_consistency_config import load_property_settings
+
+        page = dialog.property_page
+        telnet = dialog.fields['telnet']
+        self.assertEqual(page.login_method.currentText(), 'UBUS')
+        self.assertFalse(dialog.dirty)
+        page.login_method.setCurrentText('Telnet')
+        self.assertTrue(dialog.dirty)
+        self.assertEqual(page.values()['login_method'], 'telnet')
+        for field in (page.ubus_username, page.ubus_password):
+            self.assertTrue(field.isHidden())
+            self.assertTrue(page.credential_form.labelForField(field).isHidden())
+        telnet['only_power_off_on'].setCurrentIndex(1)
+        telnet['telnet_no_user_password_flag'].setCurrentIndex(0)
+        self.assertTrue(telnet['user'].isEnabled())
+        page.enabled.setChecked(False)
+        self.assertFalse(telnet['user'].isEnabled())
+        page.enabled.setChecked(True)
+        telnet['telnet_no_user_password_flag'].setCurrentIndex(1)
+        self.assertFalse(telnet['password'].isEnabled())
+        telnet['telnet_no_user_password_flag'].setCurrentIndex(0)
+        self.assertTrue(telnet['password'].isEnabled())
+        telnet['user'].setText('fixture-telnet-user')
+        telnet['password'].setText('fixture-telnet-secret')
+        telnet['login_success_flag'].setText('>')
+        telnet['login_after_input_str'].setText('unapproved')
+        with self.assertRaises(ValueError):
+            dialog.capture()
+        telnet['login_after_input_str'].setText('sh')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            dialog.request_save()
+            self.wait_for(lambda: not dialog.busy and not dialog.dirty)
+        self.assertEqual(load_property_settings(directory)['login_method'], 'telnet')
+        dialog.request_reload()
+        self.wait_for(lambda: not dialog.busy)
+        page = dialog.property_page
+        self.assertEqual(page.login_method.currentText(), 'Telnet')
+        self.assertTrue(dialog.fields['telnet']['password'].isEnabled())
+        self.assertTrue(page.ubus_password.isHidden())
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as confirm:
+            dialog.request_property_capture()
+        prompt = confirm.call_args.args[2]
+        self.assertIn('Telnet', prompt)
+        self.assertIn('sh', prompt)
+        self.assertNotIn('fixture-', prompt)
+        self.assertFalse(dialog.busy)
+        page.login_method.setCurrentText('UBUS')
+        self.assertFalse(dialog.fields['telnet']['user'].isEnabled())
+        for field in (page.ubus_username, page.ubus_password):
+            self.assertTrue(field.isVisible())
+            self.assertTrue(page.credential_form.labelForField(field).isVisible())
+        self.assertEqual(page.ubus_username.text(), 'fixture-property-user')
+        self.assertEqual(page.ubus_password.text(), 'fixture-property-secret')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            dialog.request_reload()
+            self.wait_for(lambda: not dialog.busy and not dialog.dirty)
+
     def test_qt_property_configuration_and_plaintext_history_are_project_scoped(self):
         from PySide6.QtWidgets import QLineEdit, QMessageBox
         from src.models.property_consistency import FILE_NAME
@@ -11560,6 +13244,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         if output:
             self.assertTrue(dialog.grab().save(str(Path(output) / 'property-settings.png')))
 
+        self._check_property_telnet_login(dialog, context.config_dir)
         store = PropertyHistory(project, context.history)
         target = dict(dut_id='synthetic-dut', label='DUT01', channel=1)
         item = load_property_settings(context.config_dir)['items'][0]
@@ -11592,6 +13277,9 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         other_dialog.tabs.setCurrentIndex(other_dialog.tabs.count() - 1)
         other_page = other_dialog.property_page
         self.assertEqual(other_dialog.draft.project_test_type, 'service_aging')
+        self.assertEqual(other_page.login_method.currentData(), 'ubus')
+        other_page.login_method.setCurrentText('Telnet')
+        self.assertTrue(other_page.ubus_username.isHidden())
         self.assertTrue(other_page.aging_settings.isVisible())
         self.assertTrue(other_page.interval.isVisible())
         self.assertTrue(other_page.timeout.isVisible())
@@ -11605,6 +13293,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         other_dialog.request_reload()
         self.wait_for(lambda: not other_dialog.busy)
         other_page = other_dialog.property_page
+        self.assertEqual(other_page.login_method.currentData(), 'telnet')
+        self.assertTrue(other_page.ubus_password.isHidden())
         self.assertTrue(other_page.aging_settings.isVisible())
         self.assertEqual(other_page.interval.value(), 600)
         self.assertEqual(other_page.timeout.value(), 15)
@@ -11636,6 +13326,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         dialog.fields['telnet']['password'].setText('private-recovery-fixture')
         dialog.property_page.ubus_username.setText('fixture-property-user')
         dialog.property_page.ubus_password.setText('private-property-recovery-fixture')
+        dialog.property_page.login_method.setCurrentText('Telnet')
         dialog.interval.setText('incomplete')
         row = dialog.add_command()
         row['command'].setText('  unfinished fixture  ')
@@ -11649,12 +13340,19 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.wait_for(lambda: identifier not in self.controller.configuration_editors and self.window.detail.edit_button.isEnabled())
         self.assertTrue(recovery.exists())
         answers = QMessageBox.StandardButton
-        with patch.object(QMessageBox, 'question', return_value=answers.Cancel) as question:
+        draft_actions = []
+        def keep_draft(box):
+            draft_actions.extend(box.button(key).text() for key in (answers.Yes, answers.No, answers.Cancel))
+            draft_actions.extend([box.defaultButton().text(), box.escapeButton().text()])
+            return answers.Cancel
+
+        with patch.object(QMessageBox, 'exec', autospec=True, side_effect=keep_draft) as question:
             self.controller.open_configuration()
             self.wait_for(lambda: question.called and identifier not in self.controller.configuration_editors)
+        self.assertEqual(draft_actions, ['恢复草稿', '放弃草稿', '保留草稿并关闭', '保留草稿并关闭', '保留草稿并关闭'])
         self.assertTrue(recovery.exists())
         self.wait_for(self.window.detail.edit_button.isEnabled)
-        with patch.object(QMessageBox, 'question', return_value=answers.Yes):
+        with patch.object(QMessageBox, 'exec', return_value=answers.Yes):
             self.controller.open_configuration()
             self.wait_for(lambda: identifier in self.controller.configuration_editors)
         restored = self.controller.configuration_editors[identifier]
@@ -11662,6 +13360,9 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertTrue(restored.property_page.aging_settings.isHidden())
         self.assertEqual(restored.property_page.values()['aging_interval_seconds'], 450)
         self.assertEqual(restored.property_page.values()['timeout_seconds'], 13)
+        self.assertEqual(restored.property_page.login_method.currentData(), 'telnet')
+        self.assertTrue(restored.property_page.ubus_username.isHidden())
+        self.assertTrue(restored.property_page.ubus_password.isHidden())
         self.assertEqual(restored.property_page.ubus_username.text(), 'fixture-property-user')
         self.assertEqual(restored.property_page.ubus_password.text(), 'private-property-recovery-fixture')
         self.assertEqual(restored.property_page.ubus_password.echoMode(), QLineEdit.EchoMode.Password)
@@ -11750,8 +13451,134 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         if output:
             self.assertTrue(dialog.grab().save(str(Path(output) / 'configuration-small.png')))
 
+    def _drive_pretest_review(self, editor, interact):
+        """Operate the real nested dialog and surface assertion errors outside its event loop."""
+        from src.ui.qt.pretest_review import PretestReview
+        errors = []
+        timer = QTimer()
+
+        def drive():
+            review = self.app.activeModalWidget()
+            if not isinstance(review, PretestReview):
+                return
+            timer.stop()
+            try:
+                self.assertIs(review.parentWidget(), editor)
+                interact(review)
+                self.assertFalse(review.isVisible())
+            except Exception as error:
+                errors.append(error)
+                review.reject()
+
+        timer.timeout.connect(drive)
+        timer.start(10)
+        try:
+            QTest.mouseClick(editor.pretest_button, Qt.MouseButton.LeftButton)
+            self.wait_for(lambda: not timer.isActive())
+        finally:
+            timer.stop()
+        if errors:
+            raise errors[0]
+        self.wait_for(lambda: not editor.busy)
+
+    def test_qt_pretest_review_limits_targets_and_resets_each_time(self):
+        from PySide6.QtWidgets import QCheckBox, QDialog, QStyle, QStyleOptionButton
+        from src.models.test_item_pretest_models import PretestResult
+        from src.ui.qt.pretest_review import PretestReview
+
+        numbers = tuple(range(1, 17))
+        engine, identifier = self._configured_execution(numbers)
+        self.controller.open_configuration()
+        self.wait_for(lambda: identifier in self.controller.configuration_editors)
+        editor = self.controller.configuration_editors[identifier]
+        config = self.controller.adapter._service.projects.opened[identifier].config_dir / 'network_card_ip.ini'
+        original = config.read_bytes()
+        editor.tabs.setCurrentIndex(1)
+        editor.set_default_commands([dict(command='echo selected', retry_times=5, expected_segments=[])])
+
+        def choose_seven(review):
+            self.assertEqual(tuple(review.checks), numbers)
+            self.assertEqual(review.selected_channels(), ())
+            self.assertFalse(review.confirm.isEnabled())
+            self.assertTrue(review.cancel.isDefault())
+            self.assertEqual(review.count.text(), '已选 0 / 16 台')
+            QTest.mouseClick(review.select_all, Qt.MouseButton.LeftButton)
+            self.assertEqual(review.selected_channels(), numbers)
+            self.assertTrue(review.confirm.isEnabled())
+            self.assertEqual(review.count.text(), '已选 16 / 16 台')
+            QTest.mouseClick(review.clear_all, Qt.MouseButton.LeftButton)
+            self.assertEqual(review.selected_channels(), ())
+            self.assertEqual(review.count.text(), '已选 0 / 16 台')
+            self.assertFalse(review.confirm.isEnabled())
+            review.resize(565, 420)
+            self.app.processEvents()
+            self.assertGreater(review.scroll.verticalScrollBar().maximum(), 0)
+            check = review.checks[7]
+            self.assertIsInstance(check, QCheckBox)
+            self.assertIn('DUT07', check.text())
+            review.scroll.ensureWidgetVisible(check)
+            self.app.processEvents()
+            option = QStyleOptionButton()
+            check.initStyleOption(option)
+            contents = check.style().subElementRect(QStyle.SubElement.SE_CheckBoxContents, option, check)
+            point = QPoint(contents.left() + check.fontMetrics().horizontalAdvance('DU'), contents.center().y())
+            viewport = review.scroll.viewport()
+            self.assertTrue(viewport.rect().contains(check.mapTo(viewport, point)))
+            QTest.mouseClick(check, Qt.MouseButton.LeftButton, pos=point)
+            self.assertEqual(review.selected_channels(), (7,))
+            self.assertTrue(review.confirm.isEnabled())
+            self.assertEqual(review.count.text(), '已选 1 / 16 台')
+            self.assertIn('1 台', review.confirm.text())
+            self.assertTrue(review.rect().contains(review.confirm.mapTo(review, review.confirm.rect().bottomRight())))
+            self.assertEqual(review.scroll.horizontalScrollBar().maximum(), 0)
+            QTest.mouseClick(review.confirm, Qt.MouseButton.LeftButton)
+
+        def close_reopened(review):
+            self.assertEqual(tuple(review.checks), numbers)
+            self.assertEqual(review.selected_channels(), ())
+            self.assertFalse(review.confirm.isEnabled())
+            QTest.mouseClick(review.select_all, Qt.MouseButton.LeftButton)
+            self.assertTrue(review.close())
+
+        with patch('src.services.qt_pretest.run_pretest', return_value=PretestResult(1, 1, passed=1)) as runner:
+            self._drive_pretest_review(editor, choose_seven)
+            self.wait_for(lambda: editor._pretest_view[1:3] == ('succeeded', False))
+            self.assertEqual([c.section for c in runner.call_args.args[0].channels], ['channel_7'])
+            self._drive_pretest_review(editor, close_reopened)
+            runner.assert_called_once()
+        self.assertEqual(config.read_bytes(), original)
+        self.assertFalse(engine.calls)
+
+        targets = tuple(dict(number=i, adapter=f'VLAN{100+i}', source=f'192.0.2.{100+i}',
+                             destination='192.0.2.200:23') for i in range(1, 9))
+        preview = dict(confirmation='a' * 32, project_name='模拟设备验证项目', command_count=1,
+            post_login='登录后指令：跳过（登录成功提示符不是 >）。',
+            risk='将准备网卡并登录所选样机，命令可能改变设备状态。当前草稿不会自动保存。')
+        eight = PretestReview(editor, dict(preview, targets=targets))
+        eight.show()
+        self.app.processEvents()
+        self.assertEqual(eight.selected_channels(), ())
+        QTest.mouseClick(eight.checks[3], Qt.MouseButton.LeftButton)
+        self.assertEqual(eight.selected_channels(), (3,))
+        self.assertEqual(eight.scroll.horizontalScrollBar().maximum(), 0)
+        output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
+        if output:
+            QTest.qWait(250)  # Allow Windows to finish drawing the native check mark.
+            self.assertTrue(eight.grab().save(str(Path(output) / 'pretest-selection.png')))
+        eight.reject()
+        single = PretestReview(editor, dict(preview, targets=(targets[6],)))
+        single.show()
+        self.app.processEvents()
+        self.assertEqual(single.selected_channels(), (7,))
+        self.assertTrue(single.confirm.isEnabled())
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Escape):
+            single.show()
+            QTest.keyClick(single, key)
+            self.assertFalse(single.isVisible())
+            self.assertEqual(single.result(), QDialog.DialogCode.Rejected)
+
     def test_qt_pretest_freezes_editor_draft_and_closing_requests_safe_stop(self):
-        from PySide6.QtWidgets import QMessageBox
+        from PySide6.QtWidgets import QLabel
         from src.models.test_item_pretest_models import PretestResult
         engine, identifier = self._configured_execution()
         self.controller.open_configuration()
@@ -11770,14 +13597,25 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         if output:
             self.app.processEvents()
             self.assertTrue(dialog.grab().save(str(Path(output) / 'pretest-ready.png')))
-        with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.No) as question:
-            QTest.mouseClick(dialog.pretest_button, Qt.MouseButton.LeftButton)
-            self.wait_for(lambda: question.called and not dialog.busy)
-            summary = question.call_args.args[2]
-        self.assertIn('fixture shell', summary)
-        self.assertIn('channel_1', summary)
-        self.assertIn('channel_7', summary)
-        self.assertNotIn('pretest-private-fixture', summary)
+
+        def cancel(review):
+            self.assertIn('fixture shell', review.post_login.text())
+            self.assertEqual(tuple(review.checks), (1, 7))
+            summary = '\n'.join(widget.text() for widget in [*review.findChildren(QLabel), *review.checks.values()])
+            for value in ('DUT01', 'DUT07', 'VLAN101', 'VLAN107', '192.0.2.1', '192.0.2.7', '192.0.2.200:23'):
+                self.assertIn(value, summary)
+            self.assertNotIn('pretest-private-fixture', summary)
+            QTest.mouseClick(review.select_all, Qt.MouseButton.LeftButton)
+            QTest.mouseClick(review.cancel, Qt.MouseButton.LeftButton)
+
+        def confirm(review):
+            self.assertEqual(review.selected_channels(), ())
+            QTest.mouseClick(review.select_all, Qt.MouseButton.LeftButton)
+            QTest.mouseClick(review.confirm, Qt.MouseButton.LeftButton)
+
+        with patch('src.services.qt_pretest.run_pretest') as cancelled:
+            self._drive_pretest_review(dialog, cancel)
+            cancelled.assert_not_called()
         self.assertFalse(dialog._pretest_view[0])
 
         entered, stopping, release = (threading.Event() for _ in range(3))
@@ -11794,10 +13632,10 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 raise AssertionError('pretest fixture was not released')
             return PretestResult(total=2, executed=1, unchecked=1, cancelled=True)
 
-        with patch('src.services.qt_pretest.run_pretest', side_effect=run), \
-             patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
-            QTest.mouseClick(dialog.pretest_button, Qt.MouseButton.LeftButton)
+        with patch('src.services.qt_pretest.run_pretest', side_effect=run):
+            self._drive_pretest_review(dialog, confirm)
             self.wait_for(lambda: entered.is_set() and dialog.pretest_stop_button.isEnabled())
+            self.assertEqual([c.section for c in requests[0].channels], ['channel_1', 'channel_7'])
             self.assertEqual(requests[0].order.items[0].retry_times, 1)
             self.assertEqual(requests[0].order.items[0].command, 'echo fixture')
             self.assertFalse(dialog.tabs.isEnabled())
@@ -12438,6 +14276,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                              'socket.socket.sendall', 'socket.socket.sendto', 'socket.getaddrinfo',
                              'socket.socket.bind', 'socket.socket.listen'):
                 deny.append(stack.enter_context(patch(endpoint, side_effect=AssertionError('live I/O forbidden'))))
+            stack.enter_context(patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes))
             stack.enter_context(patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes))
             self.wait_for(self.window.detail.start_button.isEnabled)
             QTest.mouseClick(self.window.detail.start_button, Qt.MouseButton.LeftButton)
@@ -13356,7 +15195,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         from PySide6.QtWidgets import QMessageBox
 
         engine, identifier = self._configured_execution()
-        with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
+        with patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes):
             self.controller.start_test()
             self.wait_for(engine.started.is_set)
         panel = self.window.logs
@@ -13423,7 +15262,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         from src.models.network_adapter import AdapterIdentity
 
         engine, running = self._configured_execution()
-        with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
+        with patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes):
             self.controller.start_test()
             self.wait_for(engine.started.is_set)
         self.wait_for(lambda: self.window.detail.stop_button.isEnabled())
@@ -13487,6 +15326,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertTrue(editor.dirty)
         self.assertIn('串口枚举失败', editor.feedback.text())
         self.assertIn('串口枚举失败', self.window.statusBar().currentMessage())
+        self.assertIn('网卡 1 个', self.window.statusBar().currentMessage())
         if output:
             self.assertTrue(editor.grab().save(str(Path(output) / 'host-inventory-editor-updated.png')))
         engine.release_stop.set()
@@ -13632,7 +15472,6 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual([tile.text() for tile in matrix.tiles], other_labels)
 
     def test_qt_dut_status_height_restores_adjusts_and_saves_each_tab(self):
-        from PySide6.QtCore import QRect
         from src.ui.qt.column_widths import ColumnWidthPreferences
         from src.models.qt_window_placement import dut_status_rows
 
@@ -13668,8 +15507,22 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.wait_for(lambda: not dialog._status_layout_timer.isActive()
                           and dialog.status_splitter.sizes()[1] ==
                           dialog._status_pixels(dialog.status_heights[dialog.feature]))
-            for button in (dialog.query_button, dialog.enable_button, dialog.stop_button, dialog.close_button):
-                self.assertTrue(dialog.rect().contains(QRect(button.mapTo(dialog, QPoint(0, 0)), button.size())))
+            self._dut_status_geometry(dialog)
+
+        def drag_rows(dialog, delta):
+            expected = dialog.status_heights[dialog.feature] + delta
+            handle = dialog.status_splitter.handle(1)
+            start = handle.rect().center()
+            target = start + QPoint(0, -delta * dialog.status.fontMetrics().lineSpacing())
+            QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseMove(handle, target, delay=20)
+            dragged = dialog.status_splitter.sizes()
+            QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=target)
+            self.wait_for(lambda: saved_state['current_status_heights'].get(dialog.feature) == expected)
+            settle(dialog)
+            ratio, = store.ratios(dialog._status_ratio_key(), 1)
+            self.assertAlmostEqual(ratio, dragged[1] / sum(dragged))
+            return ratio
 
         self.controller.open_dut()
         self.wait_for(lambda: project in self.controller.dut_windows)
@@ -13678,34 +15531,31 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(dialog.feature, 'telnet')
         self.assertEqual(dialog.status_heights, heights)
         self.assertEqual(dialog.status_splitter.sizes()[1], dialog._status_pixels(3))
-        handle = dialog.status_splitter.handle(1)
-        dialog.page_scroll.ensureWidgetVisible(handle)
-        start = handle.rect().center()
-        target = start + QPoint(0, -2 * dialog.status.fontMetrics().lineSpacing())
-        QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=start)
-        QTest.mouseMove(handle, target, delay=20)
-        QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=target)
-        self.wait_for(lambda: saved_state['current_status_heights']['telnet'] == 5)
-        settle(dialog)
-        requested_ratio, = store.ratios(dialog._status_ratio_key(), 1)
-        self.assertGreater(requested_ratio, 0)
+        requested_ratio = drag_rows(dialog, 2)
         self.assertNotIn('window_size', saved_state)
-        for index, feature in enumerate(('wan', 'wifi_2g', 'wifi_5g', 'voice'), 1):
-            dialog.tabs.setCurrentIndex(index)
+        # Open a project saved before 6G was available. Only its new page takes the default.
+        heights['wifi_6g'] = 4
+        for feature in ('wan', 'wifi_2g', 'wifi_5g', 'wifi_6g', 'voice'):
+            dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index(feature))
             settle(dialog)
             self.assertEqual(dialog.feature, feature)
             self.assertLessEqual(dialog.status_heights[feature], heights[feature])
-        dialog.tabs.setCurrentIndex(0)
+            if feature == 'wan':
+                wan_ratio = drag_rows(dialog, -1)
+                self.assertLess(wan_ratio, requested_ratio)
+            if feature == 'wifi_6g':
+                self.assertEqual(dialog.status_heights[feature], 4)
+                wifi_6g_ratio = drag_rows(dialog, 1)
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('telnet'))
         settle(dialog)
         self.assertEqual(dialog.status_heights['telnet'], 5)
         dialog.resize(560, 460)
-        dialog.tabs.setCurrentIndex(5)
+        dialog.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('tr069'))
         settle(dialog)
         self.assertLess(dialog.status_heights['tr069'], 16)
         self.wait_for(lambda: saved_state['current_status_heights']['tr069'] == dialog.status_heights['tr069'])
         output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         if output:
-            dialog.page_scroll.ensureWidgetVisible(dialog.status)
             QTest.qWait(50)
             self.assertTrue(dialog.grab().save(str(Path(output) / 'dut-status-height-small.png')))
         saved_rows = dict(dialog.status_heights)
@@ -13728,9 +15578,30 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         store.flush()
         disk = ColumnWidthPreferences(self.app, preferences)
         self.assertEqual(disk.ratios(restored._status_ratio_key(), 1), (requested_ratio,))
+        restored.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wifi_6g'))
+        settle(restored)
+        self.assertEqual(disk.ratios(restored._status_ratio_key(), 1), (wifi_6g_ratio,))
+        self.assertEqual(restored.status_heights['wifi_6g'], 5)
+        restored.tabs.setCurrentIndex(DUT_STATUS_FEATURES.index('wan'))
+        settle(restored)
+        self.assertEqual(disk.ratios(restored._status_ratio_key(), 1), (wan_ratio,))
+        self.assertEqual(restored.status_heights['wan'], 3)
         self.assertEqual(saved_state['window_size'], {'width': 560, 'height': 460})
         self.assertEqual(saved_state['current_status_heights']['unknown'], 'keep')
         self.assertTrue(saved_state['other'])
+
+        # A tall manual preference must survive a window too short to display it.
+        restored.resize(1000, 610)
+        settle(restored)
+        tall_ratio = drag_rows(restored, 15 - restored.status_heights['wan'])
+        restored.resize(530, 430)
+        settle(restored)
+        self.assertEqual((restored.width(), restored.height()), (530, 430))
+        self.assertLess(restored.status.height(), sum(restored.status_splitter.sizes()) * tall_ratio)
+        self.assertEqual(store.ratios(restored._status_ratio_key(), 1), (tall_ratio,))
+        restored.resize(1000, 610)
+        settle(restored)
+        self.assertEqual(restored.status_heights['wan'], 15)
 
     def test_qt_module_windows_restore_legacy_sizes_and_save_through_project_lifecycle(self):
         from PySide6.QtWidgets import QMessageBox
@@ -13772,7 +15643,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         configuration.close()
         self.wait_for(lambda: project not in self.controller.configuration_editors and self.window.projects[0].can_start)
 
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+        with patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes):
             self.controller.start_test()
             self.wait_for(lambda: engine.started.is_set() and self.window.projects[0].power_history_job)
         batch = self.window.projects[0].power_history_job
@@ -14013,7 +15884,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         dialog = self.controller.configuration_editors[identifier]
         dialog.select_all(False)
         dialog.rows[0].enabled.setChecked(True)
-        with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
+        with patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes), \
+              patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
             self._confirm_channel_save(dialog)
             self.wait_for(lambda: not dialog.busy and not dialog.dirty)
             dialog.close()

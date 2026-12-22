@@ -26,6 +26,10 @@ STATE_NAMES = {'DISABLED': '已关闭', 'PENDING_BASELINE': '待基准', 'BASELI
                'PASS': '一致', 'MISMATCH': '不一致', 'UNKNOWN': '未知', 'SKIPPED': '跳过', 'CANCELLED': '已取消'}
 STATE_COLORS = {'PASS': SUCCESS, 'MISMATCH': DANGER, 'UNKNOWN': WARNING, 'PENDING_BASELINE': WARNING}
 REASONS = {'timeout': '查询超时', 'connection_failed': '连接失败', 'protocol_error': '协议响应异常',
+           'telnet_settings_invalid': '请核对已保存的 Telnet 登录设置', 'telnet_login_failed': 'Telnet 登录失败',
+           'telnet_post_login_unsupported': '属性检测不支持该 Telnet 登录后命令',
+           'telnet_permission_denied': 'Telnet 查询权限不足', 'telnet_command_failed': 'Telnet 只读查询失败',
+           'telnet_service_missing': 'DUT 缺少属性查询服务', 'telnet_path_forbidden': '属性查询路径未获准',
            'window_expired': '检测窗口已过', 'window_closed': '检测窗口已关闭',
            'window_too_short': '既有等待时间不足', 'no_final_cycle_window': '末轮无附加查询窗口',
            'power_only_no_readiness': '仅上下电，缺少就绪证据', 'device_not_ready': '设备未就绪',
@@ -128,7 +132,10 @@ class PropertyConsistencyPage(QWidget):
         form.setContentsMargins(0, 0, 0, 0)
         fallback = value or defaults()
         credentials = fallback.get('ubus_credentials', {})
-        credential_form = QFormLayout()
+        self.credential_form = QFormLayout()
+        self.login_method = _choice({'ubus': 'UBUS', 'telnet': 'Telnet'}, fallback.get('login_method', 'ubus'))
+        self.login_method.setMaximumWidth(320)
+        self.credential_form.addRow('登录方式', self.login_method)
         self.ubus_username = QLineEdit(credentials.get('username', ''))
         self.ubus_password = QLineEdit(credentials.get('password', ''))
         configure_password_field(self.ubus_password)
@@ -137,9 +144,11 @@ class PropertyConsistencyPage(QWidget):
         for field in (self.ubus_username, self.ubus_password):
             field.setMaximumWidth(320)
             field.setEnabled(value is not None)
-        credential_form.addRow('UBUS 登录账号', self.ubus_username)
-        credential_form.addRow('UBUS 登录密码', self.ubus_password)
-        settings.addLayout(credential_form)
+        self.credential_form.addRow('UBUS 登录账号', self.ubus_username)
+        self.credential_form.addRow('UBUS 登录密码', self.ubus_password)
+        settings.addLayout(self.credential_form)
+        self._show_login_fields()
+        self.login_method.currentIndexChanged.connect(self._show_login_fields)
         self.interval = self._seconds(30, 86400, fallback['aging_interval_seconds'])
         self.timeout = self._seconds(1, 30, fallback['timeout_seconds'])
         form.addRow('全业务老化检查间隔', self.interval)
@@ -196,10 +205,15 @@ class PropertyConsistencyPage(QWidget):
         tabs.addTab(records, '基准与结果')
         self.set_history(history)
         self._show_items()
-        for control, signal in ((self.enabled, self.enabled.toggled), (self.interval, self.interval.valueChanged),
+        for control, signal in ((self.enabled, self.enabled.toggled), (self.login_method, self.login_method.currentIndexChanged),
+                                (self.interval, self.interval.valueChanged),
                                 (self.timeout, self.timeout.valueChanged), (self.ubus_username, self.ubus_username.textChanged),
                                 (self.ubus_password, self.ubus_password.textChanged)):
             signal.connect(lambda *_: self.edited.emit())
+
+    def _show_login_fields(self):
+        for field in (self.ubus_username, self.ubus_password):
+            self.credential_form.setRowVisible(field, self.login_method.currentData() == 'ubus')
 
     @staticmethod
     def _seconds(low, high, value):
@@ -213,7 +227,7 @@ class PropertyConsistencyPage(QWidget):
     def values(self):
         if self.value is None:
             return None
-        return dict(deepcopy(self.value), enabled=self.enabled.isChecked(),
+        return dict(deepcopy(self.value), enabled=self.enabled.isChecked(), login_method=self.login_method.currentData(),
                     aging_interval_seconds=self.interval.value(), timeout_seconds=self.timeout.value(),
                     ubus_credentials=dict(username=self.ubus_username.text(), password=self.ubus_password.text()))
 

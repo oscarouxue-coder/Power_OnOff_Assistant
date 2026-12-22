@@ -52,6 +52,12 @@ class ColumnWidthPreferences(QObject):
     def remember_onu_connection_expanded(self, expanded):
         self._store('onu/connectionPanel', 'expanded' if expanded else 'collapsed')
 
+    def dut_connection_expanded(self):
+        return self._value('dut/connectionPanel') != 'collapsed'
+
+    def remember_dut_connection_expanded(self, expanded):
+        self._store('dut/connectionPanel', 'expanded' if expanded else 'collapsed')
+
     def sort_preference(self, key):
         return self._value(key)
 

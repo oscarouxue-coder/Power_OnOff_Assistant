@@ -93,6 +93,8 @@ class WorkspaceService:
             self.resources.hardware_error = '主机资源保护目录不可用，设备任务未放行；请核对目录权限或以管理员身份重新运行'
             self.emit('[项目管理] ' + self.resources.hardware_error)
         self.resources.inventory_ready = directory is not None
+        from src.services.feishu_notification_network import workspace_network
+        self.feishu_notification_network = workspace_network(self)
         self._models = None
         self.controllers = {}
         self.peer_runtime = None
@@ -326,7 +328,14 @@ class WorkspaceService:
         value = factory(self.source_root, directory=candidate['directory']).load()
         if validate_selection is not None:
             validate_selection(value)
-        self.platform_config(kind).save(value)
+        store = self.platform_config(kind)
+        if kind == 'feishu':
+            # Importing an older copy of the same binding must not revive pending deliveries.
+            current_revision = store.load()['push_revision']
+            value.update(push_enabled=False, push_revision=max(current_revision, value['push_revision']) + 1)
+        store.save(value)
+        if kind == 'feishu':
+            self.feishu_notification_network.cancel_automatic()
         self.emit('[项目管理] 已选择导入的接入配置；请重启程序后在本机确认启用')
 
     def synchronize_platforms(self):

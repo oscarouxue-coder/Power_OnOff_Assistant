@@ -12,23 +12,25 @@ class QtFeishuNotifications:
         self.closing = False
         self.auto_blocked = False
 
-    def observe(self, message):
+    def observe(self, message, *, project_path=None, target=None):
         if message.get('type') != 'test_notification':
-            return
+            return False
         with self.lock:
             if self.closing or self.auto_blocked:
-                return
+                return False
             e = self.execution
             try:
+                config = project_path or e.context.saved_root / 'Auto_power_on_off_tool/config/test_project_config.ini'
                 if self.service is None:
                     store = e.workspace.platform_config('feishu')
                     if not store.load()['push_enabled']:
-                        return
-                    config = e.context.saved_root / 'Auto_power_on_off_tool/config/test_project_config.ini'
+                        return False
                     self.service = FeishuNotificationService(store, config, e._log)
-                self.service.enqueue(message)
+                    self.service.bind_workspace(e.workspace)
+                return self.service.enqueue(message, project_path=config, target=target)
             except Exception:
                 e._log('[飞书通知] 无法交付测试结果事件，原测试继续', 'WARN')
+                return False
 
     def set_auto_blocked(self, blocked):
         with self.lock:
@@ -39,8 +41,8 @@ class QtFeishuNotifications:
     @property
     def busy(self):
         with self.lock:
-            return self.service is not None and bool(self.service.queue.unfinished_tasks
-                or (self.closing and not self.service.idle))
+            # A scheduled retry owns no DUT resource. Only finish an in-flight send on close.
+            return self.closing and self.service is not None and not self.service.idle
 
     def begin_close(self):
         with self.lock:

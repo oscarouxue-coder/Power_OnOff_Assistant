@@ -1,11 +1,10 @@
 """Project OLT profiles and read-only ONU results."""
 from copy import deepcopy
 
-from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLineEdit,
-    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget,
+    QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -14,38 +13,8 @@ from src.services.qt_onu_query import CONNECTION_FIELDS, DISCOVERY_FIELDS
 from src.ui.qt.onu_provision_page import OnuProvisionPage
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
 from src.ui.qt.column_widths import column_width_preferences, resizable_columns
-from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
-from src.ui.qt.theme import V13_PALETTE, button, label
-from src.ui.qt.typography import set_sized_style
-
-
-class _ConnectionHeader(QPushButton):
-    def __init__(self):
-        super().__init__('连接配置')
-        self.setCheckable(True)
-        self.setAutoDefault(False)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        set_sized_style(self, f'''
-            QPushButton {{
-                background: #EDF5F4; color: {V13_PALETTE.text}; border: 1px solid transparent;
-                border-radius: 5px; padding: 5px 32px 5px 12px; min-height: 20px;
-                text-align: left; font-size: 14px; font-weight: 600;
-            }}
-            QPushButton:hover {{ background: #E2F0EE; }}
-            QPushButton:pressed {{ background: {V13_PALETTE.selected_background}; }}
-        ''')
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.translate(self.width() - 19, self.height() / 2)
-        if not self.isChecked():
-            painter.rotate(-90)
-        painter.setPen(QPen(QColor(V13_PALETTE.muted), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        painter.drawPolyline(QPolygonF([QPointF(-4.5, -2.25), QPointF(0, 2.25), QPointF(4.5, -2.25)]))
-        painter.end()
+from src.ui.qt.showcase_components import ConnectionHeader, ModuleHeader, configure_password_field
+from src.ui.qt.theme import button, label
 
 
 class OnuQueryDialog(QDialog):
@@ -77,7 +46,7 @@ class OnuQueryDialog(QDialog):
         content.setProperty('moduleSurface', True)
         scroll.setWidget(content)
         layout.addWidget(scroll, 1)
-        self.profile_toggle = _ConnectionHeader()
+        self.profile_toggle = ConnectionHeader()
         body.addWidget(self.profile_toggle)
         self.profile = QWidget()
         fields = QFormLayout(self.profile)
@@ -125,11 +94,8 @@ class OnuQueryDialog(QDialog):
         row.addStretch()
         fields.addRow(row)
         body.addWidget(self.profile)
-        self.profile_toggle.toggled.connect(self.profile.setVisible)
         self._preferences = column_width_preferences()
-        expanded = self._preferences.onu_connection_expanded()
-        self.profile_toggle.setChecked(expanded)
-        self.profile.setVisible(expanded)
+        self.profile_toggle.bind_panel(self.profile, self._preferences.onu_connection_expanded())
         self.finished.connect(self._remember_connection_layout)
 
         self.tabs = QTabWidget()

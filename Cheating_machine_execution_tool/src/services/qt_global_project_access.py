@@ -94,6 +94,7 @@ class GlobalProjectTurn:
     fixed: tuple = ()
     other_projects: tuple = ()
     read_scope: str = ''
+    version_intent: object = None
 
 
 class GlobalProjectAccess:
@@ -102,6 +103,8 @@ class GlobalProjectAccess:
         self.bindings = {}
         self.turns = {}
         self.next_history = {}
+        self.version_watch = {}
+        self.version_progress = {}
         self.lock = RLock()
         self.worker = local()
 
@@ -130,7 +133,7 @@ class GlobalProjectAccess:
             return bound[0], mode, revision
         return None
 
-    def freeze(self, session, targets, request, *, fixed=(), read_scope='', origin=None):
+    def freeze(self, session, targets, request, *, fixed=(), read_scope='', origin=None, version_intent=None):
         source = origin or session
         root, mode, revision = self.permission(source)
         if not revision:
@@ -140,7 +143,7 @@ class GlobalProjectAccess:
             if expected and expected != request:
                 history = ()
             self.turns[session['id']] = GlobalProjectTurn(root, mode, revision, self.chat.context.run_id, tuple(targets),
-                                                         bool(_TELNET_REQUEST.search(request)), fixed, history, read_scope)
+                                                         bool(_TELNET_REQUEST.search(request)), fixed, history, read_scope, version_intent)
 
     def read_scope(self, identifier):
         # Revocation must not turn a restricted request into a general project request.
@@ -250,6 +253,13 @@ class GlobalProjectCapabilities(AiCapabilityAdapter):
         operation = FAST_CAPABILITIES[name][0] if name in FAST_CAPABILITIES else params.get('capability_id')
         if operation and operation not in products:
             raise CapabilityError('source_forbidden', '此操作没有供全局会话调用的本机业务接口')
+        with self.owner.global_access.lock:
+            turn = self.owner.global_access.turns.get(identifier)
+        if turn and turn.version_intent:
+            intent = turn.version_intent
+            if (operation != 'device.version'
+                    or tuple(params.get('arguments', params).get('channel_ids', ())) != intent.channels):
+                raise CapabilityError('target_out_of_scope', '本次只允许核对原版本任务范围。')
         result = super().execute(identifier, name, params, stop, executor, review)
         if name == 'list_capabilities':
             result['capabilities'] = [row for row in result['capabilities'] if row['capability_id'] in products]
@@ -264,7 +274,11 @@ class GlobalProjectCapabilities(AiCapabilityAdapter):
                 session = self.owner.store.chat(identifier)
                 jobs = dict(session.get('qt_operator_jobs', {}))
                 jobs[result['job_id']] = '查询版本' if operation == 'device.version' else self.service.registry.get(operation).name
-                self.owner.store.update_chat(identifier, qt_operator_jobs=jobs, qt_global_job_root=self.owner.global_access.permission(session)[0],
-                    last_product_job=dict(job=result['job_id'], capability=operation,
-                                          channels=list(params.get('arguments', params).get('channel_ids', ()))))
+                channels = list(params.get('arguments', params).get('channel_ids', ()))
+                extra = {}
+                if operation == 'device.version' and turn:
+                    from src.services.qt_version_tasks import admitted
+                    extra['version_task'] = admitted(self.owner, session, turn, result['job_id'], channels)
+                self.owner.store.update_chat(identifier, qt_operator_jobs=jobs, qt_global_job_root=turn.root,
+                    last_product_job=dict(job=result['job_id'], capability=operation, channels=channels), **extra)
         return result

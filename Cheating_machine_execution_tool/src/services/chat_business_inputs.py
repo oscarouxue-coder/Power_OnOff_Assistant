@@ -27,12 +27,30 @@ ARGUMENT_LABELS = {'firmware_path': '固件路径', 'upgrade_type': '升级方�
                    'tasks': '测试项', 'channel_ids': '目标 DUT', 'settings': '设置'}
 ALIASES = dict(用户名='user', 账号='user', 密码='password', 样机IP='device_host',
                管理IP='device_host', 网卡IP='bind_ip', 源IP='bind_ip')
+PASSWORD_REPLY = '/本次密码 '
+_LOGIN_INPUT = re.compile(r'(?:密码|用户名|账号|口令|密钥|password|username|secret|user|api[_-]?key)\s*(?:[=：:]|是|为)', re.I)
+_PAUSE = re.compile(r'(?:暂时|先|暂)?(?:搁置|暂停|放一放|放一下|不查了|别查了|不填了|不补了|等等|等一下)(?:一下|原任务|本次查询|补参)?')
+_RESUME = ('恢复原任务', '继续原任务', '继续补充', '继续补参', '恢复查询', '继续原查询', '继续查询')
+_CANCEL = ('取消', '算了', '取消本次请求', '取消原任务', '取消原查询', '取消补参', '放弃本次请求')
+
+
+def is_login_input(text):
+    return bool(_LOGIN_INPUT.search(text) or text.lstrip().startswith((PREFIX, PASSWORD_REPLY)))
 
 
 def reply_control(text):
-    """Recognize an explicit target command or fresh version question while a form is open."""
+    """Only known commands and recognisable new questions leave the local form."""
+    if is_login_input(text):
+        return None
     if selection_command(text) or re.fullmatch(r'(?:请)?切换(?:到)?项目[^\r\n=]+', text.strip()):
         return 'switch', ()
+    if re.search(r'[=\r\n]', text):
+        return None
+    phrase = text.strip().rstrip('。！!')
+    if phrase in _CANCEL + _RESUME or _PAUSE.fullmatch(phrase):
+        return None
+    if re.match(r'^(?:改查|改为查询|换成查|改成查|改为检查|改为查看|改看)', phrase):
+        return 'replace', ()
     if '版本' in text and not re.search(r'[=\r\n]', text) and not text.lstrip().startswith('/'):
         from src.services.qt_global_project_access import project_dut_question
         from src.services.qt_native_business import local_business_request
@@ -40,6 +58,12 @@ def reply_control(text):
         request = local_business_request(question.text)
         if request and request[0] == 'query_device_version':
             return question.project_name, tuple(request[1])
+    if (not re.search(r'[:：]', phrase)
+            and not re.search(r'同一台|同一设备|沿用', phrase)
+            and (re.match(r'^(?:先别查了[，, ]*|先不查了[，, ]*|先放一放[，, ]*|先暂停[，, ]*)?'
+                          r'(?:请问|为什么|怎么|能否|是否|帮我|请帮我|先看|看一下|看看|查询|查看|检查|解释|插问|我想问|另外问)', phrase)
+                 or re.search(r'[\u4e00-\u9fff].*(?:[？?]|吗|呢)$', phrase))):
+        return 'question', ()
     return None
 
 
@@ -69,11 +93,17 @@ class InputRequest:
     save_binding: str = ''
     ready: bool = False
     waiting_cleanup: bool = False
+    paused: bool = False
     expires: float = field(default_factory=lambda: monotonic() + 900)
     deliveries: set = field(default_factory=set)
 
     def connection(self):
         return VersionConnectionInputs(tuple((n, key, v) for (n, key), v in self.overrides.items()))
+
+    @property
+    def wants_password(self):
+        return (not self.paused and not self.ready and self.authority.source == 'local'
+                and self.operation == 'device.version' and (0, 'password') in self.missing)
 
     def prompt(self):
         project = self.adapter.service.project_context
@@ -103,7 +133,7 @@ def remote_reply(platform, message, private, router=None):
     if not message.text.lstrip().startswith(PREFIX):
         # A labelled credential pasted into the original group must never become
         # a new model turn or a durable inbox item, even without the ticket.
-        if re.search(r'(?:Telnet\s*)?(?:密码|用户名|password|username)\s*[=：:]', message.text, re.I):
+        if _LOGIN_INPUT.search(message.text):
             with _directory_lock:
                 managers = tuple(set(_directory.values()))
             for manager in managers:
@@ -355,6 +385,11 @@ class BusinessInputs:
                 if control:
                     name, channels = control
                     if not channels:
+                        if name == 'question':
+                            self._pause(req)
+                        elif name == 'replace':
+                            self.discard(root)
+                            self.owner.message(req.session, 'assistant', '已结束原补充请求，按新要求处理。', 'question')
                         return False
                     project = req.adapter.service.project_context
                     if (req.operation == 'device.version' and (not name or project and name == project.identity.name)
@@ -371,15 +406,28 @@ class BusinessInputs:
                 text = parts[2]
             if not req or req.source.get('kind', 'local') != 'local':
                 return False
-            self._answer(req, text)
+            phrase = text.strip().rstrip('！!。')
+            if _PAUSE.fullmatch(phrase):
+                self._pause(req)
+            elif req.paused and phrase not in _CANCEL + _RESUME + ('继续', '填好了', '已填好', '已补齐'):
+                self.owner.message(req.session, 'assistant', '原请求已搁置。请回复“恢复原任务”后再补充，或回复“取消原任务”。', 'question')
+            else:
+                self._answer(req, text)
             return True
+
+    def _pause(self, req):
+        if req.paused or req.ready:
+            return
+        req.paused = True
+        self.owner.message(req.session, 'assistant', '已搁置待补充的请求。回复“恢复原任务”可重新核对后继续。', 'question')
 
     def _answer(self, req, text):
         if req.ready:
             return
         def reply(message):
             self.owner.message(req.session, 'assistant', message, 'question')
-        if text.strip() in ('取消', '算了', '取消本次请求'):
+        phrase = text.strip().rstrip('！!。')
+        if phrase in _CANCEL:
             self._remove(req)
             self.owner.store.update_chat(req.session, status='可继续')
             reply('已取消这次待补充的请求。')
@@ -389,7 +437,9 @@ class BusinessInputs:
             if req.source.get('kind') in ('feishu', 'dingtalk') and verify_project and not verify_project(
                     req.source, self.owner.store.chat(req.session)):
                 raise CapabilityError('project_forbidden', '原项目访问授权已取消。')
-            if self._turn(self.owner.store.chat(req.session)) != req.original_turn:
+            current_turn = self._turn(self.owner.store.chat(req.session))
+            resuming = req.paused and req.authority.source == 'local'
+            if current_turn != req.original_turn and not resuming:
                 raise CapabilityError('request_changed', '原请求已被替换，请为当前任务重新补充。')
             _refresh_targets(self.owner, req)
             self.checking.request = req
@@ -399,7 +449,13 @@ class BusinessInputs:
                 del self.checking.request
             if current != req.authority:
                 raise CapabilityError('authorization_changed', '会话权限或目标已变化，请重新发起业务。')
-            if text.strip() not in ('填好了', '已填好', '已补齐', '继续'):
+            if resuming:
+                if req.session in self.owner.running:
+                    reply('请等待当前回复结束再恢复原任务。')
+                    return
+                req.missing = self._missing(req)
+                req.original_turn, req.paused = current_turn, False
+            if phrase not in _RESUME + ('填好了', '已填好', '已补齐', '继续'):
                 self._parse(req, text)
             req.missing = self._missing(req)
             if req.missing:
@@ -440,6 +496,14 @@ class BusinessInputs:
 
     def _parse(self, req, text):
         # Parse locally. Values never pass through a language model or chat history.
+        if text.startswith(PASSWORD_REPLY):
+            value = json.loads(text[len(PASSWORD_REPLY):])
+            if (not req.wants_password or not isinstance(value, str) or not 1 <= len(value) <= 512
+                    or any(c in value for c in '\r\n\x00')):
+                raise ValueError('password field')
+            req.overrides[0, 'password'] = value
+            req.reused_fields = tuple(k for k in req.reused_fields if k != 'password')
+            return
         lines = [s.strip() for s in re.split(r'[\r\n]+', text.strip()) if s.strip()]
         remember = '记住到当前项目' in lines
         lines = [s for s in lines if s != '记住到当前项目']
@@ -489,12 +553,15 @@ class BusinessInputs:
             lines = [part for line in lines for part in re.split(delimiter, line, flags=re.I)]
         manual = set()
         for line in lines:
-            match = re.fullmatch(r'(.+?)\s*(?:[=：:]|是|为)\s*(.*)', line)
+            match = re.fullmatch(r'(.+?)\s*([=：:]|是|为)\s*(.*)', line)
             if len(req.missing) == 1 and next(iter(req.missing))[1] in ('table_path', 'firmware_path') and re.match(
                     r'^[A-Za-z]:[\\/]', line):
                 match = None
             if match:
-                label, value = match.groups()
+                label, separator, value = match.groups()
+                if separator in ('是', '为') and (value.endswith(('？', '?', '吗', '呢')) or
+                                                re.match(r'什么|哪个|哪一|多少|怎么|否', value)):
+                    raise ValueError('请明确字段值')
                 label = re.sub(r'\s+', '', label).casefold()
                 found = []
                 for pair, title in allowed.items():
@@ -509,6 +576,11 @@ class BusinessInputs:
                 pair = found[0]
             elif len(req.missing) == 1 and len(lines) == 1:
                 pair, value = next(iter(req.missing)), line
+                key = pair[1]
+                if (key not in ENDPOINTS and key != 'channel_ids'
+                        and not (key in ('table_path', 'firmware_path') and re.match(r'^(?:[A-Za-z]:[\\/]|\\\\)', line))
+                        and schema.get('properties', {}).get(key, {}).get('type', 'string') == 'string'):
+                    raise ValueError('请明确字段名')
             else:
                 raise ValueError('field')
             n, key = pair

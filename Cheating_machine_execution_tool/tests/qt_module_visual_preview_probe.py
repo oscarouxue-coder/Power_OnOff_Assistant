@@ -92,6 +92,7 @@ class ModuleVisualPreviewTests(unittest.TestCase):
                     self.assertEqual(header.height(), 40)
 
     def test_real_controls_and_fixture_match_in_both_layouts(self):
+        from src.ui.qt.serial_terminal_dialog import SerialTerminalDialog
         scope = install_qt_test_scope(self)
         apply_theme(scope.app)
         workbench = VisualPreview()
@@ -107,6 +108,9 @@ class ModuleVisualPreviewTests(unittest.TestCase):
         self.assertTrue(preview.isVisible())
         for index, (name, kind) in enumerate(MODULES):
             with self.subTest(module=name):
+                # The serial preview uses a factory that also supplies its log buffers.
+                if index == 0:
+                    kind = SerialTerminalDialog
                 preview.modules.setCurrentIndex(index)
                 before, after = (preview.versions.widget(n) for n in range(2))
                 self.assertIsInstance(before, kind)
@@ -139,9 +143,9 @@ class ModuleVisualPreviewTests(unittest.TestCase):
             self.assertIn('等待设备启动超时', after.results.toPlainText())
             self.assertEqual(after.password.echoMode(), QLineEdit.EchoMode.Password)
         elif index == 2:
-            self.assertEqual(after.tabs.count(), 6)
+            self.assertEqual(after.tabs.count(), 7)
             self.assertEqual(before.status.toPlainText(), after.status.toPlainText())
-            for tab in range(6):
+            for tab in range(after.tabs.count()):
                 after.tabs.setCurrentIndex(tab)
                 self.assertEqual(len(after.targets), 3)
             after.tabs.setCurrentIndex(0)

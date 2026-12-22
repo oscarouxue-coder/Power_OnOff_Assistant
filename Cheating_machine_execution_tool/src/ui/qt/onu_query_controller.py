@@ -5,6 +5,9 @@ from src.ui.qt.onu_query_dialog import OnuQueryDialog
 from src.ui.qt.theme import button, label
 
 
+_EXPLICIT_QUERIES = frozenset(('unregistered', 'registered', 'onu_type', 'dba', 'cleanup_query'))
+
+
 def confirm_onu_delete(parent, payload):
     dialog = QDialog(parent)
     dialog.setProperty('layoutRole', 'onu/delete-review')
@@ -49,8 +52,12 @@ class OnuQueryController:
             dialog.showNormal()
             dialog.raise_()
             dialog.activateWindow()
-        elif not any(key == identifier for key, _ in self.requests.values()):
+        elif not any(key == identifier for key, _, _ in self.requests.values()):
             self.submit(identifier, 'show', {})
+
+    def _scope_matches(self, identifier):
+        # The independent ONU window owns its target regardless of project selection.
+        return identifier == 'independent-onu' or self.workspace.window.selected_project == identifier
 
     def submit(self, identifier, action, arguments):
         if action == 'confirm_registration':
@@ -58,7 +65,7 @@ class OnuQueryController:
             return
         request = self.workspace.submit('onu_' + action, identifier, arguments)
         if request is not None:
-            self.requests[request] = (identifier, action)
+            self.requests[request] = (identifier, action, self.windows.get(identifier))
         elif action != 'poll' and identifier in self.windows:
             dialog = self.windows[identifier]
             dialog.set_busy(self.workspace.closing)
@@ -68,9 +75,9 @@ class OnuQueryController:
         entry = self.requests.pop(result.identifier, None)
         if entry is None:
             return False
-        identifier, action = entry
+        identifier, action, origin = entry
         dialog = self.windows.get(identifier)
-        if self.workspace.closing:
+        if self.workspace.closing or dialog is not origin:
             return True
         if result.error:
             if action != 'poll':
@@ -94,9 +101,9 @@ class OnuQueryController:
             self._confirm(identifier, dialog, payload)
             return True
         if action == 'prepare_delete':
-            accepted = (self.workspace.window.selected_project == identifier and confirm_onu_delete(dialog, payload))
+            accepted = self._scope_matches(identifier) and confirm_onu_delete(dialog, payload)
             if not self.workspace.closing and self.windows.get(identifier) is dialog:
-                if accepted and self.workspace.window.selected_project == identifier:
+                if accepted and self._scope_matches(identifier):
                     self.submit(identifier, 'delete', dict(token=dialog.token, confirmation=payload['confirmation']))
                 else:
                     self.submit(identifier, 'cancel', dict(token=dialog.token))
@@ -107,6 +114,9 @@ class OnuQueryController:
             return True
         if action in ('execute', 'register', 'delete', 'stop', 'save_olt', 'poll'):
             dialog.apply_job(payload)
+        # Only the submission receipt may fold the panel. Polling preserves manual changes.
+        if action == 'execute' and payload.get('job') and payload.get('action') in _EXPLICIT_QUERIES:
+            dialog.profile_toggle.setChecked(False)
         if action != 'poll':
             dialog.set_busy(False)
         if action == 'save_profile':
@@ -122,7 +132,7 @@ class OnuQueryController:
         return True
 
     def _confirm_save(self, identifier, dialog, payload):
-        if self.workspace.window.selected_project != identifier or dialog.family.currentText() != payload['family']:
+        if not self._scope_matches(identifier) or dialog.family.currentText() != payload['family']:
             return
         dialog.set_busy(True)
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
@@ -131,22 +141,23 @@ class OnuQueryController:
         answer = confirmation.exec()
         confirmation.deleteLater()
         if not self.workspace.closing and self.windows.get(identifier) is dialog:
-            accepted = answer == yes and self.workspace.window.selected_project == identifier
+            accepted = (answer == yes and self._scope_matches(identifier)
+                        and dialog.family.currentText() == payload['family'])
             self.submit(identifier, 'save_olt', dict(token=dialog.token, registration_job=payload['registration_job'],
                                                     accepted=accepted))
 
     def _confirm_registration(self, identifier, arguments):
         dialog = self.windows.get(identifier)
-        if dialog is None or self.workspace.closing:
+        if dialog is None or self.workspace.closing or arguments['token'] != dialog.token:
             return
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
         answer = no
-        if self.workspace.window.selected_project == identifier:
+        if self._scope_matches(identifier):
             payload = dialog._registration_preview
             answer = QMessageBox.question(dialog, '确认注册 ONU', payload['summary'], yes | no, no)
         if self.workspace.closing or self.windows.get(identifier) is not dialog:
             return
-        if answer == yes and self.workspace.window.selected_project == identifier:
+        if answer == yes and self._scope_matches(identifier):
             dialog.registration_submitted()
             self.submit(identifier, 'register', arguments)
         else:
@@ -155,12 +166,12 @@ class OnuQueryController:
     def _confirm(self, identifier, dialog, payload):
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
         answer = no
-        if self.workspace.window.selected_project == identifier:
+        if self._scope_matches(identifier):
             answer = QMessageBox.question(dialog, '确认 OLT 查询范围', payload['summary'], yes | no, no)
         if self.workspace.closing or self.windows.get(identifier) is not dialog:
             return
         values = dict(token=dialog.token)
-        if answer == yes and self.workspace.window.selected_project == identifier:
+        if answer == yes and self._scope_matches(identifier):
             self.submit(identifier, 'execute', dict(values, confirmation=payload['confirmation']))
         else:
             self.submit(identifier, 'cancel', values)
@@ -191,7 +202,7 @@ class OnuQueryController:
                 dialog.close()
 
     def poll(self):
-        pending = {identifier for identifier, _ in self.requests.values()}
+        pending = {identifier for identifier, _, _ in self.requests.values()}
         for identifier, dialog in tuple(self.windows.items()):
             if identifier not in pending and not dialog.busy:
                 self.submit(identifier, 'poll', dict(token=dialog.token))

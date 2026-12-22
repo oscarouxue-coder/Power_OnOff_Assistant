@@ -14,6 +14,7 @@ from src.core.dut_wifi_config import query_wifi_status
 from src.core.ubus_enable_telnet import query_telnet_status
 from src.core.ubus_http_client import UbusHttpClient
 from src.models.dut_config_models import (
+    DUT_WIFI_BANDS,
     DutAdvancedQueryResult,
     DutTelnetEnableRequest,
     DutTelnetStatus,
@@ -43,7 +44,7 @@ class _DutStatusQueryCancelled(RuntimeError):
 
 
 def _validate_query(feature: str, line_index: str, ssid_index: str) -> tuple[str, ...]:
-    if feature not in {"telnet", "voice", "tr069", "wifi_2g", "wifi_5g"}:
+    if feature not in {"telnet", "voice", "tr069", *DUT_WIFI_BANDS}:
         return (f"不支持的DUT状态查询类型：{feature}",)
     if feature == "voice":
         try:
@@ -52,7 +53,7 @@ def _validate_query(feature: str, line_index: str, ssid_index: str) -> tuple[str
                 raise ValueError
         except (TypeError, ValueError):
             return (f"语音线路索引必须为 1–8：{line_index}",)
-    if feature in {"wifi_2g", "wifi_5g"}:
+    if feature in DUT_WIFI_BANDS:
         try:
             value = int(ssid_index)
             if not 1 <= value <= 8:
@@ -80,7 +81,7 @@ def run_single_dut_status_query(
     label = request.channel or request.vlan or request.device_host or "DUT"
     feature_label = {
         "telnet": "Telnet查询", "voice": "语音查询", "tr069": "TR069查询",
-        "wifi_2g": "2.4G WiFi查询", "wifi_5g": "5G WiFi查询",
+        **{key: f"{band} WiFi查询" for key, band in DUT_WIFI_BANDS.items()},
     }.get(feature, feature)
 
     def emit(message: str) -> None:
@@ -160,8 +161,8 @@ def run_single_dut_status_query(
                 if query_fn is not None:
                     if feature == "voice":
                         settings = query_fn(client, session_id, line_index, on_log=emit)
-                    elif feature in {"wifi_2g", "wifi_5g"}:
-                        band = "2.4G" if feature == "wifi_2g" else "5G"
+                    elif feature in DUT_WIFI_BANDS:
+                        band = DUT_WIFI_BANDS[feature]
                         settings = query_fn(
                             client, session_id, band, ssid_index, on_log=emit
                         )
@@ -182,7 +183,7 @@ def run_single_dut_status_query(
                 elif feature == "tr069":
                     settings = query_tr069_status(client, session_id, on_log=emit)
                 else:
-                    band = "2.4G" if feature == "wifi_2g" else "5G"
+                    band = DUT_WIFI_BANDS[feature]
                     settings = query_wifi_status(
                         client,
                         session_id,
@@ -195,11 +196,12 @@ def run_single_dut_status_query(
                     "telnet": DutTelnetStatus,
                     "voice": DutVoiceSettings,
                     "tr069": DutTr069Settings,
-                    "wifi_2g": DutWifiSettings,
-                    "wifi_5g": DutWifiSettings,
+                    **dict.fromkeys(DUT_WIFI_BANDS, DutWifiSettings),
                 }[feature]
                 if not isinstance(settings, expected_type):
                     raise TypeError(f"{feature_label}返回了不匹配的状态类型")
+                if feature == "wifi_6g" and (settings.band != "6G" or settings.ssid_index != ssid_index):
+                    raise ValueError("6G WiFi 查询频段或 SSID 索引不匹配")
                 message = f"{feature_label}成功"
                 emit(f"成功：{message}")
                 return DutAdvancedQueryResult(

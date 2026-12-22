@@ -3,10 +3,10 @@ from datetime import datetime
 
 from src.ui.qt.typography import set_sized_style
 from src.ui.qt.layout_preferences import SplitterLayout, layout_store
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QHBoxLayout, QLineEdit, QMainWindow, QMenu,
-    QSplitter, QStackedWidget, QToolBar, QToolButton, QTreeView, QVBoxLayout, QWidget)
+    QSplitter, QStackedWidget, QStyleOptionViewItem, QToolBar, QToolButton, QTreeView, QVBoxLayout, QWidget)
 from src.services.workbench_guidance import project_captions
 from src.models.workbench_presentation import LogView, matches_project_filter
 from src.ui.qt.blocker_review import FeedbackStatusBar
@@ -20,9 +20,27 @@ from src.ui.qt.theme import BRAND, GAP, V13_PALETTE, WORKBENCH_QSS, TreeRowHighl
 
 class ProjectNavigationDelegate(TreeRowHighlight):
     monitor_role = Qt.ItemDataRole.UserRole + 2
+    attention_role = Qt.ItemDataRole.UserRole + 4
 
     def paint(self, painter, option, index):
-        super().paint(painter, option, index)
+        count = index.data(self.attention_role)
+        if count:
+            caption = str(count) if count < 100 else '99+'
+            width = max(20, option.fontMetrics.horizontalAdvance(caption) + 10)
+            reserved = QStyleOptionViewItem(option)
+            reserved.rect.adjust(0, 0, -width - 4, 0)
+            super().paint(painter, option, index, content=reserved)
+            rect = QRectF(option.rect.right() - width - 3, option.rect.center().y() - 9, width, 18)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor('#FFE0DE'))
+            painter.drawRoundedRect(rect, 9, 9)
+            painter.setPen(QColor(V13_PALETTE.error.text))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, caption)
+            painter.restore()
+        else:
+            super().paint(painter, option, index)
         if not index.data(self.monitor_role):
             return
         # Center the badge inside the existing project indentation, before the status icon.
@@ -39,6 +57,30 @@ class ProjectNavigationDelegate(TreeRowHighlight):
         painter.setPen(QColor(V13_PALETTE.navigation))
         painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, 'AI')
         painter.restore()
+
+
+class _UpdateBadge(QWidget):
+    """Paint in the menu button's existing padding without taking clicks or layout space."""
+
+    def __init__(self, control):
+        super().__init__(control)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFixedSize(8, 8)
+        self.hide()
+        control.installEventFilter(self)
+
+    def eventFilter(self, control, event):
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self.move(control.width() - self.width() - 2, 2)
+        return False
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(V13_PALETTE.brand).lighter(170))
+        painter.drawEllipse(QRectF(self.rect()))
+        painter.end()
 
 
 class MainWindow(QMainWindow):
@@ -61,6 +103,15 @@ class MainWindow(QMainWindow):
         self._last_log_height = 180
         self._layout_store = layout_store(self)
         self.setStatusBar(FeedbackStatusBar(self))
+        self._last_refresh = ''
+        self.refresh_warning = label('', parent=self.statusBar())
+        self.refresh_warning.setTextFormat(Qt.TextFormat.PlainText)
+        self.refresh_warning.setStyleSheet(f'color: {V13_PALETTE.error.text};')
+        self.refresh_icon = label('', parent=self.statusBar())
+        self.refresh_icon.setPixmap(semantic_icon('warning', V13_PALETTE.error.text).pixmap(15, 15))
+        for widget in (self.refresh_icon, self.refresh_warning):
+            self.statusBar().addPermanentWidget(widget)
+            widget.hide()
         self.project_status = label('', 'muted')
         self.statusBar().addPermanentWidget(self.project_status)
         header = QWidget(self)
@@ -107,11 +158,10 @@ class MainWindow(QMainWindow):
         self.mode_label = label('演示模式 · 未连接硬件' if demo else '正在加载工作区')
         self.mode_label.setStyleSheet('QLabel { color: #FDE68A; padding: 0 10px; font-weight: 600; }')
         self._mode_action = toolbar.addWidget(self.mode_label)
+        self.resource_group = toolbar.addSeparator()
         self.resource_refresh_action = toolbar.addAction('刷新串口/网卡')
         self.resource_refresh_action.setEnabled(False)
         self.resource_refresh_action.setToolTip('只读刷新本机串口和网卡候选')
-        self.ai_chat_action = toolbar.addAction('Ai助手')
-        self.ai_chat_action.setEnabled(False)
         self.device_tools_menu = QMenu('独立工具', toolbar)
         self.device_tool_actions = [self.device_tools_menu.addAction(semantic_icon(icon), title)
                                     for title, icon in TOOL_ITEMS]
@@ -123,6 +173,10 @@ class MainWindow(QMainWindow):
         self.device_tools_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.devices_action = toolbar.addAction('设备管理')
         self.devices_action.setEnabled(False)
+        toolbar.addSeparator()
+        self.ai_chat_action = toolbar.addAction('Ai助手')
+        self.ai_chat_action.setEnabled(False)
+        toolbar.addSeparator()
         settings = QMenu('全局设置', toolbar)
         self.settings_action = settings.menuAction()
         self.settings_action.setEnabled(False)
@@ -137,7 +191,7 @@ class MainWindow(QMainWindow):
             collapse.setIcon(semantic_icon('navigation', '#DDECEF', on_dark=True))
             for action, symbol in ((self.resource_refresh_action, 'refresh'),
                                    (self.ai_chat_action, 'chat'),
-                                   (self.device_tools_action, 'grid'),
+                                    (self.device_tools_action, 'toolbox'),
                                    (self.devices_action, 'devices')):
                 action.setIcon(semantic_icon(symbol, '#DDECEF', on_dark=True))
                 control = toolbar.widgetForAction(action)
@@ -170,7 +224,7 @@ class MainWindow(QMainWindow):
         self.overview_button = button('▦  总览工作台', self.show_all_projects)
         if refreshed:
             self.overview_button.setText('总览工作台')
-            self.overview_button.setIcon(semantic_icon('grid', '#DDECEF', on_dark=True))
+            self.overview_button.setIcon(semantic_icon('dashboard', '#DDECEF', on_dark=True))
             self.overview_button.setAccessibleName('总览工作台')
         self.overview_button.setCheckable(True)
         self.overview_button.setChecked(True)
@@ -208,6 +262,7 @@ class MainWindow(QMainWindow):
             control.setEnabled(control is self.templates_button)
             shortcuts.addWidget(control, index // 2, index % 2)
         side_layout.addLayout(shortcuts)
+        self._update_badges = (_UpdateBadge(self.settings_button), _UpdateBadge(self.sidebar_settings_button))
         self.horizontal.addWidget(self.sidebar)
         content = QWidget()
         content_layout = QVBoxLayout(content)
@@ -217,6 +272,7 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.dashboard = Dashboard(refreshed=refreshed)
         self.detail = ProjectDetail(refreshed=refreshed)
+        self.project_context_updated.connect(self._sync_channel_snapshots)
         self.templates_page = ProjectTemplatesPage()
         self.pages.addWidget(self.dashboard)
         self.pages.addWidget(self.detail)
@@ -240,6 +296,15 @@ class MainWindow(QMainWindow):
         self.logs.expanded_changed.connect(self._log_expanded)
         content_layout.addWidget(self.vertical, 1)
         self.horizontal.addWidget(content)
+        self._sidebar_width = 220
+        self._slide_clip = QWidget(self.horizontal.parentWidget())
+        self._slide_clip.setObjectName('SidebarSlide')
+        self._slide_clip.hide()
+        self._slide = label('', parent=self._slide_clip)
+        self._sidebar_animation = QPropertyAnimation(self._slide, b'pos', self)
+        self._sidebar_animation.setDuration(180)
+        self._sidebar_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._sidebar_animation.finished.connect(self._finish_slide)
         self.horizontal.setStretchFactor(0, 0)
         self.horizontal.setStretchFactor(1, 1)
         self.horizontal.setSizes((220, 1380))
@@ -261,6 +326,29 @@ class MainWindow(QMainWindow):
     def set_mode_message(self, text):
         self.mode_label.setText(text)
         self._mode_action.setVisible(bool(text))
+
+    def set_update_badge(self, visible: bool, version: str = ''):
+        assert_gui_thread()
+        notice = f'发现 DUTPilot 新版本 {version}'.rstrip() if visible else ''
+        self.settings_action.setToolTip(notice or self.settings_action.text())
+        self.sidebar_settings_button.setToolTip(notice)
+        for badge in self._update_badges:
+            badge.parentWidget().setAccessibleDescription(notice)
+            badge.setVisible(visible)
+
+    def set_refresh_status(self, error):
+        if not error:
+            self._last_refresh = datetime.now().strftime('%H:%M:%S')
+        elif self.refresh_warning.isHidden():
+            suffix = f' · 上次更新 {self._last_refresh}' if self._last_refresh else ''
+            self.refresh_warning.setText('项目状态未更新' + suffix)
+        self.refresh_warning.setToolTip(str(error or ''))
+        self.refresh_warning.setVisible(bool(error))
+        self.refresh_icon.setVisible(bool(error))
+
+    def follow_admitted_run(self, project_id, run_id):
+        if self.selected_project == project_id and self.pages.currentWidget() is self.detail:
+            self.detail.follow_admitted_run(project_id, run_id)
 
     def _record_metric_detail_open(self, project, title, has_records):
         result = '已显示记录' if has_records else '暂无可显示的记录'
@@ -334,6 +422,8 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, '_layout_timer'):
+            if not self._slide_clip.isHidden():
+                self._finish_slide()
             if self._refreshed:
                 self._set_compact(event.size().width() < 1000 and event.size().height() < 650)
             self._layout_timer.start(0)
@@ -379,12 +469,20 @@ class MainWindow(QMainWindow):
                 self.show_dashboard()
             else:
                 self._show_project_context(project)
+        else:
+            self._sync_channel_snapshots()
         if hasattr(self, '_layout_timer'):
             self._layout_timer.start(0)
+
+    def _sync_channel_snapshots(self):
+        self.detail.sync_channel_snapshots(self.projects, self.selected_project)
 
     @staticmethod
     def _set_navigation_status(item, project):
         description = project.state_text + ' · ' + project.test_type
+        if project.attention_count:
+            description += f' · 当前异常 {project.attention_count} 项'
+        item.setData(project.attention_count, ProjectNavigationDelegate.attention_role)
         if project.display_name:
             description += ' · ' + project.directory
         if project.ai_monitor_enabled:
@@ -400,7 +498,8 @@ class MainWindow(QMainWindow):
             group.append(project)
         groups = (running, other)
         structure = tuple(tuple(p.project_id for p in group) for group in groups)
-        attributes = {p.project_id: (p.caption, p.state, p.state_text, p.test_type, p.ai_monitor_enabled, p.dut) for p in projects}
+        attributes = {p.project_id: (p.caption, p.state, p.state_text, p.test_type, p.ai_monitor_enabled,
+                                     p.dut, p.attention_count) for p in projects}
         if self._navigation_structure == structure:
             if attributes != self._navigation_attributes:
                 for group_index, group in enumerate(groups):
@@ -483,10 +582,11 @@ class MainWindow(QMainWindow):
 
     def select_project(self, identifier):
         assert_gui_thread()
+        self._finish_slide()
         project = next((project for project in self.projects if project.project_id == identifier), None)
         if project is None:
             return
-        if not self._show_project_context(project):
+        if not self._show_project_context(project, entering=self.selected_project != identifier):
             return
         self._layout_timer.start(0)
         for group_row in range(self.navigation_model.rowCount()):
@@ -496,10 +596,10 @@ class MainWindow(QMainWindow):
                 if item.data(Qt.ItemDataRole.UserRole) == identifier:
                     self.navigation.setCurrentIndex(item.index())
 
-    def _show_project_context(self, project):
+    def _show_project_context(self, project, *, entering=False):
         self.selected_project = ''
         try:
-            self.detail.set_project(project)
+            self.detail.set_project(project, entering=entering)
             self.logs.set_scope(project.project_id, project.name, project.run_id,
                                 tuple(channel.number for channel in project.channels if channel.selected))
             self.pages.setCurrentWidget(self.detail)
@@ -549,12 +649,43 @@ class MainWindow(QMainWindow):
 
     def toggle_sidebar(self):
         self._user_sidebar = True
-        self._set_sidebar_visible(self.sidebar.isHidden())
+        opening = self.sidebar.isHidden()
+        self._finish_slide()
+        if not self.isVisible() or not self._refreshed:
+            self._set_sidebar_visible(opening)
+            return
+        if opening:
+            self._set_sidebar_visible(True)
+        # Animate only a transient copy. The splitter and its saved ratio change once.
+        rect = self.sidebar.rect()
+        self._slide_clip.move(self.sidebar.mapTo(self._slide_clip.parentWidget(), QPoint()))
+        self._slide_clip.resize(rect.size())
+        self._slide_clip.setStyleSheet(
+            f'QWidget#SidebarSlide {{background: {V13_PALETTE.background};}}' if opening else '')
+        origin, outside = QPoint(), QPoint(-rect.width(), 0)
+        self._slide.resize(rect.size())
+        self._slide.setPixmap(self.sidebar.grab())
+        if not opening:
+            self._set_sidebar_visible(False)
+        self._slide.move(outside if opening else origin)
+        self._slide_clip.raise_()
+        self._slide_clip.show()
+        self._sidebar_animation.setStartValue(self._slide.pos())
+        self._sidebar_animation.setEndValue(origin if opening else outside)
+        self._sidebar_animation.start()
+
+    def _finish_slide(self):
+        self._sidebar_animation.stop()
+        self._slide_clip.hide()
+        self._slide.clear()
 
     def _set_sidebar_visible(self, visible):
+        if not visible and not self.sidebar.isHidden() and self.horizontal.sizes()[0] > 0:
+            self._sidebar_width = self.horizontal.sizes()[0]
         self.sidebar.setVisible(visible)
         if visible:
-            self.horizontal.setSizes((220, max(300, self.width() - 220)))
+            self.horizontal.setSizes((self._sidebar_width, max(300, self.horizontal.width() -
+                                      self.horizontal.handleWidth() - self._sidebar_width)))
 
     def _log_expanded(self, expanded):
         if not self._applying_compact:

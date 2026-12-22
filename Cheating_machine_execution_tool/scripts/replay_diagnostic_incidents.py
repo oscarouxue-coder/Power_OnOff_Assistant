@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def selected_model():
+def selected_model(*, deepseek=False):
     from src.core.ai_credentials import WindowsCredentialCipher
     from src.models.ai_diagnostics import ProviderProfile
     from src.services.ai_store import canonical_url
@@ -19,9 +19,18 @@ def selected_model():
     def read(db, sql, args=()):
         with closing(sqlite3.connect((workspace / db / 'diagnostics.sqlite3').as_uri() + '?mode=ro', uri=True)) as conn:
             return conn.execute(sql, args).fetchone()
-    selection = read('power-setup-ai', "SELECT payload FROM settings WHERE name='selected_profile'")
-    row = selection and read('models', 'SELECT payload,binding,credential FROM profiles WHERE id=?',
-                             (json.loads(selection[0]),))
+    if deepseek:
+        with closing(sqlite3.connect((workspace / 'models' / 'diagnostics.sqlite3').as_uri() + '?mode=ro', uri=True)) as conn:
+            matches = [item for item in conn.execute('SELECT payload,binding,credential FROM profiles')
+                       if item[2] and json.loads(item[0]).get('model') == 'deepseek-flash'
+                       and json.loads(item[0]).get('base_url', '').rstrip('/') == 'https://api.deepseek.com']
+        if len(matches) != 1:
+            raise ValueError('需要唯一的已配置 DeepSeek Flash 官方连接')
+        row = matches[0]
+    else:
+        selection = read('power-setup-ai', "SELECT payload FROM settings WHERE name='selected_profile'")
+        row = selection and read('models', 'SELECT payload,binding,credential FROM profiles WHERE id=?',
+                                 (json.loads(selection[0]),))
     if not row or not row[2]:
         raise ValueError('本机未选择有凭据的原生模型')
     profile = ProviderProfile(**json.loads(row[0]))

@@ -96,10 +96,63 @@ class QtDutVoiceTr069Tests(unittest.TestCase):
         self.assertTrue(self.management.clients[-1].closed)
         self.assert_private(settings.auth_password)
 
+    def test_empty_actions_and_bad_selected_values_are_rejected_before_dispatch(self):
+        for feature, values in (
+            ('voice', {'line_index': '2', 'auth_username': ' ', 'codecs': [''] * 5}),
+            ('voice', {'proxy_port': '65536'}),
+            ('voice', {'auth_password': '********'}),
+            ('voice', {'codecs': ['G.729']}),
+            ('tr069', {'acs_url': '', 'manual_inform': True}),
+            ('tr069', {'periodic_inform_interval': '0'}),
+            ('tr069', {'acs_url': 'not-a-url'}),
+        ):
+            with self.subTest(feature=feature, fields=values), self.assertRaises(CapabilityError):
+                self.preview(feature, values)
+        self.assertFalse(self.management.network_calls)
+        self.assertFalse(self.management.clients)
+
+    def test_sparse_voice_direct_write_skips_empty_groups_and_keeps_codec_positions(self):
+        confirmation = self.preview('voice', {'account_enabled': False, 'auth_password': '',
+            'proxy_port': ' ', 'codecs': ['', 'G.729', '', '', 'G.722']})
+        self.assertIn('SIP 账号=关闭', confirmation['summary'])
+        self.assertIn('编码 5=G.722', confirmation['summary'])
+        self.assertNotIn('代理端口', confirmation['summary'])
+        pending = self.execution.dut.pending[-1]
+        self.assertEqual(pending['advanced'][0].write_fields, {'account_enabled', 'codec_2', 'codec_5'})
+        recorded = self.execution.dut.voice_tr069.recorded(pending)
+        self.assertEqual(recorded['voice']['settings'], {'account_enabled': False,
+                         'codec_2': 'G.729', 'codec_5': 'G.722'})
+        self.execute(confirmation)
+        self.assertEqual(self.finish()['state'], 'succeeded')
+        calls = self.management.clients[-1].calls
+        self.assertEqual([c[0] for c in calls], ['set', 'call', 'get'])
+        self.assertTrue(calls[0][2].endswith('.SIP.Client.2.'))
+        self.assertEqual(calls[0][3], {'Enable': '0'})
+        self.assertEqual([item['addr'].rsplit('.', 2)[1] for item in calls[1][4]['paths']], ['2', '5'])
+
+    def test_voice_common_fields_keep_false_and_individual_codecs_and_intersect_choices(self):
+        first = self.voice(account_enabled=False, auth_password='********',
+                           supported_dtmf_methods=('SIPINFO', 'RFC2833'), supported_codecs=('G.729',))
+        second = replace(first, display_name='2002', codecs=('G.729', 'G.722', 'G.729', 'G.729', 'G.729'),
+                         supported_dtmf_methods=('SIPINFO',), supported_codecs=('G.729', 'G.722'))
+        with patch('src.services.dut_status_query_service.query_voice_status', side_effect=[first, second]):
+            self.execute(self.preview('voice', channel_ids=(1, 7)))
+            state = self.finish()
+        query = state['voice_tr069_queries']['voice']
+        self.assertTrue(query['all_succeeded'])
+        self.assertNotIn('display_name', query['settings'])
+        self.assertNotIn('auth_password', query['settings'])
+        self.assertIs(query['settings']['account_enabled'], False)
+        self.assertEqual(query['settings']['codecs'], ['G.729', '', 'G.729', 'G.729', 'G.729'])
+        self.assertEqual(query['choices']['dtmf_method'], ('SIPINFO',))
+        self.assertEqual(query['choices']['codecs'], ('G.729',))
+        with self.assertRaises(CapabilityError):
+            self.preview('voice', {'dtmf_method': 'RFC2833'}, query_id=query['query_id'], channel_ids=(1, 7))
+
     def test_tr069_query_capabilities_filter_original_payload_and_inform(self):
         self.execute(self.preview('tr069'))
         query = self.finish()['voice_tr069_queries']['tr069']
-        self.assertFalse(query['settings']['manual_inform'])
+        self.assertNotIn('manual_inform', query['settings'])
         self.assert_private(query['settings']['acs_password'], query['settings']['connection_request_password'])
         settings = DutTr069Settings(acs_url='https://acs.example.test/acs', acs_password='fixture-acs-write-secret',
                                     connection_request_password='fixture-request-write-secret')
@@ -115,7 +168,48 @@ class QtDutVoiceTr069Tests(unittest.TestCase):
         self.assertFalse(any(c[0] == 'call' for c in calls))
         self.assert_private(settings.acs_password, settings.connection_request_password)
 
+    def test_tr069_query_filters_different_values_unknown_switches_and_unsupported_fields(self):
+        first = DutTr069Settings(acs_url='http://a.example.test', acs_password='●●●●',
+            periodic_inform_enabled=False, connection_request_enabled=None, supported_fields=(
+                'acs_url', 'acs_password', 'periodic_inform_enabled', 'connection_request_enabled', 'certificate_enabled'))
+        second = replace(first, acs_url='http://b.example.test', supported_fields=first.supported_fields[:-1])
+        with patch('src.services.dut_status_query_service.query_tr069_status', side_effect=[first, second]):
+            self.execute(self.preview('tr069', channel_ids=(1, 7)))
+            query = self.finish()['voice_tr069_queries']['tr069']
+        self.assertEqual(query['settings'], {'periodic_inform_enabled': False})
+        self.assertEqual(query['supported_fields'], second.supported_fields)
+        self.execute(self.preview('tr069', {**query['settings'], 'acs_url': '', 'certificate_enabled': True},
+                                  query_id=query['query_id'], channel_ids=(1, 7)))
+        self.assertEqual(self.finish()['state'], 'succeeded')
+        for client in self.management.clients[-2:]:
+            self.assertEqual(client.management_values, {'PeriodicInformEnable': False})
+
+    def test_tr069_empty_report_is_not_unrestricted_and_failed_query_allows_fresh_input(self):
+        self.management.reported_fields.clear()
+        self.execute(self.preview('tr069'))
+        query = self.finish()['voice_tr069_queries']['tr069']
+        self.assertEqual(query['settings'], {})
+        with self.assertRaises(CapabilityError):
+            self.preview('tr069', {'certificate_enabled': False}, query_id=query['query_id'])
+        self.management.failure = True
+        self.execute(self.preview('tr069'))
+        failure = self.finish()['voice_tr069_queries']['tr069']
+        self.assertIsNone(failure['settings'])
+        self.management.failure = False
+        with self.assertRaises(CapabilityError):
+            self.preview('tr069', {'certificate_enabled': False}, query_id=failure['query_id'])
+        self.execute(self.preview('tr069', {'certificate_enabled': False}))
+        self.assertEqual(self.finish()['state'], 'succeeded')
+        self.assertEqual(self.management.clients[-1].management_values, {'X_SDMC_CertificateEnable': False})
+
+    def test_direct_manual_inform_requires_live_support_before_writing(self):
+        self.execute(self.preview('tr069', {'acs_url': 'http://acs.example.test', 'manual_inform': True}))
+        status = self.finish()
+        self.assertFalse(status['rows'][0]['ok'])
+        self.assertEqual([c[0] for c in self.management.clients[-1].calls], ['get'])
+
     def test_tr069_manual_inform_failure_is_unknown_after_write(self):
+        self.management.reported_fields['X_SDMC_ManualInformStage'] = '3_finish_inform'
         self.management.inform_result = 'unexpected-failure-code'
         settings = DutTr069Settings(acs_url='https://acs.example.test/acs', manual_inform=True)
         self.execute(self.preview('tr069', settings))
@@ -127,6 +221,7 @@ class QtDutVoiceTr069Tests(unittest.TestCase):
         self.assertEqual(trigger[0][4]['path'], MANUAL_INFORM_STAGE_PATH)
 
     def test_tr069_manual_inform_stop_keeps_worker_until_safe_point(self):
+        self.management.reported_fields['X_SDMC_ManualInformStage'] = '3_finish_inform'
         self.management.release_inform.clear()
         settings = DutTr069Settings(acs_url='https://acs.example.test/acs', manual_inform=True)
         self.execute(self.preview('tr069', settings))

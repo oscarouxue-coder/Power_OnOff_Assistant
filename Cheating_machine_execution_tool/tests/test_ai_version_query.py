@@ -70,6 +70,8 @@ class VersionQueryTests(unittest.TestCase):
     stop_services = fixture.ConversationTests.stop_services
 
     def setUp(self):
+        from qt_execution_fakes import install_native_fixture_locks
+        install_native_fixture_locks(self)
         fixture.ConversationTests.setUp(self)
         self.targets = tuple(replace(TARGET, channel=n, port="COM" + str(n), bind_ip="192.168.1." + str(20+n)) for n in (1, 2, 3))
         self.diag.configure(self.profile, self.targets)

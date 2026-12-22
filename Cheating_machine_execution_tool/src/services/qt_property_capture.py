@@ -4,7 +4,7 @@ from pathlib import Path
 import uuid
 
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
-from src.models.property_consistency import require_ubus_credentials
+from src.services.property_consistency_config import load_property_login
 from src.services.capability_jobs import TERMINAL
 from src.services.property_consistency_history import PropertyHistory
 from src.services.property_consistency_run import capture_baseline_rows, pretest_pairs
@@ -46,7 +46,7 @@ class QtPropertyCapture:
             raise CapabilityError('configuration_changed', '请重新加载并保存检测项配置')
         try:
             settings, pairs = pretest_pairs(self._directory())
-            require_ubus_credentials(settings)
+            load_property_login(self._directory(), settings)
         except (OSError, ValueError) as error:
             raise CapabilityError('configuration_incomplete', str(error)) from None
         if not pairs:

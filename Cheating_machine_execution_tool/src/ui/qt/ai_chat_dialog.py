@@ -8,9 +8,10 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from src.models.ai_conversation import timestamp
 from src.models.ai_session_scope import dut_label, dut_labels
 from src.services.ai_chat_targets import selection_command
+from src.services.chat_business_inputs import is_login_input, reply_control
 from src.models.ai_permissions import PERMISSION_LABELS
 from src.models.qt_ai_chat import ChatContextUsageView, ChatMessageView, ChatOperationReview, is_model_identity_question
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit, QListWidget, QListWidgetItem,
     QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter, QToolButton, QTreeWidget,
     QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
@@ -18,7 +19,7 @@ from src.ui.qt.ai_session_manager_dialog import AiSessionManagerDialog, display_
 from src.ui.qt.ai_approval_card import AiApprovalCard
 from src.ui.qt.ai_chat_transcript import AiChatComposer, AiChatStatusLabel, AiChatTranscript
 from src.ui.qt.blocker_review import FeedbackText, ReviewFeedback
-from src.ui.qt.showcase_components import ModuleHeader, semantic_icon
+from src.ui.qt.showcase_components import ModuleHeader, configure_password_field, semantic_icon
 from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.table_sorting import SortableTreeItem
 from src.ui.qt.theme import BACKGROUND, BORDER, SURFACE, V13_PALETTE, BusyButtonAppearance, button, card, label
@@ -241,7 +242,7 @@ class AiChatDialog(QDialog):
         self.new_button.clicked.connect(lambda: self._new('ai_chat_new'))
         side_layout.addWidget(self.new_button)
         self._busy_appearance = BusyButtonAppearance(self)
-        self.monitor_button = button('实时诊断与监控')
+        self.monitor_button = button('实时监控与诊断')
         self.monitor_button.clicked.connect(lambda: self._submit('ai_chat_monitor_settings'))
         side_layout.addWidget(self.monitor_button)
         self.monitor_status = FeedbackText()
@@ -319,6 +320,20 @@ class AiChatDialog(QDialog):
         self.analysis_button.hide()
         self.analysis_button.clicked.connect(self._insert_analysis)
         body.addWidget(self.analysis_button)
+        self.password_row = QWidget(content)
+        password_layout = QHBoxLayout(self.password_row)
+        password_layout.setContentsMargins(0, 0, 0, 0)
+        password_layout.setSpacing(8)
+        self.business_password = configure_password_field(QLineEdit(self.password_row))
+        self.business_password.setAccessibleName('本次查询的 Telnet 密码')
+        self.business_password.setPlaceholderText('Telnet 密码（默认仅本次）')
+        self.business_password.installEventFilter(self)
+        self.submit_password_button = button('提交密码', self._submit_password)
+        self.submit_password_button.setAutoDefault(False)
+        password_layout.addWidget(self.business_password, 1)
+        password_layout.addWidget(self.submit_password_button)
+        body.addWidget(self.password_row)
+        self.password_row.hide()
         body.addWidget(self.composer)
         self.commands = QListWidget()
         self.commands.setAccessibleName('匹配的聊天命令')
@@ -413,6 +428,7 @@ class AiChatDialog(QDialog):
         layout.addWidget(self.feedback)
         self.set_busy(True)
         self.composer.textChanged.connect(self._sync)
+        self.business_password.textChanged.connect(self._sync)
         self._reflow()
 
     @staticmethod
@@ -556,8 +572,14 @@ class AiChatDialog(QDialog):
             self._compact_details = False
             self._reflow()
         answering = bool(self.local_evidence_pending or view and view.running)
+        needs_password = bool(native and view and view.business_input_token and view.business_password_pending)
+        self.password_row.setVisible(needs_password)
+        can_fill = bool(needs_password and writable and not answering and not view.routing)
+        self.business_password.setEnabled(can_fill)
+        self.submit_password_button.setEnabled(can_fill and bool(self.business_password.text()))
         self.stop_button.setVisible(not native or answering)
-        self.send_button.setVisible(not native or not answering or bool(view and view.pc_diagnosis and self.composer.toPlainText().strip()))
+        can_supplement = bool(view and (view.pc_diagnosis or view.report_supplement))
+        self.send_button.setVisible(not native or not answering or bool(can_supplement and self.composer.toPlainText().strip()))
         self.stop_button.setText('停止回答' if native else '停止本轮回复')
         self.target_button.setEnabled(writable)
         self.permission_choice.setVisible(not native or bool(view and (view.project_permission or self.global_permission)))
@@ -581,7 +603,9 @@ class AiChatDialog(QDialog):
         self.send_button.setEnabled((empty_session and (is_model_identity_question(text) or
                                      self.workspace_panel and not self.project_id and bool(text))) or
                                     (writable and bool(text) and (cross_target or selection_command(text) is not None or
-                                     (not view.routing and (view.pc_diagnosis or not view.running)))))
+                                     (not view.routing and (can_supplement or not view.running)))))
+        if native and view and view.running and view.source_report and not view.report_supplement:
+            self.send_button.setEnabled(False)
         self.stop_button.setEnabled(self.local_evidence_pending or (writable and view.running))
         setup = view.setup_view if view else None
         if setup:
@@ -714,6 +738,10 @@ class AiChatDialog(QDialog):
             self._submit('ai_chat_import', identifier, path)
 
     def eventFilter(self, obj, event):
+        if (obj is getattr(self, 'business_password', None) and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return)):
+            self._submit_password()
+            return True
         if (obj is getattr(self, 'composer', None) and event.type() == QEvent.Type.KeyPress
                 and self.commands.isVisible() and event.key() == Qt.Key.Key_Down):
             self.commands.setFocus()
@@ -797,17 +825,44 @@ class AiChatDialog(QDialog):
             elif not self.input_drafts.get(session):
                 self.input_drafts[session] = submitted
 
+    def _clear_password(self):
+        self.business_password.setText('')
+        if self.business_password.echoMode() == QLineEdit.EchoMode.Normal:
+            enabled = self.business_password.isEnabled()
+            self.business_password.setEnabled(True)
+            next(action for action in self.business_password.actions()
+                 if action.objectName() == 'PasswordVisibility').trigger()
+            self.business_password.setEnabled(enabled)
+            self.business_password.setEchoMode(QLineEdit.EchoMode.Password)
+
+    def hideEvent(self, event):
+        self._clear_password()
+        super().hideEvent(event)
+
+    def _submit_password(self):
+        if not self.submit_password_button.isEnabled():
+            return
+        from src.services.chat_business_inputs import PASSWORD_REPLY
+        import json
+        # Keep the field out of the composer, transcript, retries and input drafts.
+        value = json.dumps(self.business_password.text())
+        self._clear_password()
+        self._submit('ai_chat_send', self.view.selected, f'/补参 {self.view.business_input_token} {PASSWORD_REPLY}{value}')
+
     def _send(self):
         if self.send_button.isEnabled():
             self.transcript.follow_latest()
             text = self.composer.toPlainText()
-            from src.services.chat_business_inputs import reply_control
+            if self._compact_native and not self.view.business_input_token and is_login_input(text):
+                self.feedback.setText('当前没有等待补充的请求。请先发起查询，或在项目配置中填写登录资料。', state='warning')
+                return
             if self.view.business_input_token and not reply_control(text):
                 text = f'/补参 {self.view.business_input_token} ' + text
             self.composer.setFocus()
             self._sending_from_composer = True
             try:
-                self._submit('ai_chat_send', self.view.selected, text)
+                ticket = self.view.report_supplement
+                self._submit('ai_chat_send', self.view.selected, text, *((ticket,) if ticket else ()))
             finally:
                 if not self.busy:
                     self._sending_from_composer = False
@@ -1032,7 +1087,7 @@ class AiChatDialog(QDialog):
                 color = palette.information.text
             elif status.enabled:
                 color = palette.success.text
-        title = f'实时诊断与监控（● {state}）'
+        title = f'实时监控与诊断（● {state}）'
         tasks = ' · '.join(parts)
         tooltip = '自动监控：' + ' · '.join([state, *parts])
         if self.monitor_button.text() == title and self.monitor_button.toolTip() == tooltip:
@@ -1049,6 +1104,12 @@ class AiChatDialog(QDialog):
         prior = self.view
         if not self.accepts_view(view):
             return
+        if prior and (prior.selected != view.selected or prior.business_input_token != view.business_input_token
+                      or not view.business_password_pending):
+            self._clear_password()
+            if (self._compact_native and (prior.selected, prior.business_input_token) != (view.selected, view.business_input_token)
+                    and is_login_input(self.composer.toPlainText())):
+                self.composer.clear()
         self.view = view
         self._show_monitor_status(view.monitor_status)
         targets = dut_labels(view.selected_targets) or '无'
@@ -1068,7 +1129,8 @@ class AiChatDialog(QDialog):
             self.workspace_prefix_messages = ()
             self.command_session = None
             self.commands.hide()
-            self.input_drafts[prior.selected] = self.composer.toPlainText()
+            if not prior.business_input_token:
+                self.input_drafts[prior.selected] = self.composer.toPlainText()
             self.composer.setPlainText(self.input_drafts.pop(view.selected, ''))
         if view.deleted is not None:
             live = {row.identifier for row in view.sessions}

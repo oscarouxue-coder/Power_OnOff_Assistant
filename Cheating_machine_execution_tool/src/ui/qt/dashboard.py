@@ -165,6 +165,8 @@ class AttentionStrip(QFrame):
         self.projects = ElidedProjectCombo(self)
         self.projects.setAccessibleName('选择需关注的项目')
         self.projects.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.projects.setMinimumContentsLength(12)
+        self.projects.setMinimumWidth(scaled(138))
         row.addWidget(self.projects)
         self.summary = label('')
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
@@ -441,8 +443,13 @@ class WorkbenchCardDelegate(ProjectCardDelegate):
         if selected or hover:
             outline = V13_PALETTE.brand if selected else '#A7CCC8'
         painter.setPen(QPen(QColor(outline), 2 if selected else 1))
-        painter.setBrush(QColor(V13_PALETTE.surface))
+        painter.setBrush(QColor(V13_PALETTE.hover_background if hover else V13_PALETTE.surface))
         painter.drawRoundedRect(frame, 9, 9)
+        if project.attention_count or matches_project_filter(project, 'running'):
+            color = V13_PALETTE.error.symbol if project.attention_count else V13_PALETTE.brand
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawRoundedRect(QRectF(frame.x() + 1, frame.y() + 12, 3, frame.height() - 24), 1.5, 1.5)
         x, y, width = frame.x() + 13, frame.y() + 10, frame.width() - 26
         if width <= 0:
             painter.restore()
@@ -701,6 +708,7 @@ class Dashboard(QWidget):
         self.filter_controls.addWidget(self.state_filter)
         if refreshed:
             self.compact_button = button('紧凑', lambda: self.set_mode(0, compact=True))
+            self.compact_button.setIcon(semantic_icon('compact'))
             self.compact_button.setCheckable(True)
             self.compact_button.setProperty('viewMode', True)
             self.compact_button.setToolTip('紧凑卡片视图')

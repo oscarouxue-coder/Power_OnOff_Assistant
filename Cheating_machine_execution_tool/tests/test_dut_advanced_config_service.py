@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import unittest
+from dataclasses import replace
 
 from line_check_assistant.network_ops import CommandResult
 from src.core.dut_wifi_config import WIFI_APPLY_SETTLE_SECONDS
@@ -73,16 +74,78 @@ class DutAdvancedConfigServiceTests(unittest.TestCase):
         self.assertTrue(all(item.password == "password123" for item in sequence))
         self.assertEqual(settings.ssid, "测试_008")
 
+    def test_wifi_ssid_sequence_preserves_5g_suffix_for_eight_targets(self) -> None:
+        settings = DutWifiSettings(
+            band="5G", ssid="SDMC_Agtest01_5G", password="password123", hidden=True
+        )
+        sequence = build_dut_wifi_settings_sequence(
+            settings, 8, increment_enabled=True, increment_segment=None
+        )
+        self.assertEqual(
+            sequence,
+            tuple(replace(settings, ssid=f"SDMC_Agtest{n:02d}_5G") for n in range(1, 9)),
+        )
+        self.assertEqual(settings.ssid, "SDMC_Agtest01_5G")
+
+    def test_wifi_ssid_sequence_skips_band_labels_anywhere(self) -> None:
+        for original, expected in (
+            ("测试_009_2.4G", "测试_010_2.4G"),
+            ("2g_样机09_访客", "2g_样机10_访客"),
+            ("Lab_2.4GHz_99-AP", "Lab_2.4GHz_100-AP"),
+            ("网关07-备用", "网关08-备用"),
+        ):
+            with self.subTest(ssid=original):
+                sequence = build_dut_wifi_settings_sequence(
+                    DutWifiSettings(ssid=original), 2, increment_enabled=True, increment_segment=None
+                )
+                self.assertEqual(tuple(item.ssid for item in sequence), (original, expected))
+
+    def test_wifi_ssid_sequence_changes_only_the_selected_number(self) -> None:
+        for original, position, expected in (
+            ("Lab03_2.4GHz_09_5G", 1, "Lab04_2.4GHz_09_5G"),
+            ("Lab03_2.4GHz_09_5G", 2, "Lab03_2.4GHz_10_5G"),
+            ("Lab01_5gHz_01", 2, "Lab01_5gHz_02"),
+        ):
+            with self.subTest(ssid=original, position=position):
+                sequence = build_dut_wifi_settings_sequence(
+                    DutWifiSettings(ssid=original), 2, increment_enabled=True, increment_segment=position
+                )
+                self.assertEqual(tuple(item.ssid for item in sequence), (original, expected))
+
+    def test_wifi_ssid_sequence_requires_valid_position_except_for_legacy_suffix(self) -> None:
+        settings = DutWifiSettings(ssid="Lab03_09")
+        legacy = build_dut_wifi_settings_sequence(settings, 2, increment_enabled=True)
+        self.assertEqual(legacy[1].ssid, "Lab03_10")
+        for position in (None, 0, -1, 3, True, "2"):
+            with self.subTest(position=position), self.assertRaisesRegex(ValueError, "递增位置"):
+                build_dut_wifi_settings_sequence(
+                    settings, 2, increment_enabled=True, increment_segment=position
+                )
+
     def test_wifi_ssid_sequence_rejects_missing_suffix_and_utf8_overflow(self) -> None:
-        with self.assertRaisesRegex(ValueError, "必须以数字结尾"):
-            build_dut_wifi_settings_sequence(
-                DutWifiSettings(ssid="LabWiFi"), 2, increment_enabled=True
-            )
+        for ssid in ("LabWiFi", "Lab_5G", "2.4g_访客", "Lab_2GHz_5GHz"):
+            with self.subTest(ssid=ssid), self.assertRaisesRegex(ValueError, "可递增"):
+                build_dut_wifi_settings_sequence(
+                    DutWifiSettings(ssid=ssid), 2, increment_enabled=True, increment_segment=None
+                )
         with self.assertRaisesRegex(ValueError, "超过32字节"):
             build_dut_wifi_settings_sequence(
                 DutWifiSettings(ssid=f"{'测' * 10}_09"),
                 2,
                 increment_enabled=True,
+            )
+
+    def test_wifi_ssid_sequence_rejects_overflow_only_after_carry(self) -> None:
+        prefix = "测" * 9
+        settings = DutWifiSettings(ssid=prefix + "98_5G")
+        sequence = build_dut_wifi_settings_sequence(
+            settings, 2, increment_enabled=True, increment_segment=None
+        )
+        self.assertEqual(sequence[1].ssid, prefix + "99_5G")
+        self.assertEqual(len(sequence[1].ssid.encode("utf-8")), 32)
+        with self.assertRaisesRegex(ValueError, "超过32字节"):
+            build_dut_wifi_settings_sequence(
+                settings, 3, increment_enabled=True, increment_segment=None
             )
 
     def test_wifi_ssid_sequence_disabled_reuses_original_name(self) -> None:

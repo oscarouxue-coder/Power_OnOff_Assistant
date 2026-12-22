@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import (
-    Property, QEasingCurve, QAbstractAnimation, QPropertyAnimation, QRectF, QSize, Qt,
+    Property, QEasingCurve, QAbstractAnimation, QPropertyAnimation, QRectF, QSize, Qt, Signal,
 )
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QWidget
@@ -22,6 +22,8 @@ _STATUS_KEYS = {
 
 class _ProgressView(QWidget):
     """Keep the reported value distinct from the short visual transition."""
+
+    fill_changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -57,6 +59,7 @@ class _ProgressView(QWidget):
     def _set_painted(self, value):
         self._painted = float(value)
         self._update_fill()
+        self.fill_changed.emit()
 
     paintedProgress = Property(float, _get_painted, _set_painted)
 
@@ -107,6 +110,21 @@ class _ProgressView(QWidget):
         if self.is_animating:
             self._finish_transition()
         super().hideEvent(event)
+
+
+class SyncedProgressBar(QProgressBar):
+    """Use the ring's single transition without delaying value() or accessibility."""
+
+    def __init__(self, ring, parent=None):
+        super().__init__(parent)
+        self._ring = ring
+        ring.fill_changed.connect(self.update)
+
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        if self._ring.is_animating and self._ring.value == self.value():
+            option.maximum = 10000
+            option.progress = round(self._ring.paintedProgress * 100)
 
 
 class ProgressBar(_ProgressView):

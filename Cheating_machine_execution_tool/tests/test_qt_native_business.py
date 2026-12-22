@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_ai_version_query as version_fixture
+from qt_execution_fakes import install_native_fixture_locks
 from test_ai_core import call, chat
 from src.models.capabilities import CapabilityAuthority, CapabilityError
 from src.services.qt_ai_chat import QtAiChat, QtLocalConversation
@@ -24,6 +25,8 @@ class NativeBusinessTests(unittest.TestCase):
     device = version_fixture.VersionQueryTests.device
 
     def setUp(self):
+        # Keep simulated COM1–COM3 on a separate bench from live tasks.
+        install_native_fixture_locks(self)
         version_fixture.VersionQueryTests.setUp(self)
         self.native = QtAiChat.__new__(QtAiChat)
         self.native.model_store = self.store
@@ -547,6 +550,66 @@ class NativeBusinessTests(unittest.TestCase):
                 chosen, arguments, authority = engine.call_args.args
                 self.assertEqual((chosen, arguments, authority.channels, authority.approved), (capability, params, (2,), True))
                 self.assertEqual(self.store.chat(self.native.selected)['native_job_id'], 'synthetic-job')
+
+    def test_5g_password_is_private_across_approval_execution_and_receipt(self):
+        from qt_wifi_fakes import WifiHarness
+        wifi = WifiHarness()
+        self.snapshot['upgrade_settings'].update(parameter_initial_username='fixture-user',
+                                                 parameter_initial_password='fixture-password')
+        key = 'private-wifi-change'
+        args = dict(capability_id='dut.wifi_5g.configure',
+                    arguments=dict(channel_ids=[2], settings=dict(password=key)))
+        self.responses.extend([chat('', [call('execute_capability', json.dumps(args))]), chat('已提交。')])
+        with patch('src.services.capability_device_services.run_dut_advanced_config_batch', wifi.configure_batch):
+            self.native._send(self.native.selected, '/业务 配置5G DUT02 修改密码')
+            action = self.pending()
+            self.assertNotIn(key, str(action))
+            self.assertEqual(action['params']['arguments']['settings'], {'password': '<已隐藏>'})
+            self.assertFalse(wifi.calls)
+            self.service.actions.decide(self.native.selected, action['id'], action['fingerprint'], True)
+            self.service.jobs.join()
+            end = time.monotonic() + 5
+            while not self.capabilities.jobs.idle and time.monotonic() < end:
+                time.sleep(.01)
+            self.assertTrue(self.capabilities.jobs.idle)
+        self.assertEqual(self.capabilities.jobs.operator_summaries()[0][1:],
+                         ('dut.wifi_5g.configure', 'succeeded', [2]))
+        self.assertEqual(list(wifi.states), ['通道 2'])
+        writes = [c[4]['paths'] for c in wifi.states['通道 2'].calls if c[0] == 'call']
+        self.assertEqual(writes, [[{'addr': 'Device.WiFi.AccessPoint.22.Security.', 'obj_path': {'X_SDMC_Key': key}}]])
+        with self.capabilities.jobs.lock:
+            rows = self.capabilities.jobs.db.execute('SELECT payload,result FROM jobs').fetchall()
+            rows.extend(self.capabilities.jobs.db.execute('SELECT message FROM job_events').fetchall())
+        self.assertNotIn(key, str(rows))
+        self.assertTrue(all(session.closed for session in wifi.sessions))
+
+    def test_6g_configuration_uses_only_approved_target_and_returns_verified_ssid(self):
+        from qt_wifi_fakes import WifiHarness
+        from src.models.ai_actions import ActionAssessment
+        wifi = WifiHarness()
+        self.snapshot['upgrade_settings'].update(parameter_initial_username='fixture-user',
+                                                 parameter_initial_password='fixture-password')
+        args = dict(capability_id='dut.wifi_6g.configure',
+                    arguments=dict(channel_ids=[2], settings=dict(ssid='Lab02_6G')))
+        self.responses.extend([chat('', [call('execute_capability', json.dumps(args))]), chat('已提交。')])
+        with patch.object(self.service, '_review_action', return_value=ActionAssessment('ordinary', '模拟审阅')), \
+                patch('src.services.capability_device_services.run_dut_status_query_batch', wifi.query_batch), \
+                patch('src.services.capability_device_services.run_dut_advanced_config_batch', wifi.configure_batch):
+            self.native._send(self.native.selected, '/业务 配置6G DUT02 将名称改为 Lab02_6G')
+            action = self.pending()
+            self.assertEqual(action['params'], args)
+            self.assertFalse(wifi.calls)
+            self.service.actions.decide(self.native.selected, action['id'], action['fingerprint'], True)
+            self.service.jobs.join()
+            end = time.monotonic() + 5
+            while not self.capabilities.jobs.idle and time.monotonic() < end:
+                time.sleep(.01)
+            self.assertTrue(self.capabilities.jobs.idle)
+        self.assertEqual(self.capabilities.jobs.operator_summaries()[0][1:],
+                         ('dut.wifi_6g.configure', 'succeeded', [2]))
+        self.assertEqual(list(wifi.states), ['通道 2'])
+        self.assertEqual(wifi.states['通道 2'].ssids['Device.WiFi.SSID.13.']['SSID'], 'Lab02_6G')
+        self.assertTrue(all(session.closed for session in wifi.sessions))
 
     def test_named_telnet_query_pins_capability_and_channels_for_zcode(self):
         from src.core.zcode_client import ZCodeClient
