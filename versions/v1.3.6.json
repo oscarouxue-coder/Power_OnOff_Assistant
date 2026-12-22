@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "tag_name": "v1.3.6",
+  "draft": false,
+  "prerelease": false,
+  "html_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.6",
+  "published_at": "2026-12-22T14:26:19Z",
+  "body": "## 本版更新\n\n- **工作台**按测试准备、运行监控和测试结果组织项目。单次预备测试可临时勾选样机，项目配置保持不变。\n- **DUT 配置**新增独立 6G WiFi 页面，2.4G 和 5G 可按设备能力选择带宽与信道。WiFi、语音和 TR069 支持只下发需要修改的参数，SSID 可指定中间一段递增。\n- **本机 AI 助手**可批量查询和比对样机软件版本，支持只重试失败或超时的设备。诊断报告列出依据和后续排查建议。\n- **属性一致性检测**可按项目选择 UBUS 或 Telnet。\n- **飞书应用通知**支持指定网卡，短时断网后可自动补发。\n- **检查更新**在安装版工作台运行期间每 24 小时自动检查一次。发现新版后在「全局设置」显示圆点，由你决定何时下载和重启。\n- 修复独立工具「ONU 注册」查询时跳过确认、直接取消的问题。\n\n## 下载与升级\n\n- **已使用安装版**　打开「全局设置 → 检查更新…」，下载完成后，等测试任务结束再选择「重启并更新」。\n- **首次安装或从便携版迁移**　下载下方的 `DUTPilot_Setup.exe` 和 `DUTPilot_Setup.exe.sha256.txt`。在下载目录用 PowerShell 运行 `Get-FileHash .\\DUTPilot_Setup.exe -Algorithm SHA256`，与校验文件中的摘要核对一致后运行安装向导。\n- 便携版用户请先安全退出旧程序，备份原目录、配置和独立项目。安装后从开始菜单或桌面快捷方式启动。",
+  "assets": [
+    {
+      "name": "DUTPilot_Setup.exe",
+      "browser_download_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/download/v1.3.6/DUTPilot_Setup.exe",
+      "size": 63897271,
+      "state": "uploaded",
+      "digest": "sha256:5b39de15b0e44c4cd83baaf5d7ed9cfd3e6903e906999258cff6d06889780e81"
+    },
+    {
+      "name": "DUTPilot_Setup.exe.sha256.txt",
+      "browser_download_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/download/v1.3.6/DUTPilot_Setup.exe.sha256.txt",
+      "size": 86,
+      "state": "uploaded",
+      "digest": "sha256:ebbbc3d8a91adb3bb13f9c282ae6e8fc8c32ad31be00335ab9544697d53b1809"
+    }
+  ]
+}
