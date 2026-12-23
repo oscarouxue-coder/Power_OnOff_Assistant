@@ -91,3 +91,15 @@ git diff --check
 3. 使用两个正式测试版本验证下载、校验、稍后、另存和重启。工作台运行时尝试手动覆盖及卸载，确认被拦截。忙碌时禁止更新，取消退出后原任务和项目会话保持。正常切换后核对 Windows 显示版本。
 4. 在可恢复的测试环境模拟断网、空间不足、校验不符和新版工作区启动失败。核对原版本能启动、快捷方式未失效，上一可用版本保留。不同启动器接口须提示手动覆盖。
 5. 卸载后检查程序登记和受管文件已移除，工作区、项目、修改过的文件与历史记录仍在。重新安装后核对数据。保留证据并按验收基线更新状态。
+
+## V1.3.7 正式构建与发布
+
+- 2026-12-23，V1.3.7 构建提交 `ed355430` 通过完整八类门禁。运行 4,213 项，跳过 9 项，286 项指定回归全部执行。612 个窗口受管，隔离违规 0 项。标签 `v1.3.7` 指向该提交。
+- 批次 `qt-v1.3.7-ed355430` 使用 NSIS 3.13。便携 ZIP 63,735,294 字节，SHA256 为 `7545e3d262a632ece68d471221c5c8318e9a83a7dfdb767494b55ce0289e5bc1`。安装器和卸载器内容均通过静态复核。
+- [DUTPilot V1.3.7](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.7) 仅上传本批两个附件，草稿及正式版摘要与大小均一致。[更新清单工作流](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/actions/runs/51345880459) 输出 `UPDATE_MANIFEST_VERIFIED v1.3.7 49ad8e8d6cc3c854eb8ac4a0f6c7b717d826a33a`。已核对分支头、`latest.json` 和 `versions/v1.3.7.json`。
+- 构建机未运行新程序、安装器和卸载器。异机安装、启动自动检查、更新、回退和卸载仍待现场复验。
+
+| 附件 | 字节 | SHA256 |
+|---|---:|---|
+| DUTPilot_Setup.exe | 63,916,730 | `7b1d1b852a25395aa11c7aa5ae9b84f1357c1692200ca15bfc4c724ba9bfe10d` |
+| DUTPilot_Setup.exe.sha256.txt | 86 | `2a29faa75fd95b3ace3c809f83174d05897a9cf453674dc73b758b988afbe59d` |

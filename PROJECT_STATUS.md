@@ -6,9 +6,9 @@
 
 2026-12-23，Qt 项目详情「环境检查」可在其他项目执行设备任务期间按资源独立性启动。冲突提示和实际占用可在按钮悬停及「设备管理 → 资源保护」核对。源码现场复验见[验收基线 §2.18、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-22，[DUTPilot V1.3.6](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.6) 已发布为唯一 Latest。源码提交 `f485f201` 通过完整八类提交门禁。运行 4,188 项，跳过 9 项，286 项指定回归全部执行。安装器、校验文件和 updates 分支两份清单已核对，旧 Release 已清理，标签保留。
+2026-12-23，[DUTPilot V1.3.7](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.7) 为唯一 Latest。源码提交 `ed355430` 通过完整八类门禁，安装包和校验文件均已核对。两份更新清单与发布信息一致，已清理旧 Release 并保留历史标签。
 
-本地安装包位于主源码目录 `dist/qt-v1.3.6-f485f201/DUTPilot_Setup.exe`，60.94 MiB。首次从便携版手动迁移，安装版使用[检查更新](Cheating_machine_execution_tool/line_check_assistant_README.md#安装版更新)。异机安装、自动发现、更新、回退和卸载待复验，详见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。本次交付包括以下工作台和设备功能。
+本地安装包位于独立工作树 `DUTPilot-release-v1.3.7-ed355430` 的主源码目录 `dist/qt-v1.3.7-ed355430/DUTPilot_Setup.exe`，60.96 MiB。首次从便携版手动迁移，安装版使用[检查更新](Cheating_machine_execution_tool/line_check_assistant_README.md#安装版更新)。异机安装、自动发现、更新、回退和卸载待复验，详见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。本次交付包括以下工作台和设备功能。
 
 2026-12-23，Qt 安装版工作台会在每次启动时自动检查，并在持续运行期间每 24 小时检查正式版更新；沿用「全局设置 → 检查更新…」，圆点标记未读版本，下载和重启由操作员决定。源码版保持手动检查。异机复验见[验收基线 §2.15、§3](ACCEPTANCE_BASELINE.md)。
 
