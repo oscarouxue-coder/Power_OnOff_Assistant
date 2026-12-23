@@ -33,7 +33,6 @@ from src.services.dut_wan_query_service import run_dut_wan_query_batch
 from src.services.dut_status_query_service import run_dut_status_query_batch
 from src.services.dut_advanced_config_service import (build_dut_wifi_settings_sequence,
     run_dut_advanced_config_batch, validate_dut_advanced_request)
-from src.models.project_profile import dut_resource_keys
 from src.models.power_channel_mapping import index_power_bindings, resolve_power_bindings
 from src.services.power_on_service import set_mapped_channels_power
 from src.services.project_power_plan import check_project_power_plan, check_project_power_resume
@@ -381,27 +380,42 @@ class DeviceCapabilities:
                             for c in current_snapshot['channels']],
                 profile=current_snapshot.get('upgrade_settings', {})))
         binding = identity(snapshot, channels)
+        from src.services.line_check_resources import (
+            channel_port, channel_source_keys, project_dut_keys, verify_line_check,
+        )
+        from src.services.workspace_resources import WorkspaceResources
+        coordinator = self.service.resources.coordinator
+        line_keys = ()
+        if (identifier == 'network.line_check' and authority.source == 'gui' and project is not None
+                and isinstance(coordinator, WorkspaceResources)):
+            aliases = dict(coordinator.aliases)
+            line_keys = verify_line_check(project, channels, coordinator, aliases)
+
         def recheck():
             current_snapshot, current = self.selected(arguments, authority)
             if identity(current_snapshot, current) != binding:
                 raise CapabilityError("target_changed", "准入前目标通道配置已变化")
             check_plan(current_snapshot, current)
+            if line_keys:
+                if set(verify_line_check(project, current, coordinator, aliases)) != set(line_keys):
+                    raise CapabilityError('target_changed', '环境检查网卡地址已变化，请重新确认')
+                self.service.emit('[环境检查] 已锁定全部通道资源，准备检查')
             precheck()
-        resources = ["device-business"]
-        if profile:
-            resources.extend(dut_resource_keys(profile['duts'], arguments['channel_ids']))
+        resources = ["device-business", *line_keys]
+        if not line_keys:
+            # Routing can expose just an identity. Use the job's saved snapshot owner for hardware IDs.
+            resources.extend(project_dut_keys(self.service.jobs.project_context, arguments['channel_ids'], profile))
+            overrides = authority.version_inputs if identifier == 'device.version' else None
+            resources.extend(channel_source_keys(channels, factory=identifier == 'parameters.write', overrides=overrides))
         for channel in channels:
-            resources.extend(("channel:" + channel.section.rsplit("_", 1)[1],
-                              "adapter:" + adapter_alias_from_display(channel.adapter_alias or channel.vlan_name).casefold()))
-            from src.core.serial_transport import vlan_to_serial_port
-            try:
-                port = channel.serial_port or vlan_to_serial_port(adapter_alias_from_display(channel.vlan_name or channel.adapter_alias).lower())
-            except ValueError:
-                port = ''
+            resources.append("channel:" + channel.section.rsplit("_", 1)[1])
+            if line_keys:
+                continue  # The verified batch already holds its adapters and normalized serial ports.
+            resources.append("adapter:" + adapter_alias_from_display(channel.adapter_alias or channel.vlan_name).casefold())
+            port = channel_port(channel)
             if port:
                 resources.append("serial:" + port.upper())
         if identifier.startswith(('power.', 'aging.', 'pipeline.')):
-            coordinator = self.service.resources.coordinator
             from src.services.workspace_resources import power_binding_keys, power_registration_enabled
             try:
                 mappings = tuple(b for b in resolve_power_bindings([ChannelConfig(**row) for row in snapshot['channels']],

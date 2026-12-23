@@ -583,6 +583,7 @@ def _run_legacy_power_test(
         channel_details: dict[int, str] = {}
         finished_channels: set[int] = set()
         started_by_channel: dict[int, int] = {}
+        failed_verifications: dict[int, int] = {}
         property_collecting = False
         wifi_history = PowerTestWifiHistory(completed_by_channel, request.number_of_tests)
         emit(
@@ -615,6 +616,16 @@ def _run_legacy_power_test(
                     continue
                 resume_session.observe(message)
             message_type = message.get("type")
+            if message_type == 'test_notification' and not message.get('normal') and not message.get('kind'):
+                # 续跑代次已经过滤。仅补充当前通道的检测证据，不改变通知时机或测试结论。
+                channel = message.get('channel')
+                cycle = started_by_channel.get(channel, 0)
+                if cycle > completed_by_channel.get(channel, 0) and channel not in finished_channels:
+                    message.setdefault('cycle', cycle)
+                if message.get('reason') == 'command' and channel in failed_verifications:
+                    message['verification_count'] = failed_verifications.pop(channel)
+                if message.get('reason') == 'wifi_test':
+                    message['reason'] = wifi_history.failure_code(channel, message.get('cycle'), message.get('band'))
             observe_diagnostic(message)
             if message_type == "property_lifecycle":
                 property_collecting = message["active"]
@@ -630,6 +641,7 @@ def _run_legacy_power_test(
             if message_type == "channel_started":
                 channel_number = message["channel"]
                 wifi_history.reset(channel_number)
+                failed_verifications.pop(channel_number, None)
                 if message.get("attempt", 0):
                     finished_channels.discard(channel_number)
                     started_by_channel.pop(channel_number, None)
@@ -689,6 +701,11 @@ def _run_legacy_power_test(
                             started_by_channel[channel_number] = cycle
                 if channel_status is not None:
                     channel_number, status, detail = channel_status
+                    failed_verifications.pop(channel_number, None)
+                    if status == 'failed' and source == 'signal':
+                        failure = LEGACY_COMMAND_FAILURE_PATTERN.fullmatch(normalized_text)
+                        if failure and len(failure['attempts']) <= 4:
+                            failed_verifications[channel_number] = int(failure['attempts'])
                     if status == "running" or normal_match is not None:
                         channel_details.pop(channel_number, None)
                     else:

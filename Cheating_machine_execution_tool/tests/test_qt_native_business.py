@@ -105,6 +105,21 @@ class NativeBusinessTests(unittest.TestCase):
             self.assertIn('未获得具体业务批准', self.store.chat_items(self.native.selected)[-1]['text'])
             engine.assert_not_called()
 
+    def test_explicit_receipt_id_never_falls_back_to_another_job(self):
+        from src.services.qt_business_intent import receipt_notice
+        root = self.store.chat(self.native.selected)
+        self.store.update_chat(root['id'], native_dispatch={'capability': 'power.on'},
+                               qt_business_tool='power_on', native_job_id='a' * 32,
+                               batch_targets=[{'channel': 1}], last_product_job=dict(
+                                   job='b' * 32, capability='power.on', channels=[1]))
+        root = self.store.chat(root['id'])
+        with patch.object(self.native, '_local_business_adapter') as adapter:
+            for text in ('任务编号 ' + 'C' * 32, '任务编号 1234', 'DUT02 的任务 ' + 'a' * 32):
+                self.assertIn('没有匹配', receipt_notice(self.native, root, 'power_on', text))
+            adapter.assert_not_called()
+            receipt_notice(self.native, root, 'power_on', '任务 ' + 'A' * 32)
+            adapter.return_value.status_text.assert_called_once_with(root['id'])
+
     def test_natural_wan_changes_and_progress_read_original_jobs(self):
         from src.models.ai_actions import ActionAssessment
         self.enable_natural_routing()

@@ -794,6 +794,8 @@ class AiChatDialog(QDialog):
         self.composer.setFocus()
 
     def acknowledge_input(self, session, submitted):
+        if getattr(self, 'inserted_analysis', None) and self.inserted_analysis.question == submitted:
+            self.inserted_analysis = None
         if submitted.startswith('/补参 '):
             submitted = submitted.split(' ', 2)[-1]
         if self.view and self.view.selected == session:
@@ -924,6 +926,7 @@ class AiChatDialog(QDialog):
                 or self.view.setup_view or self.composer.toPlainText().strip()):
             self.feedback.setText('请先选择可输入的项目会话并保留当前草稿', state='warning')
             return
+        self.inserted_analysis = getattr(self, 'prepared_analysis', None)
         self.composer.setPlainText(self.analysis_button.property('question'))
         if not self._wide and self._compact_details:
             self.detail_toggle.setChecked(False)

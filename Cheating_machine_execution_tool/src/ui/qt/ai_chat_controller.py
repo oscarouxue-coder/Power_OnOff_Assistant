@@ -113,7 +113,8 @@ class AiChatController:
             raise ValueError('当前批次缺少目标的唯一通道映射，请核对运行快照。')
         return EvidenceTarget(project.project_id, *binding, dut, number)
 
-    def prepare_analysis(self, project, target):
+    def prepare_analysis(self, project, target, channel=None, cycle=None):
+        from src.models.qt_ai_chat import PowerAnalysisRequest
         self.new_chat_project = project.project_id
         panel = self.select_workspace_project(project.project_id)
         if not panel:
@@ -121,6 +122,9 @@ class AiChatController:
             return
         question = (f'请只读分析当前项目的 {target}。任务或批次 {project.run_id or "未记录"}。'
                     '请列出已有证据、可能原因和下一步检查，缺少原批次证据时请说明。')
+        panel.prepared_analysis = (PowerAnalysisRequest(project.project_id, project.saved_revision, project.run_id,
+            project.history_job, channel, cycle, question) if channel and project.project_type == 'power_cycle'
+            and project.task_operation in ('', 'aging.start', 'pipeline.start') else None)
         panel.analysis_button.setProperty('question', question)
         panel.analysis_button.setToolTip(question)
         panel.analysis_button.show()
@@ -354,7 +358,10 @@ class AiChatController:
             generation = self.presentation_generation if presentation_generation is None else presentation_generation
             submitted = (*args, generation)
             source = preview_source[0] if preview_source else dialog
-            if (operation == 'workspace_chat_send' and args[0] and source.view and not source.view.business_input_token
+            analysis = getattr(source, 'inserted_analysis', None)
+            if operation == 'workspace_chat_send' and args[0] and analysis and args[1] == analysis.question:
+                submitted += ('', None, analysis)
+            elif (operation == 'workspace_chat_send' and args[0] and source.view and not source.view.business_input_token
                     and answering_project_question(source.view.project_question, args[1], self.workspace.window.projects)):
                 submitted += ('', source.view.project_question)
             elif (operation == 'workspace_chat_send' and not preview_source and args[0] and dialog.view
@@ -700,6 +707,9 @@ class AiChatController:
             if target is None or self.workspace_link_input is not None:
                 return False
             request = (dialog.project_id, args[0], args[1], self.presentation_generation)
+            analysis = getattr(dialog, 'inserted_analysis', None)
+            if analysis and args[1] == analysis.question:
+                request += (analysis,)
             if not self._submit_workspace(target, 'workspace_chat_project_send', request):
                 return False
             self.workspace_link_input = (dialog, args[0], args[1])
@@ -1089,6 +1099,13 @@ class AiChatController:
         polling = result.operation == 'ai_chat_poll'
         if self.workspace.closing or not self._is_open(dialog):
             return True
+        if result.operation == 'ai_report_poll':
+            requested = dialog.poll_pending
+            dialog.poll_pending = None
+            if (not dialog.busy and not result.error and result.payload is not None and not dialog.has_modal()
+                    and requested == (dialog.current_report(), dialog.version)):
+                dialog.show_view(result.payload)
+            return True
         if result.operation == 'ai_chat_send':
             dialog.finish_send_preview(result.identifier)
         if polling:
@@ -1213,6 +1230,13 @@ class AiChatController:
         for identifier, dialog in tuple(self.report_windows.items()):
             if self.workspace.closing or identifier not in opened:
                 dialog.close()
+            elif dialog.ready_to_poll(now):
+                selection = (dialog.current_report(), dialog.version)
+                request = self.workspace.submit('ai_report_poll', identifier, *selection)
+                if request is not None:
+                    self.requests[request] = dialog
+                    dialog.poll_pending = selection
+                    dialog.next_poll = now + 1.5
         for identifier, dialog in tuple(self.case_windows.items()):
             if identifier not in opened or (self.workspace.closing and self.workspace.adapter.closed.is_set()):
                 dialog.close_for_project()

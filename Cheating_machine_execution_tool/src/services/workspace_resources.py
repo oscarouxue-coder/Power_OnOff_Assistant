@@ -17,7 +17,7 @@ from src.models.qt_device_inventory import ResourceLeaseEntry
 from src.services.host_resource_fence import HostResourceFence
 
 
-PHYSICAL_PREFIXES = ("serial:", "power:", "power-channel:", "adapter:", "olt:", "pon:", "wifi:", "tftp:", "dut:", "adb:")
+PHYSICAL_PREFIXES = ("source-ip:", "serial:", "power:", "power-channel:", "adapter:", "olt:", "pon:", "wifi:", "tftp:", "dut:", "adb:")
 
 
 def power_channel_keys(port, numbers):
@@ -350,7 +350,7 @@ class WorkspaceResources:
                 return '目标资源与其他项目的资源登记或活动租约冲突'
             return ''
 
-    def extend_adapter_owner(self, owner, bindings):
+    def extend_adapter_owner(self, owner, bindings, *, sources=()):
         """Add verified alias/GUID pairs to the same live project admission."""
         with self.lock:
             if owner not in self.owners:
@@ -358,6 +358,7 @@ class WorkspaceResources:
             if any(self.aliases.get(alias, guid) != guid for alias, guid in bindings):
                 raise CapabilityError('target_changed', '已登记的网卡身份与当前接口不符')
             keys = {'adapter:' + name for pair in bindings for name in pair}
+            keys.update('source-ip:' + source for source in sources)
             if any(other != owner and keys.intersection(held)
                    for other, (_, held) in self.owners.items()):
                 raise CapabilityError('resource_busy', '挂测网卡已由另一项操作占用')

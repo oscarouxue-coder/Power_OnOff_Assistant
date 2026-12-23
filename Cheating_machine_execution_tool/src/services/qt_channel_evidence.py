@@ -145,7 +145,8 @@ def _report(target, rows, run, now, *, for_chat=False, historical_chat=False):
     lines = []
     expired = invalid_time = valid = 0
     cited_ids = []
-    presence = []
+    offline = []
+    presence = {}
     sources = {'manual': '人工记录', 'icmp': '绑定网卡 Ping', 'jsonl': '现场采集'}
     for row in rows:
         at = row['at']
@@ -171,19 +172,19 @@ def _report(target, rows, run, now, *, for_chat=False, historical_chat=False):
         status = {'healthy': '正常', 'abnormal': '异常', 'unknown': '未知'}.get(outcome, '未知')
         if collector == 'dut_presence' and row['kind'] == 'sample' and row['source'] == 'jsonl' and row['has_event']:
             status = {'healthy': '在线心跳', 'abnormal': '离线', 'unknown': '未知'}.get(outcome, '未知')
-            presence.append((status, row['id'], at))
+            presence.setdefault(at, set()).add(outcome)
+            if outcome == 'abnormal':
+                offline.append(row['id'])
         validity = ' · 已过有效期' if stale else ''
         excerpt = '\n'.join('  │ ' + line for line in (row['evidence'] or '').splitlines())
         lines.append(f"{stamp} · {sources.get(row['source'], '来源未知')} · 观测 #{row['id']} · "
                      f"{COLLECTOR_LABELS.get(collector, '未知采集项')} · {status}{validity}\n{excerpt}")
-    offline = [identifier for status, identifier, _ in presence if status == '离线']
     summary = ('本页缺少设备离线观测，无法确认掉线或其原因。' if not offline else
                f'本页记录了 {len(offline)} 条设备离线观测（记录 #{", #".join(map(str, offline))}），掉线原因未确定。')
-    recurrent = bool(offline and any(status == '在线心跳' and offline[-1] < key < offline[0]
-                                    for status, key, _ in presence))
-    if for_chat and recurrent:
-        times = [at for status, _, at in presence if status == '离线']
-        recurrent = any(status == '在线心跳' and min(times) < at < max(times) for status, _, at in presence)
+    # IDs identify citations, not chronology. Conflicting samples at one instant prove no transition.
+    times = sorted(at for at, outcomes in presence.items() if outcomes == {'abnormal'})
+    recurrent = len(times) >= 2 and any(outcomes == {'healthy'} and times[0] < at < times[-1]
+                                        for at, outcomes in presence.items())
     if recurrent:
         summary += '两次离线观测之间有在线心跳。'
     if not lines:

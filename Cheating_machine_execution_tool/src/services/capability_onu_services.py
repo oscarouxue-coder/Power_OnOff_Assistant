@@ -37,7 +37,7 @@ class OnuCapabilities:
             cleanup_onu_interface=dict(type="string"), target_ids=dict(type="object", additionalProperties=True))
         operations = {
             "connection": ({}, ()), "unregistered": ({}, ()),
-            "templates": ({"kind": dict(type="string", enum=["onu_type", "dba"])}, ("kind",)),
+            "templates": ({"kind": dict(type="string", enum=["onu_type", "dba", "both"])}, ("kind",)),
             "preview": (provision, ("serial_numbers",)), "register": (dict(provision,
                 preview_digest=dict(type="string", minLength=64, maxLength=64)), ("serial_numbers",)),
             "cleanup_query": (provision, ("serial_numbers",)), "registered": ({}, ()),

@@ -1,11 +1,10 @@
 """Compare deterministic worker traces using the existing fake serial and process fixtures."""
 from dataclasses import asdict
-from functools import partial
 import json
 import os
 from pathlib import Path
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import test_legacy_power_initialization as hardware
 import test_legacy_power_test_service as ipc
@@ -32,9 +31,8 @@ class PowerRoundIsolationTests(unittest.TestCase):
             dict(type='channel_result', channel=7, ok=False)]
         fixture = ipc.LegacyPowerTestServiceTests()
         def run(observer):
-            with patch.object(ipc, 'run_legacy_power_test', partial(
-                    ipc.service_module.run_legacy_power_test, diagnostic_observer=observer)):
-                result, states, history, progress, _ = fixture._run_status_messages(messages, total=4)
+            result, states, history, progress, _ = fixture._run_status_messages(
+                messages, total=4, observer=observer)
             return dict(result=asdict(result), states=states, history=history, progress=progress)
         original = run(None)
         for error in (TimeoutError, InterruptedError, RuntimeError):

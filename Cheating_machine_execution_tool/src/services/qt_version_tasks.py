@@ -6,7 +6,7 @@ from time import monotonic
 
 from src.models.ai_session_scope import DUT_REFERENCE, dut_label, dut_labels
 from src.models.capabilities import CapabilityAuthority, CapabilityError, fingerprint
-from src.services.ai_chat_targets import fingerprint as target_digest, selected_channels, thread_id
+from src.services.ai_chat_targets import fingerprint as target_digest, normalize_version_scope, selected_channels, thread_id
 from src.services.ai_version_query_service import version_selection
 from src.services.capability_jobs import TERMINAL
 from src.services.qt_business_intent import respond
@@ -71,7 +71,7 @@ def batch_request(text):
     if not re.match(r'^(?:请|帮我|麻烦|给我|顺序|逐台|依次)*(?:查|读取|查看|核对)', phrase):
         return None
     phrase = re.sub(r'这(?:个)?项目|当前项目|本项目', '当前', phrase)
-    phrase = re.sub(r'(?:已选择|已选中|选中|已选|已勾选|勾选)(?:的?通道(?!\s*\d))?', '已选', phrase)
+    phrase = normalize_version_scope(phrase)
     if ('版本' in phrase and version_selection(phrase, None, ()) is not None
             and (retry or _COMPARE.search(text.rstrip('。！!？?')) or
                  re.search(r'全部|所有|台|已选', phrase) or not re.search(r'\d', phrase))):
@@ -349,8 +349,7 @@ def resolve(chat, session, text, targets):
             respond(chat, session, text, str(error))
             return True
         candidates = tuple(t for t in targets if t.channel in selected)
-    current = dict(scope='batch', batch_targets=[dict(channel=n) for n in selected]) if selected else None
-    channels, question = version_selection(normalized, current, candidates)
+    channels, question = version_selection(normalized, root, candidates)
     if question:
         chat.store.update_chat(session['id'], version_choice=dict(scope=_key(targets, [t.channel for t in targets]),
             selection=fingerprint(root.get('dut_selection')), candidates=[t.channel for t in candidates],

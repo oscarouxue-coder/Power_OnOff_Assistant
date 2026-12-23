@@ -121,9 +121,9 @@ def _saved_channel_bindings(context):
             if channel.enabled or channel.vlan_name or channel.serial_port:
                 rows.append(SavedChannelBinding(number, channel.enabled, channel.vlan_name,
                                                 channel.serial_port, outputs.get(number, '')))
-        return tuple(rows)
+        return tuple(rows), tuple(c for c in channels if c.enabled)
     except (OSError, ValueError, IniError):
-        return None
+        return None, ()
 
 
 def _monitor_config_summary(store, selected, frozen_dir, revision, history_count):
@@ -816,6 +816,25 @@ class QtWorkspaceAdapter:
 
     def _other_active(self, identifier):
         return [item for key, item in self._executions.items() if key != identifier and not item.idle]
+
+    def _unverified_line_peer(self, others):
+        # A queued handoff or device job without an identifiable reservation is unsafe.
+        resources = self._service.resources
+        for peer in others:
+            if peer.capabilities is None:
+                return f'项目“{peer.context.identity.name}”任务资源待核实'
+            jobs = peer.capabilities.jobs
+            with jobs.lock:
+                live = [key for key, thread in jobs.threads.items() if thread.is_alive()]
+            if not resources.lock.acquire(blocking=False):
+                return '正在核对资源占用，请稍候'
+            try:
+                if (peer.resume.has_waiting and not live or
+                        any(not resources.owners.get(key, (None, ()))[1] for key in live)):
+                    return f'项目“{peer.context.identity.name}”任务资源待核实，请等待收尾'
+            finally:
+                resources.lock.release()
+        return ''
 
     @staticmethod
     def _parallel_test_allowed(context, operation, others):
@@ -1622,7 +1641,11 @@ class QtWorkspaceAdapter:
             if others:
                 from src.models.capabilities import CapabilityError
                 kind = args[1] if operation == 'prepare_execution' else self._execution(context).pending_operation(args[1])
-                if not self._parallel_test_allowed(context, kind, others):
+                if kind == 'network.line_check':
+                    reason = self._unverified_line_peer(others)
+                    if reason:
+                        raise ReviewRequired('qt_parallel_pending', reason, 'project', 'task')
+                elif not self._parallel_test_allowed(context, kind, others):
                     raise ReviewRequired('qt_parallel_pending', '其它项目有设备任务正在执行，请等待收尾后再启动此操作',
                                          'project', 'task', project_id=others[0].context.identity.project_id)
         if operation == 'pipeline_status':
@@ -1800,6 +1823,11 @@ class QtWorkspaceAdapter:
                 if batch:
                     observations[key] = kind, batch
         rows = self._project_rows(tuple(self._service.projects.opened.values()))
+        previous = {row.project_id: row.line_check_blocker for row in self._snapshot}
+        for row in rows:
+            if row.line_check_blocker and row.line_check_blocker != previous.get(row.project_id):
+                self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'WARN', row.project_id, row.name,
+                                     '[环境检查] ' + row.line_check_blocker))
         with self.lock:
             self._active_tools = tuple(active)
             self._tool_observations = observations
@@ -1878,6 +1906,8 @@ class QtWorkspaceAdapter:
                                                       if not latest or frozen_dir == config_dir else ''))
                             for c in channels)
             chat = self._ai_chats.get(context.identity.project_id)
+            monitor_enabled, pause_reason = chat.diagnostic.monitor_indicator if chat is not None else (False, '')
+            saved_bindings, saved_channels = _saved_channel_bindings(context)
             project = ProjectView(context.identity.project_id, context.identity.name,
                 TASK_NAMES.get(latest.get('operation'), '尚无已知测试类型'), '—', state, state_text,
                 '结果未知' if state == 'unknown' else '—', '尚无实时轮次数据', None,
@@ -1885,8 +1915,8 @@ class QtWorkspaceAdapter:
                 run_id=latest.get('run_id', ''), channels=display, configuration=config, configuration_identity=config_identity,
                 active_task_count=0, dirty=self._service.projects.dirty(context), can_start=not notice and not status.active_task_count and state != 'stopping',
                 unresolved_tasks=bool(status.unknown_task_count or unowned_active), saved_revision=context.identity.revision,
-                saved_channel_bindings=_saved_channel_bindings(context),
-                ai_monitor_enabled=chat is not None and chat.diagnostic.monitor_enabled,
+                saved_channel_bindings=saved_bindings,
+                ai_monitor_enabled=monitor_enabled, ai_monitor_pause_reason=pause_reason,
                 directory=str(context.root))
             if execution is not None:
                 project = execution.present_polled(project)
@@ -1945,6 +1975,18 @@ class QtWorkspaceAdapter:
             project = replace(project, can_configure=execution is None or (execution.idle and not execution.closing),
                 editor_open=opened, editor_kind=kind, can_start=project.can_start and not opened)
             others = self._other_active(context.identity.project_id)
+            if project.can_start and (others or self._device_leases.entries):
+                from src.services.line_check_resources import line_check_blocker
+                reason = self._unverified_line_peer(others)
+                if not reason and (self._device_leases.read_failed or self._device_leases.protection_unavailable):
+                    reason = '资源占用信息暂不可用，请等待刷新'
+                if not reason and saved_bindings is None:
+                    reason = '无法读取已保存的环境配置'
+                if not reason:
+                    reason = line_check_blocker(context, saved_channels, self._service.resources.aliases,
+                                                self._device_leases.entries)
+                project = replace(project, line_check_blocker=reason,
+                                  parallel_line_check_available=bool(others and not reason))
             if others:
                 start = 'service_aging.start' if project.project_type == 'service_aging' else 'aging.start'
                 project = replace(project, can_start=False, other_project_busy=True, parallel_power_available=project.can_start
@@ -2342,6 +2384,8 @@ class QtWorkspaceAdapter:
                     if operation == 'ai_chat_send' and isinstance(error, ValueError):
                         detail = error_text
                     context = self._service.projects.opened.get(project_id) or self._tools.get(project_id)
+                    if operation in ('prepare_execution', 'confirm_execution') and isinstance(error, CapabilityError):
+                        detail = error_text
                     if operation == 'onu_prepare_registration':
                         from src.services.qt_onu_registration import registration_preview_error
                         family = args[1].get('family') if len(args) > 1 and isinstance(args[1], dict) else None

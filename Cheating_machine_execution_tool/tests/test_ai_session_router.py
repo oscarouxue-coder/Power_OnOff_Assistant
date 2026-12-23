@@ -303,6 +303,7 @@ class RouterTests(unittest.TestCase):
             service = router.chat_targets
             self.assertEqual(service.context(self.store.chat(sid), "查一下版本", targets)[1], "查询DUT01、DUT03的版本")
             self.assertEqual(service.context(self.store.chat(sid), "这次只查 DUT03 的版本", targets)[1], "查询DUT03的版本")
+            self.assertEqual(service.context(self.store.chat(sid), "查询已勾选的通道版本", targets)[1], "查询DUT01、DUT03的版本")
             self.assertEqual(selected(), ("1", "3"))
             with self.assertRaisesRegex(ValueError, "DUT04"):
                 self.route("加上 DUT04", source=source)
@@ -314,8 +315,9 @@ class RouterTests(unittest.TestCase):
             self.assertEqual(selected(), ("3",))
             changed = (TARGET, replace(targets[1], port="COM104"))
             self.diag.configure(self.profile, changed)
-            with self.assertRaisesRegex(ValueError, "目标已变化"):
-                service.context(self.store.chat(sid), "查一下版本", changed)
+            for text in ('查一下版本', '查询所有已选样机版本', '读取已勾选的通道版本'):
+                with self.assertRaisesRegex(ValueError, "目标已变化"):
+                    service.context(self.store.chat(sid), text, changed)
             self.diag.configure(self.profile, targets)
             self.route("清空目标", source=source)
             self.assertEqual(selected(), ())

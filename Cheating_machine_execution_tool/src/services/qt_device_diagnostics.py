@@ -239,10 +239,19 @@ class QtDeviceDiagnostics:
             return self.bound_profile(self.profile)
         return self._binding(self.chat_engine)[0]
 
+    def inactive_reason(self, target, *, current_target=None):
+        if target not in self.targets:
+            return '诊断授权已变化，请重新核对聊天诊断授权。'
+        if self.profile != self.current_profile():
+            return '诊断模型连接已变化，请重新核对聊天诊断授权。'
+        if self.run_id != self.chat.conversation.context.run_id:
+            return '项目批次已变化，请重新核对本批次的聊天诊断授权。'
+        if not self.chat.conversation.target_current(current_target or target):
+            return f'DUT{target.channel:02d} 映射已变化，请核对项目通道和聊天诊断授权。'
+        return ''
+
     def active(self, target, *, current_target=None):
-        return (target in self.targets and self.profile == self.current_profile()
-                and self.run_id == self.chat.conversation.context.run_id
-                and self.chat.conversation.target_current(current_target or target))
+        return not self.inactive_reason(target, current_target=current_target)
 
     def host_busy(self):
         e = self.execution
@@ -317,6 +326,9 @@ class QtDeviceDiagnostics:
         keys = ['adapter:' + adapter.casefold()] if adapter else []
         if path == 'wireless':
             keys.append('wifi:host')
+        else:
+            from src.services.line_check_resources import source_keys
+            keys.extend(source_keys(target.bind_ip))
         owner = 'qt-diagnostic-ping:' + uuid4().hex
         try:
             e.workspace.resources.acquire(owner, e.context.identity.project_id, e.context.identity.name, keys)

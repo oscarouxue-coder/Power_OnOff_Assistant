@@ -815,6 +815,39 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(result.templates[0].display_text, "OSCAR_XGS（XGS-PON）")
         self.assertEqual(fake.commands, ["terminal length 0", "show onu-type"])
 
+    def test_both_template_kinds_share_one_read_only_session(self):
+        for family in (OLT_FAMILY_C300, OLT_FAMILY_C600):
+            with self.subTest(family=family):
+                fake = FakeSession(responses={
+                    'show onu-type': 'ONU type name: SD-41\nPON type: gpon\n',
+                    'show gpon profile tcont': 'Profile name :1G\n Type FBW(kbps) ABW(kbps) MBW(kbps)\n 4 0 0 1024000\n',
+                })
+                factory = MagicMock(return_value=fake)
+                result = OnuRegistrationService(session_type=factory).query_templates(family, make_connection(), 'both')
+                self.assertTrue(result.ok, result.message)
+                factory.assert_called_once()
+                self.assertTrue(fake.closed)
+                self.assertEqual(fake.commands, ['terminal length 0', 'show onu-type', 'show gpon profile tcont'])
+                self.assertEqual([(row.kind, row.display_text) for row in result.templates],
+                                 [('onu_type', 'SD-41（GPON）'), ('dba', '1G（1G）')])
+
+    def test_combined_template_query_discards_partial_results_on_stop_or_error(self):
+        for stop in (True, False):
+            with self.subTest(stop=stop):
+                cancel = threading.Event()
+                fake = FakeSession({'show onu-type': 'ONU type name: SD-41\nPON type: gpon\n'},
+                                   fail_once='show gpon profile tcont')
+                def log(text):
+                    if stop and '查询到 1 个ONU 类型模板' in text:
+                        cancel.set()
+                result = OnuRegistrationService(logger=log, session_type=fake).query_templates(
+                    OLT_FAMILY_C300, make_connection(), 'both', cancel)
+                self.assertFalse(result.ok)
+                self.assertFalse(result.templates)
+                self.assertTrue(fake.closed)
+                self.assertEqual(fake.commands[-1], 'show onu-type' if stop else 'show gpon profile tcont')
+                self.assertIn('停止' if stop else '失败', result.message)
+
     def test_c300_whole_olt_query_does_not_filter_global_results(self):
         output = (
             "gpon-onu_1/2/1:3 GPONA62D6F78 unknown\n"

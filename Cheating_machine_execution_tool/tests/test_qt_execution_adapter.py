@@ -377,12 +377,83 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertFalse(self.workspace.resources.owners)
 
     def test_environment_check_uses_original_registered_operation(self):
-        identifier = self.start('network.line_check')
+        with patch('src.services.line_check_resources.adapters_ipv4', return_value=[]):
+            identifier = self.start('network.line_check')
         self.assertEqual(self.engine.calls[0][1], frozenset({'env_check'}))
         self.engine.finish.set()
         self.wait_for(lambda: self.adapter.idle)
         self.adapter.poll()
         self.assertEqual(self.adapter.jobs[identifier]['status']['state'], 'succeeded')
+
+    @patch('src.services.line_check_resources.adapters_ipv4', return_value=[])
+    def test_line_check_blocks_whole_batch_for_conflicting_peer_and_allows_release(self, inventory):
+        self.save_target_profile()
+        resources = self.workspace.resources
+        for key, label in [('adapter:VLAN107', 'VLAN107'), ('adapter:fixture-guid-channel_7', 'VLAN107'),
+                           ('source-ip:192.0.2.7', '192.0.2.7'), ('serial:com7', 'COM7'),
+                           ('dut:hardware:lab-7', '所选样机')]:
+            with self.subTest(key=key):
+                resources.acquire('peer-job', 'peer', '其他项目A', [key])
+                try:
+                    with self.assertRaisesRegex(CapabilityError, label + '.*其他项目A'):
+                        self.adapter.prepare('network.line_check')
+                    self.assertFalse(self.engine.calls)
+                finally:
+                    resources.release('peer-job')
+        pending = self.adapter.prepare('network.line_check')
+        resources.acquire('peer-job', 'peer', '升级中', ['source-ip:192.0.2.7'])
+        try:
+            with self.assertRaisesRegex(CapabilityError, '192.0.2.7.*升级中'):
+                self.adapter.confirm(pending.token)
+            self.assertFalse(self.engine.calls)
+        finally:
+            resources.release('peer-job')
+        self.start('network.line_check')
+        self.assertEqual(len(self.engine.calls), 1)
+        with self.assertRaises(CapabilityError):
+            resources.acquire('peer-job', 'peer', '写参', ['source-ip:192.0.2.7'])
+        self.engine.failure = True
+        self.engine.finish.set()
+        self.wait_for(lambda: self.adapter.idle)
+        self.assertFalse(resources.owners)
+
+    @patch('src.services.line_check_resources.adapters_ipv4')
+    def test_line_check_reserves_existing_address_before_reconfiguring_a_disabled_nic(self, inventory):
+        resources = self.workspace.resources
+        inventory.return_value = [dict(name='VLAN107', guid='fixture-guid-channel_7', up=False,
+                                       addresses=[('192.0.2.55', 24)])]
+        resources.acquire('peer-job', 'peer', 'OLT 查询', ['source-ip:192.0.2.55'])
+        try:
+            with self.assertRaisesRegex(CapabilityError, '192.0.2.55.*OLT 查询'):
+                self.adapter.prepare('network.line_check')
+            self.assertFalse(self.engine.calls)
+        finally:
+            resources.release('peer-job')
+        owner = self.start('network.line_check')
+        self.assertTrue({'source-ip:192.0.2.55', 'source-ip:192.0.2.7'} <= set(resources.owners[owner][1]))
+        self.assertNotIn('source-ip:192.0.2.200', resources.owners[owner][1])
+        self.engine.finish.set()
+        self.wait_for(lambda: self.adapter.idle)
+        self.assertFalse(resources.owners)
+
+    @patch('src.services.line_check_resources.adapters_ipv4')
+    def test_line_check_rechecks_guid_and_address_before_dispatch(self, inventory):
+        inventory.return_value = [dict(name='VLAN108', guid='peer', addresses=[('192.0.2.7', 24)])]
+        with self.assertRaisesRegex(CapabilityError, '192.0.2.7.*VLAN108'):
+            self.adapter.prepare('network.line_check')
+        inventory.return_value = []
+        pending = self.adapter.prepare('network.line_check')
+        changed = [replace(i, interface_guid='replaced') if i.alias == 'VLAN107' else i for i in self.identities]
+        with patch('src.core.network_adapter.read_adapter_identities', return_value=changed):
+            with self.assertRaisesRegex(CapabilityError, '网卡身份已变化'):
+                self.adapter.confirm(pending.token)
+        pending = self.adapter.prepare('network.line_check')
+        inventory.side_effect = [[], [dict(name='VLAN107', guid='fixture-guid-channel_7',
+                                            addresses=[('192.0.2.55', 24)])]]
+        with self.assertRaisesRegex(CapabilityError, '网卡地址已变化'):
+            self.adapter.confirm(pending.token)
+        self.assertFalse(self.engine.calls)
+        self.assertFalse(self.workspace.resources.owners)
 
     def test_chat_continuous_monitor_uses_confirmed_full_batch_and_original_job(self):
         from src.models.capabilities import CapabilityAuthority

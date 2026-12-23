@@ -135,10 +135,15 @@ class AiDiagnosticService:
         self.emit("[AI监控] " + status)
 
     @property
-    def monitor_enabled(self):
-        """Read the project switch without loading diagnostic jobs or pending approvals."""
+    def monitor_indicator(self):
+        """Read the switch and pause reason together without querying jobs or approvals."""
         with self.lock:
-            return bool(self.trigger.enabled)
+            enabled = bool(self.trigger.enabled)
+            return enabled, self.monitor.pause_reason if enabled else ''
+
+    @property
+    def monitor_enabled(self):
+        return self.monitor_indicator[0]
 
     def monitor_status(self):
         with self.lock:
@@ -652,6 +657,15 @@ class AiDiagnosticService:
                     if monitor_context is not None:
                         self.monitor.finish(monitor_context)
 
+    def report_activity(self):
+        """A protected incident may still receive evidence without a diagnostic job."""
+        with self.lock:
+            stages = {identifier: 'running' for identifier in self.executors}
+            for identifier, _, stop in self.stops:
+                stage = self.monitor_jobs[identifier][0] if identifier in self.monitor_jobs else stages.get(identifier, 'queued')
+                stages[identifier] = 'cleaning' if stop.is_set() else stage
+            return self.report_deletion_busy_ids(), stages
+
     def report_deletion_busy_ids(self):
         with self.lock:
             collecting = self.incidents.active_reports() if self.incidents else set()
@@ -668,7 +682,7 @@ class AiDiagnosticService:
             with self.lock:
                 busy = self.report_deletion_busy_ids().intersection(identifiers)
                 if busy:
-                    raise ValueError("选中报告仍在排队、生成或清理，本次全部未删除；请等待任务结束后重试：" +
+                    raise ValueError("选中报告仍在排队、生成或清理，或监控仍可能补充证据，本次全部未删除；请稍后重试：" +
                                      ", ".join(sorted(busy)))
                 count = self.store.delete_reports(identifiers)
             self.emit(f"[AI报告] 删除成功 {count} 份，跳过已不存在 {len(identifiers) - count} 份")

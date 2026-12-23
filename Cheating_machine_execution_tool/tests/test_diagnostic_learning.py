@@ -127,6 +127,36 @@ class LearningTests(unittest.TestCase):
                     detected.add(sample)
             self.assertEqual(detected, expected)
 
+    def test_recovered_incidents_are_not_running_jobs_or_final_failures(self):
+        from src.services.ai_record_titles import AiRecordTitles
+        from src.services.qt_ai_reports import QtAiReports
+        viewer = QtAiReports(self.service, AiRecordTitles(self.store, self.service.emit))
+        for cycle in range(229, 239):
+            self.check(cycle, False, 'ra0: No such device')
+            self.check(cycle, True, 'ra0 UP BROADCAST', 2)
+        view = viewer.execute('ai_report_open', ('',))
+        self.assertEqual(self.requests, [])
+        self.assertEqual(len(view.rows), 10)
+        self.assertIsNone(view.detail)
+        self.assertTrue(all(row.recovered_only and not row.stage for row in view.rows))
+        current, = [row for row in view.rows if row.busy]
+        self.assertEqual((current.cycle, current.display_status), (238, '已恢复 · 留证完成'))
+        with self.assertRaisesRegex(ValueError, '补充证据'):
+            self.service.delete_reports([current.identifier])
+        with unittest.mock.patch.object(self.store, 'report_index', side_effect=AssertionError):
+            self.assertIsNone(viewer.execute('ai_report_poll', ('', view.version)))
+        self.check(239, False, 'ra0: No such device')
+        updated = viewer.execute('ai_report_poll', ('', view.version))
+        visible, = [row for row in updated.rows if not row.recovered_only]
+        self.assertEqual((visible.cycle, visible.display_status), (239, '已保存事件现场'))
+        self.assertEqual(updated.detail.identifier, visible.identifier)
+        self.send('channel_result', ok=False)
+        self.send('channel_result', ok=False)
+        final = viewer.execute('ai_report_open', (visible.identifier,))
+        self.assertEqual(len(final.rows), 11)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(next(row for row in final.rows if row.identifier == visible.identifier).display_status, '完成')
+
     def test_first_failure_without_model_and_replay_requires_pair(self):
         self.check(1, False, None)
         rid, _, report = self.store.reports()[0]

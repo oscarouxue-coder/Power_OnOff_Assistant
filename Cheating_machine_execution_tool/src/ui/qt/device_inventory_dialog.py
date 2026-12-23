@@ -13,7 +13,7 @@ from src.ui.qt.theme import button
 
 
 RESOURCE_TYPES = {'serial': '串口 / 电源口', 'power-channel': '程控电源通道', 'adapter': '网卡', 'dut': 'DUT', 'olt': 'OLT',
-                  'pon': 'PON', 'wifi': 'WiFi', 'tftp': 'TFTP', 'adb': 'ADB'}
+                  'source-ip': '本机源 IP', 'pon': 'PON', 'wifi': 'WiFi', 'tftp': 'TFTP', 'adb': 'ADB'}
 LEASE_STATES = {'held': '已持有', 'unresolved': '受保护', 'registered': '已登记'}
 
 

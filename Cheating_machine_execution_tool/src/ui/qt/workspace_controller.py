@@ -368,8 +368,10 @@ class WorkspaceController(QObject):
             detail.quick_config.setEnabled(bool(allowed and project.can_configure and project.editor_kind != 'channels'))
             reason = start_reason(project) if ready_to_start else '工作区或配置正在处理中，请等待完成'
             detail.start_button.setToolTip('核对已保存的目标和配置，确认后启动' if detail.start_button.isEnabled() else reason)
-            detail.environment_button.setToolTip('检查当前项目测试环境' if can_start else reason)
-        self.window.detail.environment_button.setEnabled(can_start)
+            check_reason = project.line_check_blocker if ready_to_start and project.line_check_blocker else reason
+            detail.environment_button.setToolTip('检查当前项目测试环境' if ready_to_start and
+                                               project.can_check_environment else check_reason)
+        detail.environment_button.setEnabled(bool(ready_to_start and project.can_check_environment))
         self.window.detail.pipeline_button.setEnabled(bool(allowed and project))
         for identifier, dialog in self.pipeline_windows.items():
             row = next((item for item in self.window.projects if item.project_id == identifier), None)
@@ -429,7 +431,7 @@ class WorkspaceController(QObject):
                 return
             self.log_history.locate(key, origin.history_job, number, record.time if record else '')
         elif action == 'ai':
-            self.ai_chat.prepare_analysis(project, target)
+            self.ai_chat.prepare_analysis(project, target, number, record.cycle if record else None)
         elif number is not None:
             channel = next((c for c in project.channels if c.number == number), None)
             previous = next((c for c in origin.channels if c.number == number), None)
@@ -1172,7 +1174,10 @@ class WorkspaceController(QObject):
     def prepare_project_test(self, project, operation, tasks=(), *, inspect_blockers=False):
         if not self.ready or self.closing or project is None or project.project_id in self._preparing:
             return
-        if not (inspect_blockers or project.can_start or (operation in ('aging.start', 'service_aging.start') and project.parallel_power_available)):
+        if operation == 'network.line_check':
+            if not project.can_check_environment:
+                return
+        elif not (inspect_blockers or project.can_start or (operation in ('aging.start', 'service_aging.start') and project.parallel_power_available)):
             return
         request = self.submit('prepare_execution', project.project_id, operation, tasks)
         if request is not None:

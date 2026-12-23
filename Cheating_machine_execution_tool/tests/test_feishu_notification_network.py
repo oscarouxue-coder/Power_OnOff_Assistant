@@ -81,7 +81,10 @@ class NotificationDeliveryTests(unittest.TestCase):
         self.direct.return_value.side_effect = request
         self.direct.return_value.adapter = NIC
         for dut in range(5, 9):
-            self.assertTrue(self.worker.enqueue(dict(id=f'event-{dut}', channel=dut, message='unsafe-original')))
+            event = dict(id=f'event-{dut}', channel=dut, message='unsafe-original', cycle=dut + 10,
+                         reason='command', verification_count=dut)
+            self.assertTrue(self.worker.enqueue(event))
+            event.update(reason='ping', cycle=100)
         self.worker.thread.start()
         self.wait_for(lambda: self.worker.pending_retries == 4)
         self.assertFalse(sent)
@@ -96,6 +99,8 @@ class NotificationDeliveryTests(unittest.TestCase):
         for index, item in enumerate(sent, 5):
             text = json.loads(item['content'])['text']
             self.assertIn(f'原项目 | DUT{index:02d}', text)
+            self.assertIn(f'第 {index + 10} 轮', text)
+            self.assertIn(f'异常原因：指令验证 {index} 次均未通过', text)
             self.assertIn('发生时间', text)
             self.assertNotIn('unsafe-original', text)
         self.assertEqual(self.worker.pending_retries, 0)

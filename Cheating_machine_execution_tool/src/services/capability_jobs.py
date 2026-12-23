@@ -185,10 +185,15 @@ class CapabilityJobs:
             if self.require_job_review and not observational:
                 for payload, in self.db.execute("SELECT payload FROM jobs WHERE state='unknown'"):
                     affected = {r for r in json.loads(payload).get("resources", ()) if r.startswith(
-                        ("channel:", "serial:", "adapter:", "olt:", "pon:", "dut:", "adb:"))}
+                        ("channel:", "serial:", "source-ip:", "adapter:", "olt:", "pon:", "dut:", "adb:"))}
                     if affected.intersection(resources):
                         raise CapabilityError("previous_result_unknown", "相关资源存在结果未知的历史任务，须先核实处理")
             identifier = uuid.uuid4().hex
+        if capability.startswith('onu.'):
+            # Both the Qt batch and the single-PON capability freeze the OLT source in the scope.
+            from src.services.line_check_resources import source_keys
+            scopes = arguments.get('scopes') or (arguments.get('resource_scope') or arguments.get('scope') or {},)
+            resources = [*resources, *source_keys(*(scope.get('source_ip') for scope in scopes))]
         self.resources.acquire(identifier, resources)
         try:
             recheck()

@@ -44,27 +44,35 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(owner.due, frozen)
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_packaged_restart_checks_again_after_a_recent_check(self):
+        first = self.reopen()
+        self.now += 60
+        self.assertTrue(first.due)
+        first.started()
+
+        self.now += 20
+        restarted = self.reopen()
+        self.assertFalse(restarted.due)
+        self.assertGreaterEqual(restarted.next_due_at - self.now, 30)
+        self.assertLessEqual(restarted.next_due_at - self.now, 60)
+        self.now = restarted.next_due_at
+        self.assertTrue(restarted.due)
+
     def test_one_attempt_per_day_after_failure_and_sleep_no_catch_up_loop(self):
         owner = self.reopen()
         self.now += 60
         self.assertTrue(owner.due)
         owner.started()
         self.now += 100
-        reopened = self.reopen()
         self.now += 86400 - 101
-        self.assertFalse(reopened.due)
+        self.assertFalse(owner.due)
         self.now += 1
-        self.assertTrue(reopened.due)
+        self.assertTrue(owner.due)
         self.now += 4 * 86400
-        self.assertTrue(reopened.due)
-        reopened.started()
-        self.assertFalse(reopened.due)
-        self.assertEqual(reopened.next_due_at, self.now + 86400)
-        self.now += 2 * 86400
-        overdue = self.reopen()
-        self.assertFalse(overdue.due)
-        self.now += 60
-        self.assertTrue(overdue.due)
+        self.assertTrue(owner.due)
+        owner.started()
+        self.assertFalse(owner.due)
+        self.assertEqual(owner.next_due_at, self.now + 86400)
 
     def test_unread_and_notice_are_distinct_and_survive_failed_attempt_and_restart(self):
         self.reopen().checked(available('V1.4.0'), viewed=False)
@@ -95,7 +103,10 @@ class DiscoveryTests(unittest.TestCase):
         owner.checked(available(), viewed=True)
         self.assertFalse(owner.needs_notice)
         self.assertFalse(self.reopen().unread)
-        self.assertEqual(self.reopen().next_due_at, self.now + 86400)
+        self.assertEqual(owner.next_due_at, self.now + 86400)
+        restarted = self.reopen()
+        self.assertGreaterEqual(restarted.next_due_at - self.now, 30)
+        self.assertLessEqual(restarted.next_due_at - self.now, 60)
         owner.checked(AppUpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, '1.3.5', 'v1.3.5', '', '', ''), viewed=True)
         self.assertFalse(self.reopen().available_version)
 

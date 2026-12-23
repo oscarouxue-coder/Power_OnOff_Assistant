@@ -125,6 +125,23 @@ class PowerTestWifiHistory:
                 state.reason = self._detail(state, group, stage)
         return []
 
+    def failure_code(self, channel, cycle, band):
+        """仅细化同轮同频段的最终失败通知，不返回原始日志或消耗历史。"""
+        state = self.states.get(channel)
+        if not state or state.cycle != cycle or state.band != band or not band:
+            return 'wifi_test'
+        group = state.groups.get(band)
+        failure = _ATTEMPT_FAILURE.fullmatch(group.reason) if group else None
+        if failure and failure['attempt'] == '4' and group.attempt == 4:
+            reason = failure['reason']
+            if reason == '扫描未发现目标BSSID或频段不符':
+                return 'wifi_target'
+            if reason.startswith('Ping阶段连接核验失败：'):
+                return 'wifi_ping_check'
+            if reason.endswith('，连接/稳定核验超时'):
+                return 'wifi_timeout'
+        return 'wifi_test'
+
     def finish(self, channel, *, ok, cancelled=False):
         """业务已确认失败才追加一次最终失败；取消不会把暂存异常写入历史。"""
         state = self.states.pop(channel, None)

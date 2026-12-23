@@ -3,6 +3,7 @@ import re
 from uuid import uuid4
 from src.models.ai_session_scope import DUT_REFERENCE
 from src.models.capabilities import CapabilityError, fingerprint, object_schema, validate_schema
+from src.services.ai_capability_adapter import diagnostic_read_denial
 from src.services.ai_chat_targets import selected_channels
 from src.services.native_skill_catalog import history, save_revision
 from src.services.power_round_evidence import CAPABILITY, OPTIONS, RoundReadAuthority, aligned_serial, describe
@@ -30,10 +31,57 @@ def query_options(fields):
     return values
 
 
+def analysis_from_text(project, text):
+    """Recover a pasted or edited workbench question only when its scope is unambiguous."""
+    if not project or project.project_type != 'power_cycle' or not text.startswith('请只读分析当前项目的 DUT'):
+        return None
+    if '任务或批次' not in text:
+        return None
+    heading = re.match(r'请只读分析当前项目的 DUT(\d{2})\s*(?:·|。)', text)
+    batches = re.findall(r'任务或批次\s+([\w-]+)\s*。', text)
+    cycles = {int(n) for n in re.findall(r'第\s*(\d+)\s*轮', text)}
+    if (not heading or len(batches) != 1 or batches[0] not in (project.run_id, project.history_job)
+            or len(cycles) > 1 or len(set(re.findall(DUT_REFERENCE, text, re.I))) != 1):
+        raise ValueError('排查文本中的目标、轮次或批次不明确，请从原任务重新准备 AI 分析。')
+    from src.models.qt_ai_chat import PowerAnalysisRequest
+    return PowerAnalysisRequest(project.project_id, project.saved_revision, project.run_id, project.history_job,
+                                int(heading[1]), next(iter(cycles), None), text)
+
+
+def validate_analysis(request, project, text):
+    from src.models.qt_ai_chat import PowerAnalysisRequest
+    if (not isinstance(request, PowerAnalysisRequest) or project is None or project.project_type != 'power_cycle'
+            or (request.project_id, request.revision, request.run_id, request.job_id, request.question) !=
+               (project.project_id, project.saved_revision, project.run_id, project.history_job, text)):
+        raise ValueError('排查问题、项目、版本或任务已变化，请重新选择原异常。')
+    if not (request.job_id or request.run_id):
+        raise ValueError('未记录原任务或批次，请先核对任务历史。')
+    if not text.startswith(f'请只读分析当前项目的 DUT{request.channel:02d}'):
+        raise ValueError('排查目标已变化，请重新选择原异常。')
+
+
+def analysis_fields(request, fields):
+    options = query_options(fields)
+    target = f'DUT{request.channel:02d}'
+    batch = 'job:' + request.job_id if request.job_id else request.run_id
+    if (('target' in options and mentioned(options['target']) != [request.channel])
+            or options.get('batch', batch) not in (batch, request.run_id, request.job_id, 'run:' + request.run_id)
+            or options.get('cycle', request.cycle) != request.cycle or options.get('previous_rounds')
+            or 'before_cycle' in options or options.get('count', 1) != 1):
+        raise ValueError('模型给出的 DUT、批次或轮次与原异常不一致，未读取证据。请核对原任务。')
+    result = dict(target=target, batch=batch)
+    if request.cycle is not None:
+        result['cycle'] = request.cycle
+    return result
+
+
 def mentioned(text):
-    # Quoted material is not an operator selection.
+    # Only the heading of a workbench incident selects a DUT; the rest is evidence.
+    heading = re.match(r'^请只读分析当前项目的\s*DUT\s*(\d+)\s*(?:·|。)', text, re.I)
+    if heading:
+        return [int(heading[1])]
     clean = re.sub(r'[“「《"].*?[”」》"]', '', text)
-    return list(dict.fromkeys(int(n) for n in re.findall(DUT_REFERENCE, clean, re.I)))
+    return list(dict.fromkeys(int(n) for n in re.findall(r'(?<![a-z0-9_])' + DUT_REFERENCE + r'(?![a-z0-9_])', clean, re.I)))
 
 
 def note_question(chat, row, question):
@@ -139,7 +187,7 @@ def confirm_method(chat, row, text):
     return notice
 
 
-def start_query(chat, row, project, text, request_id, fields, *, use_method=False, generation=None):
+def start_query(chat, row, project, text, request_id, fields, *, use_method=False, generation=None, analysis=None):
     fields = query_options(fields)
     sid, pid = row['id'], project.project_id
     if project.project_type not in ('power_cycle', ''):
@@ -157,7 +205,7 @@ def start_query(chat, row, project, text, request_id, fields, *, use_method=Fals
     selected = selected_channels(root)
     previous = row.get('round_evidence') or {}
     note = row.get('round_mention') or {}
-    requested = mentioned(text)
+    requested = [analysis.channel] if analysis else mentioned(text)
     if not requested and row.get('round_choice') and text.strip().isdigit():
         requested = [int(text.strip())]
     prior = [previous['channel']] if previous.get('project') == pid else []
@@ -185,8 +233,12 @@ def start_query(chat, row, project, text, request_id, fields, *, use_method=Fals
     revision = owner.access.permission_revision
     if not grant or grant[0] != sid or not grant[2]:
         raise ValueError('当前会话缺少项目读权限。')
-    if revision and number not in owner.incident_peer_channels(owner.store.chat(child)):
-        raise ValueError('该 DUT 超出当前诊断授权范围。')
+    if revision:
+        session = owner.store.chat(child)
+        if not owner.incident_model_matches(session):
+            raise ValueError('当前会话模型与诊断授权不匹配，请核对会话模型和聊天诊断授权。')
+        if number not in owner.incident_peer_channels(session):
+            raise ValueError(diagnostic_read_denial(owner.access, number))
     if str(number) in (root.get('dut_selection') or {}) and root['dut_selection'][str(number)] != mapping[str(number)]:
         raise ValueError('已选 DUT 映射已变化，请重新选择。')
     same = previous.get('project') == pid and previous.get('channel') == number and previous.get('mapping') == mapping
@@ -196,10 +248,11 @@ def start_query(chat, row, project, text, request_id, fields, *, use_method=Fals
             raise ValueError('请先指定用来比较的基准轮次。')
         args.setdefault('before_cycle', previous.get('oldest') or previous['anchor'])
         args.setdefault('count', 3)
-    if same:
-        if not any(k in args for k in ('batch', 'count', 'cycle', 'before_cycle')):
+    followup = 'before_cycle' in args or re.search(r'刚才|上次查|同一批|同批|那一?[轮批]|此前|只对照|接着|继续', text)
+    if same and followup and not analysis and 'batch' not in args:
+        if not any(k in args for k in ('count', 'cycle', 'before_cycle')):
             args.update(previous.get('range', {}))
-        args.setdefault('batch', previous['batch'])
+        args['batch'] = previous['batch']
         args.setdefault('check', previous['check'])
     service = conversation.global_capabilities.service
     try:
@@ -214,6 +267,8 @@ def start_query(chat, row, project, text, request_id, fields, *, use_method=Fals
         serial_binding = None
     original_selection = root.get('dut_selection')
     def guard():
+        if analysis:
+            validate_analysis(analysis, next((p for p in chat.projects() if p.project_id == pid), None), text)
         current = owner.store.chat(child)
         if (chat.host._closing.is_set() or pid in chat.host._project_closes
                 or chat.host._service.projects.opened.get(pid) is not context
@@ -244,6 +299,15 @@ def start_query(chat, row, project, text, request_id, fields, *, use_method=Fals
         if pipeline.last_run != result['job'] or pipeline.observed_logs.get(number) != serial_binding:
             serial = None
         receipt['serial_verified'] = bool(serial)
+        sources = ['任务事件' if receipt['refs'] else '缺少轮次事件']
+        if receipt['archive_verified']:
+            sources.append('批次日志')
+        if serial:
+            sources.append('同期串口')
+        cycles = '、'.join(str(r['cycle']) for r in rows)
+        receipt['detail'] = chat.redactor.text(
+            f"{result['project']} · DUT{number:02d} · 批次 {result['batch']} · "
+            + (f'第{cycles}轮' if cycles else '无匹配轮次') + ' · ' + '、'.join(sources))
         if method:
             if method['first'] == '过程异常':
                 output = '有过程异常的轮次：' + ('、'.join(str(r['cycle']) for r in rows if r['exceptions']) or '未见记录') + '\n' + output

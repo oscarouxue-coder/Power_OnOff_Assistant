@@ -587,7 +587,9 @@ class ProjectDetail(QWidget):
         self.run_id = label('', 'muted')
         if refreshed:
             self.progress_text.setWordWrap(True)
-            set_sized_style(self.progress_text, f'font-size: 30px; font-weight: 700; color: {V13_PALETTE.text};')
+            self.progress_text.setObjectName('RoundProgressCaption')
+            set_sized_style(self.progress_text, f'QLabel#RoundProgressCaption {{ font-size: 30px; '
+                                                f'font-weight: 700; color: {V13_PALETTE.text}; }}')
             status_row.addWidget(self.test_type_panel.ring)
         else:
             self.elapsed = label('')
@@ -1026,11 +1028,13 @@ class ProjectDetail(QWidget):
             self.metadata.setToolTip(self.metadata.text())
         self.state.set_project_state(project.state, project.state_text)
         self.start_button.setEnabled(project.can_start or project.parallel_power_available)
-        self.environment_button.setEnabled(project.can_start)
+        self.environment_button.setEnabled(project.can_check_environment)
         self.stop_button.setEnabled(project.can_stop)
         for control in (self.start_button, self.environment_button):
             control.setToolTip('核对已保存配置和明确通道后，确认调用原业务执行入口' if control.isEnabled()
                 else '演示模式、历史结果未知或已有任务执行/收尾时不可启动')
+        if project.line_check_blocker:
+            self.environment_button.setToolTip(project.line_check_blocker)
         self.stop_button.setToolTip('请求当前任务安全停止，等待原业务确认终态')
         self.percent.setText(f'{project.progress}%' if project.progress is not None else '—')
         self.percent.ensurePolished()
@@ -1054,7 +1058,7 @@ class ProjectDetail(QWidget):
             self.failure.setText('异常  ' + project.attention_text)
         self.run_id.setText(project.run_id or '尚无任务编号')
         if self._refreshed:
-            self.progress_text.setToolTip('任务或批次：' + self.run_id.text())
+            self.progress_text.setToolTip('任务或批次：' + project.run_id if project.run_id else '')
         self.run_id.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         stage = '当前阶段：' + project.task_stage if project.task_stage else ''
         self.stage.setText(' · '.join(filter(None, (stage, project.resume_detail))))

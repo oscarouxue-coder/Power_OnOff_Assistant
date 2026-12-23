@@ -95,6 +95,7 @@ PY_COMPILE_FILES: tuple[str, ...] = (
     'src/services/qt_service_aging.py',
     'src/models/workbench_presentation.py',
     'src/services/workbench_guidance.py',
+    'src/services/line_check_resources.py',
     'src/ui/qt/__init__.py',
     'src/ui/qt/application.py',
     'src/ui/qt/column_widths.py',

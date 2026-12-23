@@ -341,6 +341,53 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("异常", self.sent[0][1])
         self.assertNotIn("private-client-code", self.sent[0][1])
 
+    def test_power_failure_templates_send_only_confirmed_fields(self):
+        events = []
+        proxy = TestNotificationProxy(Mock(), events.append)
+        proxy.set_channel(6)
+        for message, expected in (
+            ('通道 6 发送 ping error 信号', '有线 Ping 检测未通过'),
+            ('通道 6 Open_telnet_Enable 失败', '通过网页开启 Telnet 失败'),
+            ('通道 6 telnet_login 失败', 'Telnet 登录失败'),
+            ('通道 6 尝试执行指令：private 多次进行验证，验证失败', '指令验证未通过'),
+            ('通道 6 程序运行异常：private 发送 ping error 信号', '挂测程序运行异常'),
+            ('连接通道【6】的2g ssid 失败:(private,private)', '2.4G WiFi 连接失败'),
+            ('[WiFi测试] 通道6 第12轮 获取WiFi信息失败（private）', '获取 WiFi 信息失败'),
+            ('[WiFi测试] 通道6 第12轮 无线测试5G失败', '5G WiFi 测试失败'),
+            ('[WiFi测试] 通道6 第12轮 无线测试合一网络：无线Ping全部无有效回复，不重连或重跑整组Ping失败',
+             '合一网络 无线 Ping 未收到有效回复'),
+            ('[WiFi测试] 通道6 第12轮 测试环境异常：5G：第4/4次扫描失败：private', '5G WiFi 扫描失败'),
+            ('[WiFi测试] 通道6 第12轮 测试环境异常：private：private', 'WiFi 测试环境异常'),
+            ('通道 5 发送 ping error 信号', '未能识别失败项'),
+            ('private', '未能识别失败项'),
+        ):
+            with self.subTest(message=message):
+                proxy.webhook_send_message('private', message)
+                event = events.pop()
+                self.assertNotIn('private', str(event))
+                self.assertTrue(self.notifier.enqueue(event))
+                self.send_queued()
+                text = self.sent[-1][1]
+                self.assertIn('已保存项目 | DUT06\n挂测开关机异常', text)
+                self.assertIn('异常原因：' + expected, text)
+                self.assertEqual('第 12 轮' in text, message.startswith('[WiFi测试]'))
+                self.assertIn('发生时间：', text)
+                self.assertNotIn('private', text)
+
+    def test_power_notice_rejects_free_text_and_leaves_completion_unchanged(self):
+        for normal in (False, True):
+            self.notifier.enqueue(dict(normal=normal, channel=6, reason='private', band='private',
+                                       verification_count='private', cycle=True))
+            self.send_queued()
+            text = self.sent[-1][1]
+            self.assertNotIn('private', text)
+            self.assertNotIn('轮', text)
+            if normal:
+                self.assertIn('挂测开关机完成。', text)
+                self.assertNotIn('异常原因', text)
+            else:
+                self.assertIn('请查看本地主执行日志', text)
+
     def test_duplicate_event_sends_once(self):
         self.assertTrue(self.notifier.enqueue(dict(id="same")))
         self.assertFalse(self.notifier.enqueue(dict(id="same")))
@@ -509,6 +556,126 @@ class ConversationTests(unittest.TestCase):
             self.assertTrue({first, second} <= {r[0] for r in self.remote.mailbox.routes().values()})
         finally:
             self.service.running.pop(first, None)
+
+    def _direct_business(self):
+        from src.models.capabilities import CapabilitySpec, object_schema
+        from src.services.ai_capability_adapter import AiCapabilityAdapter
+        from src.services.capability_jobs import CapabilityJobs
+        from src.services.capability_registry import CapabilityRegistry
+        registry = CapabilityRegistry()
+        for cap, fields in [('power.on', ()), ('power.off', ()), ('parameters.write', ('table_path',)),
+                            ('firmware.upgrade', ('firmware_path', 'upgrade_type'))]:
+            props = {field: {'type': 'string'} for field in fields}
+            props['channel_ids'] = dict(type='array', items=dict(type='integer'))
+            registry.register(CapabilitySpec(cap, cap, cap, object_schema(props, tuple(props)), Mock()))
+        context = SimpleNamespace(identity=SimpleNamespace(project_id='project-a', name='项目A'))
+        jobs = CapabilityJobs(Path(self.temp.name) / 'jobs', Mock())
+        self.addCleanup(jobs.close)
+        service = SimpleNamespace(registry=registry, project_context=context, jobs=jobs)
+        self.service.execution = SimpleNamespace(context=context, instance_registry=lambda: registry)
+        self.service.capabilities = AiCapabilityAdapter(self.service, service)
+        self.service.direct_authority = self.service.project_business_authorized = Mock(return_value=True)
+        self.service.remote_configuration_reply = Mock()
+        self.service.direct_requests = {}
+        return dict(kind='feishu', robot='bot', corp='tenant', group='group', sender='member', chat_type='group')
+
+    def test_remote_progress_matches_project_conversation_dut_operation_and_id(self):
+        source = self._direct_business()
+        router = self.service.router
+        adapter = self.service.capabilities
+        jobs = adapter.service.jobs
+        def record(channel, cap, platform='thread', sender='member'):
+            sid = self.service.create_session(replace(TARGET, channel=channel), self.profile,
+                                              source=dict(source, sender=sender))
+            self.store.update_chat(sid, platform_conversation_id=platform)
+            auth = adapter.authority(sid, operation_id=sid, approved=True)
+            job = jobs.start(cap, dict(channel_ids=[channel]), auth, (), lambda _: dict(ok=True))['job_id']
+            for thread in tuple(jobs.threads.values()):
+                thread.join(2)
+            self.store.update_chat(sid, direct_job=job)
+            return sid, job
+        _, other = record(1, 'power.on', platform='another')
+        _, private = record(1, 'power.on', sender='other')
+        _, first = record(1, 'power.on')
+        _, second = record(2, 'power.on')
+        sid, last = record(1, 'power.off')
+        router.select(sid, source)
+        decision = dict(workflow='business', business_action='status', operation='power_on')
+        def ask(text):
+            result = router.send(text, self.profile, source=source)
+            self.assertFalse(result['submitted'])
+            self.assertEqual(result['identifier'], sid)
+            return result['notice']
+        with patch.object(router, '_resolve', return_value=decision), patch.object(self.service, 'send') as send, \
+                patch.object(jobs, 'start') as start:
+            message = ask('上电进度如何？')
+            for value in ('指定任务编号', first, second):
+                self.assertIn(value, message)
+            for value in (other, private, last):
+                self.assertNotIn(value, message)
+            self.assertIn(first, ask('DUT01 上电进度如何？'))
+            self.assertIn(second, ask('任务编号 ' + second.upper()))
+            for value in (other, private, last, '0' * 32):
+                self.assertIn('没有匹配', ask('上电任务编号 ' + value))
+            self.assertIn('没有匹配', ask('DUT02 上电任务 ' + first))
+            decision.update(arguments=dict(project='project-b'))
+            self.assertIn('没有匹配', ask('项目B 的上电进度'))
+            decision.update(arguments={}, business_action='start', operation='power_off')
+            self.assertIn(last, ask('DUT01 下电完成了吗？'))
+            original_status = jobs.status
+            def revoke(*args):
+                row = original_status(*args)
+                self.service.project_business_authorized.return_value = False
+                return row
+            before = self.store.chat_items(sid)
+            with patch.object(jobs, 'status', side_effect=revoke), self.assertRaisesRegex(ValueError, '授权已变化'):
+                ask('DUT01 下电完成了吗？')
+            self.assertEqual(before, self.store.chat_items(sid))
+            self.service.project_business_authorized.return_value = True
+            self.store.update_chat(sid, direct_job=other, platform_conversation_id=None)
+            decision.update(business_action='status', operation='power_on')
+            self.assertIn('没有匹配', ask('上电任务进度'))
+            send.assert_not_called()
+            start.assert_not_called()
+
+    def test_remote_path_supplement_never_selects_dut_from_file_name(self):
+        source = self._direct_business()
+        router = self.service.router
+        for operation, field, path, mode in (
+                ('start_firmware_upgrade', 'firmware_path', r'C:\DUT02\CH03.bin', {'upgrade_type': '页面升级'}),
+                ('write_sample_parameters', 'table_path', r'C:\CH03\DUT02\表_' + 'a' * 32 + '.xlsx', {})):
+            decision = dict(workflow='business', business_action='start', operation=operation, intent='switch',
+                            clarification='', channel=1, arguments=dict(mode, **{field: 'guessed'}))
+            with patch.object(router, '_resolve', return_value=decision), \
+                    patch('src.services.chat_direct_business.submit_direct') as submit:
+                result = router.send('DUT01 页面升级' if mode else 'DUT01 写参', self.profile, source=source)
+                self.assertFalse(result['submitted'])
+                self.assertNotIn(field, self.store.chat(result['identifier'])['direct_draft']['arguments'])
+                submit.assert_not_called()
+                decision.update(business_action='supplement', arguments={field: path}, channel=None)
+                submit.return_value = dict(identifier=result['identifier'], submitted=True)
+                router.send(path, self.profile, source=source)
+                self.assertEqual(submit.call_args.args[4][1], dict(mode, channel_ids=[1], **{field: path}))
+
+    def test_remote_business_stop_entry_and_permission_are_distinct(self):
+        source = self._direct_business()
+        router = self.service.router
+        with patch.object(self.service, 'send') as send:
+            for text in ('登录OLT', '上电任务怎么样了？'):
+                with self.assertRaisesRegex(InterruptedError, '入口'):
+                    router.send(text, self.profile, source=source, guard=lambda: False)
+                self.service.project_business_authorized.return_value = False
+                with self.assertRaisesRegex(ValueError, '授权已变化'):
+                    router.send(text, self.profile, source=source)
+                self.service.project_business_authorized.return_value = True
+                def stop_turn(*args, **kwargs):
+                    router.cancel_source(source)
+                    return ('onu.connection', {}) if text == '登录OLT' else dict(workflow='business', business_action='status')
+                target = 'src.services.chat_direct_business.explicit_request' if text == '登录OLT' else (
+                    'src.services.ai_session_router.AiSessionRouter._resolve')
+                with patch(target, side_effect=stop_turn), self.assertRaisesRegex(InterruptedError, '用户已停止'):
+                    router.send(text, self.profile, source=source)
+            send.assert_not_called()
 
     def test_business_consultation_publishes_once_per_question(self):
         question = "你可以教我一下开关机挂测怎么执行吗？"

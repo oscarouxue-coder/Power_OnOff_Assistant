@@ -18,6 +18,9 @@ class ProjectDiagnosticTransport(DiagnosticTransport):
         if not self.project_acquired:
             alias = getattr(self.target, 'vlan', '')
             keys = ['adapter:' + alias] if alias else []
+            from src.services.line_check_resources import source_keys
+            if not self.serial_only:
+                keys.extend(source_keys(getattr(self.target, 'bind_ip', '')))
             self.resources.acquire(self.project_owner, self.project_context.identity.project_id,
                                    self.project_context.identity.name, keys)
             self.project_acquired = True

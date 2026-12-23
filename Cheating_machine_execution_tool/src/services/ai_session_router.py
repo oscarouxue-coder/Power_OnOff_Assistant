@@ -13,7 +13,7 @@ from src.services.qt_business_intent import ROUTE_GUIDE
 from src.services.ai_store import UnconfiguredModelKey, profile_fingerprint
 from src.services.ai_context_usage import complete_without_tools
 from src.services.ai_chat_targets import (ChatTargets, execution_channels, explicit_batch_diagnostic,
-    selected_channels, selection_command, same_thread, needs_device_selection)
+    selected_channels, selection_command, same_thread, needs_device_selection, checked_version)
 
 
 ROUTE_INSTRUCTIONS = """你只识别用户本条消息的会话意图，不回答排障问题，不执行工具。
@@ -150,8 +150,12 @@ class AiSessionRouter:
             current = self.chat_targets.for_resolution(current, targets, root)
         if not local_pc_modes and getattr(self.owner, 'capabilities', None) is not None:
             from src.services.ai_version_query_service import version_route, version_available
-            version = version_route(text, current, targets, fresh) if version_available(self.owner) else None
+            checked = checked_version(text)
+            # A first real turn has an empty selection, not a preselected helper input.
+            version = version_route(text, root if checked else current, targets, fresh) if version_available(self.owner) else None
             if version:
+                if checked and selected_channels(root):
+                    self.chat_targets.validate_default(root, selected_channels(root), targets)
                 numbers = version.get("channels") or ([version["channel"]] if version["channel"] is not None else [])
                 self.owner.emit("明确版本查询目标：" + (dut_labels(numbers) or "待确认") +
                                 ("；需澄清，不执行" if version["clarification"] else "；跳过模型识别"))
@@ -320,8 +324,8 @@ class AiSessionRouter:
             if choice and request is None:
                 self.owner.store.update_chat(current['id'], direct_onu_choice=None)
             if request:
-                if stop.is_set() or (guard and not guard()) or not self.owner.project_business_authorized(source):
-                    raise ValueError('直连来源或项目授权已变化。')
+                from src.services.chat_direct_business import check_remote_turn
+                check_remote_turn(self.owner, source, stop, guard)
                 if choice and (choice['binding'] != self.owner.execution._binding() or choice['run'] != run_id):
                     self.owner.store.update_chat(current['id'], direct_onu_choice=None)
                     raise ValueError('原 ONU 候选已失效，请重新查询。')
@@ -404,7 +408,12 @@ class AiSessionRouter:
             if clarify:
                 if on_selected:
                     on_selected(current['id'])
-                self.owner.store.update_chat(current['id'], routing_pending=dict(request=text, targets=[self.owner.redactor.object(asdict(t)) for t in targets]))
+                # A selection-scoped query is not a request to pick from the whole project.
+                if not checked_version(text):
+                    self.owner.store.update_chat(current['id'], routing_pending=dict(
+                        request=text, targets=[self.owner.redactor.object(asdict(t)) for t in targets]))
+                else:
+                    self.owner.emit('已选版本查询范围待确认，未执行')
                 self.owner.message(current["id"], "user", text)
                 self.owner.message(current["id"], "assistant", clarify, "question")
                 return dict(identifier=current["id"], notice=clarify, submitted=False)
@@ -541,9 +550,10 @@ class AiSessionRouter:
             on_selected(identifier)
         self.select(identifier, source)
         if clarification:
-            pending = (current.get("routing_pending") if current else None) or {
-                "request": text, "targets": [asdict(t) for t in targets]}
-            self.owner.store.update_chat(identifier, routing_pending=pending)
+            if not (result.get('workflow') == 'business' and checked_version(text)):
+                pending = (current.get("routing_pending") if current else None) or {
+                    "request": text, "targets": [asdict(t) for t in targets]}
+                self.owner.store.update_chat(identifier, routing_pending=pending)
             self.owner.message(identifier, "user", text)
             self.owner.message(identifier, "assistant", clarification, "question")
             self.owner.emit(f"会话{identifier[:8]}等待明确排查目标；未采集")

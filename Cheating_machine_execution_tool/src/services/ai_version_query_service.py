@@ -8,7 +8,8 @@ import re
 import threading
 import time
 
-from src.models.ai_session_scope import session_scope, DUT_PREFIX, dut_label, dut_labels, dut_mapping, DUT_DISPLAY_INSTRUCTIONS
+from src.models.ai_session_scope import DUT_PREFIX, dut_label, dut_labels, dut_mapping, DUT_DISPLAY_INSTRUCTIONS
+from src.services.ai_chat_targets import checked_version, execution_channels, normalize_version_scope, selected_channels
 from src.services.ai_pc_conversation import PcConversationExecutor
 from src.services.capability_jobs import TERMINAL
 from src.services.ai_context_budget import context_capacity
@@ -39,7 +40,7 @@ def version_available(owner):
 
 def version_selection(text, current, targets):
     """Whitelist complete query expressions; unrelated/compound requests use AI."""
-    compact = re.sub(r"[\s。？！?!]", "", text)
+    compact = normalize_version_scope(text)
     if re.search("为什么|为何|是否|是不是|怎么|如何|不要|不能|上次|昨天|历史|日志|原因|假如|如果|然后|并且|同时|对比|分析", compact):
         return None
     remainder, count = re.subn(r"系统软件版本|内部软件版本|软件版本|软版本|系统版本|固件版本|版本信息|版本", "", compact)
@@ -58,18 +59,21 @@ def version_selection(text, current, targets):
     if _FILLER.sub("", remainder):
         return None
     available = [t.channel for t in targets if 1 <= t.channel <= 16]
-    if explicit:
+    selected = list(selected_channels(current)) if current is not None else []
+    if '已选' in compact:
+        # Only the sessionless helper treats the supplied targets as preselected.
+        # In a conversation even “所有已选” and explicit IDs stay inside its selection.
+        if current is not None:
+            if not selected:
+                return [], '当前未选择 DUT，请先选择目标，或明确要查询的设备。'
+            available = [n for n in available if n in selected]
+        channels = explicit or (selected if current is not None else available)
+    elif explicit:
         channels = explicit
-    elif wanted is not None or re.search("全部|所有|已选|勾选", compact):
-        channels = available
-    elif current and session_scope(current) == "batch":
-        channels = [t["channel"] for t in current.get("batch_targets", [])]
-    elif current and current.get("target"):
-        channels = [current["target"]["channel"]]
-    elif len(available) == 1:
+    elif wanted is not None or re.search("全部|所有", compact):
         channels = available
     else:
-        channels = []
+        channels = selected or (available if len(available) == 1 else [])
     clarification = ""
     if (not channels or len(channels) != len(set(channels)) or any(c not in available for c in channels)
             or wanted is not None and wanted != len(channels)):
@@ -127,15 +131,24 @@ class AiVersionQueryService:
         if not version_available(owner) or session.get("diagnosis_only") or session.get("batch_parent"):
             return False
         from src.services.ai_session_router import scoped_targets
-        selection = version_selection(text, session, scoped_targets(owner, session.get('source')))
-        if selection is None or selection[1]:
+        targets = scoped_targets(owner, session.get('source'))
+        checked = checked_version(text)
+        if checked:
+            resolver = owner.router.chat_targets
+            selection = resolver.checked_version_query(text, resolver.root(session), targets)
+        else:
+            selection = version_selection(text, session, targets)
+        if selection is None:
             return False
-        channels = selection[0]
-        bound = [t["channel"] for t in session.get("batch_targets", [])]
-        if not bound and session.get("target"):
-            bound = [session["target"]["channel"]]
-        if channels != bound:
-            return False
+        channels, clarification = selection
+        if clarification or tuple(channels) != execution_channels(session):
+            if not checked:
+                return False
+            # Direct sends may bypass routing. Never hand a mismatched selection to the model.
+            owner.message(identifier, 'assistant', clarification or '请重新确认已选 DUT 后再查询版本。', 'question')
+            owner.store.update_chat(identifier, status='可继续')
+            owner.emit('已选版本查询范围待确认，未执行')
+            return True
         arguments = dict(channel_ids=channels)
         operation = capability._operation(identifier, "device.version", arguments)
         # Save the trusted operation association before admission. Recovery only looks up this operation.

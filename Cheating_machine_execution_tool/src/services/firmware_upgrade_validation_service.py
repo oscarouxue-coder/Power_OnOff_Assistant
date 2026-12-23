@@ -124,7 +124,10 @@ class FirmwareUpgradeValidation:
                     channel_ids=args["channel_ids"], confirmation="确认固件适配 " + code,
                     notice="确认目标版本不等于已验证型号适配；只接受本任务真实用户的确认")
         resources = ["device-business"]  # Keep existing conservative whole-device admission initially.
+        from src.services.line_check_resources import source_keys
         for number, request in zip(args["channel_ids"], requests):
+            resources.extend(source_keys(*(getattr(request, field, '') for field in
+                                           ('bind_ip', 'tftp_server_ip', 'web_source_ip'))))
             resources.extend(("channel:" + str(number), "adapter:" + getattr(request, "server_interface", getattr(request, "adapter_alias", "")).casefold()))
             if getattr(request, "serial_port", ""):
                 resources.append("serial:" + request.serial_port.upper())

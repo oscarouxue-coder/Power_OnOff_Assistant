@@ -6,8 +6,8 @@ from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.layout_preferences import SplitterLayout
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QListWidget,
-    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSplitter, QTabWidget, QVBoxLayout)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from src.ui.qt.theme import BusyButtonAppearance, button, label
 from src.models.ai_session_scope import dut_label
@@ -26,6 +26,9 @@ class AiReportDialog(QDialog):
         available = self.screen().availableGeometry()
         self.resize(min(1000, int(available.width() * .94)), min(660, int(available.height() * .90)))
         self.rows = {}
+        self.version = ()
+        self.next_poll = 0
+        self.poll_pending = None
         self.detail = None
         self.handoff_confirmation = None
         self.busy = False
@@ -36,7 +39,7 @@ class AiReportDialog(QDialog):
         header = bar.actions
         self.handoff_button = button('继续排查…', self._handoff)
         header.addWidget(self.handoff_button)
-        self.refresh_button = button('刷新报告', lambda: self._submit('ai_report_open', self._current()))
+        self.refresh_button = button('刷新报告', lambda: self._submit('ai_report_open', self.current_report()))
         header.addWidget(self.refresh_button)
         self.manage_button = button('管理报告')
         menu = QMenu(self.manage_button)
@@ -62,7 +65,15 @@ class AiReportDialog(QDialog):
             lambda point: menu.popup(self.reports.viewport().mapToGlobal(point)))
         self.reports.currentItemChanged.connect(self._select)
         self.reports.itemSelectionChanged.connect(self._sync)
-        splitter.addWidget(self.reports)
+        sidebar = QWidget()
+        column = QVBoxLayout(sidebar)
+        column.setContentsMargins(0, 0, 0, 0)
+        self.recovered = button('', self._toggle_recovered)
+        self.recovered.setCheckable(True)
+        self.recovered.hide()
+        column.addWidget(self.recovered)
+        column.addWidget(self.reports)
+        splitter.addWidget(sidebar)
         tabs = QTabWidget()
         self.analysis = ReportAnalysisText()
         self.evidence = QPlainTextEdit()
@@ -86,7 +97,14 @@ class AiReportDialog(QDialog):
         layout.addWidget(self.feedback)
         self._sync()
 
-    def _current(self):
+    def has_modal(self):
+        return self.handoff_confirmation is not None or QApplication.activeModalWidget() is not None
+
+    def ready_to_poll(self, now):
+        return (self.version and now >= self.next_poll and not self.poll_pending and not self.busy
+                and self.isVisible() and not self.isMinimized() and not self.has_modal())
+
+    def current_report(self):
         item = self.reports.currentItem()
         return item.data(Qt.ItemDataRole.UserRole) if item is not None else ''
 
@@ -98,6 +116,7 @@ class AiReportDialog(QDialog):
         self.refresh_button.setEnabled(not self.busy)
         self.handoff_button.setEnabled(not self.busy and self.detail is not None and self.handoff_confirmation is None)
         self.reports.setEnabled(not self.busy)
+        self.recovered.setEnabled(not self.busy)
         self.manage_button.setEnabled(bool(self.rows) and not self.busy)
         self.rename_action.setEnabled(len(selected) == 1 and not self.busy)
         self.method_action.setEnabled(bool(self.detail and self.detail.incident and not self.busy))
@@ -181,14 +200,16 @@ class AiReportDialog(QDialog):
     def _delete(self, identifiers):
         if self.busy or not identifiers:
             return
-        current = self._current()
+        current = self.current_report()
         preview = '\n'.join(f'{row.title} | {row.created} | {dut_label(row.channel)} | {row.provider} / {row.model} | {row.identifier}'
                             for row in (self.rows[identifier] for identifier in identifiers[:12]))
         if len(identifiers) > 12:
             preview += f'\n另有 {len(identifiers) - 12} 份报告'
+        hidden = 0 if self.recovered.isChecked() else sum(self.rows[key].recovered_only for key in identifiers)
+        note = f'其中包括已收起的 {hidden} 份留证记录。' if hidden else ''
         prompt = QMessageBox(QMessageBox.Icon.Warning, '永久删除诊断报告',
-            f'从「{self.project_name}」永久删除以下 {len(identifiers)} 份报告？\n\n{preview}\n\n'
-            '会话、材料、案例、原始日志和模型配置将保留。任一报告仍在排队、生成或清理时，整批取消。',
+            f'从「{self.project_name}」永久删除以下 {len(identifiers)} 份报告？{note}\n\n{preview}\n\n'
+            '会话、材料、案例、原始日志和模型配置将保留。任一报告仍有任务或监控可能补充证据时，整批取消。',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
         prompt.setTextFormat(Qt.TextFormat.PlainText)
         prompt.setDefaultButton(QMessageBox.StandardButton.No)
@@ -199,23 +220,50 @@ class AiReportDialog(QDialog):
             self.feedback.setText('已取消删除', state='stopped')
         prompt.deleteLater()
 
-    def show_view(self, view):
-        selected = set(self._selected()).intersection(row.identifier for row in view.rows)
-        self.rows = {row.identifier: row for row in view.rows}
+    def _toggle_recovered(self):
+        current = self.current_report()
+        self._render_rows(current)
+        if not self.current_report():
+            self.show_detail(None)
+            if self.reports.count():
+                self.reports.setCurrentRow(0)
+        self._sync()
+
+    def _render_rows(self, current):
+        selected = set(self._selected())
+        offset = self.reports.verticalScrollBar().value()
+        count = sum(row.recovered_only for row in self.rows.values())
+        self.recovered.setVisible(bool(count))
+        expanded = self.recovered.isChecked()
+        self.recovered.setText(('▾' if expanded else '▸') + f' 已恢复 · 仅留证（{count}）')
         with QSignalBlocker(self.reports):
             self.reports.clear()
-            for row in view.rows:
-                status = '排队 / 生成 / 清理中' if row.busy else row.status
+            for row in self.rows.values():
+                if row.recovered_only and not expanded:
+                    continue
                 created = row.created.replace('T', ' ', 1)
-                item = QListWidgetItem(f'{row.title}\n{created}  ·  {dut_label(row.channel)}  ·  {status}')
+                cycle = f' · 第 {row.cycle} 轮' if row.cycle else ''
+                text = f'{row.title}{cycle}\n{dut_label(row.channel)} · {row.display_status} · {created}'
+                item = QListWidgetItem(text)
+                note = '\n监控仍可能补充证据，暂不能删除。' if row.busy and not row.stage else ''
+                item.setToolTip(text + note)
                 item.setData(Qt.ItemDataRole.UserRole, row.identifier)
                 self.reports.addItem(item)
                 item.setSelected(row.identifier in selected)
-                if view.detail is not None and view.detail.identifier == row.identifier:
+                if current == row.identifier:
                     self.reports.setCurrentItem(item, QItemSelectionModel.SelectionFlag.NoUpdate)
-                    if not selected:
-                        item.setSelected(True)
-                    self.reports.scrollToItem(item)
+            # A background refresh must not undo an explicit deselection.
+            if self.reports.currentItem() and not self._selected() and (not self.detail or self.detail.identifier != current):
+                self.reports.currentItem().setSelected(True)
+            self.reports.verticalScrollBar().setValue(offset)
+
+    def show_view(self, view):
+        self.version = view.version
+        self.rows = {row.identifier: row for row in view.rows}
+        current = view.detail.identifier if view.detail else ''
+        if current and self.rows[current].recovered_only:
+            self.recovered.setChecked(True)  # Don't hide an incident while it is being read.
+        self._render_rows(current)
         self.show_detail(view.detail)
         if view.deleted is not None:
             self.feedback.setText(f'已删除 {view.deleted} 份报告', state='completed')
@@ -247,5 +295,6 @@ class AiReportDialog(QDialog):
         self.detail = detail
         row = self.rows.get(detail.identifier) if detail else None
         parts = (row.title, row.provider, row.model, row.identifier) if row else ()
-        self.metadata.setText('  ·  '.join(part for part in parts if part) or '暂无诊断报告')
+        empty = '已恢复的留证记录已收起' if self.rows and not self.reports.count() else '暂无诊断报告'
+        self.metadata.setText('  ·  '.join(part for part in parts if part) or empty)
         self._sync()

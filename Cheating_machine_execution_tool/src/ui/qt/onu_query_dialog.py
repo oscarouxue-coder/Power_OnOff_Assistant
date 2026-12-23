@@ -105,9 +105,10 @@ class OnuQueryDialog(QDialog):
                          (('unregistered', '查询未注册…'),))
         self._result_tab('registered', '已注册 ONU', ('ONU 接口', '序列号', '类型模板', '状态'),
                          (('registered', '查询当前 PON…'),))
-        self._result_tab('templates', '模板', ('类别', '模板'),
-                         (('onu_type', '查询 ONU 类型…'), ('dba', '查询 DBA…')))
         self.provision = OnuProvisionPage(snapshot['business'], self._shown_family)
+        self.buttons['both'] = self.provision.templates_button
+        self.provision.templates_requested.connect(
+            lambda: self.request('preview', action='both', family=self._shown_family))
         self.provision.changed.connect(self._registration_changed)
         self.provision.cleanup_requested.connect(self.lookup_cleanup)
         self.provision.preview_requested.connect(self.preview_registration)
@@ -169,7 +170,6 @@ class OnuQueryDialog(QDialog):
         keys = {
             'unregistered': ('pon', 'sn', 'type', 'pon_type', 'state'),
             'registered': ('interface', 'sn', 'template', 'state'),
-            'templates': ('kind', 'template'),
         }
         self.table_columns[key] = resizable_columns(table, 'onu/' + key, keys[key], stretch=range(len(columns)))
         table.verticalHeader().hide()
@@ -391,12 +391,11 @@ class OnuQueryDialog(QDialog):
                                                             variant='delete', stretch=range(4))
                 self._fill('registered', ((row['interface'], row['sn'], states[row['status']], row['message'])
                                          for row in snapshot['deleted']))
-            elif action in ('onu_type', 'dba'):
-                kind = 'ONU 类型' if action == 'onu_type' else 'DBA'
-                options = [OnuTemplate(**row).display_text for row in snapshot['templates']]
-                self._fill('templates', ((kind, value) for value in options))
-                if options:
-                    self.provision.update_templates(action, options)
+            elif action in ('both', 'onu_type', 'dba') and state == 'succeeded':
+                templates = [OnuTemplate(**row) for row in snapshot['templates']]
+                for kind in ('onu_type', 'dba') if action == 'both' else (action,):
+                    options = [item.display_text for item in templates if item.kind == kind]
+                    self.provision.update_templates(kind, options)
         self._update_controls()
 
     def _fill(self, key, rows):

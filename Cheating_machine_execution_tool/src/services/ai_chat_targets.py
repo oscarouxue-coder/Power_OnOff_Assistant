@@ -31,6 +31,16 @@ def selection_command(text):
     return None
 
 
+def normalize_version_scope(text):
+    # Never consume a numbered 通道 reference as part of the selection qualifier.
+    compact = re.sub(r'[\s。？！?!]', '', text)
+    return re.sub(r'(?:已选择|已选中|选中|已选|已勾选|勾选)(?:的?(?:通道|DUT)(?!\d))?', '已选', compact, flags=re.I)
+
+
+def checked_version(text):
+    return '版本' in text and '已选' in normalize_version_scope(text)
+
+
 def needs_device_selection(text):
     return bool(_VERSION.fullmatch(text.strip()) or _DEVICE_QUERY.fullmatch(text.strip()))
 
@@ -151,6 +161,15 @@ class ChatTargets:
             changes['dut_selection'] = self.validate(execution_channels(session), targets)
         self.store.bind_chat_execution(root['id'], identifier, changes)
 
+    def checked_version_query(self, text, root, targets):
+        if not checked_version(text):
+            return None
+        from src.services.ai_version_query_service import version_selection
+        result = version_selection(text, root, targets)
+        if result is not None and selected_channels(root):
+            self.validate_default(root, selected_channels(root), targets)
+        return result
+
     def context(self, current, text, targets, root=None):
         """Resolve implicit lookups against the selection; keep one-turn overrides transient."""
         root = root or self.root(current)
@@ -162,6 +181,12 @@ class ChatTargets:
                 raise ValueError('请明确本次要查询的内容')
             text = '查询' + dut_labels(numbers) + '的' + override[2].strip()
             self.validate(numbers, targets)
+        elif (checked := self.checked_version_query(text, root, targets)) is not None:
+            channels, clarification = checked
+            if clarification:
+                return current, text, clarification
+            version = re.search(r'(?:系统软件|内部软件|软件|软|系统|固件)?版本(?:信息)?', text)[0]
+            text = '查询' + dut_labels(channels) + '的' + version
         elif _VERSION.fullmatch(text.strip()):
             if not numbers:
                 return current, text, '请明确本次查询的 DUT。'

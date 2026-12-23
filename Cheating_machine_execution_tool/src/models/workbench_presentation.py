@@ -121,6 +121,14 @@ class ProjectView:
     finished_text: str = ''
     task_operation: str = ''  # displayed job, independent of the project's configured test type
 
+    line_check_blocker: str = ''
+    parallel_line_check_available: bool = False
+    ai_monitor_pause_reason: str = ''
+
+    @property
+    def can_check_environment(self):
+        return not self.line_check_blocker and (self.can_start or self.parallel_line_check_available)
+
     @property
     def caption(self):
         return self.display_name or self.name

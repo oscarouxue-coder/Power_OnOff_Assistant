@@ -138,6 +138,8 @@ class CapabilityService:
         manual = {"local_manual_restart": True} if local_manual_restart else {}
         prepared = self.upgrades.validate(arguments, authority, **manual)
         from src.services.workspace_resources import power_channel_keys, power_registration_enabled
+        from src.services.line_check_resources import project_dut_keys
+        prepared['resources'].extend(project_dut_keys(self.jobs.project_context, arguments['channel_ids']))
         shared_power = bool(self.resources.coordinator is not None and self.resources.coordinator.automatic_recovery
                             and self.project_context is not None and power_registration_enabled(
                                 self.project_context.saved_root / 'Auto_power_on_off_tool/config'))

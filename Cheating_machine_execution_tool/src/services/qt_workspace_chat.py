@@ -89,6 +89,7 @@ class PendingTurn:
     skill_guard: object = None
     stop_recorded: bool = False
     round_receipt: object = None
+    analysis: object = None
 
 
 def _stopped_reply(message):
@@ -1024,10 +1025,24 @@ class WorkspaceChat:
                  (setup.review or {}).get('token')) if state else None,
                 self.permission(row['id']), row.get('public_target'))
 
-    def _send(self, identifier, text, generation=None, review_token='', project_question=None):
+    def _send(self, identifier, text, generation=None, review_token='', project_question=None, analysis=None):
         row = self._row(identifier)
         if identifier != self.selected:
             raise ValueError('会话已切换。')
+        if analysis is None and row.get('engine') != 'zcode' and text.startswith('请只读分析当前项目的 DUT'):
+            bound = next((p for p in self.projects() if p.project_id == row.get('project')), None)
+            analysis = power_rounds.analysis_from_text(bound, text)
+        if analysis is not None:
+            project = next((p for p in self.projects() if p.project_id == row.get('project')), None)
+            power_rounds.validate_analysis(analysis, project, text)
+            if (identifier in self.pending or row.get('engine') == 'zcode' or row.get('public_target')
+                    or row.get('pending_project_choices') or row.get('setup_id') and not row.get('setup_paused')
+                    or self._business_input(row) or project.project_id in self.host._project_closes
+                    or project.project_id not in self.host._service.projects.opened):
+                raise ValueError('当前会话或项目不可用于本次排查，请先核对原项目和待处理请求。')
+            if len(text) > 32768 or CREDENTIAL_INPUT.search(text):
+                raise ValueError('排查摘要过长或含登录资料，请核对后重新提问。')
+            return self._model_request(row, text, generation, None, analysis=analysis)
         # A pending or expired local envelope never belongs to a setup draft,
         # another project question, a model request, or ordinary chat history.
         if text.lstrip().startswith('/补参'):
@@ -1180,7 +1195,7 @@ class WorkspaceChat:
             return self._select_existing(self._row(identifier))
         return self._model_request(row, text, generation, setup_view)
 
-    def _model_request(self, row, text, generation, setup_view, *, wiring_only=False):
+    def _model_request(self, row, text, generation, setup_view, *, wiring_only=False, analysis=None):
         identifier = row['id']
         profile = self._profile()
         if not profile or not profile.model:
@@ -1200,7 +1215,11 @@ class WorkspaceChat:
                        pending_action=(row.get('pending_business') or {}).get('kind', ''),
                        has_preparation=bool(self.setup_owner), model=profile.model)
         context['public_internet'] = self.web_search.permission(row)[0]
-        power_rounds.note_question(self, row, question)
+        if analysis:
+            self.store.update_chat(identifier, round_evidence=None, round_choice=None, round_method_draft=None,
+                round_mention=dict(project=analysis.project_id, channels=[analysis.channel], question=question[:300]))
+        else:
+            power_rounds.note_question(self, row, question)
         row = self._row(identifier)
         note = row.get('round_mention') or {}
         context['round_mention'] = {key: note[key] for key in ('channels', 'question') if key in note}
@@ -1269,13 +1288,25 @@ class WorkspaceChat:
 
         thread = Thread(target=query, name='qt-workspace-model', daemon=True)
         turn = PendingTurn(thread, stop, result, profile, request_id, usage, text,
-                           generation, self._binding(row, text), candidates, web_revision=self.web_search.permission(row)[1])
+                           generation, self._binding(row, text), candidates, web_revision=self.web_search.permission(row)[1],
+                           analysis=analysis)
         self.pending[identifier] = turn
         thread.start()
         self.host._emit('[AI助手] 已提交会话模型请求')
 
     def _apply(self, row, turn, decision):
         identifier, action = row['id'], decision.action
+        if turn.analysis:
+            project = next((p for p in self.projects() if p.project_id == row.get('project')), None)
+            power_rounds.validate_analysis(turn.analysis, project, turn.text)
+            if action not in ('project_request', 'power_rounds', 'clarify', '') and not (
+                    action == 'use_skill' and decision.skill == power_rounds.METHOD):
+                raise ValueError('本轮仅允许查询原异常证据，未执行其他操作。')
+            fields = decision.fields or {}
+            if action == 'project_request':
+                fields = fields.get('rounds', {})
+            return power_rounds.start_query(self, row, project, turn.text, turn.request_id,
+                power_rounds.analysis_fields(turn.analysis, fields), analysis=turn.analysis)
         if action == 'power_preview' and not turn.candidates and power_request_mode(turn.text) == 'readiness':
             return self._business(row, turn.text, 'power')
         if action == 'clarify':
@@ -1509,7 +1540,8 @@ class WorkspaceChat:
                         self.store.update_chat(identifier, round_evidence=turn.round_receipt)
                     self._message(identifier, 'assistant', decision.text, 'workspace_local', native_skill=turn.skill_tag,
                                   workspace_request_id=turn.request_id, model_project=turn.skill_project,
-                                  context_usage=counted, operation_state='completed')
+                                  context_usage=counted, operation_state='completed',
+                                  round_detail=(turn.round_receipt or {}).get('detail', ''))
                     self.host._emit('[AI助手技能] 已完成 · ' + turn.skill_tag + ' · ' + decision.text[:240])
                 except (ValueError, OSError, sqlite3.Error) as exc:
                     error = str(exc)
@@ -1907,7 +1939,7 @@ class WorkspaceChat:
                 context = context.for_local_step('本轮由本机读取公网来源')
             state = latest.get('operation_state') or (latest.get('context_usage') or {}).get('state', 'requesting')
             detail = ('本轮已停止' if latest['kind'] == 'stopped_reply' else
-                      latest['text'][:180] if state == 'completed' and latest.get('kind') == 'workspace_local' else
+                      (latest.get('round_detail') or latest['text'][:180]) if state == 'completed' and latest.get('kind') == 'workspace_local' else
                       '完整正文已保存' if state == 'completed' else
                       '历史请求结果未核实' if state == 'requesting' else latest['text'])
             source = ('conversation' if latest.get('operation_state') and not _stopped_reply(latest)
@@ -2245,7 +2277,7 @@ class WorkspaceChat:
         elif operation == 'workspace_chat_set_web_search':
             return self.web_search.set_permission(*args)
         elif operation == 'workspace_chat_project_send':
-            project, session, question, generation = args
+            project, session, question, generation, *extra = args
             chat = self.host._project_chat(self.host._context(project))
             view = chat.snapshot()
             if question.startswith('/补参 '):
@@ -2268,7 +2300,7 @@ class WorkspaceChat:
                 if not self.selected or not self._row(self.selected).get('links', {}).get(project) == session:
                     raise ValueError('这条历史记录尚未关联到本机会话。')
             self._bind_permission(chat, session, self._row(self.selected))
-            route = self._send(self.selected, question, generation)
+            route = self._send(self.selected, question, generation, analysis=extra[0] if extra else None)
             if route is not None:
                 return route
             self.store.set_setting('workspace_chat_selected', self.selected)

@@ -1,5 +1,84 @@
 # 开发记录
 
+## 2026-12-23 - 准备 DUTPilot V1.3.7 安装版
+
+- 汇总跨项目环境检查、助手与诊断报告、飞书通知、ONU 模板查询、轮次提示和安装版更新调整。同步 Qt 运行版本、PE 文件版本和包内说明。
+- 发布范围包括新增的网络资源检查服务，排除本机 .zcode 计划。完整验证、构建及发布结果按实际执行另记，现场验收状态保持。
+- 版本更新后复核 GUI 清单，仅三条入口文件摘要改变。首次完整测试暴露源码版本断言过期、模拟诊断回调被空值覆盖和一次本机回环连接中止。同步版本断言，改用测试辅助函数显式传入回调，保留异常隔离断言。回环测试原样重试，相关专项 50 项通过。
+
+## 2026-12-23 - 修正诊断报告忙碌误报并收起已恢复留证
+
+- 类型：BUG 修复、优化。截图中 DUT03 第 238 轮 ra0 检查后续通过，原列表却把监控补证的删除保护显示为任务忙碌。现在分开读取任务阶段与删除保护，默认收起明确已恢复且仅留证的记录。列表按变化读取摘要并保留当前阅读与选择；全选限可见项，清空全部提示折叠数量。未删除现场历史，不改触发、重试、命令、分析或删除保护。
+- 修改文件（相对主源码目录）：`src/models/qt_ai_reports.py`、`src/services/ai_diagnostic_service.py`、`src/services/ai_store.py`、`src/services/qt_ai_reports.py`、`src/ui/qt/ai_chat_controller.py`、`src/ui/qt/ai_report_dialog.py`、`tests/test_diagnostic_learning.py`、`tests/test_ai_monitor_status.py`、`tests/qt_workbench_probe.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json`、`line_check_assistant_README.md`；根目录 `CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md`、`DEVELOPMENT_LOG.md`。
+- 验证：10 个 Python 文件局部编译、能力覆盖更新和复核、差异检查通过。`python scripts/run_tests.py` 运行 `test_diagnostic_learning`、`test_ai_trigger`、`test_ai_monitor_status`、`test_ai_report_deletion`、`test_ai_record_titles` 和 `test_qt_workspace_adapter` 报告相关 4 项，合计 87 项通过，82 个窗口受管，0 违规。模拟 10 轮重试恢复留证 10 条，未调用模型；下一轮重复最终失败只提交一次。首次 Qt 展开测试因模拟事件缺少正常对照与带教字段而等不到详情；补齐后通过 `run_gui_child` 在 Windows 隔离桌面执行 `qt_workbench_probe` 的报告管理、旧报告接手、留存材料接手及排版用例。补充取消选择与异步回执保护后，100%、125%、150% 各 4 项再次通过，隔离违规 0。未生成过程 PNG，清理和保留均为 0 张。
+- 待复验：按验收基线 §3 对照现场监控和主日志；未读取现场报告库，未确认个别失败、取消原因或是否有重复诊断。未运行完整基线、连接真实模型或样机、打包或提交。
+
+## 2026-12-23 - 统一助手排查目标与任务回执
+
+- 类型：优化 / BUG 修复。工作台开关机异常的原生会话传递一次性项目、版本、通道、任务与轮次。普通转发与轮次路由核对同一目标，模型漏字段不回落到旧选择；冲突拒绝，结果详情记录实际批次、轮次与证据来源。新查询不默认继承旧范围。历史与聊天统一按观测时间判断离线间心跳；模型暂停时导航显示 AI!。
+- 版本查询区分已选与全部，保留目标指纹及临时查询。提取业务目标前剔除已提供的文件路径；明确任务号未匹配不改查其他任务。飞书、钉钉在原项目、身份和会话内核对任务及 DUT，多项匹配提示指定编号，区分停止、入口停用和权限变化。历史证据读取仍按原项目和诊断授权复核；单独开放历史权限需要另行确定历史项目与模型的数据范围，本轮未放宽或增加自动授权。
+- 排查与界面文件（相对主源码目录）：`src/models/qt_ai_chat.py`、`src/services/qt_workspace_chat.py`、`src/services/workspace_power_rounds.py`、`src/services/qt_global_project_access.py`、`src/ui/qt/workspace_controller.py`、`src/ui/qt/ai_chat_controller.py`、`src/ui/qt/ai_chat_dialog.py`。
+- 选择与业务文件：`src/services/ai_chat_targets.py`、`src/services/ai_version_query_service.py`、`src/services/ai_session_router.py`、`src/services/qt_version_tasks.py`、`src/services/qt_business_intent.py`、`src/services/chat_direct_business.py`。
+- 监控与观测文件：`src/services/qt_channel_evidence.py`、`src/services/ai_diagnostic_service.py`、`src/services/qt_workspace_adapter.py`、`src/models/workbench_presentation.py`、`src/ui/qt/main_window.py`。
+- 测试文件：`tests/test_power_round_chat.py`、`tests/test_qt_global_project_access.py`、`tests/test_ai_version_query.py`、`tests/test_ai_session_router.py`、`tests/test_qt_version_tasks.py`、`tests/test_qt_native_business.py`、`tests/test_feishu_remote.py`、`tests/test_qt_channel_evidence.py`、`tests/test_qt_workspace_adapter.py`、`tests/qt_visual_preview_probe.py`、`tests/qt_workbench_probe.py`。核对与更新 `scripts/capability_gui_actions.json`、根 `CAPABILITY_COVERAGE.md`；同步 `line_check_assistant_README.md`、根 `PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 和 `DEVELOPMENT_LOG.md`。
+- 验证：`python scripts/run_tests.py` 分组执行 `test_power_round_chat test_qt_global_project_access test_qt_workspace_chat` 107 项；`test_ai_version_query test_ai_session_router test_qt_version_tasks` 加临时目标两项 79 项；`test_qt_native_business test_feishu_remote.ConversationTests test_dingtalk_remote.RemoteConversationTests` 90 项；`test_qt_channel_evidence` 加监控快照和模型切换 31 项；补充任务详情后 `test_power_round_chat test_capability_coverage` 13 项。各组通过，含重复用例，不相加。`run_gui_child` Windows 私有桌面 100%、125%、150% 各通过监控标记、排查草稿和原任务快捷操作 3 项，隔离违规 0。29 个 Python 文件局部编译、能力清单更新和复核、差异检查通过。未生成过程 PNG，清理和保留均为 0 张。
+- 待办：验收基线 §2.16、§3 现场复验。未运行完整基线，未连接真实设备、平台或模型，未打包、发布或提交。
+
+## 2026-12-23 - 细化飞书普通挂测开关机异常通知
+
+- 类型：优化。原应用机器人普通挂测异常只提示查本机日志。现在根据本通道通知模板和当前轮次证据显示有线 Ping、网页开启 Telnet、登录、指令验证、WiFi 或程序异常等失败项，按证据附轮次、验证次数或频段。无线测试仅用同轮同频段末次失败细化原因；不外发旧正文、原始异常、命令、网络标识和凭据。未知原因保留本机日志提示。不改触发点、业务判定、批次通知、钉钉、独立 Webhook 和补发规则。
+- 修改文件（相对主源码目录）：`src/services/feishu_notifications.py`、`src/services/legacy_power_test_service.py`、`src/services/power_test_wifi_history_service.py`、`tests/test_feishu_remote.py`、`tests/test_feishu_notification_network.py`、`tests/test_legacy_power_test_service.py`、`line_check_assistant_README.md`；根目录 `ACCEPTANCE_BASELINE.md`、`DEVELOPMENT_LOG.md`。
+- 验证：6 个 Python 文件局部 `py_compile` 通过。首次传入 `tests.` 前缀导致 7 个模块未加载；改用 `python scripts/run_tests.py test_feishu_remote test_feishu_notification_network test_legacy_power_test_service test_power_test_wifi_history test_power_test_wifi test_wifi_connection_service test_webhook_push` 后 230 项通过，5 个窗口受管，0 违规。覆盖模拟收信正文、通道和续跑隔离、断网补发内容冻结及脱敏。差异检查通过，无过程 PNG。未运行完整基线，未连接真实设备、向真实群发消息、打包或提交。
+- 待复验：见验收基线 §3 飞书应用通知网络与补发，按主执行日志比对真实群告警。
+
+## 2026-12-23 - 区分 AI 轮次查询授权拒绝原因
+
+- 类型：BUG 修复。模拟工作台预填的 DUT06 第 187 轮 `ifconfig` 排查请求。已确认原提示会把未授权、批次变化、模型不匹配统称为超出范围；截图本身不能确定现场属于哪一种。
+- 完成内容：开关机轮次与项目日志读取被拒时提示未覆盖的 DUT 或具体失效原因，区分当前目标不可用和授权保存的旧映射。保留授权范围、读取前后复核、项目隔离和业务动作，不自动授权。
+- 修改文件（相对主源码目录）：`src/services/qt_device_diagnostics.py`、`src/services/qt_ai_chat.py`、`src/services/workspace_power_rounds.py`、`src/services/ai_capability_adapter.py`、`tests/test_power_round_chat.py`、`tests/test_qt_global_project_access.py`、`line_check_assistant_README.md`；根目录 `DEVELOPMENT_LOG.md`。
+- 验证方法与结果：初次模拟仅有过程异常，缺少轮次结束记录，纠正测试对整轮失败的错误预期；另用旧映射模拟授权失效，保留当前目标不可用的原提示断言。修复后 `python scripts/run_tests.py test_power_round_chat test_qt_global_project_access` 33 项通过，隔离违规 0；6 个 Python 文件局部编译及差异检查通过。未运行完整基线、连接真实模型或样机、打包或提交。未生成过程 PNG，清理及保留均为 0 张。
+- 后续待办：现场核对请求时的聊天诊断授权与挂测批次，未将模拟结果视为真实样机验收。
+
+## 2026-12-23 - 修复运行概览轮次悬停时的空黑框
+
+- 轮次标签的局部大字样式也作用到了提示窗，导致文字与底色相同。将样式限定到标签本身，有任务或批次编号时保留完整提示，无编号时清空提示。未改变主界面字号、轮次统计、执行流程或 GUI 业务动作，能力覆盖不变。
+- 修改文件（相对主源码目录）：`src/ui/qt/project_detail.py`、`tests/qt_workbench_probe.py`、`scripts/verify_qt_migration.py`、`line_check_assistant_README.md`；根目录 `DEVELOPMENT_LOG.md`。
+- 验证：首次取图碰到弹窗动画，等待显示稳定后在修复前复现提示内容正确、内部像素亮度均为 41、字号 30px。修复后通过 `run_gui_child` 调用 `scripts/run_tests.py`，Windows 隔离桌面 100%、125%、150% 各通过轮次提示和项目状态 2 项，隔离违规 0。覆盖标准及大字号、提示文字与背景对比、切换至无编号项目。局部编译及差异检查通过。只在内存取图，过程 PNG 清理和保留均为 0 张。未运行完整基线、连接设备、打包或提交。
+
+## 2026-12-23 - 合并 Qt ONU 模板查询
+
+- 类型：优化。项目内和独立 ONU 注册窗口将两个查询按钮合并为「配置业务」中「保存业务参数」左侧的「模板查询」，移除单独的「模板」结果页。一次确认、同一只读会话查询 ONU 类型和 DBA，成功后仅更新对应下拉候选，保留手填值。停止或失败不加载部分结果。单项接口、源 IP 保护和保存逻辑不变。
+- 修改文件（相对主源码目录）：`src/ui/qt/onu_provision_page.py`、`src/ui/qt/onu_query_dialog.py`、`src/ui/qt/onu_query_controller.py`、`src/services/qt_onu_query.py`、`src/services/capability_onu_services.py`、`src/services/onu_registration_service.py`、`tests/test_onu_registration_service.py`、`tests/test_qt_onu_query.py`、`tests/qt_workbench_probe.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json`、`line_check_assistant_README.md`；根目录 `CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md`、`DEVELOPMENT_LOG.md`。
+- 验证：局部编译、`scripts/run_tests.py` 服务和授权专项 111 项、能力清单更新与复核、差异检查通过。首次原生测试入口误用 QtWorkbenchTests，未加载用例；改用 QtProjectWorkspaceTests 后，100%、125%、150% 各 3 项通过，隔离违规 0。未生成过程 PNG，清理和保留均为 0 张。未运行完整基线、连接真实设备、打包或提交。C300/C600 现场复验见验收基线 §2.10、§3。
+
+## 2026-12-23 - Qt 跨项目环境检查
+
+- 项目详情可在其他项目执行设备任务时单独发起环境检查。根据已保存通道和运行中的资源占用显示按钮状态与提示。预览、确认和取得资源锁后核实整批目标，共用网卡、源 IP、串口或样机标识时拦截。不同网卡、不同本机源地址可检查管理地址相同的不同样机。保留按需启用网卡、设置 IP、绑定源地址 Ping、确认及安全停止。
+- 主机资源保护增加本机源 IP，覆盖挂测及续跑、持续老化 LAN、全流程、升级实际传输地址、写参工厂地址、OLT 连接和设备查询等。核对改 IP 前已有地址，避免覆盖其他任务使用的源 IP。保持其他业务发起规则。未调整 AI、远程授权和设备命令。
+- 源码文件（以下相对主源码目录）包括 `src/models/workbench_presentation.py`、`src/services/capability_device_services.py`、`src/services/capability_jobs.py`、`src/services/capability_service.py`、`src/services/firmware_upgrade_validation_service.py`、`src/services/line_check_resources.py`、`src/services/physical_resource_guards.py`、`src/services/project_diagnostic_transport.py`、`src/services/qt_device_diagnostics.py`、`src/services/qt_execution_adapter.py`、`src/services/qt_single_power.py`、`src/services/qt_workspace_adapter.py`、`src/services/resource_lease_service.py`、`src/services/service_aging.py`、`src/services/workspace_resources.py`、`src/ui/qt/device_inventory_dialog.py`、`src/ui/qt/project_detail.py`、`src/ui/qt/workspace_controller.py`。
+- 测试文件包括 `tests/qt_workbench_probe.py`、`tests/test_compat_power_admission.py`、`tests/test_qt_execution_adapter.py`、`tests/test_qt_firmware_upgrade.py`、`tests/test_qt_onu_query.py`、`tests/test_qt_parameter_writer.py`、`tests/test_qt_workspace_adapter.py`。
+- 编译与能力清单包括 `scripts/capability_gui_actions.json`、`scripts/verify_baseline.py`、`scripts/verify_capability_coverage.py`。同步 `line_check_assistant_README.md` 和仓库根目录的 `CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md`、`DEVELOPMENT_LOG.md`。
+- 验证中补齐模拟网卡地址隔离、原资源交接及 ONU 断言、Qt 测试已缓存的编排器替身。版本查询的路由上下文可能只有身份，已改用任务所属项目读取样机绑定。修正后通过 `python scripts/run_tests.py` 相关 368 项，另通过旧地址保护专项 1 项。Qt 原生私有桌面 100%、125%、150% 各 2 项通过，实际点击环境检查、冲突置灰及恢复、并行挂测与项目内停止、资源明细均已核对。未生成过程 PNG，清理 0 张。
+- 本轮 27 个 Python 文件局部编译、能力清单更新及复核、差异检查通过。未运行完整基线，未操作真实设备、打包或提交。现场验收见验收基线 §2.18、§3。
+
+## 2026-12-23 - 打包版启动自动检查更新
+
+- 完成内容：打包版每次启动都会在工作区就绪及首次迁移完成后，等待 30～60 秒进行一次自动更新检查；不再受上次检查时间限制。同次运行仍按 24 小时周期检查，源码调试版继续只手动检查。
+- 修改文件：`Cheating_machine_execution_tool/src/services/app_update_schedule.py`、`Cheating_machine_execution_tool/tests/test_app_update_schedule.py`、`Cheating_machine_execution_tool/tests/qt_workbench_probe.py`、`Cheating_machine_execution_tool/line_check_assistant_README.md`、`Cheating_machine_execution_tool/line_check_assistant/packaging_assets/QT_VERSION_INFO.txt`、`Cheating_machine_execution_tool/scripts/verify_capability_coverage.py`、`CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`DEVELOPMENT_LOG.md`。
+- 验证方法与结果：相关 Python 文件 `py_compile` 通过；更新调度专项 8 项通过；Qt 原生启动迁移专项 1 项在隔离桌面通过；`python scripts/verify_capability_coverage.py` 输出 `CAPABILITY_COVERAGE_OK`；`git diff --check` 通过。未运行完整基线，未构建或启动程序。
+
+## 2026-12-22 - 发布 DUTPilot V1.3.6 安装版
+
+- 负责人确认全部变更合并为一次源码提交。修正模拟设备锁冲突后，`git diff --cached --check` 通过，`git commit` 的完整八类门禁通过。编译 512 个文件，源码清单覆盖 496 个文件，运行 4,188 项，跳过 9 项，指定的 286 项全部执行。612 个窗口受管，0 违规。能力覆盖及协议不变量通过，耗时 1,081.11 秒。提交 [f485f201](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/commit/f485f201259aac07833a898f7be4d9b8c41bd0dc) 共 166 个文件，已推送并核对 main。
+- 从同一干净提交执行标准 Qt 构建，在工作台目录移动前通过临时 PowerShell 断点等待文件句柄释放 30 秒。构建脚本未改动。`PACKAGE_ARCHIVE_OK` 及 `SETUP_STATIC_OK` 通过，安装包 60.94 MiB，较上版增加 138,240 字节，超过 60 MiB 的预警线。脚本登记新版，清理已核验的 V1.3.5 成功批次，释放 319,971,224 字节。旧 `LineCheckAssistant.exe` 仍在运行，按规则保留。
+- [V1.3.6](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.6) 仅上传同批安装器和校验文件。草稿和正式版两次核对大小与 SHA256。[工作流](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/actions/runs/51081964663) 确认发布清单提交 `38b45716`。两份清单与 Latest 一致后删除旧 Release 481785561 及附件，复核仅有正式版 492977101，历史标签保留。
+- 本轮未在构建机启动成品、安装器或卸载器，未重新下载附件或执行源码更新客户端。未生成过程 PNG，清理和保留均为 0 张。异机安装、回退与真实设备验收仍待负责人确认。
+- 按负责人选择，发布结果仅补写到以下本地文件，未做第二次源码提交。
+  - `DEVELOPMENT_LOG.md`
+  - `PROJECT_STATUS.md`
+  - `ACCEPTANCE_BASELINE.md`
+  - `docs/WINDOWS_INSTALLER_ACCEPTANCE.md`
+
 ## 2026-12-22 - 隔离模拟设备与现场资源锁
 
 - V1.3.6 首轮提交门禁中，模拟版本查询使用的 COM1 至 COM3 与本机资源锁冲突。单台复现确认 `device.version` 返回 `resource_busy`，任务未创建，未下发设备命令。

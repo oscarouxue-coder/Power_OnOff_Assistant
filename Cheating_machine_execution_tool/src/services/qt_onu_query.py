@@ -21,6 +21,7 @@ OPERATIONS = {
     'registered': ('registered', '查询已注册 ONU'),
     'onu_type': ('templates', '查询 ONU 类型模板'),
     'dba': ('templates', '查询 DBA 模板'),
+    'both': ('templates', '模板查询：ONU 类型模板和 DBA 带宽模板'),
 }
 CONNECTION_FIELDS = ('olt_ip', 'source_ip', 'username', 'password')
 DISCOVERY_FIELDS = ('shelf', 'slot', 'pon')

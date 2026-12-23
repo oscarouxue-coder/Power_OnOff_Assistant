@@ -93,6 +93,7 @@ class DiagnosticStore:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.cipher = cipher or WindowsCredentialCipher()
         self.lock = threading.RLock()
+        self.report_revision = 0  # In-process viewer invalidation, independent of chat traffic.
         self.db = sqlite3.connect(str(self.directory / "diagnostics.sqlite3"), check_same_thread=False)
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY, payload TEXT NOT NULL,
@@ -234,6 +235,8 @@ class DiagnosticStore:
             self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",
                             ("ai_display_title:" + kind + ":" + identifier,
                              json.dumps(title, ensure_ascii=False)))
+            if kind == 'report':
+                self.report_revision += 1
 
     def first_chat_question(self, identifier):
         # 与 Qt 合并会话正文使用相同的根/执行记录范围，按消息 ID 取最早提问。
@@ -279,6 +282,7 @@ class DiagnosticStore:
             self.db.execute("INSERT OR REPLACE INTO reports VALUES(?,?,?)",
                             (identifier, datetime.now().isoformat(timespec="seconds"), json.dumps(payload, ensure_ascii=False)))
             self.db.commit()
+            self.report_revision += 1
 
     def set_incident(self, identifier, data):
         with self.lock, self.db:
@@ -289,6 +293,26 @@ class DiagnosticStore:
             if data.get('recovered'):
                 self.db.execute("UPDATE reports SET payload=json_set(payload,'$.status','已恢复 · 留证完成') "
                                 "WHERE id=? AND json_extract(payload,'$.incident_job') IS NULL", (identifier,))
+            self.report_revision += 1
+
+    def report_index(self):
+        """Read only list fields, without transferring historical evidence or model replies."""
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT id, created, json_object(
+                    'channel', json_extract(payload,'$.channel'), 'question', json_extract(payload,'$.question'),
+                    'provider', coalesce(json_extract(payload,'$.provider'),''),
+                    'model', coalesce(json_extract(payload,'$.model'),''),
+                    'event', json_object('detail', json_extract(payload,'$.event.detail'),
+                        'cycle', coalesce(json_extract(payload,'$.event.cycle'),json_extract(payload,'$.incident.cycle'))),
+                    'status', coalesce(json_extract(payload,'$.status'),''),
+                    'recovered_only', json_type(payload,'$.incident.recovered')='true'
+                        AND json_type(payload,'$.incident_job') IS NULL
+                        AND json_type(payload,'$.diagnostic_task') IS NULL
+                        AND json_extract(payload,'$.report')=''
+                        AND json_extract(payload,'$.incident.prior_analysis') IS NULL)
+                FROM reports ORDER BY created DESC""")
+            return [(identifier, created, json.loads(raw)) for identifier, created, raw in rows]
 
     def report(self, identifier):
         with self.lock:
@@ -315,6 +339,8 @@ class DiagnosticStore:
             for identifier in identifiers:
                 count += self.db.execute("DELETE FROM reports WHERE id=?", (identifier,)).rowcount
                 self.db.execute("DELETE FROM settings WHERE name=?", ("ai_display_title:report:" + identifier,))
+            if count:
+                self.report_revision += 1
             return count
 
     def confirm_case(self, report_id, title, cause, solution, verification, scope, case_id=None, expected_version=None):

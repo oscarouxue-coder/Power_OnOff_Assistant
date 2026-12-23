@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 import queue
+import re
 import threading
 import time
 import uuid
@@ -13,6 +14,91 @@ from src.core.feishu_client import FeishuApi, NotificationError, send_notificati
 from src.models.capabilities import fingerprint
 from src.services.feishu_output import sanitize
 from src.services.message_push_config_service import load_push_project_name
+
+
+_FAILURE_TEXT = {
+    'ping': '有线 Ping 检测未通过',
+    'telnet_enable': '通过网页开启 Telnet 失败',
+    'telnet_login': 'Telnet 登录失败',
+    'command': '指令验证未通过',
+    'runtime': '挂测程序运行异常，请查看本地主执行日志',
+    'wifi_info': '获取 WiFi 信息失败，未执行连接测试',
+    'wifi_test': 'WiFi 测试失败',
+    'wifi_connect': 'WiFi 连接失败',
+    'wifi_environment': 'WiFi 测试环境异常',
+    'wifi_scan': 'WiFi 扫描失败',
+    'wifi_target': 'WiFi 扫描未发现目标网络或频段不符',
+    'wifi_timeout': 'WiFi 连接或稳定性核验超时',
+    'wifi_security': 'WiFi 目标网络、网卡与认证配置不兼容',
+    'wifi_ping': '无线 Ping 未收到有效回复',
+    'wifi_ping_check': '无线 Ping 期间连接核验失败',
+    'wifi_cleanup': 'WiFi 临时连接清理失败',
+}
+_WIFI_BANDS = ('2.4G', '5G', '合一网络')
+
+
+def _failure_fields(channel, message):
+    """只从本通道的已知通知模板提取枚举和轮次，不转发旧正文或异常文本。"""
+    if type(channel) is not int or not 1 <= channel <= 16 or not isinstance(message, str):
+        return {}
+    prefix = f'通道 {channel} '
+    if message.startswith(prefix):
+        body = message[len(prefix):]
+        if body == '发送 ping error 信号':
+            return dict(reason='ping')
+        if body == 'Open_telnet_Enable 失败':
+            return dict(reason='telnet_enable')
+        if body == 'telnet_login 失败':
+            return dict(reason='telnet_login')
+        if body.startswith('尝试执行指令：') and body.endswith(' 多次进行验证，验证失败'):
+            return dict(reason='command')
+        if body.startswith('程序运行异常：'):
+            return dict(reason='runtime')
+    if message == f'获取通道【{channel}】 的WiFi信息失败':
+        return dict(reason='wifi_info')
+    for legacy, band in (('2g', '2.4G'), ('5g', '5G')):
+        if message.startswith(f'连接通道【{channel}】的{legacy} ssid 失败:('):
+            return dict(reason='wifi_connect', band=band)
+
+    match = re.match(rf'\[WiFi测试\] 通道{channel} 第([1-9][0-9]{{0,8}})轮 ', message)
+    if not match:
+        return {}
+    cycle = int(match[1])
+    body = message[match.end():]
+    if body.startswith('获取WiFi信息失败'):
+        return dict(cycle=cycle, reason='wifi_info')
+    if body.startswith('无线测试') and body.endswith('失败'):
+        reason = 'wifi_test'
+        detail = body[len('无线测试'):-2]
+    elif body.startswith('测试环境异常：'):
+        reason = 'wifi_environment'
+        detail = body[len('测试环境异常：'):]
+    else:
+        return {}
+    band, _, cause = detail.partition('：')
+    if cause.startswith('无线Ping全部无有效回复'):
+        reason = 'wifi_ping'
+    elif re.match(r'第[1-4]/4次扫描失败：', cause):
+        reason = 'wifi_scan'
+    elif cause == '目标网络、网卡能力与认证约束没有受支持的组合':
+        reason = 'wifi_security'
+    elif cause.startswith(('临时无线连接清理失败', '临时连接断开未确认')):
+        reason = 'wifi_cleanup'
+    return dict(cycle=cycle, reason=reason, band=band if band in _WIFI_BANDS else '')
+
+
+def _failure_text(event):
+    reason = event.get('reason')
+    text = _FAILURE_TEXT.get(reason) if type(reason) is str else None
+    if not text:
+        return '未能识别失败项，请查看本地主执行日志'
+    count = event.get('verification_count')
+    if reason == 'command' and type(count) is int and 1 < count <= 9999:
+        return f'指令验证 {count} 次均未通过'
+    band = event.get('band')
+    if reason.startswith('wifi_') and band in _WIFI_BANDS:
+        return f'{band} {text}'
+    return text
 
 
 class TestNotificationProxy:
@@ -32,8 +118,10 @@ class TestNotificationProxy:
             return True
         try:
             # 先交付旁路事件；原钉钉网络失败/阻塞不影响飞书分发。
+            channel = getattr(self.local, 'channel', None)
+            fields = {} if normal_flag else _failure_fields(channel, message)
             self.emit(dict(type="test_notification", id=uuid.uuid4().hex, normal=bool(normal_flag),
-                           channel=getattr(self.local, "channel", None)))
+                           channel=channel, **fields))
         except Exception:
             self.original.log("[飞书通知] 测试结果事件交付失败，原测试及钉钉流程继续")
         return self.original.webhook_send_message(device_type, message, normal_flag)
@@ -81,9 +169,15 @@ def _content(event, test, project_path, secret, occurred):
         if type(event.get('cycle')) is int:
             title += f" · 第 {event['cycle']} 轮"
         text = title + '\n请在本机任务历史查看原回执。'
+    elif normal:
+        title = '挂测开关机完成'
+        text = title + '。'
     else:
-        title = '挂测开关机完成' if normal else '挂测开关机出现异常'
-        text = title + ('。' if normal else '，请查看本地主执行日志。')
+        title = '挂测开关机异常'
+        cycle = event.get('cycle')
+        if type(cycle) is int and 1 <= cycle <= 999999999:
+            title += f' · 第 {cycle} 轮'
+        text = title + '\n异常原因：' + _failure_text(event)
     # Freeze the saved name and sanitised text before handing off to the background worker.
     label = (dut + ' ' + title).strip()
     try:

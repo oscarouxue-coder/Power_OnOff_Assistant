@@ -63,6 +63,7 @@ REQUIRED = (
     'test_qt_dut_presence_displays_explicit_device_evidence_and_history',
     'test_qt_structured_archive_filters_identity_pages_and_drops_late_receipts',
     'test_progress_animation_reuses_transitions_and_stops_when_hidden',
+    'test_round_caption_keeps_batch_tooltip_legible_across_projects',
     'test_project_status_is_consistent_across_navigation_cards_table_and_detail',
     'test_component_showcase_progress_states_controls_and_native_layout',
     'test_qt_monitor_confirms_only_checked_project_channels',

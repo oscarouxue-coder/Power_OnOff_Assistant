@@ -98,11 +98,21 @@ class QtAiReports:
             self.titles.rename('report', selected, self.diagnostic.redactor.text(args[1]))
         elif operation == 'ai_report_delete':
             deleted = self.diagnostic.delete_reports(args[1])
-        entries = self.titles.report_entries(self.store.reports(limit=None))
-        busy = self.diagnostic.report_deletion_busy_ids()
-        rows = tuple(ReportRow(entry['id'], entry['title'], entry['created'], str(entry['channel']),
-                               entry['provider'], entry['model'], entry['status'], entry['id'] in busy)
-                     for entry in entries)
-        if selected not in {row.identifier for row in rows}:
-            selected = rows[0].identifier if rows else ''
-        return ReportView(rows, self._detail(selected) if selected else None, deleted)
+        busy, stages = self.diagnostic.report_activity()
+        version = (self.store.report_revision, frozenset(busy), frozenset(stages.items()))
+        if operation == 'ai_report_poll' and args[1] == version:
+            return None
+        index = self.store.report_index()
+        entries = self.titles.report_entries(index)
+        rows = []
+        for entry, (_, _, payload) in zip(entries, index):
+            identifier = entry['id']
+            stage = stages.get(identifier, '')
+            recovered_only = (not stage and entry['status'] == '已恢复 · 留证完成'
+                              and bool(payload['recovered_only']))
+            rows.append(ReportRow(identifier, entry['title'], entry['created'], str(entry['channel']),
+                                  entry['provider'], entry['model'], entry['status'], identifier in busy,
+                                  stage, recovered_only, entry['cycle'] or 0))
+        if not any(row.identifier == selected for row in rows):
+            selected = next((row.identifier for row in rows if not row.recovered_only), '')
+        return ReportView(tuple(rows), self._detail(selected) if selected else None, deleted, version)

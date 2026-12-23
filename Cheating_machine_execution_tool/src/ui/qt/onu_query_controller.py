@@ -5,7 +5,7 @@ from src.ui.qt.onu_query_dialog import OnuQueryDialog
 from src.ui.qt.theme import button, label
 
 
-_EXPLICIT_QUERIES = frozenset(('unregistered', 'registered', 'onu_type', 'dba', 'cleanup_query'))
+_EXPLICIT_QUERIES = frozenset(('unregistered', 'registered', 'both', 'cleanup_query'))
 
 
 def confirm_onu_delete(parent, payload):

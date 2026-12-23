@@ -53,6 +53,7 @@ class ExecutionConfirmation:
     targets: tuple = ()
     risk: str = ''
     property_summary: str = ''
+    line_adapters: tuple = ()
 
 
 class QtExecutionAdapter:
@@ -543,7 +544,7 @@ class QtExecutionAdapter:
             raise CapabilityError('unavailable', '当前操作不可用')
         self._prepare_guard()
         self.resume.pending = None
-        preview_binding = self._binding() if operation == 'aging.start' else None
+        preview_binding = self._binding() if operation in ('aging.start', 'network.line_check') else None
         data = self._snapshot()
         channels = [c for c in data['channels'] if c['enabled']]
         if not channels:
@@ -694,11 +695,19 @@ class QtExecutionAdapter:
         if inspect_only:
             return '已核对保存的挂测配置。\\n' + '\\n'.join(filter(None, lines))
         risk = '将调用原业务流程，可能改变设备供电或网卡配置。是否执行？'
+        line_adapters = ()
+        if operation == 'network.line_check':
+            from src.services.line_check_resources import verify_line_check
+            adapters = self._verify_nics(ids, preview_binding, line_check=True)
+            verify_line_check(self.context, config.enabled_channels, self.workspace.resources, adapters)
+            line_adapters = tuple(adapters.items())
+            risk = '将按需启用所选网卡、设置本机静态 IP 并 Ping 样机。是否执行？'
+            self._log('[环境检查] 已核对网卡、本机源 IP 和样机占用，等待确认')
         lines.append(risk)
         serial_directory = data['serial_log_dir'] if 'serial_terminal' in codes else ''
         confirmation = ExecutionConfirmation(uuid.uuid4().hex, self.context.identity.project_id, operation,
             ids, '\n'.join(filter(None, lines)), tasks, serial_directory, overview=overview,
-            targets=targets, risk=risk, property_summary=property_summary)
+            targets=targets, risk=risk, property_summary=property_summary, line_adapters=line_adapters)
         binding = self._binding()
         if preview_binding is not None and binding != preview_binding:
             raise ReviewRequired('configuration_changed', '准备期间配置或测试目标已变化，请重新确认',
@@ -725,7 +734,12 @@ class QtExecutionAdapter:
             page, field = ('editor', 'close') if self.editor_open else ('project', 'task' if not self.idle else
                 'save' if self.workspace.projects.dirty(self.context) else 'start')
             raise ReviewRequired('configuration_changed', '确认后配置或任务状态已变化，未执行，请重新确认', page, field)
-        adapters = {} if confirmation.power_target is not None or confirmation.aging_binding else self._verify_nics(confirmation.channel_ids, binding)
+        adapters = {}
+        if confirmation.line_adapters:
+            adapters = self._verify_nics(confirmation.channel_ids, binding, line_check=True,
+                                         expected=dict(confirmation.line_adapters))
+        elif confirmation.power_target is None and not confirmation.aging_binding:
+            adapters = self._verify_nics(confirmation.channel_ids, binding)
         self._ensure_runtime()
         if confirmation.serial_directory and str(self.terminal.log_directory()) != confirmation.serial_directory:
             raise ReviewRequired('configuration_changed', '确认后串口日志目录已变化，请重新核对',
@@ -780,7 +794,7 @@ class QtExecutionAdapter:
             self.service_aging.register()
         return self.service_aging
 
-    def _verify_nics(self, channel_ids, binding, *, expected=None):
+    def _verify_nics(self, channel_ids, binding, *, expected=None, line_check=False):
         # Resolve real NIC identities before original host resource admission.
         from src.core.network_adapter import read_adapter_identities
         identities = read_adapter_identities()
@@ -792,11 +806,19 @@ class QtExecutionAdapter:
         if missing:
             raise ReviewRequired('inventory_pending', '目标网卡身份无法核实，未发送设备命令，请核对VLAN/网卡名称',
                                  'channels', 'vlan', channels=missing)
+        if line_check:
+            for alias in targets:
+                if (sum(i.alias.casefold() == alias for i in identities) != 1 or
+                        sum(i.interface_guid.casefold() == aliases[alias] for i in identities) != 1):
+                    raise ReviewRequired('inventory_pending', '环境检查网卡身份不唯一，请核对网卡', 'inventory')
         if expected is not None and any(expected.get(alias) != aliases[alias] for alias in targets):
-            raise CapabilityError('configuration_changed', '目标网卡身份与原批次不同，未提交续跑')
-        for identity in identities:
-            self.workspace.resources.register_adapter(identity.alias, identity.interface_guid)
-        self.workspace.resources.inventory_ready = True
+            message = '目标网卡身份已变化，请重新确认环境检查' if line_check else '目标网卡身份与原批次不同，未提交续跑'
+            raise CapabilityError('configuration_changed', message)
+        if not line_check or expected is not None:
+            for identity in identities:
+                if not line_check or identity.alias.casefold() in targets:
+                    self.workspace.resources.register_adapter(identity.alias, identity.interface_guid)
+            self.workspace.resources.inventory_ready = True
         if self._binding() != binding:
             raise CapabilityError('configuration_changed', '网卡核验期间配置变化，未执行')
         return {alias: aliases[alias] for alias in targets}

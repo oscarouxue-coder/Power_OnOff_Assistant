@@ -13,6 +13,18 @@ CHAT_OPERATIONS = frozenset(('ai_chat_open', 'ai_chat_poll', 'ai_chat_select', '
 
 
 @dataclass(frozen=True)
+class PowerAnalysisRequest:
+    """One workbench selection, not an authorization or a persistent chat default."""
+    project_id: str
+    revision: str
+    run_id: str
+    job_id: str
+    channel: int
+    cycle: Optional[int]
+    question: str
+
+
+@dataclass(frozen=True)
 class ChatAuthorizationReview:
     """Local operator must confirm the exact model and channels before admission."""
     settings: dict

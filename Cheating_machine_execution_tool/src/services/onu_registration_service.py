@@ -210,20 +210,29 @@ class OnuRegistrationService:
     ) -> OnuOperationResult:
         driver = driver_for_family(family)
         try:
-            command = driver.build_template_query_command(kind)
-            kind_name = "ONU 类型模板" if kind == "onu_type" else "DBA 带宽模板"
-            self._log(family, f"开始查询{kind_name}")
+            kinds = ("onu_type", "dba") if kind == "both" else (kind,)
+            commands = tuple(driver.build_template_query_command(item) for item in kinds)
+            outputs, templates, messages = [], [], []
             with self.session_type(
                 connection,
                 logger=lambda text: self._log(family, text),
                 cancel_event=cancel_event,
             ) as session:
                 session.execute("terminal length 0")
-                output = session.execute(command, timeout=30)
-            templates = tuple(driver.parse_templates(kind, output))
-            message = f"查询到 {len(templates)} 个{kind_name}" if templates else f"未查询到{kind_name}"
-            self._log(family, message)
-            return OnuOperationResult(True, message, output=output, templates=templates, commands=(command,))
+                for item, command in zip(kinds, commands):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise OperationCancelled("模板查询已停止")
+                    kind_name = "ONU 类型模板" if item == "onu_type" else "DBA 带宽模板"
+                    self._log(family, f"开始查询{kind_name}")
+                    output = session.execute(command, timeout=30)
+                    rows = tuple(driver.parse_templates(item, output))
+                    outputs.append(output)
+                    templates.extend(rows)
+                    message = f"查询到 {len(rows)} 个{kind_name}" if rows else f"未查询到{kind_name}"
+                    self._log(family, message)
+                    messages.append(message)
+            return OnuOperationResult(True, "；".join(messages), output="\n".join(outputs),
+                                      templates=tuple(templates), commands=commands)
         except OperationCancelled as exc:
             self._log(family, str(exc))
             return OnuOperationResult(False, str(exc))

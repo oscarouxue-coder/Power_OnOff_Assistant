@@ -889,11 +889,13 @@ class QtAiChat:
         self.cursor = None
         self.diagnostic.emit('[Ai助手] 已在本地完成模型身份查询')
 
-    def incident_peer_channels(self, session, *, verify=True):
+    def incident_model_matches(self, session):
         profile = session.get('profile') or {}
-        if profile.get('protocol') == 'zcode' or not profile or not self.access.permission_revision:
-            return ()
-        if not same_model_connection(ProviderProfile(**profile), self.access.profile):
+        return (bool(profile) and profile.get('protocol') != 'zcode'
+                and same_model_connection(ProviderProfile(**profile), self.access.profile))
+
+    def incident_peer_channels(self, session, *, verify=True):
+        if not self.access.permission_revision or not self.incident_model_matches(session):
             return ()
         return tuple(t.channel for t in self.access.targets if not verify or self.access.active(t))
 

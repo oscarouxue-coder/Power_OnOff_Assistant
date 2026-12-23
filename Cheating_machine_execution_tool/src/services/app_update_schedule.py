@@ -55,7 +55,9 @@ class UpdateSchedule:
             pass
         except (OSError, ValueError, RecursionError) as error:
             self._log(f'[检查更新] 无法读取自动检查记录，将重新检查：{error}')
-        self.next_due_at = max(now + random.randint(30, 60), self.last_check + self.interval_hours * 3600)
+        # Every packaged launch gets one discovery attempt, even if a previous
+        # process checked recently. The normal 24-hour interval resumes after it.
+        self.next_due_at = now + random.randint(30, 60)
 
     @property
     def due(self):

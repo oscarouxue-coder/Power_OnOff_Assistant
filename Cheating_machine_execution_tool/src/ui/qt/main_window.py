@@ -21,6 +21,7 @@ from src.ui.qt.theme import BRAND, GAP, V13_PALETTE, WORKBENCH_QSS, TreeRowHighl
 class ProjectNavigationDelegate(TreeRowHighlight):
     monitor_role = Qt.ItemDataRole.UserRole + 2
     attention_role = Qt.ItemDataRole.UserRole + 4
+    monitor_paused_role = Qt.ItemDataRole.UserRole + 5
 
     def paint(self, painter, option, index):
         count = index.data(self.attention_role)
@@ -48,14 +49,15 @@ class ProjectNavigationDelegate(TreeRowHighlight):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor('#A8E9E1'))
+        paused = index.data(self.monitor_paused_role)
+        painter.setBrush(QColor(V13_PALETTE.warning.background if paused else '#A8E9E1'))
         painter.drawRoundedRect(badge, 3, 3)
         font = QFont(option.font)
         font.setBold(True)
-        font.setPixelSize(10)
+        font.setPixelSize(9 if paused else 10)
         painter.setFont(font)
-        painter.setPen(QColor(V13_PALETTE.navigation))
-        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, 'AI')
+        painter.setPen(QColor(V13_PALETTE.warning.text if paused else V13_PALETTE.navigation))
+        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, 'AI!' if paused else 'AI')
         painter.restore()
 
 
@@ -485,9 +487,13 @@ class MainWindow(QMainWindow):
         item.setData(project.attention_count, ProjectNavigationDelegate.attention_role)
         if project.display_name:
             description += ' · ' + project.directory
-        if project.ai_monitor_enabled:
+        paused = project.ai_monitor_enabled and bool(project.ai_monitor_pause_reason)
+        if paused:
+            description += ' · AI 监控已启用，新异常暂停自动诊断：' + project.ai_monitor_pause_reason
+        elif project.ai_monitor_enabled:
             description += ' · AI 自动诊断与监控已启用'
         item.setData(project.ai_monitor_enabled, ProjectNavigationDelegate.monitor_role)
+        item.setData(paused, ProjectNavigationDelegate.monitor_paused_role)
         item.setToolTip(description)
         item.setAccessibleDescription(description)
 
@@ -498,8 +504,9 @@ class MainWindow(QMainWindow):
             group.append(project)
         groups = (running, other)
         structure = tuple(tuple(p.project_id for p in group) for group in groups)
-        attributes = {p.project_id: (p.caption, p.state, p.state_text, p.test_type, p.ai_monitor_enabled,
-                                     p.dut, p.attention_count) for p in projects}
+        attributes = {p.project_id: (p.caption, p.state, p.state_text, p.test_type,
+                                     (p.ai_monitor_enabled, p.ai_monitor_pause_reason), p.dut, p.attention_count)
+                      for p in projects}
         if self._navigation_structure == structure:
             if attributes != self._navigation_attributes:
                 for group_index, group in enumerate(groups):
@@ -514,7 +521,7 @@ class MainWindow(QMainWindow):
                         if previous[1] != project.state:
                             item.setIcon(project_status_icon(project.state))
                         self._set_navigation_status(item, project)
-                        if previous[4] != project.ai_monitor_enabled:
+                        if previous[4] != attributes[project.project_id][4]:
                             # Native item invalidation can exclude the indentation.
                             rect = self.navigation.visualRect(item.index())
                             if rect.isValid():

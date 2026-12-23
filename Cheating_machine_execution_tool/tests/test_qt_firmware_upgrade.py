@@ -125,6 +125,10 @@ class QtFirmwareUpgradeTests(unittest.TestCase):
                 self.assertEqual(status['state'], 'succeeded')
                 actual, requests, workers = self.harness.calls[-1]
                 self.assertEqual(actual, method)
+                keys = self.execution.jobs[self.execution.latest]['status']['request']['resources']
+                for request in requests:
+                    source = request.bind_ip if method == '页面升级' else request.web_source_ip or request.tftp_server_ip
+                    self.assertIn('source-ip:' + source, keys)
                 self.assertEqual(workers, 2 if method == '页面升级' else 1)
                 self.assertEqual([r.vlan for r in requests], ['vlan101', 'vlan107'])
                 self.assertTrue(all(r.restore_factory for r in requests))

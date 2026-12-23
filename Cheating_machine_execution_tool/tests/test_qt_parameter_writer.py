@@ -139,6 +139,10 @@ class QtParameterWriterTests(unittest.TestCase):
                          [(1, 'vlan101', True), (7, 'vlan107', False)])
         requests, count, network = self.harness.calls[0]
         self.assertEqual(count, 2)
+        keys = self.execution.jobs[self.execution.latest]['status']['request']['resources']
+        for request in requests:
+            self.assertIn('source-ip:' + request.bind_ip, keys)
+            self.assertIn('source-ip:' + request.factory_bind_ip, keys)
         self.assertEqual([req.serial_port for req in requests], ['COM1', 'COM7'])
         self.assertTrue(all(req.clear_parameters and req.exit_aging for req in requests))
         self.assertTrue(all(req.initial_password == 'test-password' for req in requests))

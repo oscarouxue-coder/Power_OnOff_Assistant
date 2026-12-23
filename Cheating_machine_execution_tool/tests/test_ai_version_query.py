@@ -52,6 +52,24 @@ class VersionRouteTests(unittest.TestCase):
                 self.assertEqual(version_route(text, None, self.targets)["intent"], "clarify")
         self.assertEqual(version_route("查询所有设备版本", None, ())["intent"], "clarify")
 
+    def test_checked_scope_precedes_all_count_and_execution_snapshot(self):
+        current = dict(scope='device', target=asdict(self.targets[1]), dut_selection={'3': 'a', '1': 'b'})
+        for text in ('查询所有已勾选样机版本', '查询已选两台设备版本', '查已选择的通道版本', '查询选中设备版本'):
+            with self.subTest(text=text):
+                self.assertEqual(version_selection(text, current, self.targets), ([3, 1], ''))
+        self.assertEqual(version_selection('查询已选通道1版本', current, self.targets), ([1], ''))
+        self.assertEqual(version_selection('查询全部设备版本', current, self.targets), ([1, 2, 3], ''))
+        for text in ('查询已勾选三台版本', '查询已选 DUT02 版本', '查询已选通道2版本'):
+            route = version_route(text, current, self.targets)
+            self.assertEqual(route['intent'], 'clarify')
+            self.assertNotIn('DUT02', route['clarification'])
+        for empty in ({}, dict(scope='general'), dict(current, dut_selection={})):
+            self.assertEqual(version_route('查询已选版本', empty, self.targets[:1])['intent'], 'clarify')
+        self.assertEqual(version_selection('查询已勾选版本', dict(scope='device', target={'channel': 2}), self.targets),
+                         ([2], ''))
+        batch = dict(scope='batch', batch_targets=[{'channel': 3}, {'channel': 1}])
+        self.assertEqual(version_selection('查询全部已选版本', batch, self.targets), ([3, 1], ''))
+
     def test_compound_historical_and_unrelated_text_never_shortcuts(self):
         for text in ("不要查询版本", "不要查DUT01的软版本", "查询版本后重启", "分析昨天的版本日志", "版本为什么不一致", "通道123版本",
                      "执行 cat /etc/config/deviceinfo 查询版本", "升级全部样机版本", "这三台是不是同一个版本", "版本为什么？"):
@@ -276,6 +294,44 @@ class VersionQueryTests(unittest.TestCase):
                 self.assertNotIn('private-fixture', str((self.store.chat_items(sid), self.logs, self.requests,
                                                        self.store.actions(sid))))
 
+    def test_real_first_turn_and_cleared_or_foreign_selection_never_use_candidates(self):
+        router = self.service.router
+        source = dict(kind='feishu', robot='bot', corp='corp', group='lab', sender='one', chat_type='group')
+        with patch.object(self.service, 'send') as submit:
+            router.send('选择 DUT01', self.profile, source=source)
+            for origin in (None, dict(source, sender='other')):
+                result = router.send('查询已勾选设备版本', self.profile, source=origin)
+                self.assertFalse(result['submitted'])
+                self.assertIn('未选择', result['notice'])
+            for text in ('查询已选三台版本', '查询已选 DUT02 版本'):
+                result = router.send(text, self.profile, source=source)
+                self.assertFalse(result['submitted'])
+                self.assertNotIn('DUT02', result['notice'])
+            router.send('清空目标', self.profile, source=source)
+            self.assertFalse(router.send('查询所有已选版本', self.profile, source=source)['submitted'])
+            submit.assert_not_called()
+        self.assertFalse(self.requests)
+        router.send('选择 DUT01', self.profile, source=source)
+        with patch(MODULE+'query_device_project_info', side_effect=self.device), patch.object(
+                self.service, '_review_action', return_value=ActionAssessment('ordinary', 'version query')):
+            sid = self.query('查询已选 DUT 的版本', source=source)
+        self.assertEqual(self.record(sid)['state'], 'completed', self.logs[-8:])
+        self.assertEqual(self.record(sid)['channels'], [1])
+        self.assertEqual(self.seen, [self.targets[0].bind_ip])
+
+    def test_direct_checked_query_does_not_use_temporary_execution_or_fall_back_to_model(self):
+        root = self.service.create_blank_session(self.profile)
+        resolver = self.service.router.chat_targets
+        self.store.update_chat(root, dut_selection=resolver.validate((1,), self.targets))
+        sid = self.service.create_session(self.targets[1], self.profile)
+        resolver.bind(self.store.chat(root), sid, self.targets)
+        with patch(MODULE+'query_device_project_info', side_effect=self.device):
+            self.service.send(sid, '查询所有已勾选的样机版本')
+            self.service.jobs.join()
+        self.assertIn('重新确认', self.store.chat_items(sid)[-1]['text'])
+        self.assertFalse(self.seen)
+        self.assertFalse(self.requests)
+
     def test_remote_thread_dispatches_default_and_temporary_version_queries(self):
         for platform in ('feishu', 'dingtalk'):
             source = dict(kind=platform, robot='bot', corp='corp', group='group', sender='member', chat_type='group')
@@ -284,7 +340,9 @@ class VersionQueryTests(unittest.TestCase):
                 router = self.service.router
                 root = router.send('切到 DUT01', self.profile, source=source)['conversation_id']
                 self.assertEqual(router.send('加上 DUT03', self.profile, source=source)['conversation_id'], root)
-                for text, channels in [('查一下版本', [1, 3]), ('这次只查 DUT03 的版本', [3])]:
+                for text, channels in [('查一下版本', [1, 3]), ('这次只查 DUT03 的版本', [3]),
+                                       ('查询所有已勾选样机版本', [1, 3]), ('查询全部设备版本', [1, 2, 3]),
+                                       ('查询已选两台设备的版本', [1, 3])]:
                     result = router.send(text, self.profile, source=source)
                     self.service.jobs.join()
                     sid = result['identifier']

@@ -323,7 +323,13 @@ class GlobalProjectAccessTests(unittest.TestCase):
         self.native._send(self.native.selected, '再读取 DUT02 的开关机日志')
         self.service.jobs.join()
         self.assertEqual(len(self.history), 3)
-        self.assertIn('超出当前诊断授权范围', str(self.requests[-1]['messages']))
+        self.assertIn('DUT02 超出当前诊断授权范围', str(self.requests[-1]['messages']))
+
+    def test_read_only_heading_is_temporary_and_ignores_log_references(self):
+        from src.services.qt_global_project_access import project_dut_question, requested_project_duts
+        question = project_dut_question('请只读分析当前项目的 DUT06 · 第187轮 · 同期日志 DUT03', ())
+        self.assertTrue(question.temporary)
+        self.assertEqual(requested_project_duts(question.text), (6,))
 
     def test_telnet_login_is_bound_and_only_uses_requested_protocol(self):
         connection = Mock()

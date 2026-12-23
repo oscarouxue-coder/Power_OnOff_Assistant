@@ -1,4 +1,4 @@
-# DUTPilot 当前用户安装版验证（2026-12-14）
+# DUTPilot 当前用户安装版验证（2026-12-22）
 
 ## 交付边界
 
@@ -68,6 +68,19 @@ git diff --check
 | --- | ---: | --- |
 | DUTPilot_Setup.exe | 63,759,031 | `2a9f47e1bbd3cd9bca21d4cdc715548c09cd51fe83a72234116c45f7073ac75f` |
 | DUTPilot_Setup.exe.sha256.txt | 86 | `2c7b4d189741bb8e3066679d3a969910be11f8b66e9e085952d6f0748ccf76de` |
+
+## V1.3.6 正式构建与发布
+
+- 2026-12-22，远端 main、标签 `v1.3.6` 和构建提交均为 `f485f201259aac07833a898f7be4d9b8c41bd0dc`。完整提交门禁通过，运行 4,188 项，跳过 9 项，286 项指定回归全部执行。另有更新与安装相关 144 项、NSIS 样例 3 项通过。
+- Qt 更新原生专项在 100%、125%、150% 非输入桌面每档通过 7 项，分别管理 22 个窗口，0 违规。各档退出时均提示 1 个 GC 未回收对象，并有旧 Qt 接口弃用提示。未运行整套 Qt 迁移专项。
+- 标准构建使用锁定的 CPython 3.9.10 x64、PyInstaller 5.10.1、PySide6 6.8.3 及 NSIS 3.13。批次为 `qt-v1.3.6-f485f201`。已核对 Qt 目录的 261 个运行文件、6 份脱敏配置及空案例快照。便携 ZIP 63,715,797 字节，SHA256 为 `30311b153437cf0d95460f636acaa133cf8c5740db2696b9a1b98f4562889f08`。安装器及卸载器资源核验通过。安装包 60.94 MiB，比 V1.3.5 增加 0.13 MiB，触发体积告警。
+- [正式发布](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.6)前后均核对两个附件的大小和摘要。[发布工作流](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/actions/runs/51081964663)返回 `UPDATE_MANIFEST_VERIFIED v1.3.6 38b45716503bd21fae8f597271bcf8d555e7cf50`，与远端 updates 分支头一致。`latest.json` 和 `versions/v1.3.6.json` 与 Latest 生成的清单逐字节一致。删除 V1.3.5 Release 及其附件后复核唯一正式版和历史标签。
+- 未重新下载发布附件或执行源码更新客户端。构建机未启动安装器、卸载器或新程序。异机操作和现场复验仍待确认。
+
+| 附件 | 字节 | SHA256 |
+| --- | ---: | --- |
+| DUTPilot_Setup.exe | 63,897,271 | `5b39de15b0e44c4cd83baaf5d7ed9cfd3e6903e906999258cff6d06889780e81` |
+| DUTPilot_Setup.exe.sha256.txt | 86 | `ebbbc3d8a91adb3bb13f9c282ae6e8fc8c32ad31be00335ab9544697d53b1809` |
 
 ## 待正式包异机验收
 

@@ -31,6 +31,7 @@ class OnuProvisionPage(QWidget):
     changed = Signal()
     preview_requested = Signal()
     cleanup_requested = Signal()
+    templates_requested = Signal()
     save_requested = Signal()
 
     def __init__(self, settings, family):
@@ -122,9 +123,10 @@ class OnuProvisionPage(QWidget):
         layout.addWidget(self.write_after_success)
         row = QHBoxLayout()
         row.addStretch()
+        self.templates_button = button('模板查询', self.templates_requested.emit)
         self.save_button = button('保存业务参数', self.save_requested.emit)
         self.preview_button = button('生成命令预览', self.preview_requested.emit, 'primary')
-        for item in (self.save_button, self.preview_button):
+        for item in (self.templates_button, self.save_button, self.preview_button):
             item.setAutoDefault(False)
             row.addWidget(item)
         layout.addLayout(row)

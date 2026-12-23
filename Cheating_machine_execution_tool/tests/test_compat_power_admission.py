@@ -177,6 +177,7 @@ class CompatibilityPowerAdmissionTests(unittest.TestCase):
     def assert_held(self):
         keys = {'adapter:' + self.a[f] for f in ('name', 'guid')}
         keys.update(self.dut_keys)
+        keys.add('source-ip:' + self.a['addresses'][0][0])
         entries = self.resources.lease_entries()
         self.assertTrue(keys <= {row.resource_key for row in entries})
         self.assertEqual(len({row.owner_id for row in entries}), 1)
@@ -245,7 +246,8 @@ class CompatibilityPowerAdmissionTests(unittest.TestCase):
         rows = self.resources.lease_entries()
         self.assertEqual(len({r.owner_id for r in rows}), 1)
         self.assertEqual({r.resource_key for r in rows},
-                         self.dut_keys | {'adapter:' + nic[k] for nic in (self.a, self.b) for k in ('name', 'guid')})
+                         self.dut_keys | {'source-ip:192.0.2.5', 'source-ip:192.0.2.8'} |
+                         {'adapter:' + nic[k] for nic in (self.a, self.b) for k in ('name', 'guid')})
         self.pipe.send('release')
         self.assert_done(('environment', 'precheck', 'precheck', 'control', 'worker_exited'), failed=False)
         self.assertFalse(self.resources.lease_entries())
@@ -347,7 +349,7 @@ class CompatibilityPowerAdmissionTests(unittest.TestCase):
                         with _power_admission(context):
                             pass
                     self.assertEqual({r.resource_key for r in self.resources.lease_entries()},
-                                     {key, 'adapter:' + self.a['guid']})
+                                     {key, 'adapter:' + self.a['guid'], 'source-ip:192.0.2.5'})
                 finally:
                     parent.release('original')
                 self.assertFalse(self.resources.lease_entries())

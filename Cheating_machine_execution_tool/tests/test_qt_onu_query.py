@@ -54,9 +54,10 @@ class OnuHarness:
                     model='' if c300 else 'Fixture DUT'),)))
 
     def query_templates(self, family, connection, kind, cancel):
+        kinds = ('onu_type', 'dba') if kind == 'both' else (kind,)
         return self._complete('templates', family, connection, kind, cancel,
-            OnuOperationResult(True, '模拟模板查询完成', templates=(
-                OnuTemplate('Fixture template', kind, pon_type='GPON', rate_label='1G'),)))
+            OnuOperationResult(True, '模拟模板查询完成', templates=tuple(
+                OnuTemplate('Fixture template', item, pon_type='GPON', rate_label='1G') for item in kinds)))
 
     def query_registered_candidates(self, family, connection, pon, cancel):
         return self._complete('registered', family, connection, pon, cancel,
@@ -280,6 +281,19 @@ class QtOnuQueryTests(unittest.TestCase):
         self.assertEqual(self.harness.calls[1][3].pon, 1)
         self.assertEqual(self.harness.calls[-1][3], 'gpon_olt-1/1/5')
         self.assertEqual(self.harness.calls[-1][2].source_ip, '192.0.2.60')
+
+    def test_combined_templates_use_one_confirmed_read_per_family(self):
+        prompt = self.preview('both')
+        self.command('cancel')
+        self.assertFalse(self.harness.calls)
+        for family in ('C300', 'C600'):
+            prompt, result = self.run_query('both', family)
+            self.assertIn('ONU 类型模板和 DBA 带宽模板', prompt['summary'])
+            self.assertEqual((result['state'], result['action']), ('succeeded', 'both'))
+            self.assertEqual([item['kind'] for item in result['templates']], ['onu_type', 'dba'])
+            self.assertEqual(self.execution.onu.latest_request.scope['access'], 'read')
+        self.assertEqual([(name, family, kind) for name, family, _, kind in self.harness.calls],
+                         [('templates', 'C300', 'both'), ('templates', 'C600', 'both')])
 
     def test_whole_olt_discovery_cannot_be_reused_for_registered_management(self):
         profiles = self.window['profiles']
@@ -583,7 +597,7 @@ class QtOnuQueryTests(unittest.TestCase):
         registration, save = (self.execution.jobs[job] for job in (registered_job, snapshot['job']))
         self.assertEqual(registration['authority'].operation_id, save['authority'].operation_id)
         self.assertEqual(save['status']['result']['registration_job'], registered_job)
-        self.assertEqual(save['status']['request']['resources'], ['device-business', 'olt:192.0.2.156'])
+        self.assertEqual(save['status']['request']['resources'], ['device-business', 'olt:192.0.2.156', 'source-ip:192.0.2.60'])
         self.assertFalse(self.execution.capabilities.scopes.allowed(save['authority'].principal,
                                                                    save['status']['request']['arguments']['scope']))
         self.command('poll')

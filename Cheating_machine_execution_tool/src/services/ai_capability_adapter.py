@@ -28,6 +28,15 @@ CAPABILITY_TOOLS = frozenset(("list_capabilities", "describe_capability", "valid
     "execute_capability", "get_job_status", "get_job_result", "cancel_job")) | frozenset(FAST_CAPABILITIES)
 
 
+def diagnostic_read_denial(access, channel):
+    """Explain an already denied read; never grant access on a second check."""
+    target = next((t for t in access.targets if t.channel == channel), None)
+    if target is None:
+        return f'DUT{channel:02d} 超出当前诊断授权范围，请核对聊天诊断授权中的样机。'
+    reason = getattr(access, 'inactive_reason', None)
+    return (reason and reason(target)) or '诊断授权或目标已变化，请重新核对聊天诊断授权。'
+
+
 def capability_tools(service, text=""):
     identifier = dict(type="string", minLength=1)
     request = object_schema({"capability_id": identifier, "arguments": {"type": "object", "additionalProperties": True}},
@@ -176,8 +185,10 @@ class AiCapabilityAdapter:
                         current = self.owner.store.chat(identifier)
                         if not same_model_connection(local.profile, ProviderProfile(**current['profile'])):
                             raise CapabilityError('authorization_changed', '当前模型与诊断授权不匹配')
-                        if not set(arguments['channel_ids']) <= {t.channel for t in local.targets if local.active(t)}:
-                            raise CapabilityError('target_out_of_scope', '该 DUT 超出当前诊断授权范围')
+                        active = {t.channel for t in local.targets if local.active(t)}
+                        for channel in arguments['channel_ids']:
+                            if channel not in active:
+                                raise CapabilityError('target_out_of_scope', diagnostic_read_denial(local, channel))
                 context = getattr(self.owner, 'context', None)
                 bound = RoundReadAuthority(**vars(authority), read_guard=check_read, read_stop=stop,
                     diagnostic_batch=context.diagnostic_batch() if hasattr(context, 'diagnostic_batch') else ())

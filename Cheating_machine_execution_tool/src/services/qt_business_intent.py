@@ -70,6 +70,23 @@ def business_targets(text, decision, root, targets, service, draft):
     return numbers
 
 
+def business_input(operation, text, decision):
+    """Keep only paths quoted from this turn; filenames are not target selections."""
+    supplied = dict(decision.get('arguments', {}))
+    target_text = text
+    for field in ('firmware_path', 'table_path'):
+        if field in supplied and (not isinstance(supplied[field], str) or supplied[field] not in text):
+            supplied.pop(field)
+        if supplied.get(field):
+            target_text = target_text.replace(supplied[field], '')
+    if capability_id(operation) == 'firmware.upgrade' and 'upgrade_type' in supplied:
+        modes = {'页面升级': r'页面|UBUS', '全包升级': r'全包|TFTP|Web\s*网关'}
+        mode = supplied['upgrade_type']
+        if isinstance(mode, str) and mode in modes and not re.search(modes[mode], target_text, re.I):
+            supplied.pop('upgrade_type')
+    return supplied, target_text
+
+
 def prepare_arguments(operation, schema, previous, supplied):
     if not isinstance(supplied, dict) or supplied.keys() & {'channel_ids', 'preserve_existing', 'preview_digest'}:
         raise ValueError('业务参数格式无效，请重新说明操作。')
@@ -93,13 +110,20 @@ def prepare_arguments(operation, schema, previous, supplied):
     return arguments, ('请提供' + '、'.join(missing) + '。' if missing else '')
 
 
+def receipt_ids(text):
+    # A typo in a labelled ID must not silently turn into an unfiltered lookup.
+    named = re.findall(r'(?<![0-9a-z])[0-9a-f]{32}(?![0-9a-z])', text, re.I)
+    named += re.findall(r'(?:任务(?:编号|号|ID)|job_id)\s*[:：#]?\s*([0-9a-z_-]+)', text, re.I)
+    return {value.lower() for value in named}
+
+
 def receipt_choices(store, root, operation, text):
     numbers = set(int(n) for n in re.findall(DUT_REFERENCE, text, re.I))
-    rows = [r for r in store.chats() if same_thread(r, root) and r.get('native_dispatch')
+    named = receipt_ids(text)
+    return [r for r in store.chats() if same_thread(r, root) and r.get('native_dispatch')
             and (not operation or r.get('qt_business_tool') == operation)
-            and (not numbers or numbers <= set(execution_channels(r)))]
-    named = [r for r in rows if r.get('native_job_id') and r['native_job_id'] in text]
-    return named or rows
+            and (not numbers or numbers <= set(execution_channels(r)))
+            and (not named or r.get('native_job_id') in named)]
 
 
 def receipt_label(row):
@@ -108,10 +132,12 @@ def receipt_label(row):
 
 
 def receipt_notice(chat, root, operation, text):
+    named = receipt_ids(text)
+    if len(named) > 1:
+        return '请一次指定一个任务编号。'
     choices = receipt_choices(chat.store, root, operation, text)
     typed = root.get('last_product_job') or {}
     if typed and (not operation or typed['capability'] == capability_id(operation)):
-        named = re.findall(r'(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])', text)
         channels = {int(n) for n in re.findall(DUT_REFERENCE, text, re.I)}
         if ((not named or typed['job'] in named) and channels <= set(typed['channels'])
                 and (not choices or named or operation)):
@@ -204,18 +230,7 @@ def finish_business(chat, pending, decision):
         return
     configured = pending.targets
     schema = chat.conversation.execution.instance_registry().get(capability_id(operation)).input_schema
-    supplied = dict(decision.get('arguments', {}))
-    if operation == 'start_firmware_upgrade' and 'upgrade_type' in supplied:
-        modes = {'页面升级': r'页面|UBUS', '全包升级': r'全包|TFTP|Web\s*网关'}
-        mode = supplied['upgrade_type']
-        if isinstance(mode, str) and mode in modes and not re.search(modes[mode], text, re.I):
-            supplied.pop('upgrade_type')
-    target_text = text
-    for field in ('firmware_path', 'table_path'):
-        if field in supplied and (not isinstance(supplied[field], str) or supplied[field] not in text):
-            supplied.pop(field)
-        if supplied.get(field):
-            target_text = target_text.replace(supplied[field], '')
+    supplied, target_text = business_input(operation, text, decision)
     native = operation in BUSINESS_OPERATIONS.values()
     needs_duts = native or 'channel_ids' in schema['properties']
     numbers = business_targets(target_text, decision, root, configured, service, draft) if needs_duts else ()

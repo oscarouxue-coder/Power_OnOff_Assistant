@@ -367,6 +367,44 @@ class ChannelEvidenceTests(unittest.TestCase):
         self.assertNotIn('OFFLINE_', receipt.observation_text)
         self.assertEqual(receipt.valid - len(receipt.cited_ids), 3)
 
+    def history_views(self):
+        from src.services.qt_channel_evidence import read_historical_chat_channel_evidence
+        f = self.fixture
+        history = read_historical_chat_channel_evidence(f.context, f.record, f.target, Event(), lambda: 1120)
+        return f.query(), history.render()
+
+    def test_late_heartbeat_supports_recurrence_by_time_not_id_in_all_views(self):
+        f = self.fixture
+        first = f.row('dut_presence', 'abnormal', 'first', at=1060)
+        last = f.row('dut_presence', 'abnormal', 'last', at=1100)
+        online = f.row('dut_presence', 'healthy', 'late', at=1070)
+        receipt = f.receipt()
+        self.assertEqual(receipt.cited_ids, (online, last, first))
+        self.assertIn('在线后再次离线', receipt.outcome)
+        for text in (*self.history_views(), receipt.observation_text):
+            self.assertIn('两次离线观测之间有在线心跳', text)
+
+    def test_expired_outage_supports_recurrence_only_in_history(self):
+        f = self.fixture
+        f.row('dut_presence', 'abnormal', 'EXPIRED', at=1059)
+        f.row('dut_presence', 'abnormal', 'last', at=1100)
+        f.row('dut_presence', 'healthy', 'late', at=1070)
+        for text in self.history_views():
+            self.assertIn('已过有效期', text)
+            self.assertIn('两次离线观测之间有在线心跳', text)
+        receipt = f.receipt()
+        self.assertEqual((receipt.expired, receipt.valid), (1, 2))
+        self.assertNotIn('EXPIRED', receipt.observation_text)
+        self.assertNotIn('再次离线', receipt.outcome)
+
+    def test_conflicting_same_time_samples_do_not_support_recurrence_in_any_view(self):
+        f = self.fixture
+        for at, state in ((1060, 'abnormal'), (1080, 'healthy'), (1080, 'abnormal'), (1100, 'abnormal')):
+            f.row('dut_presence', state, state, at=at)
+        for text in (*self.history_views(), f.receipt().render()):
+            self.assertNotIn('两次离线观测之间有在线心跳', text)
+            self.assertNotIn('再次离线', text)
+
     def test_chat_does_not_infer_recurrence_from_record_id_order_alone(self):
         f = self.fixture
         f.row('dut_presence', 'abnormal', 'OFFLINE_1', at=1070)
@@ -375,7 +413,8 @@ class ChannelEvidenceTests(unittest.TestCase):
         receipt = f.receipt()
         self.assertIn('发现明确离线观测', receipt.outcome)
         self.assertNotIn('再次离线', receipt.outcome)
-        self.assertNotIn('两次离线观测之间有在线心跳', receipt.observation_text)
+        for text in (*self.history_views(), receipt.observation_text):
+            self.assertNotIn('两次离线观测之间有在线心跳', text)
 
     def test_chat_refuses_a_previously_valid_snapshot_after_a_new_run(self):
         f = self.fixture

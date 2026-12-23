@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 
 
-REPORT_OPERATIONS = frozenset(('ai_report_open', 'ai_report_select', 'ai_report_rename', 'ai_report_delete'))
+REPORT_OPERATIONS = frozenset(('ai_report_open', 'ai_report_select', 'ai_report_rename', 'ai_report_delete', 'ai_report_poll'))
 REPORT_HANDOFF_OPERATIONS = frozenset(('ai_report_handoff', 'ai_report_handoff_finish'))
 
 
@@ -16,7 +16,14 @@ class ReportRow:
     provider: str
     model: str
     status: str
-    busy: bool
+    busy: bool  # Deletion protection, not an indication of a running job.
+    stage: str = ''
+    recovered_only: bool = False
+    cycle: int = 0
+
+    @property
+    def display_status(self):
+        return {'queued': '排队中', 'running': '诊断中', 'cleaning': '收尾中'}.get(self.stage, self.status)
 
 
 @dataclass(frozen=True)
@@ -46,6 +53,7 @@ class ReportView:
     rows: Tuple[ReportRow, ...]
     detail: Optional[ReportDetail]
     deleted: Optional[int] = None
+    version: tuple = ()
 
 
 @dataclass(frozen=True)

@@ -9,24 +9,120 @@ from src.services.capability_jobs import TERMINAL
 from src.utils.ai_redaction import scrub_device_credentials
 
 
+_PROGRESS = re.compile(r'进度|回执|怎么样了|完成了吗|好了吗|结果如何|任务状态|任务结果')
+
+
+def check_remote_turn(owner, source, stop, guard):
+    if stop.is_set():
+        raise InterruptedError('用户已停止本次对话，已受理的业务任务继续运行。')
+    if guard and not guard():
+        raise InterruptedError('远程入口已停用或不可用，本次请求已取消。')
+    if not owner.project_business_authorized(source):
+        raise ValueError('远程来源或项目授权已变化，本次请求已取消。')
+
+
+def _remote_receipt(owner, current, source, operations, decision, text):
+    from src.models.ai_session_scope import DUT_REFERENCE, dut_labels, source_identity
+    from src.services.ai_chat_targets import same_thread
+    from src.services.qt_business_intent import capability_id, receipt_ids
+    from src.services.qt_native_business import QtNativeBusinessAdapter
+
+    missing = '本项目当前会话没有匹配的业务回执，请核对任务编号、业务和 DUT。'
+    if not current or source_identity(current.get('source')) != source_identity(source):
+        return missing
+    named = receipt_ids(text)
+    if len(named) > 1:
+        return '请一次指定一个任务编号。'
+    channels = {int(n) for n in re.findall(DUT_REFERENCE, text, re.I)}
+    reported = set(decision.get('channels') or ())
+    if decision.get('channel') is not None:
+        reported.add(decision['channel'])
+    if channels and reported and channels != reported:
+        return '识别目标与指定的 DUT 不一致，请明确任务编号和目标。'
+    channels = channels or reported
+    operation = decision.get('operation')
+    allowed = {capability_id(key) for key in operations}
+    if operation:
+        allowed.intersection_update({capability_id(operation)})
+    project = owner.execution.context.identity
+    requested = decision.get('arguments', {}).get('project')
+    if requested and requested not in (project.project_id, project.name):
+        return missing
+
+    # Each admission has a distinct execution session. Only a trusted platform
+    # conversation can link those sessions; never group by sender alone.
+    platform = current.get('platform_conversation_id')
+    adapter = owner.capabilities_for(current['id'])
+    if adapter is None or not owner.project_business_authorized(source, current):
+        raise ValueError('原会话的项目授权已变化。')
+    viewer = adapter.authority(current['id'])
+    if viewer.remote_project_id != project.project_id or viewer.session_id != current['id']:
+        raise ValueError('原任务的项目或会话授权已变化。')
+    viewer.check()
+    jobs = adapter.service.jobs
+    # direct_job is only the last admission. Enumerate IDs once, then read each
+    # matching receipt through the original session's live authority, not SQL.
+    query = 'SELECT id, session_id, capability FROM jobs WHERE principal=?'
+    params = [viewer.principal]
+    if named:
+        query += ' AND id=?'
+        params.extend(named)
+    with jobs.lock:
+        candidates = jobs.db.execute(query + ' ORDER BY created DESC', params).fetchall()
+    sessions = {s['id']: s for s in owner.store.chats()}
+    matches = []
+    for identifier, sid, capability in candidates:
+        if capability not in allowed or (named and identifier not in named):
+            continue
+        session = sessions.get(sid)
+        if (not session or session.get('run_id') != current['run_id'] or session.get('profile') != current['profile']
+                or source_identity(session.get('source')) != source_identity(source)
+                or session.get('platform_conversation_id') != platform
+                or (not platform and not same_thread(session, current))
+                or not owner.project_business_authorized(source, session)):
+            continue
+        original = owner.capabilities_for(sid)
+        if original is None or original.service.jobs is not jobs:
+            raise ValueError('原任务的项目授权已变化。')
+        authority = original.authority(sid)
+        if (authority.remote_project_id != project.project_id or authority.session_id != sid
+                or authority.principal != viewer.principal):
+            raise ValueError('原任务的项目或会话授权已变化。')
+        row = jobs.status(identifier, authority)
+        targets = row['request']['arguments'].get('channel_ids', ())
+        if (row['session_id'] == sid and row['capability_id'] == capability and row['job_id'] == identifier
+                and channels.issubset(targets)):
+            matches.append(row)
+            if len(matches) == 8:
+                break  # Show only the most recent candidates; an exact ID searches all jobs.
+    if not matches:
+        return missing
+    if len(matches) == 1:
+        return QtNativeBusinessAdapter.format_receipt(matches[0])
+    return '匹配到多项任务，请指定任务编号。\n' + '\n'.join(
+        f"{row['job_id']} · {row['capability_id']} · {dut_labels(row['request']['arguments'].get('channel_ids', ()))}"
+        for row in matches)
+
+
 def route_product(router, text, current, targets, profile, stop, source, fresh, guard, on_selected=None):
     """Prepare a single typed operation. Authority and targets come from the live direct host."""
     if not current or fresh:
         draft = {}
     else:
         draft = current.get('direct_draft') or {}
-    if not draft and not re.search(r'OLT|ONU|注册上线|项目|配置|参数表|业务模板|任务|业务目录|固件|挂测|'
-                                   r'老化|上下电|上电|下电|写参|预检|预备测试|串口|网卡|通道|'
-                                   r'推送|通知|版本更新|诊断报告|案例|运行日志|全流程|接手|人工办理', text, re.I):
+    from src.services.qt_business_intent import (available_operations, business_input, business_targets,
+                                                 capability_id, prepare_arguments, receipt_ids)
+    if not draft and not _PROGRESS.search(text) and not receipt_ids(text) and not re.search(
+            r'OLT|ONU|注册上线|项目|配置|参数表|业务模板|任务|业务目录|固件|页面升级|全包升级|挂测|'
+            r'老化|上下电|上电|下电|写参|预检|预备测试|串口|网卡|通道|'
+            r'推送|通知|版本更新|诊断报告|案例|运行日志|全流程|接手|人工办理', text, re.I):
         return None
     owner = router.owner
-    if not owner.project_business_authorized(source):
-        raise ValueError('当前项目的访问已失效。')
+    check_remote_turn(owner, source, stop, guard)
     if not draft:
         from src.services.ai_version_query_service import version_available, version_route
         if version_available(owner) and version_route(text, current, targets, fresh):
             return None
-    from src.services.qt_business_intent import available_operations, business_targets, capability_id, prepare_arguments
     registry = owner.execution.instance_registry()
     operations = available_operations(registry, source['kind'])
     if source.get('gateway_instance_id'):
@@ -35,11 +131,11 @@ def route_product(router, text, current, targets, profile, stop, source, fresh, 
     root.update(business_operations=operations, business_draft=draft)
     decision = router._resolve(text, current if not fresh else None, targets, profile, stop, fresh,
                                selection_root=root, local_pc_modes=True)
+    check_remote_turn(owner, source, stop, guard)
     if decision.get('workflow') != 'business' or not decision.get('business_action'):
         return None
-    if stop.is_set() or guard and not guard() or not owner.project_business_authorized(source):
-        raise ValueError('项目或直连授权已变化，本次请求已取消。')
     sid = current['id'] if current and not fresh and current['run_id'] == owner.context.run_id and current['profile'] == asdict(profile) else ''
+    original = current if sid else None
     if not sid:
         sid = owner.create_session(None, profile, scope='general', source=source,
                                    default_permission='ask' if source.get('gateway_instance_id') else None)
@@ -51,21 +147,18 @@ def route_product(router, text, current, targets, profile, stop, source, fresh, 
         router.select(sid, source)
         return dict(identifier=sid, notice=message, submitted=False)
     action = decision['business_action']
-    if action == 'start' and re.search(r'怎么|如何|为什么|是否|不要|不用执行|先别|如果.+(?:就|再)|执行完.+再', text):
-        return reply('请明确是了解操作方法，还是现在办理一项具体业务。')
+    operation = decision.get('operation') or (draft.get('operation') if action == 'supplement' else '')
+    supplied, target_text = business_input(operation, text, decision)
+    if action == 'status' or (action in ('start', 'supplement') and (
+            receipt_ids(target_text) or _PROGRESS.search(target_text))):
+        notice = _remote_receipt(owner, original, source, operations, decision, target_text)
+        check_remote_turn(owner, source, stop, guard)
+        return reply(notice)
     if action == 'cancel':
         owner.store.update_chat(sid, direct_draft=None)
         return reply('已结束当前请求的参数准备。')
     if action == 'consult':
         return reply(decision['clarification'] or '请说明要了解哪项业务。')
-    if action == 'status' and current and current.get('direct_job'):
-        adapter = owner.capabilities_for(current['id'])
-        if adapter is None:
-            raise ValueError('原任务的项目授权已变化。')
-        job = adapter.service.jobs.status(current['direct_job'], adapter.authority(current['id']))
-        from src.services.qt_native_business import QtNativeBusinessAdapter
-        return reply(QtNativeBusinessAdapter.format_receipt(job))
-    operation = decision.get('operation') or (draft.get('operation') if action == 'supplement' else '')
     if action not in ('start', 'supplement') or operation not in operations:
         from src.services.chat_business_catalog import module_help
         return reply(module_help(text, {capability_id(key) for key in operations}))
@@ -74,7 +167,10 @@ def route_product(router, text, current, targets, profile, stop, source, fresh, 
     draft = draft if action == 'supplement' else {}
     cap = capability_id(operation)
     schema = registry.get(cap).input_schema
-    supplied = dict(decision.get('arguments', {}))
+    if action == 'start' and not target_text.strip():
+        return reply('请明确要办理的业务和目标。')
+    if action == 'start' and re.search(r'怎么|如何|为什么|是否|不要|不用执行|先别|如果.+(?:就|再)|执行完.+再', target_text):
+        return reply('请明确是了解操作方法，还是现在办理一项具体业务。')
     if cap == 'onu.register' and 'cleanup_onu_interface' in supplied:
         return reply('请在 ONU 注册模块按离线清理流程单独核对候选接口。')
     if cap.startswith('onu.') and 'family' in schema['properties']:
@@ -83,7 +179,7 @@ def route_product(router, text, current, targets, profile, stop, source, fresh, 
     question = decision['clarification'] or missing
     numbers = ()
     if 'channel_ids' in schema['properties']:
-        numbers = business_targets(text, decision, root, targets, router.chat_targets, draft)
+        numbers = business_targets(target_text, decision, root, targets, router.chat_targets, draft)
         if not numbers:
             question = '请明确要办理这项业务的 DUT。'
     if cap == 'onu.register' and not args.get('serial_numbers') and not args.get('cleanup_onu_interface'):

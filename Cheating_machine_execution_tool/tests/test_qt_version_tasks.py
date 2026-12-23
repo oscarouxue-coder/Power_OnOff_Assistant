@@ -85,7 +85,8 @@ class VersionTaskTests(unittest.TestCase):
         self.assertFalse(self.calls)
         selected = self.f.service.router.chat_targets.validate((1, 8), self.f.targets)
         self.f.store.update_chat(self.chat.selected, dut_selection=selected)
-        for text in ('查询当前已选的版本', '查询已勾选的两台样机版本', '查一下软件版本', '查询已选择的通道版本'):
+        for text in ('查询当前已选的版本', '查询已勾选的两台样机版本', '查一下软件版本', '查询已选择的通道版本',
+                     '查询所有已勾选的通道版本', '查询全部已选中设备版本'):
             before = len(self.calls)
             self.send(text)
             self.drain()

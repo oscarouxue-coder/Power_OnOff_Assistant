@@ -41,6 +41,10 @@ class ProjectDutQuestion:
 
 def project_dut_question(text, project_names):
     """Read only the project and DUT operands following an operator's query verb."""
+    # A workbench heading is a one-turn target, not a change to the chat selection.
+    incident = re.match(r'^请只读分析当前项目的\s*(DUT\s*\d+)(?=\s*(?:·|。|，|$))', text, re.I)
+    if incident:
+        return ProjectDutQuestion('分析' + text[incident.start(1):], temporary=True)
     # A separate identity statement supplies context for this query, not a second DUT operation.
     from src.services.chat_version_settings import source_reference
     parts = re.split(r'[，,。；;\n]', text, maxsplit=1)

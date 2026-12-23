@@ -108,6 +108,8 @@ class QtSinglePower:
                 raise CapabilityError('configuration_changed', '准入前项目已关闭或配置已变化，未执行单次上/下电')
 
         resources = ['device-business', *(f'channel:{number}' for number in numbers)]
+        from src.services.line_check_resources import project_dut_keys
+        resources.extend(project_dut_keys(execution.context, numbers))
         adapters = {}
         if mappings:
             named = tuple(number for number in numbers if aliases.get(number))

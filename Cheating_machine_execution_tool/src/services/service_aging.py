@@ -120,7 +120,8 @@ class ServiceAging:
                 except (ValueError, RuntimeError, WifiEnvironmentError) as error:
                     reason = str(error)
             if binding:
-                resources.update(('adapter:' + binding['name'], 'adapter:' + binding['guid']))
+                resources.update(('adapter:' + binding['name'], 'adapter:' + binding['guid'],
+                                  'source-ip:' + binding['source']))
             dut = dict(dut_id=row['dut_id'], label=row['label'], channel=row['channel'], binding=binding, reason=reason)
             if feed_collectors and row.get('hardware_id'):
                 dut['hardware_id'] = row['hardware_id']

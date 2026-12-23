@@ -339,6 +339,21 @@ class ProjectOverviewTests(unittest.TestCase):
         dialog.composer.clear()
         dialog.analysis_button.click()
         self.assertIn('DUT01', dialog.composer.toPlainText())
+        from types import SimpleNamespace
+        from src.ui.qt.ai_chat_controller import AiChatController
+        controller = AiChatController.__new__(AiChatController)
+        controller.workspace = SimpleNamespace(_feedback=lambda *args: None)
+        project = replace(self.power, project_type='power_cycle', run_id='original', history_job='job-a')
+        with patch.object(controller, 'select_workspace_project', return_value=dialog):
+            controller.prepare_analysis(project, 'DUT06 · 第 187 轮', 6, 187)
+        self.assertIn('DUT01', dialog.composer.toPlainText())
+        dialog.composer.clear()
+        dialog.analysis_button.click()
+        request = dialog.inserted_analysis
+        self.assertEqual((request.channel, request.cycle, request.job_id), (6, 187, 'job-a'))
+        self.assertEqual(dialog.composer.toPlainText(), request.question)
+        dialog.acknowledge_input('s', request.question)
+        self.assertIsNone(dialog.inserted_analysis)
 
     def test_current_attention_shows_full_scoped_received_events(self):
         from src.models.workbench_presentation import AttentionView

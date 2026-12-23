@@ -81,6 +81,7 @@ def _power_admission(context):
     binding = _power_bindings(context.enabled_channels)
     adapters = [(row.alias, row.guid) for row in binding]
     keys = {'adapter:' + value for pair in adapters for value in pair}
+    keys.update('source-ip:' + row.source for row in binding)
     standalone = context.standalone_power_run
     project_id = ''
     if standalone is not None:
@@ -100,7 +101,7 @@ def _power_admission(context):
         protection, owner = parent
         if isinstance(protection, WorkspaceResources):
             # Extend the original ticket. Its issuer owns release after worker cleanup.
-            protection.extend_adapter_owner(owner, adapters)
+            protection.extend_adapter_owner(owner, adapters, sources=[row.source for row in binding])
             verify()
             yield verify
         elif isinstance(protection, HostResourceFence):

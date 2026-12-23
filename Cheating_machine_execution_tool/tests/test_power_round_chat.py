@@ -27,9 +27,10 @@ class PowerRoundChatTests(unittest.TestCase):
     action = staticmethod(workspace_fixture.WorkspaceChatTests.action)
     wait_reply = workspace_fixture.WorkspaceChatTests.wait_reply
 
-    def sample(self):
-        profile = dict(model='fixture', test_type='power_cycle', type_config=dict(target_cycles=4),
-                       duts=[dict(channel=n, label=f'DUT{n:02d}', hardware_id=f'cycle-{n}') for n in (3, 4, 7)])
+    def sample(self, *, other_channel=7, other_cycle=1):
+        devices = (3, 4, other_channel)
+        profile = dict(model='fixture', test_type='power_cycle', type_config=dict(target_cycles=max(4, other_cycle)),
+                       duts=[dict(channel=n, label=f'DUT{n:02d}', hardware_id=f'cycle-{n}') for n in devices])
         result = self.wait(self.adapter.submit('create_typed', self.root / 'cycle', '循环样本', profile), 'create_typed')
         self.assertFalse(result.error, result.error)
         project = result.project_id
@@ -37,7 +38,7 @@ class PowerRoundChatTests(unittest.TestCase):
         store = ChannelConfigStore(context.config_dir / 'network_card_ip.ini')
         store.save([ChannelConfig(f'channel_{n}', enabled=True, vlan_name='',
                     serial_port='' if n == 7 else f'COM{n}', network_card_ip=f'192.0.2.{n}',
-                    device_manage_ip='192.0.2.254') for n in (3, 4, 7)])
+                    device_manage_ip='192.0.2.254') for n in devices])
         self.command('save', project)
         route = self.command('workspace_chat_new', project, 'native')
         execution = self.adapter._execution(context)
@@ -45,7 +46,7 @@ class PowerRoundChatTests(unittest.TestCase):
         ledger = jobs.project_status
         self.assertIs(ledger, self.adapter._service.status)
         for job, channels, state, principal in [('earlier', [3], 'succeeded', 'chat'), ('gui-original', [3, 4], 'running', 'gui'),
-                                                ('other-device', [7], 'succeeded', 'gui')]:
+                                                ('other-device', [other_channel], 'succeeded', 'gui')]:
             run = self.adapter._service.projects.snapshot(context)
             ledger.begin(context, job, run, 'aging.start')
             ledger.update(job, state)
@@ -64,6 +65,8 @@ class PowerRoundChatTests(unittest.TestCase):
                     event(114, 'aging', 3, detail='第4轮执行中')
                     event(115, 'history', 4, cycle=4, status='failed', detail='DUT04-private')
                     event(115, 'history', 3, cycle=2, status='error', detail='DUT04 password private')
+                elif job == 'other-device' and other_cycle > 1:
+                    event(201, 'history', other_channel, cycle=other_cycle, status='failed', detail='ifconfig 5次验证失败')
                 else:
                     event(201, 'aging', channels[0], detail='第1轮完成')
                 folder=run/'Auto_power_on_off_tool'/'test_results'/f'device_{channels[0]}'
@@ -316,6 +319,88 @@ class PowerRoundChatTests(unittest.TestCase):
             self.assertIn('超出', denied)
             self.assertNotIn('private', denied)
             self.assertFalse(self.adapter._workspace_chat._row(sid).get('round_evidence'))
+
+    def test_prefilled_dut06_distinguishes_chat_grant_failures(self):
+        from dataclasses import replace
+        profile = self.model()
+        project, sid, execution = self.sample(other_channel=6, other_cycle=187)
+        self.command('ai_model_select', project, profile.id)
+        owner = self.adapter._project_chat(execution.context)
+        access = owner.access
+        settings = access.view(chat_scope=True)
+        self.command('ai_chat_monitor_apply', project, settings['token'], (6,), (), 60, (), (), False, 'ask')
+        chat = self.adapter._workspace_chat
+        current = next(p for p in chat.projects() if p.project_id == project)
+        run_id = execution.capabilities.jobs.project_status.records['other-device']['run_id']
+        snapshot = replace(current, history_job='other-device', run_id=run_id)
+        projects = patch.object(chat, 'projects', return_value=(snapshot,))
+        projects.start()
+        self.addCleanup(projects.stop)
+        question = ('请只读分析当前项目的 DUT06 · 2026-12-23 19:19:04 · 第187轮执行中 · '
+                    f'第187轮 · 执行指令：ifconfig 5次验证失败。任务或批次 {run_id}。')
+        decision = self.action('power_rounds', fields=dict(target='DUT06', cycle=187))
+        with patch.object(access, 'probe', side_effect=AssertionError('unexpected probe')), \
+             patch.object(execution.capabilities.jobs, 'start', side_effect=AssertionError('unexpected job')):
+            actual = self.answer(sid, question, decision)
+            self.assertIn('第187轮 未知 · 过程异常', actual)
+            self.assertIn('事件 #', actual)
+            self.assertEqual(self.adapter._workspace_chat._row(sid)['round_evidence']['channel'], 6)
+            for change, reason in (
+                (patch.object(access, 'targets', ()), 'DUT06 超出当前诊断授权范围'),
+                (patch.object(access, 'run_id', 'previous-run'), '批次已变化'),
+                (patch.object(access, 'profile', replace(profile, model='other-fixture')), '模型与诊断授权不匹配'),
+                (patch.object(access, 'targets', (replace(access.targets[0], port='COM99'),)), 'DUT06 映射已变化'),
+                (patch.object(owner.conversation, 'target_current', return_value=False), '目标不可用：DUT06'),
+            ):
+                with self.subTest(reason=reason), change, patch.object(execution.capabilities, 'execute') as read:
+                    denied = self.answer(sid, question, decision)
+                    self.assertIn(reason, denied)
+                    self.assertNotIn('事件 #', denied)
+                    read.assert_not_called()
+
+    def test_workbench_context_pins_job_despite_old_selection_and_missing_model_fields(self):
+        from dataclasses import replace
+        from src.models.qt_ai_chat import PowerAnalysisRequest
+        from src.services.workspace_power_rounds import mentioned
+        self.model()
+        project, sid, execution = self.sample(other_channel=6, other_cycle=187)
+        chat = self.adapter._workspace_chat
+        owner = self.adapter._project_chat(execution.context)
+        child = chat._row(sid)['links'][project]
+        selection = owner.conversation.router.chat_targets.validate((3,), owner.handoff.configured_targets())
+        owner.store.update_chat(child, dut_selection=selection)
+        jobs = execution.capabilities.jobs
+        with jobs.lock, jobs.db:
+            jobs.db.execute('UPDATE jobs SET payload=? WHERE id=?',
+                (json.dumps(dict(arguments=dict(channel_ids=[3, 4, 6]))), 'gui-original'))
+            jobs.db.execute('INSERT INTO job_events(job_id,created,stage,message) VALUES(?,?,?,?)',
+                ('gui-original', 1796504700, 'history', json.dumps(dict(channel=6, cycle=187, status='failed', detail='Ping 检测失败'))))
+            expected = jobs.db.execute('SELECT id FROM job_events WHERE job_id=?', ('other-device',)).fetchone()[0]
+        self.answer(sid, '查 DUT06 第187轮', self.action('power_rounds', fields=dict(batch='gui-original', cycle=187)))
+        self.assertEqual(chat._row(sid)['round_evidence']['job'], 'gui-original')
+        original = next(p for p in chat.projects() if p.project_id == project)
+        target = replace(original, history_job='other-device', run_id='other-device')
+        text = '请只读分析当前项目的 DUT06 · 第 187 轮 · 日志提到 DUT03。任务或批次 other-device。'
+        request = PowerAnalysisRequest(project, target.saved_revision, target.run_id, target.history_job, 6, 187, text)
+        self.assertEqual(mentioned('查询 DUT06 · batch03'), [6])
+        with patch.object(chat, 'projects', return_value=(target,)), patch.object(execution.capabilities.jobs, 'start') as start:
+            for decision in (self.action('project_request'), self.action('power_rounds', fields={})):
+                with patch('src.core.ai_client.DiagnosticModelClient.complete', return_value=decision):
+                    self.command('workspace_chat_send', sid, text, None, '', None, request)
+                    self.wait_reply()
+                receipt = chat._row(sid)['round_evidence']
+                self.assertEqual((receipt['job'], receipt['channel'], receipt['anchor']), ('other-device', 6, 187))
+                self.assertEqual(receipt['refs'], [expected])
+                activity, _, _ = chat._request_details(sid, chat._recent_messages(sid))
+                self.assertIn('DUT06 · 批次 ' + receipt['batch'] + ' · 第187轮 · 任务事件', activity.detail)
+                self.assertEqual(owner.store.chat(child)['dut_selection'], selection)
+            with patch('src.core.ai_client.DiagnosticModelClient.complete', return_value=self.action('power_rounds', fields=dict(cycle=188))):
+                self.command('workspace_chat_send', sid, text, None, '', None, request)
+                self.wait_reply()
+            self.assertIn('与原异常不一致', chat._recent_messages(sid)[-1]['text'])
+            self.assertIsNone(chat._row(sid)['round_evidence'])
+            self.command('workspace_chat_send', sid, text, None, '', None, replace(request, run_id='changed'), error=True)
+            start.assert_not_called()
 
     def test_permission_change_or_stop_discards_a_late_archive_page(self):
         from src.services.qt_log_history import channel_event_page

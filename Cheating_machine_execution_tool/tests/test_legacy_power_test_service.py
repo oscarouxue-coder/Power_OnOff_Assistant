@@ -216,7 +216,7 @@ class _HistoryProcessContext(_FakeProcessContext):
 
 
 class LegacyPowerTestServiceTests(unittest.TestCase):
-    def _run_status_messages(self, messages, total=5, terminal_failure=None):
+    def _run_status_messages(self, messages, total=5, terminal_failure=None, observer=None):
         class StatusProcess(_HistoryCompletedProcess):
             def start(self):
                 for message in messages:
@@ -239,9 +239,44 @@ class LegacyPowerTestServiceTests(unittest.TestCase):
             on_channel_status=lambda *event: statuses.append(event),
             on_channel_history=lambda *event: history.append(event),
             on_channel_progress=lambda *event: progress.append(event),
-            on_terminal_failure=terminal_failure,
+            on_terminal_failure=terminal_failure, diagnostic_observer=observer,
         )
         return result, statuses, history, progress, emitted
+
+    def test_feishu_failure_evidence_is_scoped_to_channel_cycle_and_resume(self):
+        from src.services.feishu_notifications import TestNotificationProxy, _failure_text
+        from unittest.mock import Mock
+
+        messages, notices = [], []
+        proxy = TestNotificationProxy(Mock(), messages.append)
+        def log(text):
+            messages.append(dict(type='log', message=text, source='signal'))
+
+        log('*******通道 【2】 开始第 3 次测试*******')
+        log('*******通道 【7】 开始第 4 次测试*******')
+        log('通道 7 尝试执行指令：private 3次进行验证，验证失败\n')
+        wifi = '[WiFi测试] 通道2 第3轮 '
+        log(wifi + '网卡=private 频段=5G 第 4/4 次未通过：扫描未发现目标BSSID或频段不符')
+        log(wifi + '网卡=private 频段=5G 失败：第4/4次连接仍未通过')
+        log(wifi + '无线测试5G失败')
+        proxy.set_channel(2)
+        proxy.webhook_send_message('device', wifi + '无线测试5G失败')
+        proxy.set_channel(7)
+        proxy.webhook_send_message('device', '通道 7 尝试执行指令：private 多次进行验证，验证失败')
+        messages.append(dict(type='channel_started', channel=2, attempt=1, completed=2))
+        proxy.set_channel(2)
+        proxy.webhook_send_message('device', wifi + '无线测试5G失败')
+        log('*******通道 【2】 开始第 4 次测试*******')
+        proxy.webhook_send_message('device', '通道 2 发送 ping error 信号')
+        self._run_status_messages(messages, observer=notices.append)
+        events = [item for item in notices if item['type'] == 'test_notification']
+        self.assertNotIn('private', str(events))
+        self.assertEqual([(e['channel'], e['cycle'], _failure_text(e)) for e in events], [
+            (2, 3, '5G WiFi 扫描未发现目标网络或频段不符'),
+            (7, 4, '指令验证 3 次均未通过'),
+            (2, 3, '5G WiFi 测试失败'),
+            (2, 4, '有线 Ping 检测未通过'),
+        ])
 
     def test_cancelled_channel_keeps_eight_completed_rounds_and_other_channel_result(self):
         def message(channel, cycle):

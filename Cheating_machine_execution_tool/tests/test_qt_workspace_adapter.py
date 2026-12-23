@@ -1078,9 +1078,11 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
 
         first, second = (self.command('create', self.root / key, key).project_id for key in ('first', 'second'))
 
-        def assert_monitored(*expected):
+        def assert_monitored(*expected, paused=''):
             self.command('refresh')
             self.assertEqual({p.project_id for p in self.projects if p.ai_monitor_enabled}, set(expected))
+            for p in self.projects:
+                self.assertEqual(p.ai_monitor_pause_reason, paused if p.project_id in expected else '')
 
         assert_monitored()
         self.assertFalse(self.adapter._ai_chats)
@@ -1100,7 +1102,17 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.command('ai_chat_monitor_apply', project, settings['token'], (1,), ('ping',), 60, (), (), True, 'ask')
             enabled_projects.append(project)
         assert_monitored(first, second)
+        unverified = models.save_profile(ProviderProfile(model='unverified'), 'fixture-key')
+        self.command('ai_model_select', '', unverified.id)
+        diagnostic = self.adapter._ai_chats[first].diagnostic
+        reason = diagnostic.monitor.pause_reason
+        self.assertIn('未通过', reason)
+        with patch.object(diagnostic.monitor, 'waiting_count') as approvals:
+            assert_monitored(first, second, paused=reason)
+            approvals.assert_not_called()
         self.command('ai_chat_monitor_off', first)
+        assert_monitored(second, paused=reason)
+        self.command('ai_model_select', '', profile.id)
         assert_monitored(second)
         self.command('ai_chat_monitor_off', second)
         assert_monitored()
@@ -4751,6 +4763,42 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.command('open', path)
         self.assertEqual(self.projects[0].project_id, identifier)
 
+    def test_environment_check_can_stop_independently_during_another_pipeline(self):
+        from qt_execution_fakes import ControlledPipeline, configure_project
+        first = self.command('create', self.root / 'pipeline', '全流程项目').project_id
+        second = self.command('create', self.root / 'line', '环境项目').project_id
+        workspace = self.adapter._service
+        identities = configure_project(workspace, workspace.projects.opened[first], (1,))
+        identities += configure_project(workspace, workspace.projects.opened[second], (8,), 'COM103')
+        pipeline, line = ControlledPipeline(), ControlledPipeline()
+
+        def factory(config, emit):
+            return (pipeline if config.enabled_channels[0].section == 'channel_1' else line).factory(config, emit)
+
+        try:
+            with patch('src.core.network_adapter.read_adapter_identities', return_value=identities), \
+                    patch('src.services.line_check_resources.adapters_ipv4', return_value=[]), \
+                    patch('src.services.capability_device_services.PipelineOrchestrator', factory):
+                pending = self.command('prepare_execution', first, 'pipeline.start', ('env_check', 'legacy_power_test')).payload
+                self.command('confirm_execution', first, pending.token)
+                self.assertTrue(pipeline.started.wait(3))
+                self.command('prepare_execution', second, 'pipeline.start', ('env_check',), expected_error=True)
+                pending = self.command('prepare_execution', second, 'network.line_check').payload
+                self.assertFalse(next(p for p in self.projects if p.project_id == second).parallel_power_available)
+                job = self.command('confirm_execution', second, pending.token).payload
+                self.assertTrue(line.started.wait(3))
+                self.command('stop_execution', second, job)
+                self.assertTrue(line.stop_observed.wait(3))
+                self.assertIn('source-ip:192.0.2.8', workspace.resources.owners[job][1])
+                line.release_stop.set()
+                self.wait_for(lambda: job not in workspace.resources.owners)
+                self.assertEqual({first}, {p for p, _ in workspace.resources.owners.values()})
+                self.assertFalse(pipeline.stop_observed.is_set())
+        finally:
+            for engine in (pipeline, line):
+                engine.finish.set()
+                engine.release_stop.set()
+
     def test_qt_serial_admission_and_project_close_wait_for_safe_stop(self):
         from qt_execution_fakes import ControlledPipeline, configure_project
         from line_check_assistant.config_store import ChannelConfigStore
@@ -4777,7 +4825,17 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
                 confirmation = self.command('prepare_execution', first, 'aging.start').payload
                 self.command('confirm_execution', first, confirmation.token)
                 self.assertTrue(engine.started.wait(3))
-                self.command('prepare_execution', second, 'network.line_check', expected_error=True)
+                with patch('src.services.line_check_resources.adapters_ipv4', return_value=[]):
+                    line = self.command('prepare_execution', second, 'network.line_check').payload
+                    self.assertTrue(next(p for p in self.projects if p.project_id == second).can_check_environment)
+                    self.command('confirm_execution', second, line.token)
+                    self.assertTrue(second_engine.started.wait(3))
+                    self.assertEqual(second_engine.calls[0][1], {'env_check'})
+                    self.assertFalse(engine.stop_observed.is_set())
+                    second_engine.finish.set()
+                    self.wait_for(lambda: self.adapter._executions[second].idle)
+                    second_engine = ControlledPipeline()
+                    self.command('refresh')
                 self.assertFalse(next(p for p in self.projects if p.project_id == second).can_start)
                 self.assertTrue(next(p for p in self.projects if p.project_id == second).parallel_power_available)
                 confirmation = self.command('prepare_execution', second, 'aging.start').payload

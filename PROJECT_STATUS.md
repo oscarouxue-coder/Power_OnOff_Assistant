@@ -1,30 +1,36 @@
 # 项目交接状态
 
-2026-12-22，Qt 安装版工作台已实现[每 24 小时自动发现正式版](Cheating_machine_execution_tool/line_check_assistant_README.md#检查更新与手动换版)。沿用「全局设置 → 检查更新…」，圆点标记未读版本，下载和重启由操作员决定。源码版保持手动检查。异机复验见[验收基线 §2.15、§3](ACCEPTANCE_BASELINE.md)，当前已发布安装包未更新。
+2026-12-23，Qt 原生助手的开关机异常排查核对原任务和轮次；版本查询区分已选与全部，本机和远程按任务匹配回执。导航「AI!」表示新异常暂停自动诊断。见[操作说明](Cheating_machine_execution_tool/line_check_assistant_README.md#异常排查与交接)及[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)。
+
+2026-12-23，Qt「诊断报告」按真实任务阶段显示，已恢复且仅留证的现场默认收起。历史证据及删除保护不变，挂测现场复验见[验收基线 §3](ACCEPTANCE_BASELINE.md)。
+
+2026-12-23，Qt 项目详情「环境检查」可在其他项目执行设备任务期间按资源独立性启动。冲突提示和实际占用可在按钮悬停及「设备管理 → 资源保护」核对。源码现场复验见[验收基线 §2.18、§3](ACCEPTANCE_BASELINE.md)。
+
+2026-12-22，[DUTPilot V1.3.6](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.6) 已发布为唯一 Latest。源码提交 `f485f201` 通过完整八类提交门禁。运行 4,188 项，跳过 9 项，286 项指定回归全部执行。安装器、校验文件和 updates 分支两份清单已核对，旧 Release 已清理，标签保留。
+
+本地安装包位于主源码目录 `dist/qt-v1.3.6-f485f201/DUTPilot_Setup.exe`，60.94 MiB。首次从便携版手动迁移，安装版使用[检查更新](Cheating_machine_execution_tool/line_check_assistant_README.md#安装版更新)。异机安装、自动发现、更新、回退和卸载待复验，详见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。本次交付包括以下工作台和设备功能。
+
+2026-12-23，Qt 安装版工作台会在每次启动时自动检查，并在持续运行期间每 24 小时检查正式版更新；沿用「全局设置 → 检查更新…」，圆点标记未读版本，下载和重启由操作员决定。源码版保持手动检查。异机复验见[验收基线 §2.15、§3](ACCEPTANCE_BASELINE.md)。
 
 2026-12-22，Qt「DUT 配置」的三个 WiFi 页、语音和 TR069 支持[按需下发](Cheating_machine_execution_tool/line_check_assistant_README.md#按需下发-dut-配置)。初始留空，全部查询成功后逐项回填共同值，可删除单项或右键清空本页。仅下发保留项，6G 仍先查询。见[开发记录](DEVELOPMENT_LOG.md)和[验收基线 §2.13、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-22，Qt「DUT 配置」七个页签共用可折叠的「连接配置」。DUT 查询、执行及 ONU 注册的五个查询成功提交后收起一次，两个窗口分别记住关闭时的状态。见[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md)和[验收基线 §2.19、§3](ACCEPTANCE_BASELINE.md)。
+2026-12-23，Qt「ONU 注册 → 配置业务」的「模板查询」一次查询 ONU 类型和 DBA 模板，直接更新两个下拉框，不再单设「模板」页。现场复验见[验收基线 §2.10、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-22，Qt「DUT 配置」的 [2.4G 和 5G WiFi 共同选项](Cheating_machine_execution_tool/line_check_assistant_README.md#查询-24g-和-5g-wifi-共同选项)按 SSID 和实际射频能力联动，区分设置值与运行值。保留手填直发，写前逐台复核两个频段，冲突设备整台不写。提供变更与同射频影响预览，提交后同步失效相关旧查询。NP18X08XGS 数据已离线回放，现场下发和回读待[验收基线 §2.13、§3](ACCEPTANCE_BASELINE.md)复验。当前安装包未更新。
+2026-12-22，Qt「DUT 配置」七个页签共用可折叠的「连接配置」。DUT 查询、执行及 ONU 注册的显式查询成功提交后收起一次，两个窗口分别记住关闭时的状态。见[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md)和[验收基线 §2.19、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-22，Qt「DUT 配置」的[独立 6G WiFi](Cheating_machine_execution_tool/line_check_assistant_README.md#独立配置-6g-wifi)按设备映射列出共同 SSID 索引，区分运行值与设置值，联动协议、带宽和信道，保留冲突选择并拦截执行。确认框区分变更与原值重发，提示同射频影响。已对 NP18X08XGS 单台只读调查并完成模拟专项，真实下发与回读待[验收基线 §2.13、§3](ACCEPTANCE_BASELINE.md)复验。双频合一和开关机连接测试范围不变。当前安装包未更新。
+2026-12-22，Qt「DUT 配置」的 [2.4G 和 5G WiFi 共同选项](Cheating_machine_execution_tool/line_check_assistant_README.md#查询-24g-和-5g-wifi-共同选项)按 SSID 和实际射频能力联动，区分设置值与运行值。保留手填直发，写前逐台复核两个频段，冲突设备整台不写。提供变更与同射频影响预览，提交后同步失效相关旧查询。NP18X08XGS 数据已离线回放，现场下发和回读待[验收基线 §2.13、§3](ACCEPTANCE_BASELINE.md)复验。
 
-2026-12-22，Qt [飞书应用通知网络与补发](Cheating_machine_execution_tool/line_check_assistant_README.md#飞书应用通知网络与补发)默认自动直连，可指定物理网卡或跟随系统网络。自动通知保留在当前项目内存中，最长补发 55 分钟。停止挂测继续补发，关闭项目取消。源码专项见[开发记录](DEVELOPMENT_LOG.md)，真实收信待[验收基线 §2.19、§3](ACCEPTANCE_BASELINE.md)复验。安装版 V1.3.5 未更新。
+2026-12-22，Qt「DUT 配置」的[独立 6G WiFi](Cheating_machine_execution_tool/line_check_assistant_README.md#独立配置-6g-wifi)按设备映射列出共同 SSID 索引，区分运行值与设置值，联动协议、带宽和信道，保留冲突选择并拦截执行。确认框区分变更与原值重发，提示同射频影响。已对 NP18X08XGS 单台只读调查并完成模拟专项，真实下发与回读待[验收基线 §2.13、§3](ACCEPTANCE_BASELINE.md)复验。双频合一和开关机连接测试范围不变。
 
-2026-12-22，Qt [单次预备测试](Cheating_machine_execution_tool/line_check_assistant_README.md#单次预备测试)可在确认窗口临时勾选已启用的样机。多台默认不选，单台自动勾选。选择只对本次任务有效，保留原项目配置。源码专项见[开发记录](DEVELOPMENT_LOG.md)，现场复验见[验收基线 §2.14、§3](ACCEPTANCE_BASELINE.md)。现有安装包未更新。
+2026-12-22，Qt [飞书应用通知网络与补发](Cheating_machine_execution_tool/line_check_assistant_README.md#飞书应用通知网络与补发)默认自动直连，可指定物理网卡或跟随系统网络。自动通知保留在当前项目内存中，最长补发 55 分钟。停止挂测继续补发，关闭项目取消。源码专项见[开发记录](DEVELOPMENT_LOG.md)，真实收信待[验收基线 §2.19、§3](ACCEPTANCE_BASELINE.md)复验。
 
-2026-12-16，Qt 工作台已按[测试准备、运行监控和测试结果](Cheating_machine_execution_tool/line_check_assistant_README.md#测试准备运行监控和测试结果)组织项目详情。启动核对、异常定位、日志跟随、停止和刷新反馈已更新。Windows 原生三档专项及模拟业务检查见[开发记录](DEVELOPMENT_LOG.md)，待现场复验项目见[验收基线 §2.19、§3](ACCEPTANCE_BASELINE.md)。改动在源码中，当前安装包未更新。
+2026-12-22，Qt [单次预备测试](Cheating_machine_execution_tool/line_check_assistant_README.md#单次预备测试)可在确认窗口临时勾选已启用的样机。多台默认不选，单台自动勾选。选择只对本次任务有效，保留原项目配置。源码专项见[开发记录](DEVELOPMENT_LOG.md)，现场复验见[验收基线 §2.14、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-16，Qt 本机原生助手一期已接入批量版本查询、失败子集续查、挂测咨询与执行分流、登录资料补充和自动监控定位。见[操作说明](Cheating_machine_execution_tool/line_check_assistant_README.md#统一-ai-助手)、[真实模型对照与专项结果](docs/native-agent/REPORT.md)和[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)。DeepSeek 仅使用合成事件和模拟回执，真实设备、长期挂测及现场定位效果待复验。当前安装包未包含这些源码变更。
+2026-12-16，Qt 工作台已按[测试准备、运行监控和测试结果](Cheating_machine_execution_tool/line_check_assistant_README.md#测试准备运行监控和测试结果)组织项目详情。启动核对、异常定位、日志跟随、停止和刷新反馈已更新。Windows 原生三档专项及模拟业务检查见[开发记录](DEVELOPMENT_LOG.md)，待现场复验项目见[验收基线 §2.19、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-15，源码已修复「独立工具 → ONU注册」跳过确认、直接取消的问题。无需选中项目。V1.3.5 安装包未更新，Windows 现场与真实 OLT 复验见[验收基线 §2.10、§3](ACCEPTANCE_BASELINE.md)。
+2026-12-16，Qt 本机原生助手一期已接入批量版本查询、失败子集续查、挂测咨询与执行分流、登录资料补充和自动监控定位。见[操作说明](Cheating_machine_execution_tool/line_check_assistant_README.md#统一-ai-助手)、[真实模型对照与专项结果](docs/native-agent/REPORT.md)和[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)。DeepSeek 仅使用合成事件和模拟回执，真实设备、长期挂测及现场定位效果待复验。
 
-2026-12-14，[DUTPilot V1.3.5](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.5) 已发布为唯一 Latest。已核对更新清单首次初始化和正式发布事件、两个附件的大小和 SHA256，旧版 Release 已清理，标签保留。流程见[发布更新清单](README.md#发布更新清单)。
-
-本地安装包位于主源码目录 `dist/qt-v1.3.5-4f3c1e39-r2/DUTPilot_Setup.exe`，60.81 MiB。首次从便携版手动迁移，安装版使用[检查更新](Cheating_machine_execution_tool/line_check_assistant_README.md#安装版更新)。
-
-V1.3.5 按负责人单次授权豁免完整基线，专项和验包已通过。后续仍执行原提交门禁。清单编辑事件、共享出口检查、安装、更新、回退及卸载待复验，详见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。
+2026-12-15，源码已修复「独立工具 → ONU注册」跳过确认、直接取消的问题。无需选中项目。Windows 现场与真实 OLT 复验见[验收基线 §2.10、§3](ACCEPTANCE_BASELINE.md)。
 
 2026-12-14，V1.3.4 飞书群聊、单聊及钉钉群聊直连已按会话通知更新 AI 卡片，主执行日志可区分卡片创建、投递、更新和收尾故障。实际平台权限、模板和客户端显示待现场复验，见[配置说明](Cheating_machine_execution_tool/line_check_assistant_README.md)与[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)。
 
