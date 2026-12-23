@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "tag_name": "v1.3.7",
+  "draft": false,
+  "prerelease": false,
+  "html_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.7",
+  "published_at": "2026-12-23T13:38:04Z",
+  "body": "## 本版更新\n\n- 项目使用独立网卡和资源时，可在其他项目挂测期间进行环境检查。悬停可查看冲突原因。\n- AI 助手按原任务和轮次排查异常，版本查询可区分已选和全部样机，本机和远程按任务显示进度与结果。\n- 诊断报告按实际任务阶段显示，默认收起已恢复且仅留证的记录，修复误报忙碌的问题。\n- 飞书开关机异常通知显示具体失败项，便于定位 Ping、登录和 WiFi 等问题。\n- ONU 注册可一次查询 ONU 类型和 DBA 模板，直接更新两个下拉框。\n- 修复运行概览中悬停查看轮次时偶尔出现空黑框的问题。\n- 安装版每次启动检查新版，持续运行时每 24 小时检查一次。下载和重启由你决定。\n\n## 下载与升级\n\n- **已使用安装版**　打开「全局设置 → 检查更新…」，下载完成后，等测试任务结束再选择「重启并更新」。\n- **首次安装或从便携版迁移**　下载下方的 `DUTPilot_Setup.exe` 和 `DUTPilot_Setup.exe.sha256.txt`。在下载目录用 PowerShell 运行 `Get-FileHash .\\DUTPilot_Setup.exe -Algorithm SHA256`，与校验文件中的摘要核对一致后运行安装向导。\n- 便携版用户请先安全退出旧程序，备份原目录、配置和独立项目。安装后从开始菜单或桌面快捷方式启动。",
+  "assets": [
+    {
+      "name": "DUTPilot_Setup.exe",
+      "browser_download_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/download/v1.3.7/DUTPilot_Setup.exe",
+      "size": 63916730,
+      "state": "uploaded",
+      "digest": "sha256:7b1d1b852a25395aa11c7aa5ae9b84f1357c1692200ca15bfc4c724ba9bfe10d"
+    },
+    {
+      "name": "DUTPilot_Setup.exe.sha256.txt",
+      "browser_download_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/download/v1.3.7/DUTPilot_Setup.exe.sha256.txt",
+      "size": 86,
+      "state": "uploaded",
+      "digest": "sha256:2a29faa75fd95b3ace3c809f83174d05897a9cf453674dc73b758b988afbe59d"
+    }
+  ]
+}
