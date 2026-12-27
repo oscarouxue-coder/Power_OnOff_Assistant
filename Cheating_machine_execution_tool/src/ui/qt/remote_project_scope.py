@@ -1,12 +1,12 @@
 """Local operator review and confirmation of the workspace's project access scope."""
 from html import escape
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QHBoxLayout, QHeaderView,
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout,
                                QMessageBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from src.ui.qt.blocker_review import FeedbackText
 from src.ui.qt.showcase_components import ModuleHeader
-from src.ui.qt.column_widths import resizable_columns
+from src.ui.qt.column_widths import CenteredCellCheckBox, resizable_columns
 from src.ui.qt.theme import button
 
 
@@ -102,7 +102,7 @@ class RemoteProjectScopeDialog(QDialog):
                 item.setToolTip(text)
                 self.table.setItem(index, column, item)
             if name:
-                check = QCheckBox()
+                check = CenteredCellCheckBox()
                 check.setAccessibleName(f'允许远程访问 {name} · {identifier}')
                 check.setChecked(allowed)
                 self.table.setCellWidget(index, 3, check)

@@ -2,13 +2,13 @@
 from src.ui.qt.layout_preferences import layout_store
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit,
-    QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QTabBar, QVBoxLayout, QWidget)
+    QPlainTextEdit, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTabBar, QVBoxLayout, QWidget)
 from src.models.ai_session_scope import dut_label
 from src.models.dut_config_models import DUT_WIFI_BANDS
 from src.models.qt_window_placement import (DUT_STATUS_DEFAULT_ROWS, DUT_STATUS_FEATURES, DUT_STATUS_MAX_ROWS,
                                              DUT_STATUS_MIN_ROWS, dut_status_rows)
 from src.ui.qt.blocker_review import FeedbackText, focus_widget
-from src.ui.qt.showcase_components import ConnectionHeader, ModuleHeader, configure_password_field
+from src.ui.qt.showcase_components import ConnectionHeader, ElidedCaption, ModuleHeader, configure_password_field
 from src.ui.qt.theme import BACKGROUND, V13_PALETTE, assert_gui_thread, button, card, label
 
 
@@ -479,17 +479,23 @@ class DutConfigurationDialog(QDialog):
             for target in snapshot['targets']:
                 row = card()
                 row.setMinimumWidth(0)
-                box = QVBoxLayout(row)
-                box.setContentsMargins(10, 7, 10, 7)
+                box = QHBoxLayout(row)
+                box.setContentsMargins(10, 5, 10, 5)
+                box.setSpacing(8)
                 check = QCheckBox(f"{dut_label(target['number'])} · {target['vlan']}")
                 check.setChecked(first or target['number'] not in old_numbers or target['number'] in selected)
                 check.setToolTip(target['adapter'])
                 check.toggled.connect(self._invalidate_status)
-                text = label(f"网卡：{target['adapter']}\n{target['source']} → {target['host']}", 'muted')
-                text.setWordWrap(True)
+                text_value = f"网卡：{target['adapter']} · {target['source']} → {target['host']}"
+                text = ElidedCaption()
+                text.setTextFormat(Qt.TextFormat.PlainText)
+                text.setProperty('role', 'muted')
+                text.setText(text_value)
+                text.setToolTip(text_value)
+                text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 result = FeedbackText('待执行', state='waiting')
                 box.addWidget(check)
-                box.addWidget(text)
+                box.addWidget(text, 1)
                 box.addWidget(result)
                 _bind_target_highlight(row, check)
                 self.target_layout.insertWidget(self.target_layout.count() - 1, row)

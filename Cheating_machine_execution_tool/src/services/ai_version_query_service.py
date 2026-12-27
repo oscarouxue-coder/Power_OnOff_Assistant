@@ -8,6 +8,7 @@ import re
 import threading
 import time
 
+from src.models.ai_batch import grouped_dut_labels
 from src.models.ai_session_scope import DUT_PREFIX, dut_label, dut_labels, dut_mapping, DUT_DISPLAY_INSTRUCTIONS
 from src.services.ai_chat_targets import checked_version, execution_channels, normalize_version_scope, selected_channels
 from src.services.ai_pc_conversation import PcConversationExecutor
@@ -20,10 +21,11 @@ from src.services.chat_business_inputs import WaitingForBusinessInput
 
 _NUMBERS = dict(zip("一二三四五六七八九十", range(1, 11)), 两=2,
                 十一=11, 十二=12, 十三=13, 十四=14, 十五=15, 十六=16)
-_FILLERS = ("请", "帮我", "麻烦", "给我", "顺序", "依次", "逐台", "查询", "查", "读取", "查看", "核对",
+_FILLERS = ("请", "帮我", "麻烦", "给我", "顺序", "依次", "逐台", "查询", "查", "读取", "查看", "核对", "检查",
             "一下", "当前", "现在", "全部", "所有", "已选", "已勾选", "勾选", "样机", "设备", "光猫", "路由器",
             "的", "各", "分别", "是", "多少", "什么", "为", "台")
 _FILLER = re.compile("|".join(sorted(_FILLERS, key=len, reverse=True)))
+_AMOUNT = re.compile(r"(?<!\d)(\d{1,2}|十[一二三四五六]?|[一二两三四五六七八九])台(?:DUT)?", re.I)
 
 
 def version_available(owner):
@@ -50,12 +52,14 @@ def version_selection(text, current, targets):
     explicit = [int(n) for n in re.findall(r"\d+", match[0])] if match else []
     if match:
         remainder = remainder[:match.start()] + remainder[match.end():]
-    amount = re.search(r"(\d{1,2}|十[一二三四五六]?|[一二两三四五六七八九])台", remainder)
+    amount = _AMOUNT.search(remainder)
     wanted = None
     if amount:
         value = amount[1]
         wanted = int(value) if value.isdigit() else _NUMBERS[value]
         remainder = remainder[:amount.start()] + remainder[amount.end():]
+    if wanted is not None or explicit:
+        remainder = remainder.replace("都", "")
     if _FILLER.sub("", remainder):
         return None
     available = [t.channel for t in targets if 1 <= t.channel <= 16]
@@ -77,7 +81,9 @@ def version_selection(text, current, targets):
     clarification = ""
     if (not channels or len(channels) != len(set(channels)) or any(c not in available for c in channels)
             or wanted is not None and wanted != len(channels)):
-        clarification = "请明确本次查询的通道；当前有效目标为" + (dut_labels(available) or "暂无")
+        clarification = "请明确本次查询的通道。当前有效目标为" + (dut_labels(available) or "暂无")
+        if wanted is not None:
+            clarification += "。请重新发送版本查询，并写明要查的 DUT。"
     return channels, clarification
 
 
@@ -89,7 +95,49 @@ def version_route(text, current, targets, fresh=False):
     return dict(intent="clarify" if clarification else "switch", scope="general" if clarification else
                 "batch" if len(channels) > 1 else "device", channel=channels[0] if len(channels) == 1 and not clarification else None,
                 channels=channels if len(channels) > 1 and not clarification else [], question=text,
-                clarification=clarification, workflow="business")
+                clarification=clarification, workflow="business", version_query=True,
+                version_restate=bool(clarification and _AMOUNT.search(normalize_version_scope(text))))
+
+
+def feishu_batch_version(session):
+    return (session.get("source", {}).get("kind") == "feishu"
+            and len(execution_channels(session)) > 1)
+
+
+def version_not_admitted(result):
+    reason = result.get("error") or result.get("notice") or "未找到本次业务回执，请核对项目和查询授权。"
+    return "版本查询未执行。\n" + reason
+
+
+def feishu_version_result(items):
+    labels = {"failed": "查询失败", "not_executed": "未执行", "unknown": "结果待核实"}
+    versions = ("software_version", "internal_software_version", "onu_compile_time")
+    groups = {}
+    returned = []
+    for item in items:
+        status = item.get("status", "unknown")
+        if status == "succeeded" and item.get("software_version"):
+            detail = tuple(item.get(field) or "未返回" for field in versions)
+            returned.append(item)
+        else:
+            status = status if status in labels else "unknown"
+            detail = (item.get("error") or "未返回可确认的结果",)
+        groups.setdefault((status, detail), []).append(item["channel"])
+    lines = [f"**本次查到 {len(returned)}/{len(items)} 台 DUT 的软件版本。**"]
+    for (status, detail), channels in groups.items():
+        if status == "succeeded":
+            version, internal, built = detail
+            body = f"软件版本 {version}，内部版本 {internal}，ONU 编译时间 {built}"
+        else:
+            body = f"{labels[status]}（{detail[0]}）"
+        lines.append(f"- {grouped_dut_labels(channels)}：{body}")
+    if len(returned) > 1:
+        for field, label in zip(versions[:2], ("软件版本", "内部版本")):
+            values = [item.get(field) for item in returned]
+            if all(values):
+                match = "一致" if len(set(values)) == 1 else "存在差异"
+                lines.append(f"已查到的 {len(returned)} 台，{label}{match}。")
+    return "\n".join(lines)
 
 
 def result_table(items):
@@ -119,16 +167,20 @@ class AiVersionQueryService:
         self.owner.store.update_chat(identifier, version_query=record)
         return record
 
-    def _message(self, identifier, job_id, suffix, text, role="assistant"):
+    def _message(self, identifier, job_id, suffix, text, *, feishu_text=""):
         kind = "version:" + job_id + ":" + suffix
         if not any(item.get("kind") == kind for item in self.owner.store.chat_items(identifier)):
-            self.owner.message(identifier, role, text, kind)
+            self.owner.message(identifier, "assistant", text, kind, feishu_text=feishu_text)
 
     def try_run(self, identifier, text, stop, profile, key):
         owner = self.owner
-        capability = getattr(owner, "capabilities", None)
+        capability = owner.capabilities_for(identifier)
         session = owner.store.chat(identifier)
-        if not version_available(owner) or session.get("diagnosis_only") or session.get("batch_parent"):
+        compact_reply = feishu_batch_version(session)
+        if session.get("diagnosis_only") or session.get("batch_parent"):
+            return False
+        available = capability is not None and version_available(owner)
+        if not available and not compact_reply:
             return False
         from src.services.ai_session_router import scoped_targets
         targets = scoped_targets(owner, session.get('source'))
@@ -141,8 +193,10 @@ class AiVersionQueryService:
         if selection is None:
             return False
         channels, clarification = selection
+        if not available:
+            return self._not_admitted(identifier, {"error": "请核对当前项目的版本查询权限。"})
         if clarification or tuple(channels) != execution_channels(session):
-            if not checked:
+            if not checked and not compact_reply:
                 return False
             # Direct sends may bypass routing. Never hand a mismatched selection to the model.
             owner.message(identifier, 'assistant', clarification or '请重新确认已选 DUT 后再查询版本。', 'question')
@@ -162,6 +216,11 @@ class AiVersionQueryService:
         except WaitingForBusinessInput:
             self._record(identifier, state="waiting_input")
             raise
+        except CapabilityError as exc:
+            if not compact_reply:
+                self._record(identifier, state="lookup_required")
+                raise
+            return self._not_admitted(identifier, exc.result())
         except Exception:
             # A failed/uncertain admission is looked up by operation id, never retried.
             self._record(identifier, state="lookup_required")
@@ -172,21 +231,33 @@ class AiVersionQueryService:
             authority = capability.authority(identifier, operation_id=operation)
             original = capability.service.jobs.find("device.version", authority)
             if original is None:
-                self._record(identifier, state="not_admitted")
-                owner.message(identifier, "system", "版本查询未准入：" + owner.redactor.dumps(result), "error")
-                owner.store.update_chat(identifier, status="失败，可继续")
-                return True
+                return self._not_admitted(identifier, result)
             result = original
         job_id = result["job_id"]
         self._record(identifier, job_id=job_id, state="waiting")
-        owner.message(identifier, "system", f"版本查询业务已提交；任务{job_id[:8]}，等待逐台真实结果", "progress")
+        owner.message(identifier, "system", f"版本查询业务已提交；任务{job_id[:8]}，等待逐台真实结果",
+                      "version_progress" if compact_reply else "progress")
         authority = capability.authority(identifier, operation_id=operation)
         status = self._observe(identifier, job_id, authority)
-        if not stop.is_set() and not owner.shutdown.is_set():
+        if compact_reply:
+            self._record(identifier, summary="skipped")
+        elif not stop.is_set() and not owner.shutdown.is_set():
             self._summary(identifier, status, profile, key, stop)
         else:
             self._record(identifier, summary="skipped")
             owner.emit(f"会话{identifier[:8]}模型已停止；原版本任务{job_id[:8]}实际结果已保留，跳过AI说明")
+        return True
+
+    def _not_admitted(self, identifier, result):
+        owner = self.owner
+        self._record(identifier, state="not_admitted", summary="skipped")
+        detail = "版本查询未准入：" + owner.redactor.dumps(result)
+        if feishu_batch_version(owner.store.chat(identifier)):
+            owner.emit(detail)
+            owner.message(identifier, "assistant", version_not_admitted(result), "business_feedback")
+        else:
+            owner.message(identifier, "system", detail, "error")
+        owner.store.update_chat(identifier, status="失败，可继续")
         return True
 
     def _observe(self, identifier, job_id, authority):
@@ -207,15 +278,21 @@ class AiVersionQueryService:
         result = status.get("result") or {}
         observed.update({item["channel"]: item for item in result.get("items", [])})
         rows = list(observed.values())
-        channels = (owner.store.chat(identifier).get("version_query") or {}).get("channels", [])
+        session = owner.store.chat(identifier)
+        compact_reply = feishu_batch_version(session)
+        channels = (session.get("version_query") or {}).get("channels", [])
         present = {str(row["channel"]) for row in rows}
         for number in channels:
             if "channel_" + str(number) not in present:
-                rows.append(dict(channel="channel_" + str(number), status="not_executed" if status["state"] != "unknown" else "unknown",
-                                 error=result.get("error") or "原任务未返回该通道结果；未重新执行"))
+                unknown = status["state"] == "unknown" or (compact_reply and result.get("dispatched") is not False)
+                rows.append(dict(channel="channel_" + str(number), status="unknown" if unknown else "not_executed",
+                                 error=result.get("error") or ("本次任务未返回该通道结果" if compact_reply
+                                                               else "原任务未返回该通道结果；未重新执行")))
         order = {"channel_" + str(n): i for i, n in enumerate(channels)}
         rows.sort(key=lambda item: order.get(item["channel"], len(order)))
-        self._message(identifier, job_id, "result", f"版本查询结果（任务{job_id[:8]}，{status['state']}）\n\n" + result_table(rows))
+        final = f"版本查询结果（任务{job_id[:8]}，{status['state']}）\n\n" + result_table(rows)
+        self._message(identifier, job_id, "result", final,
+                      feishu_text=feishu_version_result(rows) if compact_reply else "")
         if not any(item["source"] == "版本查询/" + job_id for item in owner.store.chat_evidence(identifier)):
             owner.add_evidence(identifier, "版本查询/" + job_id, owner.redactor.dumps(dict(state=status["state"], items=rows)), "本次业务实际结果")
         self._record(identifier, state="completed")

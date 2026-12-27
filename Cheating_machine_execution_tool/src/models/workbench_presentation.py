@@ -6,11 +6,32 @@ from typing import Optional, Tuple
 from src.models.qt_configuration import PushTrialView, VersionQueryView
 
 
-def power_cycle_percentage(rows, target):
-    """Show a batch percentage only when every DUT has a completed-round receipt."""
-    if not target or not rows or any(row['completed'] is None for row in rows):
+def power_cycle_totals(rows, target=None):
+    """Return aggregated completed and target rounds for the participating DUTs."""
+    if not rows:
         return None
-    return min(100, min(row['completed'] for row in rows) * 100 // target)
+    completed_total = 0
+    target_total = 0
+    for row in rows:
+        completed = row.get('completed')
+        per_dut_target = row.get('total')
+        if per_dut_target is None:
+            per_dut_target = target
+        if (type(completed) is not int or completed < 0 or
+                type(per_dut_target) is not int or per_dut_target <= 0):
+            return None
+        completed_total += completed
+        target_total += per_dut_target
+    return completed_total, target_total
+
+
+def power_cycle_percentage(rows, target=None):
+    """Show an aggregate percentage only when every participating DUT has a receipt."""
+    totals = power_cycle_totals(rows, target)
+    if totals is None:
+        return None
+    completed, target_total = totals
+    return min(100, completed * 100 // target_total)
 
 
 @dataclass(frozen=True)
@@ -124,6 +145,11 @@ class ProjectView:
     line_check_blocker: str = ''
     parallel_line_check_available: bool = False
     ai_monitor_pause_reason: str = ''
+    parallel_single_power_available: bool = False
+
+    @property
+    def can_use_single_power(self):
+        return self.project_type != 'service_aging' and (self.can_start or self.parallel_single_power_available)
 
     @property
     def can_check_environment(self):

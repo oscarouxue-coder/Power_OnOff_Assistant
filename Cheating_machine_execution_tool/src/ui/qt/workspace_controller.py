@@ -18,7 +18,7 @@ from src.services.qt_workspace_adapter import (
     PLATFORM_CONFIG_OPERATIONS, RECENT_CHANGES, QtWorkspaceAdapter)
 # Load the updater's Requests dependency before the workspace worker can import it.
 from src.ui.qt.app_update_dialog import AppUpdateController
-from src.ui.qt.blocker_review import BlockerReview, show_warning
+from src.ui.qt.blocker_review import BlockerReview
 from src.ui.qt.execution_review import draft_choice, review_execution
 from src.ui.qt.log_presentation import project_live_log
 from src.ui.qt.pretest_review import review_pretest
@@ -26,7 +26,7 @@ from src.ui.qt.showcase_components import semantic_icon
 from src.ui.qt.theme import V13_PALETTE, apply_theme, assert_gui_thread
 from src.ui.qt.typography import FONT_PRESETS, base_points
 from src.ui.qt.layout_preferences import window_ratios
-from src.ui.qt.window_placement import current_placement, restore_placement
+from src.ui.qt.window_placement import current_placement, current_window_size, restore_placement
 
 
 class WorkspaceController(QObject):
@@ -357,16 +357,18 @@ class WorkspaceController(QObject):
             action.setEnabled(allowed and idle)
         ready_to_start = bool(allowed and project and project.project_id not in self._preparing
             and project.project_id not in self._configuration_pending)
-        can_start = bool(ready_to_start and project.can_start)
-        self.window.detail.tool_actions[1].setEnabled(bool(can_start and project.project_id not in self._power_options.values()))
-        self.window.detail.tool_actions[1].setToolTip('选择电源端口和动作，执行一次上电或下电')
-        self.window.detail.start_button.setEnabled(bool(ready_to_start and (project.can_start or project.parallel_power_available)))
         detail = self.window.detail
+        power = detail.tool_actions[1]
+        choosing_power = bool(project and project.project_id in self._power_options.values())
+        power.setEnabled(bool(ready_to_start and project.can_use_single_power and not choosing_power))
+        detail.start_button.setEnabled(bool(ready_to_start and (project.can_start or project.parallel_power_available)))
         detail.results.setEnabled(bool(allowed and project))
         detail.tools.setEnabled(bool(allowed and project))
         if project:
             detail.quick_config.setEnabled(bool(allowed and project.can_configure and project.editor_kind != 'channels'))
             reason = start_reason(project) if ready_to_start else '工作区或配置正在处理中，请等待完成'
+            power.setToolTip('核对已保存的电源映射和动作，执行一次上电或下电' if power.isEnabled() else
+                             '正在读取电源和通道配置' if choosing_power else reason)
             detail.start_button.setToolTip('核对已保存的目标和配置，确认后启动' if detail.start_button.isEnabled() else reason)
             check_reason = project.line_check_blocker if ready_to_start and project.line_check_blocker else reason
             detail.environment_button.setToolTip('检查当前项目测试环境' if ready_to_start and
@@ -604,16 +606,22 @@ class WorkspaceController(QObject):
         if history is not None and history.target[0] == identifier:
             self.adapter.remember_window_placement(identifier, 'power_test_channel_history', current_placement(history))
 
-    def _place_project_window(self, dialog, identifier, module, placement):
+    def _place_project_window(self, dialog, identifier, module, placement, *, fallback_ratios=()):
         self.independent.bind(identifier, dialog)
         dialog.setProperty('layoutRole', f'projects/{identifier}/{module}')
         reference = self.window if module == 'serial' else None
-        restore_placement(dialog, placement, reference_window=reference, ratios=window_ratios(dialog))
+        restore_placement(dialog, placement, reference_window=reference,
+                          ratios=window_ratios(dialog) or fallback_ratios)
         dialog.setProperty('layoutPrepared', True)
 
-    def bind_module_window(self, dialog, identifier, module):
-        self._place_project_window(dialog, identifier, module, self.adapter.module_window_placement(identifier, module))
-        dialog.finished.connect(lambda _: self.adapter.remember_window_placement(identifier, module, current_placement(dialog)))
+    def bind_module_window(self, dialog, identifier, module, *, size_on_close=False):
+        fallback = window_ratios(dialog) if module == 'channel_configuration' else ()
+        placement = self.adapter.module_window_placement(identifier, module)
+        self._place_project_window(dialog, identifier, module, placement, fallback_ratios=fallback)
+        if size_on_close:
+            dialog.setProperty('windowSizeOnClose', True)
+        capture = current_window_size if size_on_close else current_placement
+        dialog.finished.connect(lambda _: self.adapter.remember_window_placement(identifier, module, capture(dialog)))
 
     def _dut_submit(self, identifier, suffix, arguments):
         request = self.submit('dut_' + suffix, identifier, arguments)
@@ -952,6 +960,8 @@ class WorkspaceController(QObject):
             if dialog is not None:
                 dialog.set_busy(False)
                 dialog.feedback.show_result_error(result)
+                if operation == 'configuration_property_history' and dialog.property_page is not None:
+                    dialog.property_page.set_history(dict(error='无法读取属性检测历史'))
             if opening or operation == 'configuration_reload':
                 self.blocker_review.finish(identifier, kind, dialog if not opening else None)
             self.blocker_review.warning(result, '配置操作未完成', dialog, identifier)
@@ -963,10 +973,11 @@ class WorkspaceController(QObject):
             if operation == 'configuration_open':
                 from src.ui.qt.configuration_dialog import ConfigurationDialog
                 dialog = ConfigurationDialog(draft, self.window)
-                self.bind_module_window(dialog, identifier, 'test_item_config')
+                module = 'test_item_config'
                 kind, save_op, reload_op = 'configuration', 'configuration_save', 'configuration_reload'
+                dialog.defaults_load_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_check_defaults_load', key, values))
+                dialog.defaults_save_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_check_defaults_save', key, values))
                 dialog.checkpoint_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_checkpoint', key, values))
-                dialog.defaults_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_defaults', key, values))
                 dialog.property_history_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_property_history', key, values))
                 dialog.property_export_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_property_export', key, values))
                 dialog.property_capture_requested.connect(lambda values, key=identifier: self._configuration_submit('configuration_property_capture', key, values))
@@ -980,33 +991,52 @@ class WorkspaceController(QObject):
             else:
                 from src.ui.qt.channel_configuration_dialog import ChannelConfigurationDialog
                 dialog = ChannelConfigurationDialog(draft, self.window)
+                module = 'channel_configuration'
                 kind, save_op, reload_op = 'channels', 'channels_editor_preview', 'channels_editor_reload'
                 dialog.resources_requested.connect(self.refresh_resources)
                 dialog.rename_requested.connect(lambda values, key=identifier: self._configuration_submit(
                     'channels_editor_rename_preview', key, values))
+            self.bind_module_window(dialog, identifier, module, size_on_close=True)
             dialog.editor_kind = kind
             self.configuration_editors[identifier] = dialog
             dialog.save_requested.connect(lambda values, key=identifier, op=save_op: self._configuration_submit(op, key, values))
             dialog.reload_requested.connect(lambda values, key=identifier, op=reload_op: self._configuration_submit(op, key, values))
             dialog.finished.connect(lambda outcome, key=identifier, token=draft.token, editor_kind=kind: self._configuration_closed(
                 key, token, editor_kind, getattr(dialog, 'discard_revision', '')))
-            dialog.show()
             if kind == 'configuration' and draft.recovered_values is not None:
-                choice = draft_choice(dialog, '恢复未保存的配置草稿',
-                    '上次有未保存的页面输入。恢复后仍需手动保存。放弃草稿会清除恢复记录并加载已保存的配置。',
-                    ('恢复草稿', '放弃草稿', '保留草稿并关闭'))
-                if self.closing or self.configuration_editors.get(identifier) is not dialog:
-                    return
-                if choice == QMessageBox.StandardButton.Yes:
-                    dialog.set_draft(draft, restore=True)
-                elif choice == QMessageBox.StandardButton.No:
-                    dialog.reload_discarding_recovery()
-                    if dialog.busy:
+                def current():
+                    return (not self.closing and self.configuration_editors.get(identifier) is dialog
+                            and dialog.draft is draft)
+
+                def recover():
+                    if not current():
                         return
-                else:
-                    dialog.close()
+                    choice = draft_choice(dialog, '恢复未保存的配置草稿',
+                        '上次有未保存的页面输入。恢复后仍需手动保存。放弃草稿会清除恢复记录并加载已保存的配置。',
+                        ('恢复草稿', '放弃草稿', '保留草稿并关闭'))
+                    if not current():
+                        return
+                    dialog.set_busy(False)
+                    if not dialog.isVisible() or choice not in (QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No):
+                        dialog.close()
+                        return
+                    dialog.finished.disconnect(closed_before_recovery)
+                    if choice == QMessageBox.StandardButton.Yes:
+                        dialog.set_draft(draft, restore=True)
+                    else:
+                        dialog.reload_discarding_recovery()
+                        if dialog.busy:
+                            return
+                    self.blocker_review.finish(identifier, kind, dialog)
+
+                def closed_before_recovery(_):
                     self.blocker_review.finish(identifier, kind, None)
-                    return
+
+                dialog.finished.connect(closed_before_recovery)
+                dialog.defer_recovery(recover)
+                dialog.show()
+                return
+            dialog.show()
             if kind == 'channels':
                 if self._inventory_request is not None:
                     dialog.set_resources_refreshing(True)
@@ -1039,11 +1069,12 @@ class WorkspaceController(QObject):
                 dialog.show_save_review(preview, decided)
                 return
             dialog.set_busy(False)
-            if operation == 'configuration_defaults':
-                dialog.set_default_commands(result.payload)
-                dialog.feedback.setText('默认命令已载入草稿，等待保存；全局重试间隔保留', state='dirty')
-            elif operation == 'configuration_wifi_interfaces':
+            if operation == 'configuration_wifi_interfaces':
                 dialog.set_wifi_interfaces(result.payload)
+            elif operation == 'configuration_check_defaults_load':
+                dialog.apply_default_checks(result.payload)
+            elif operation == 'configuration_check_defaults_save':
+                dialog.feedback.setText(f'已保存 {result.payload} 项本机默认检查项', state='completed')
             elif operation == 'configuration_property_history':
                 dialog.property_page.set_history(result.payload)
             elif operation == 'configuration_property_export':
@@ -1085,8 +1116,9 @@ class WorkspaceController(QObject):
             dialog.adapters = [adapter.alias for adapter in inventory.adapters]
             dialog.apply_rename(payload)
         else:
-            show_warning(dialog, '网卡改名未完成', payload['message'],
-                         lambda: self.blocker_review.open(identifier, ReviewTarget('channels', 'resources')))
+            self.blocker_review.warnings.enqueue(
+                dialog, '网卡改名未完成', payload['message'],
+                lambda: self.blocker_review.open(identifier, ReviewTarget('channels', 'resources')))
         extra = '\n有未保存的通道修改' if dialog.dirty else ''
         dialog.feedback.setText(payload['message'] + extra,
                                 state='warning' if payload['state'] != 'done' or dialog.dirty else 'completed')
@@ -1177,6 +1209,9 @@ class WorkspaceController(QObject):
         if operation == 'network.line_check':
             if not project.can_check_environment:
                 return
+        elif operation == SINGLE_POWER:
+            if not project.can_use_single_power or project.project_id in self._configuration_pending:
+                return
         elif not (inspect_blockers or project.can_start or (operation in ('aging.start', 'service_aging.start') and project.parallel_power_available)):
             return
         request = self.submit('prepare_execution', project.project_id, operation, tasks)
@@ -1193,7 +1228,7 @@ class WorkspaceController(QObject):
 
     def open_single_power(self):
         project = self._current()
-        if project and project.can_start and project.project_type != 'service_aging':
+        if project and project.can_use_single_power and project.project_id not in self._configuration_pending:
             self.open_power_for(project.project_id)
 
     def open_power_for(self, identifier):
@@ -1213,7 +1248,7 @@ class WorkspaceController(QObject):
     def _power_scope(self, identifier):
         if identifier == 'independent-power':
             from types import SimpleNamespace
-            return SimpleNamespace(project_id=identifier, name='独立模式', can_start=True)
+            return SimpleNamespace(project_id=identifier, name='独立模式', can_use_single_power=True)
         return next((p for p in self.window.projects if p.project_id == identifier), None)
 
     def _show_single_power(self, result):
@@ -1569,6 +1604,10 @@ class WorkspaceController(QObject):
 
     def poll(self):
         assert_gui_thread()
+        with self.blocker_review.warnings.batch():
+            self._poll_updates()
+
+    def _poll_updates(self):
         self.app_update.poll()
         now = time.monotonic()
         if self._last_gui_poll is not None:

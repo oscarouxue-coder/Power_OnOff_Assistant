@@ -18,6 +18,13 @@ def current_placement(dialog):
     return WindowPlacement(dialog.width(), dialog.height(), dialog.x(), dialog.y())
 
 
+def current_window_size(dialog):
+    placement = current_placement(dialog)
+    available = dialog.screen().availableGeometry()
+    reference = (available.width(), available.height()) if available.isValid() else None
+    return WindowPlacement(placement.width, placement.height, reference_size=reference)
+
+
 def _saved_position(placement, screen):
     if placement.x is None or placement.y is None:
         return None
@@ -56,7 +63,11 @@ def restore_placement(dialog, placement, *, reference_window=None, ratios=()):
     title = dialog.style().pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight)
     frame_width = max(border, dialog.frameGeometry().width() - dialog.width())
     frame_height = max(border + title, dialog.frameGeometry().height() - dialog.height())
-    if ratios:
+    if placement.reference_size:
+        screen_width, screen_height = placement.reference_size
+        width = round(width * bounds.width() / screen_width)
+        height = round(height * bounds.height() / screen_height)
+    elif ratios:
         width, height = round(bounds.width() * ratios[0]), round(bounds.height() * ratios[1])
     if dialog.layout() is not None:
         dialog.layout().activate()

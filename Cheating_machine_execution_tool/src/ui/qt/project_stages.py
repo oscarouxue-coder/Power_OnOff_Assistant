@@ -3,14 +3,13 @@ from PySide6.QtCore import QEvent, Qt, QSize, QSignalBlocker
 from PySide6.QtWidgets import (QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QPushButton,
                                QSizePolicy, QTabBar, QToolButton, QVBoxLayout, QWidget)
 
-from src.services.power_run_overview import matching_power_overview
 from src.services.workbench_status_service import TASK_NAMES
-from src.ui.qt.showcase_components import semantic_icon, StatusBadge
-from src.ui.qt.theme import V13_PALETTE, label, button, install_tab_motion
+from src.ui.qt.showcase_components import semantic_icon
+from src.ui.qt.theme import label, install_tab_motion
 from src.ui.qt.typography import scaled
 
 
-PREPARE, MONITOR, RESULTS = range(3)
+PREPARE, MONITOR = range(2)
 ACTIVE = frozenset(('queued', 'running', 'stopping', 'finishing'))
 UNCERTAIN = frozenset(('unknown', 'reviewed_unknown', 'recovery_required'))
 ENDED = frozenset(('completed', 'failed', 'stopped', 'skipped', 'unchecked'))
@@ -44,11 +43,18 @@ def aging_recovered(before, after):
 def entry_phase(project):
     """Only use explicit lifecycle information. A saved mapping is not a health check."""
     state = project.overview_state or project.state
-    if state in ACTIVE or project.overview_task_count:
+    if project.run_id or project.overview_task_count or project.unresolved_tasks or state in ACTIVE | ENDED | UNCERTAIN:
         return MONITOR
-    if project.unresolved_tasks or state in ENDED | UNCERTAIN:
-        return RESULTS
-    return MONITOR if project.run_id else PREPARE
+    return PREPARE
+
+
+def task_notice(project):
+    state = project.overview_state or project.state
+    if project.overview_task_count or state in ACTIVE:
+        return ''
+    if project.unresolved_tasks or state in UNCERTAIN:
+        return '结果待核实'
+    return ''
 
 
 class StageTabs(QTabBar):
@@ -58,41 +64,15 @@ class StageTabs(QTabBar):
         self.setDrawBase(False)
         self.setExpanding(False)
         self.setUsesScrollButtons(True)
-        for name in ('测试准备', '运行监控', '测试结果'):
+        for name in ('测试准备', '运行监控'):
             self.addTab(name)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self._identity = None
-        self._active = False
         install_tab_motion(self)
-        self.result_pending = False
 
     def select_snapshot(self, phase):
         self._slide.hide()
         with QSignalBlocker(self):
             self.setCurrentIndex(phase)
-
-    def select_admitted(self, project):
-        self.select_snapshot(MONITOR)
-        # A short run can finish before the UI polls the first admitted snapshot.
-        self.result_pending = entry_phase(project) == RESULTS
-
-    def present(self, project, *, entering=False):
-        # A post-run resume temporarily displays the recovery job and then the original job.
-        owner = project.power_history_job if project.resume_detail and project.power_history_job else (
-            project.history_job or project.run_id)
-        identity = (project.project_id, owner)
-        active = entry_phase(project) == MONITOR and (
-            (project.overview_state or project.state) in ACTIVE or project.overview_task_count > 0)
-        if entering or self._identity is None or self._identity[0] != project.project_id:
-            self.result_pending = False
-            self.select_snapshot(entry_phase(project))
-        elif self._identity != identity:
-            self.result_pending = False
-        elif self._active and not active and self.currentIndex() != RESULTS:
-            self.result_pending = entry_phase(project) == RESULTS
-        if active or self.currentIndex() == RESULTS:
-            self.result_pending = False
-        self._identity, self._active = identity, active
 
 
 class SetupTile(QPushButton):
@@ -225,111 +205,3 @@ class PreparationPanel(QWidget):
                                                              row.port or '未配置串口', row.power_output))))
             self.saved.setText('\n'.join(rows))
         self.refresh_typography()
-
-
-class ResultPanel(QFrame):
-    def __init__(self, parent, shortcut, handover):
-        super().__init__(parent)
-        self.setProperty('card', True)
-        box = QVBoxLayout(self)
-        box.setContentsMargins(14, 12, 14, 12)
-        title = QHBoxLayout()
-        self.badge = StatusBadge()
-        title.addWidget(self.badge)
-        self.summary = label('', 'section', self)
-        self.summary.setTextFormat(Qt.TextFormat.PlainText)
-        self.summary.setWordWrap(True)
-        title.addWidget(self.summary, 1)
-        box.addLayout(title)
-        self.buttons = QGridLayout()
-        box.addLayout(self.buttons)
-        self.actions = (
-            button('任务历史…', lambda: shortcut('history')),
-            button('原始日志…', lambda: shortcut('logs')),
-            button('复制交接摘要', lambda: handover(False)),
-            button('导出交接摘要…', lambda: handover(True)),
-        )
-        self._columns = 0
-        self.receipts = QWidget(self)
-        self._grid = QGridLayout(self.receipts)
-        self._grid.setContentsMargins(0, 2, 0, 0)
-        self._grid.setSpacing(4)
-        self._cells = []
-        self._grid_key = None
-        box.addWidget(self.receipts)
-        self.refresh_typography()
-
-    def present(self, project):
-        self.badge.set_project_state(project.state, project.state_text)
-        state = project.overview_state or project.state
-        if project.overview_task_count or state in ACTIVE:
-            text = '当前任务尚未结束'
-        elif project.unresolved_tasks or state in UNCERTAIN:
-            text = '结果待核实 · 请核对任务历史'
-        elif state in ENDED:
-            text = ' · '.join(filter(None, (task_caption(project), project.finished_text or project.started_text)))
-        else:
-            text = '暂无已确认的任务结果'
-        self.summary.setText(text)
-        evidence = []
-        if state in ENDED and not project.overview_task_count:
-            if project.project_type == 'service_aging' and not same_aging_batch(project):
-                evidence.append(('未匹配到本次任务的业务观测，请核对任务历史', False))
-            if project.project_type == 'power_cycle':
-                overview = matching_power_overview(project)
-                if overview.get('caught_up') is False:
-                    evidence.append(('本批次回执尚未核对完整', False))
-                for row in overview.get('rows', ()):
-                    values = [str(row[k]) if type(row.get(k)) is int else '—' for k in ('completed', 'success', 'failure')]
-                    evidence.append((f"{row['label']}    已完成 {values[0]} 轮    成功 {values[1]}    失败 {values[2]}",
-                                     type(row.get('failure')) is int and row['failure'] > 0))
-                if not evidence and project.task_operation in ('aging.start', 'aging.resume', '_on_start'):
-                    evidence.append(('暂无可核对的本批次逐台回执', False))
-        self._show_receipts(evidence)
-        logs = self.actions[1]
-        logs.setEnabled(bool(project.history_job))
-        logs.setToolTip('查看本次任务的原始事件' if project.history_job else '未匹配到原任务，请从任务历史核对')
-
-    def _show_receipts(self, evidence):
-        while len(self._cells) > len(evidence):
-            cell = self._cells.pop()
-            self._grid.removeWidget(cell)
-            cell.hide()
-            cell.deleteLater()
-        for index, (text, failed) in enumerate(evidence):
-            if index >= len(self._cells):
-                cell = label('', parent=self.receipts)
-                cell.setWordWrap(True)
-                cell.setTextFormat(Qt.TextFormat.PlainText)
-                cell.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                self._cells.append(cell)
-            cell = self._cells[index]
-            if cell.text() != text:
-                cell.setText(text)
-            tone = V13_PALETTE.error if failed else V13_PALETTE.neutral
-            style = f'padding: 4px 9px; border-radius: 4px; color: {tone.text}; background: {tone.background};'
-            if cell.styleSheet() != style:
-                cell.setStyleSheet(style)
-        self.receipts.setVisible(bool(evidence))
-        self.refresh_typography()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.refresh_typography()
-
-    def refresh_typography(self):
-        columns = 2 if len(self._cells) > 1 and self.width() >= scaled(640) else 1
-        key = (columns, len(self._cells))
-        if key != self._grid_key:
-            self._grid_key = key
-            self._grid.setColumnStretch(0, 1)
-            self._grid.setColumnStretch(1, int(columns == 2))
-            for index, cell in enumerate(self._cells):
-                self._grid.addWidget(cell, index // columns, index % columns)
-        minimum = max(w.sizeHint().width() for w in self.actions) + 10
-        count = next(n for n in (4, 2, 1) if n == 1 or self.width() >= minimum * n + 28)
-        if self._columns != count:
-            self._columns = count
-            for index, control in enumerate(self.actions):
-                self.buttons.addWidget(control, index // count, index % count)
-                self.buttons.setColumnStretch(index, int(index < count))

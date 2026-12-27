@@ -30,7 +30,7 @@ from src.services.ai_batch_service import AiBatchService
 from src.models.ai_batch import READ_ONLY_TOOLS
 from src.services.ai_diagnostic_task import DiagnosticTask, TASK_INSTRUCTIONS, diagnostic_tools
 from src.services.ai_reply_guidance import CHAT_STYLE
-from src.services.ai_version_query_service import AiVersionQueryService
+from src.services.ai_version_query_service import AiVersionQueryService, feishu_batch_version
 
 
 CHAT_INSTRUCTIONS = """你是Windows光猫/路由器测试排障与操作助手。仅使用注册工具执行本次用户目标。
@@ -178,12 +178,14 @@ class AiConversationService:
             self.subscribers.discard(subscriber)
 
     def message(self, identifier, role, text, kind="text", *, reply_id="", stream_state="", supplement=False,
-                supplement_receipt=None, reply_end=None):
+                supplement_receipt=None, reply_end=None, feishu_text=""):
         payload = asdict(ConversationMessage(role, text, kind))
         if reply_id:
             payload.update(reply_id=reply_id, stream_state=stream_state)
         if reply_end:
             payload["reply_end"] = reply_end
+        if feishu_text:
+            payload["feishu_text"] = feishu_text
         if supplement:
             payload["diagnostic_supplement"] = True
         if supplement_receipt is None:
@@ -879,7 +881,8 @@ class AiConversationService:
             return
         if not global_project and session.get('qt_business_tool') and capability is not None and capability.fixed_request(identifier, stop):
             return
-        if not global_project and capability is not None and not session.get('qt_business_tool') and self.version_queries.try_run(identifier, text, stop, profile, key):
+        if (not global_project and (capability is not None or feishu_batch_version(session))
+                and not session.get('qt_business_tool') and self.version_queries.try_run(identifier, text, stop, profile, key)):
             return
         self.refresh_evidence(identifier)
         groups = capability.history(session) if global_project else self.store.chat_items(identifier, group=True)

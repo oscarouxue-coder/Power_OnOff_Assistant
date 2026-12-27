@@ -1,5 +1,7 @@
 """Bounded side work inside an admitted power or continuous monitoring run."""
+from contextlib import closing
 from dataclasses import dataclass, field
+import json
 from pathlib import Path
 from queue import Empty, Full, Queue
 import sqlite3
@@ -27,9 +29,9 @@ def baseline_scope(project_id, target, item, channel, reference=None):
         reference if item['baseline_source'] == 'reference' else None])
 
 
-def pretest_pairs(config_dir, channel_ids=None):
+def pretest_pairs(config_dir, channel_ids=None, *, current_rules=False):
     """Resolve saved, enabled DUT/item pairs for the selected run channels."""
-    settings = load_property_settings(config_dir)
+    settings = load_property_settings(config_dir, current_rules=current_rules)
     items = [row for row in settings['items'] if row['enabled'] and row['baseline_source'] == 'pretest_capture']
     if not settings['enabled'] or not items:
         return settings, []
@@ -56,25 +58,118 @@ def pretest_pairs(config_dir, channel_ids=None):
     return settings, pairs
 
 
-def check_pretest_baselines(project_id, history_dir, config_dir, channel_ids=None):
-    """Check the saved login and baseline scope and return the credential-free confirmation text."""
-    settings, pairs = pretest_pairs(config_dir, channel_ids)
+def check_pretest_baselines(project_id, history_dir, config_dir, channel_ids=None, *, current_rules=False):
+    """Check the selected login and every enabled property's startup baseline."""
+    settings = load_property_settings(config_dir, current_rules=current_rules)
     telnet = load_property_login(config_dir, settings)
+    if not settings['enabled']:
+        return property_login_summary(settings, telnet)
+    items = [item for item in settings['items'] if item['enabled']]
+    if not items:
+        raise ValueError('请至少启用一个属性检测项')
+    profile = read_project_profile(config_dir)
+    if not profile:
+        raise ValueError('属性一致性检测缺少已保存的 DUT 映射')
+    targets = active_project_duts(profile, config_dir)
+    if not targets:
+        raise ValueError('属性一致性检测缺少已保存的 DUT 映射')
+    available_channels = {target['channel'] for target in targets if target['channel'] is not None}
+    selected = available_channels if channel_ids is None else set(channel_ids)
+    if selected - available_channels:
+        raise ValueError('属性一致性检测缺少所选通道的已保存 DUT 映射')
+    channels = {int(row.section.rsplit('_', 1)[-1]): row
+                for row in ChannelConfigStore(Path(config_dir) / 'network_card_ip.ini').load()
+                if row.enabled and row.section.rsplit('_', 1)[-1].isdigit()}
+    reference = None
+    if any(item['baseline_source'] == 'reference' for item in items):
+        try:
+            reference = TestItemConfigStore(Path(config_dir) / 'test_project_config.ini').load().project_info
+        except (OSError, ValueError, RuntimeError) as error:
+            raise ValueError('属性一致性检测无法读取项目参考基准设置') from error
     store = PropertyHistory(project_id, history_dir)
-    missing = [f"{target['label']} · {item['label']}" for target, item, channel in pairs
-               if not store.capture_matches(item['history_run'], target, item,
-                   baseline_scope(project_id, target, item, channel))]
+    missing = []
+    pretest_missing = []
+    for target in targets:
+        channel_id = target['channel']
+        if channel_id not in selected:
+            continue
+        for item in items:
+            if item['dut_ids'] and target['dut_id'] not in item['dut_ids']:
+                continue
+            channel = channels.get(channel_id)
+            if channel is None:
+                destination = pretest_missing if item['baseline_source'] == 'pretest_capture' else missing
+                destination.append(f"{target['label']} · {item['label']} · 缺少已保存的启用通道")
+                continue
+            if item['template'] == 'wifi_bssid' and item['selector'].startswith('6G/'):
+                missing.append(f"{target['label']} · {item['label']} · 当前不支持该 Wi-Fi 查询")
+                continue
+            reference_value = None
+            if item['template'] == 'serial_number':
+                reference_value = target.get('hardware_id')
+            elif item['template'] == 'software_version':
+                reference_value = getattr(reference, 'software_version', None)
+            scope = baseline_scope(project_id, target, item, channel, reference_value)
+            try:
+                if item['baseline_source'] == 'pretest_capture':
+                    available = store.capture_matches(item['history_run'], target, item, scope)
+                elif item['history_run']:
+                    available = _historical_baseline_matches(store, item['history_run'], target, item, scope)
+                elif item['baseline_source'] == 'manual':
+                    expected = item['expected'].get(target['dut_id'])
+                    available = expected is not None and normalize_property(expected, item) == expected
+                elif item['baseline_source'] == 'reference':
+                    available = reference_value is not None and normalize_property(reference_value, item) == reference_value
+                else:
+                    available = True
+            except (OSError, ValueError, sqlite3.Error):
+                available = False
+            if not available:
+                destination = pretest_missing if item['baseline_source'] == 'pretest_capture' else missing
+                destination.append(f"{target['label']} · {item['label']} · 基准缺失或失效")
+    if pretest_missing:
+        raise ValueError('挂测前手动基准缺失或失效，请重新获取并保存：' + '、'.join(pretest_missing))
     if missing:
-        raise ValueError('挂测前手动基准缺失或失效，请重新获取并保存：' + '、'.join(missing))
+        raise ValueError('属性一致性检测启动前校验未通过：' + '、'.join(missing))
     return property_login_summary(settings, telnet)
 
 
-def capture_baseline_rows(project_id, config_dir, channel_ids, stop, emit, *,
+def _historical_baseline_matches(store, batch, target, item, scope):
+    """Validate a selected historical value before the DUT query is dispatched."""
+    try:
+        db = store._connect()
+    except (OSError, sqlite3.Error):
+        return False
+    if db is None:
+        return False
+    key = (store.project_id, batch, target['dut_id'], item['id'])
+    try:
+        with closing(db):
+            row = store._baseline(db, key)
+            if not row or row[0] != scope or row[1] != item['baseline_source']:
+                return False
+            value = json.loads(row[3])
+            if item['template'] == 'serial_number' or item['value_type'] == 'mac':
+                display, digest = value['display'], value['digest']
+                return (isinstance(display, str) and normalize_property(display, item) == display
+                        and isinstance(digest, str) and len(digest) == 64
+                        and all(char in '0123456789abcdef' for char in digest))
+            expected = value['value']
+            return normalize_property(expected, item) == expected
+    except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
+        try:
+            db.close()
+        except sqlite3.Error:
+            pass
+        return False
+
+
+def capture_baseline_rows(project_id, config_dir, channel_ids, stop, emit, *, current_rules=False,
                           query=query_properties, inventory=adapters_ipv4):
     """One bounded capture with the same property adapters as the running checker."""
     from src.services.service_aging import _interface_binding
     from src.services.property_consistency_history import timestamp
-    settings, pairs = pretest_pairs(config_dir, channel_ids)
+    settings, pairs = pretest_pairs(config_dir, channel_ids, current_rules=current_rules)
     groups = {}
     for target, item, channel in pairs:
         groups.setdefault(target['dut_id'], (target, channel, []))[2].append(item)
@@ -124,6 +219,7 @@ class PropertyRunSource:
     run_id: str
     history_dir: Path
     adapter_keys: tuple
+    current_rules: bool = False
 
 
 @dataclass
@@ -149,7 +245,7 @@ class PropertyRun:
         if source is None:
             return None
         try:
-            settings = load_property_settings(config_dir)
+            settings = load_property_settings(config_dir, current_rules=source.current_rules)
             if not settings['enabled']:
                 return None
             profile = read_project_profile(config_dir) or {}
@@ -295,6 +391,105 @@ class PropertyRun:
             raise ValueError('binding_changed')
         return binding
 
+    def _cycle_notice(self, channel, cycle, status, detail):
+        if self.notify is None:
+            return
+        try:
+            self.notify(dict(type='property_history', channel=channel, cycle=cycle,
+                             status=status, detail=detail))
+        except Exception:
+            self._log(f'CH{channel:02d} · cycle:{cycle} · 属性结果通知未能交付')
+
+    def check_cycle(self, channel, cycle, retry_times=None, retry_interval=0):
+        """Synchronously gate one DUT cycle, retrying only properties not yet passing."""
+        attempts = 1 if retry_times is None else retry_times
+        if type(attempts) is not int or attempts < 1:
+            raise ValueError('属性检测总尝试次数须为正整数')
+        if (isinstance(retry_interval, bool) or not isinstance(retry_interval, (int, float))
+                or not 0 <= retry_interval < float('inf')):
+            raise ValueError('属性检测重试间隔须为非负有限数')
+        targets = [target for target in self.targets.values() if target['channel'] == channel]
+        if len(targets) != 1:
+            reason = 'dut_mapping_missing' if not targets else 'dut_mapping_ambiguous'
+            self._log(f'CH{channel:02d} · cycle:{cycle} · UNKNOWN · {reason}')
+            self._cycle_notice(channel, cycle, 'failed', reason)
+            return False
+        target = targets[0]
+        pending = [item for item in self.items if not item['dut_ids'] or target['dut_id'] in item['dut_ids']]
+        if not pending:
+            self._log(f"{target['label']} · cycle:{cycle} · 属性检测无适用项目")
+            return True
+
+        for attempt in range(1, attempts + 1):
+            if self.stop.is_set() or self.done.is_set():
+                return None
+            started = self.monotonic()
+            trigger = self.clock()
+            slot = f'cycle:{cycle}:gate:{attempt}'
+            values, reason, attempted = {}, '', False
+            deadline = started + self.settings['timeout_seconds']
+            query_started = False
+            try:
+                binding = self._target_binding(target)
+                if self.stop.is_set() or self.done.is_set():
+                    return None
+                if self.monotonic() >= deadline:
+                    reason = 'timeout'
+                else:
+                    self._log(f"{target['label']} · {slot} · 开始只读采集")
+                    query_started = True
+                    values, reason, attempted = self.query(self.config_dir, binding, pending, deadline,
+                        lambda: self.stop.is_set() or self.done.is_set(),
+                        lambda line: self._log(f"{target['label']} · {slot} · {line}"))
+            except Exception as error:
+                if self.stop.is_set() or self.done.is_set():
+                    return None
+                message = str(error)
+                reason = message if message in ('binding_missing', 'lease_missing', 'binding_changed') else (
+                    'query_failed' if query_started else 'binding_unverified')
+                attempted = query_started
+            if self.stop.is_set() or self.done.is_set():
+                return None
+            if query_started and self.monotonic() >= deadline:
+                values, reason = {}, 'timeout'
+
+            request = Observation((target,), slot, trigger, cycle)
+            failed = []
+            next_pending = []
+            for item in pending:
+                if self.stop.is_set() or self.done.is_set():
+                    return None
+                values_for_item = values if item['id'] in values else {}
+                item_state = None if item['id'] in values else 'UNKNOWN'
+                item_reason = '' if item['id'] in values else (reason or 'field_missing')
+                row = self._save(target, item, request, started, item_state, item_reason,
+                                 values_for_item, attempted, False)
+                if row is not None and row['state'] in ('PASS', 'BASELINE_CAPTURED'):
+                    continue
+                next_pending.append(item)
+                state = row['state'] if row is not None else 'UNKNOWN'
+                detail = row['reason'] if row is not None else 'history_write_failed'
+                failed.append(f"{item['label']} · {state}" + (f' · {detail}' if detail else ''))
+
+            if not next_pending:
+                self._log(f"{target['label']} · cycle:{cycle} · 属性一致性门禁通过")
+                if attempt > 1:
+                    self._cycle_notice(channel, cycle, 'success', '重试后全部适用属性通过')
+                return True
+
+            status = 'retry' if attempt < attempts else 'failed'
+            detail = '；'.join(failed)
+            self._cycle_notice(channel, cycle, status, detail)
+            self._log(f"{target['label']} · cycle:{cycle} · 属性一致性门禁 {status} · {detail}")
+            if attempt >= attempts:
+                return False
+            pending = next_pending
+            wait_until = self.monotonic() + retry_interval
+            while retry_interval and self.monotonic() < wait_until:
+                if self.stop.wait(min(.05, wait_until - self.monotonic())) or self.done.is_set():
+                    return None
+        return False
+
     def _observe(self, target, request):
         items = [item for item in self.items if not item['dut_ids'] or target['dut_id'] in item['dut_ids']]
         if not items:
@@ -374,6 +569,7 @@ class PropertyRun:
                                      normal=row['alert'] == 'recovered', channel=target['channel']))
                 except Exception:
                     self._log('属性告警未能交付')
+        return row
 
     def cancel(self):
         if not self.done.is_set():

@@ -14,6 +14,7 @@ MODULE_WINDOW_NAMES = {
     'onu_registration': 'ONU 注册',
     'sample_upgrade': '样机升级',
     'test_item_config': '测试项配置',
+    'channel_configuration': '环境配置',
     'pipeline': '全流程执行',
     'power_test_channel_history': '通道重试历史',
 }
@@ -42,7 +43,10 @@ def _placement(value, *, positioned):
     if not all(type(size) is int and 0 < size < 10**6 for size in (width, height)):
         return None
     if not positioned:
-        return WindowPlacement(width, height)
+        reference = value.get('screen_width'), value.get('screen_height')
+        if not all(type(size) is int and 0 < size < 10**6 for size in reference):
+            reference = None
+        return WindowPlacement(width, height, reference_size=reference)
     x, y = value.get('x'), value.get('y')
     if not all(type(pos) is int and -10**6 < pos < 10**6 for pos in (x, y)):
         return None
@@ -110,7 +114,10 @@ def save_window_placement(context, window, placement=None, *, status_heights=Non
         elif window in MODULE_WINDOW_NAMES:
             previous = state.get('window_sizes')
             sizes = dict(previous) if isinstance(previous, dict) else {}
-            sizes[window] = {key: value[key] for key in ('width', 'height')}
+            size = {key: value[key] for key in ('width', 'height')}
+            if placement.reference_size is not None:
+                size['screen_width'], size['screen_height'] = placement.reference_size
+            sizes[window] = size
             state['window_sizes'] = sizes
         else:
             state['window_size'] = {key: value[key] for key in ('width', 'height')}

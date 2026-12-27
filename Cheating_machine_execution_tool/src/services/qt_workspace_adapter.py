@@ -21,9 +21,10 @@ import threading
 import time
 from typing import Optional
 
+from src.core.host_resource_lock import HostResourceBusy
 from src.models.ai_session_scope import dut_label
 from src.models.workbench_presentation import (ChannelView, LogView, ProjectView, SavedChannelBinding,
-    WorkspaceHealthView, WorkspaceResourceView, power_cycle_percentage)
+    WorkspaceHealthView, WorkspaceResourceView, power_cycle_percentage, power_cycle_totals)
 from src.models.qt_ai_chat import CHAT_OPERATIONS
 from src.models.qt_ai_cases import CASE_OPERATIONS
 from src.models.qt_ai_reports import REPORT_HANDOFF_OPERATIONS, REPORT_OPERATIONS
@@ -168,6 +169,25 @@ class ProjectCommandResult:
     payload: object = None
     review: Optional[ReviewTarget] = None
     input_required: bool = False
+    error_title: str = ''
+    project_occupied: bool = False
+
+
+def _open_project_error(error):
+    if isinstance(error, HostResourceBusy):
+        if error.external_key.startswith('project:'):
+            return '项目已被占用', '该项目正在其他 DUTPilot 实例中打开。\n\n请先在其他实例中关闭该项目，然后重试。', True
+        return '无法打开项目', '当前无法取得项目访问权限，请检查项目是否已被其他实例打开，或检查系统访问权限后重试。', False
+    if isinstance(error, FileNotFoundError):
+        return '', '找不到项目目录或文件，请检查项目位置后重试。', False
+    if isinstance(error, PermissionError):
+        return '', '没有权限访问项目文件，请检查目录和文件的访问权限后重试。', False
+    if isinstance(error, (json.JSONDecodeError, UnicodeError, IniError)):
+        return '', '项目文件或配置格式有误，请检查项目文件是否完整。', False
+    from src.models.dependency_repair import MissingFeishuSdkError
+    if isinstance(error, (ValueError, MissingFeishuSdkError)):
+        return '', str(error), False
+    return '', '无法打开项目，请检查项目目录和配置文件。', False
 
 
 class QtWorkspaceAdapter:
@@ -279,6 +299,7 @@ class QtWorkspaceAdapter:
                              'prepare_execution', 'confirm_execution', 'cancel_confirmation', 'stop_execution', 'stop_and_close',
                              'pipeline_status',
                              'configuration_open', 'configuration_reload', 'configuration_close', 'configuration_checkpoint', 'configuration_save', 'configuration_defaults',
+                             'configuration_check_defaults_load', 'configuration_check_defaults_save',
                              'configuration_property_history', 'configuration_property_export',
                              'configuration_property_capture', 'configuration_property_stop', 'configuration_property_confirm',
                              'configuration_pretest_preview', 'configuration_pretest_execute', 'configuration_pretest_cancel',
@@ -469,7 +490,7 @@ class QtWorkspaceAdapter:
                 for key in held:
                     if key.startswith(('serial:', 'power:', 'adapter:')):
                         owners.setdefault(key, set()).add(resources.labels.get(owner, project_id))
-            from src.core.host_resource_lock import HostResourceBusy, HostResourceLock
+            from src.core.host_resource_lock import HostResourceLock
             power_ports = {entry.resource_key.split(':')[1] for entry in entries
                            if entry.resource_key.startswith('power-channel:')}
             busy_ports = []
@@ -657,7 +678,6 @@ class QtWorkspaceAdapter:
                 self._module_window_sizes[identifier] = sizes
 
     def _restore_session(self):
-        from src.core.host_resource_lock import HostResourceBusy
         service = self._service
         try:
             entries, selected = service.read_session()
@@ -817,7 +837,7 @@ class QtWorkspaceAdapter:
     def _other_active(self, identifier):
         return [item for key, item in self._executions.items() if key != identifier and not item.idle]
 
-    def _unverified_line_peer(self, others):
+    def _unverified_device_peer(self, others):
         # A queued handoff or device job without an identifiable reservation is unsafe.
         resources = self._service.resources
         for peer in others:
@@ -835,6 +855,15 @@ class QtWorkspaceAdapter:
             finally:
                 resources.lock.release()
         return ''
+
+    def _pretest_peer_blocker(self, context):
+        others = self._other_active(context.identity.project_id)
+        for peer in others:
+            if not peer.has_only_power_tasks(include_continuous=True):
+                return f'项目“{peer.context.identity.name}”正在执行不可与预备测试并行的任务，请等待安全收尾'
+        if not self._parallel_test_allowed(context, 'aging.start', others):
+            return '无法核实预备测试与正在运行的老化项目使用独立样机和网卡，请核对项目的通道或样机标识'
+        return self._unverified_device_peer(others)
 
     @staticmethod
     def _parallel_test_allowed(context, operation, others):
@@ -883,6 +912,7 @@ class QtWorkspaceAdapter:
             self._executions[identifier] = QtExecutionAdapter(self._service, context, self._record,
                 other_jobs_active=lambda: bool(self._other_active(identifier)),
                 other_power_blocked=lambda: not self._parallel_test_allowed(context, 'aging.resume', self._other_active(identifier)),
+                pretest_peer_blocker=lambda: self._pretest_peer_blocker(context),
                 workspace_close_requested=self._closing.is_set, adapter_rename=self._adapter_rename)
             self._executions[identifier].feishu_notifications.set_auto_blocked(self._feishu_auto_blocked)
             if identifier not in self._tools:
@@ -1587,21 +1617,24 @@ class QtWorkspaceAdapter:
             execution = self._execution(context)
             if execution.closing or self._closing.is_set():
                 raise ValueError('工作区正在退出，升级操作未执行')
-            if operation in ('upgrade_preview', 'upgrade_execute', 'upgrade_save') and any(
+            needs_peer_admission = operation in ('upgrade_preview', 'upgrade_execute') or (
+                operation == 'upgrade_save' and execution.independent)
+            if needs_peer_admission and any(
                     not item.has_only_power_tasks(include_shared_power=True) for item in self._other_active(context.identity.project_id)):
                 raise ValueError('当前Qt阶段仅准入一个设备任务，请等待其它项目收尾')
             return execution.upgrade_command(operation[len('upgrade_'):], args[1])
         if operation.startswith('parameter_'):
-            if operation in ('parameter_preview', 'parameter_execute', 'parameter_save', 'parameter_select_table') and any(
-                    key != context.identity.project_id and not item.idle for key, item in self._executions.items()):
+            needs_peer_admission = operation in ('parameter_preview', 'parameter_execute') or (
+                args[0] in self._tools and operation in ('parameter_save', 'parameter_select_table'))
+            if needs_peer_admission and self._other_active(context.identity.project_id):
                 from src.models.capabilities import CapabilityError
                 raise CapabilityError('resource_busy', '其它项目仍在执行设备任务，请等待收尾')
             return self._execution(context).parameter_command(operation[len('parameter_'):], args[1])
         if operation.startswith('onu_'):
-            if operation in ('onu_preview', 'onu_execute', 'onu_save_profile', 'onu_save_business',
-                             'onu_prepare_registration', 'onu_register', 'onu_prepare_delete', 'onu_delete',
-                             'onu_prepare_cleanup') and any(
-                    key != context.identity.project_id and not item.idle for key, item in self._executions.items()):
+            needs_peer_admission = operation in ('onu_preview', 'onu_execute', 'onu_prepare_registration',
+                'onu_register', 'onu_prepare_delete', 'onu_delete', 'onu_prepare_cleanup') or (
+                args[0] in self._tools and operation in ('onu_save_profile', 'onu_save_business'))
+            if needs_peer_admission and self._other_active(context.identity.project_id):
                 from src.models.capabilities import CapabilityError
                 raise CapabilityError('resource_busy', '其它项目仍在执行设备任务，请等待收尾')
             return self._execution(context).onu_command(operation[len('onu_'):], args[1])
@@ -1642,7 +1675,7 @@ class QtWorkspaceAdapter:
                 from src.models.capabilities import CapabilityError
                 kind = args[1] if operation == 'prepare_execution' else self._execution(context).pending_operation(args[1])
                 if kind == 'network.line_check':
-                    reason = self._unverified_line_peer(others)
+                    reason = self._unverified_device_peer(others)
                     if reason:
                         raise ReviewRequired('qt_parallel_pending', reason, 'project', 'task')
                 elif not self._parallel_test_allowed(context, kind, others):
@@ -1769,11 +1802,11 @@ class QtWorkspaceAdapter:
                         and record['state'] in ('succeeded', 'failed', 'stopped', 'skipped')
                         and not project.unresolved_tasks and project.elapsed == '—'):
                     rows, target = details['rows'], details['target']
+                    totals = power_cycle_totals(rows, target)
                     percentage = power_cycle_percentage(rows, target)
                     text = '本批次轮次回执尚不完整'
-                    if percentage is not None:
-                        completed = min(row['completed'] for row in rows)
-                        text = f'各 DUT 至少完成 {completed} / {target} 轮'
+                    if totals is not None and percentage is not None:
+                        text = f'已完成 {totals[0]} / {totals[1]} 轮'
                     elapsed = project.elapsed
                     start, end = record.get('started_at'), record.get('finished_at')
                     if all(type(t) in (int, float) and 0 <= t < 1e12 for t in (start, end)) and end >= start:
@@ -1977,7 +2010,7 @@ class QtWorkspaceAdapter:
             others = self._other_active(context.identity.project_id)
             if project.can_start and (others or self._device_leases.entries):
                 from src.services.line_check_resources import line_check_blocker
-                reason = self._unverified_line_peer(others)
+                reason = self._unverified_device_peer(others)
                 if not reason and (self._device_leases.read_failed or self._device_leases.protection_unavailable):
                     reason = '资源占用信息暂不可用，请等待刷新'
                 if not reason and saved_bindings is None:
@@ -1989,8 +2022,10 @@ class QtWorkspaceAdapter:
                                   parallel_line_check_available=bool(others and not reason))
             if others:
                 start = 'service_aging.start' if project.project_type == 'service_aging' else 'aging.start'
-                project = replace(project, can_start=False, other_project_busy=True, parallel_power_available=project.can_start
-                                  and self._parallel_test_allowed(context, start, others))
+                project = replace(project, can_start=False, other_project_busy=True,
+                    parallel_power_available=project.can_start and self._parallel_test_allowed(context, start, others),
+                    parallel_single_power_available=project.can_start and project.project_type != 'service_aging'
+                    and self._parallel_test_allowed(context, 'power.qt_single', others))
             rows.append(project)
         return rows
 
@@ -2185,7 +2220,8 @@ class QtWorkspaceAdapter:
                     self.update_close_complete = self.update_close_requested
                     break
                 project_id = ''
-                error_text = ''
+                error_text = error_title = ''
+                project_occupied = False
                 payload = None
                 review = None
                 input_required = False
@@ -2367,7 +2403,9 @@ class QtWorkspaceAdapter:
                     from src.models.capabilities import CapabilityError
                     from src.models.dependency_repair import MissingFeishuSdkError
                     detail = type(error).__name__
-                    if operation == 'wizard_create':
+                    if operation == 'open':
+                        error_title, error_text, project_occupied = _open_project_error(error)
+                    elif operation == 'wizard_create':
                         if newly_opened:
                             detail = '项目目录已创建，工作区载入失败，请从项目菜单打开最终路径'
                         elif isinstance(error, WizardCreateError):
@@ -2386,7 +2424,12 @@ class QtWorkspaceAdapter:
                     context = self._service.projects.opened.get(project_id) or self._tools.get(project_id)
                     if operation in ('prepare_execution', 'confirm_execution') and isinstance(error, CapabilityError):
                         detail = error_text
-                    if operation == 'onu_prepare_registration':
+                    if operation == 'open':
+                        # Validation errors can contain config values. Only persist mapped messages.
+                        if not isinstance(error, (ValueError, MissingFeishuSdkError)) or isinstance(error, (json.JSONDecodeError, UnicodeError)):
+                            detail = ' '.join(error_text.split())
+                        self._emit('[项目管理] 打开项目失败：' + detail, level='ERROR')
+                    elif operation == 'onu_prepare_registration':
                         from src.services.qt_onu_registration import registration_preview_error
                         family = args[1].get('family') if len(args) > 1 and isinstance(args[1], dict) else None
                         error_text = registration_preview_error(error, family)
@@ -2408,7 +2451,9 @@ class QtWorkspaceAdapter:
                         with self.lock:
                             self._refresh_pending = False
                     if not deferred:
-                        result = ProjectCommandResult(identifier, operation, project_id, error_text, payload, review, input_required)
+                        result = ProjectCommandResult(identifier, operation, project_id, error_text, payload, review,
+                                                      input_required, error_title=error_title,
+                                                      project_occupied=project_occupied)
                         notify = None
                         if operation in self.SERIAL_INPUT:
                             with self.lock:

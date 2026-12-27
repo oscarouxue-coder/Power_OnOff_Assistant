@@ -243,10 +243,15 @@ class TestItemConfigStore:
             project_info=self._load_project_info(parser),
         )
 
-    def save(self, config: TestProjectConfig) -> None:
+    def save(self, config: TestProjectConfig, *, preserve_order=False) -> None:
         parser = configparser.RawConfigParser()
         parser.optionxform = str
-        dumped_order = self._dump_order(config.order)
+        if preserve_order:
+            parser.read(self.config_path, encoding='utf-8')
+            dumped_order = dict(parser.items(ORDER_SECTION, raw=True)) if parser.has_section(ORDER_SECTION) else {}
+            parser.clear()
+        else:
+            dumped_order = self._dump_order(config.order)
         parser[TELNET_SECTION] = self._dump_telnet(config.telnet)
         parser[ORDER_SECTION] = dumped_order
         parser[CONNECT_WIFI_SECTION] = self._dump_connect_wifi(config.connect_wifi)

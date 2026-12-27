@@ -3,10 +3,11 @@ import secrets
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
-                               QHeaderView, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+                               QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPlainTextEdit, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from src.ui.qt.blocker_review import FeedbackText
+from src.ui.qt.column_widths import CenteredCellCheckBox, resizable_columns
 from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
 from src.ui.qt.theme import button, label
 
@@ -70,20 +71,19 @@ class PeerConfigurationDialog(QDialog):
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(['对端永久 ID', '地址', '端口', 'WSS', '共享密钥', '可查本机网卡和串口',
                                              '限定只读目标', '可读取本机临时设备'])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(0, 230)
-        self.table.setColumnWidth(2, 65)
-        self.table.setColumnWidth(3, 45)
         remote_layout.addWidget(self.table)
         for peer in view['peers']:
             self.add_peer(peer)
         if not view['peers']:
             self.add_peer()
         # The native line edit hint includes its frame, padding and trailing eye action.
-        for column in (4, 6):
-            editor = self.table.cellWidget(0, column)
-            self.table.setColumnWidth(column, editor.sizeHint().width() + 1)
+        default_width = self.table.horizontalHeader().defaultSectionSize()
+        secret_width = self.table.cellWidget(0, 4).sizeHint().width() + 1
+        endpoints_width = self.table.cellWidget(0, 6).sizeHint().width() + 1
+        resizable_columns(self.table, 'gateway/peers',
+                          ('instance', 'host', 'port', 'tls', 'secret', 'inventory', 'endpoints', 'temporary'),
+                          widths=(230, default_width, 65, 45, secret_width, default_width, endpoints_width, 0),
+                          stretch=(7,), sortable=False)
         self.vpn.toggled.connect(self.update_new_endpoints)
         actions = QHBoxLayout()
         actions.addWidget(button('添加测试电脑', self.add_peer))
@@ -138,20 +138,22 @@ class PeerConfigurationDialog(QDialog):
         self.table.insertRow(row)
         for col, value in enumerate((peer.get('instance_id', ''), peer.get('host', ''), peer.get('port', 18762))):
             self.table.setItem(row, col, QTableWidgetItem(str(value)))
-        tls = QCheckBox()
+        tls = CenteredCellCheckBox()
         tls.setChecked(peer.get('tls', not self.vpn.isChecked()))
         self.table.setCellWidget(row, 3, tls)
         secret = QLineEdit()
+        secret.setAlignment(Qt.AlignmentFlag.AlignCenter)
         configure_password_field(secret)
         secret.setPlaceholderText('留空保留' if peer else '至少 32 字符')
         self.table.setCellWidget(row, 4, secret)
-        inventory = QCheckBox()
+        inventory = CenteredCellCheckBox()
         inventory.setChecked(peer.get('host_inventory') is True)
         self.table.setCellWidget(row, 5, inventory)
         allowed = QLineEdit(', '.join(peer.get('read_endpoints', ())))
+        allowed.setAlignment(Qt.AlignmentFlag.AlignCenter)
         allowed.setPlaceholderText('COM5, 源IP>目标IP')
         self.table.setCellWidget(row, 6, allowed)
-        temporary = QCheckBox()
+        temporary = CenteredCellCheckBox()
         temporary.setChecked(peer.get('temporary_devices') is True)
         self.table.setCellWidget(row, 7, temporary)
 

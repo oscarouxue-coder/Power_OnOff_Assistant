@@ -118,7 +118,7 @@ class ServiceAgingTests(unittest.TestCase):
         from src.services.property_consistency_history import PropertyHistory
         from src.services.property_consistency_run import PropertyRun
         from src.services.project_store import atomic_json
-        from test_property_consistency import property_settings
+        from test_property_consistency import property_settings, save_captured_fixture
 
         def execute(identifier):
             self.seconds = 0
@@ -155,13 +155,13 @@ class ServiceAgingTests(unittest.TestCase):
             return properties
         with patch.object(PropertyRun, 'open', side_effect=open_with_fake):
             disabled = execute('property-disabled')
-            atomic_json(self.ctx.config_dir / FILE_NAME, config)
+            save_captured_fixture(self.ctx, config, 'fake-1')
             self.store.save(self.ctx)
             enabled = execute('property-enabled')
             self.assertEqual(enabled, disabled)
             self.assertFalse(opened[-1].worker.is_alive())
             pending = PropertyHistory(self.ctx.identity.project_id, self.ctx.history)
-            self.assertEqual(pending.page(run='property-enabled')['counts'], {'BASELINE_CAPTURED': 1, 'PASS': 2})
+            self.assertEqual(pending.page(run='property-enabled')['counts'], {'PASS': 3})
             self.assertEqual(pending.page(run='property-disabled')['counts'], {})
             self.store.save(self.ctx)
             self.assertEqual(execute('property-disabled-again'), disabled)

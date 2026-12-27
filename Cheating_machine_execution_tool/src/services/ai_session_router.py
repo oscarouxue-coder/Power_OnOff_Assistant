@@ -550,7 +550,9 @@ class AiSessionRouter:
             on_selected(identifier)
         self.select(identifier, source)
         if clarification:
-            if not (result.get('workflow') == 'business' and checked_version(text)):
+            if result.get("version_restate"):
+                self.owner.store.update_chat(identifier, routing_pending=None)
+            elif not (result.get('workflow') == 'business' and checked_version(text)):
                 pending = (current.get("routing_pending") if current else None) or {
                     "request": text, "targets": [asdict(t) for t in targets]}
                 self.owner.store.update_chat(identifier, routing_pending=pending)
@@ -566,7 +568,7 @@ class AiSessionRouter:
                 items = [m for m in self.owner.store.chat_items(current["id"]) if m["role"] in ("user", "assistant")][-4:]
                 for item in items:
                     self.owner.add_evidence(identifier, "用户目标澄清对话", item["text"][:4000], "用户描述，未验证")
-                if current.get("routing_pending"):
+                if current.get("routing_pending") and not result.get("version_query"):
                     task = "原排障问题（用户描述，待核实）：" + current["routing_pending"]["request"] + "\n用户补充：" + text
             options = dict(_submit_guard=submission_guard)
             if diagnosis_only is not None:
@@ -646,5 +648,8 @@ def dispatch_remote(remote, message, kind, value, platform, guard):
     # 除目标选择外，同步结果已写入会话，由发布游标投递。异步提交的受理通知单独发送。
     if result.get("submitted") is False and has_route(result["identifier"]):
         remote.emit("同步回复已记录，由会话统一发送")
+        return
+    if result.get("submitted") and platform == "feishu":
+        remote.emit("飞书消息已受理，使用原消息表情确认")
         return
     remote.reply(message, result["notice"], channel if channel is not None else target_label(session))

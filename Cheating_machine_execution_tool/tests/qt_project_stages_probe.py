@@ -8,7 +8,7 @@ from PySide6.QtTest import QTest
 from qt_test_guard import install_qt_test_scope
 from src.models.workbench_presentation import SavedChannelBinding
 from src.ui.qt.main_window import MainWindow
-from src.ui.qt.project_stages import PREPARE, MONITOR, RESULTS, aging_recovered
+from src.ui.qt.project_stages import PREPARE, MONITOR, aging_recovered
 from src.ui.qt.theme import apply_theme
 from src.ui.qt.visual_preview_data import preview_snapshots
 
@@ -46,16 +46,16 @@ class ProjectStageTests(unittest.TestCase):
     def test_stage_navigation_preview(self):
         d = self.detail
         tabs = d.phase_tabs
+        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ['测试准备', '运行监控'])
+        self.assertFalse(hasattr(d, 'result_panel'))
+        self.assertFalse(hasattr(d, 'view_result'))
         self.capture('overview')
-        for p, name in ((self.ready, 'prepare'), (self.aging, 'aging'), (self.power, 'power'), (self.done, 'result')):
+        for p, name in ((self.ready, 'prepare'), (self.aging, 'aging'), (self.power, 'power'), (self.done, 'finished')):
             self.window.set_projects((self.ready, p if p is self.done else self.power, self.aging))
             self.window.select_project(p.project_id)
-            if p is self.done:
-                self.assertTrue(d.view_result.isVisible())
-                d.view_result.click()
-            self.assertEqual(tabs.currentIndex(), {'prepare': PREPARE, 'result': RESULTS}.get(name, MONITOR))
+            self.assertEqual(tabs.currentIndex(), PREPARE if p is self.ready else MONITOR)
             self.assertEqual(d.setup_panel.isVisible(), p is self.ready)
-            self.assertEqual(d.result_panel.isVisible(), p is self.done)
+            self.assertFalse(d.task_notice.isVisible())
             self.capture(name)
             if p is self.power:
                 self.assertEqual(d.channels._columns, 4)
@@ -88,16 +88,32 @@ class ProjectStageTests(unittest.TestCase):
         window.set_projects((finished, self.aging))
         QTest.qWait(60)
         self.assertEqual(scroll.value(), 10)
-        self.assertTrue(d.view_result.isVisible())
+        self.assertFalse(d.task_notice.isVisible())
         self.assertTrue(d.setup_panel.isVisible())
         window.show_dashboard()
         window.select_project(finished.project_id)
-        self.assertEqual(d.phase_tabs.currentIndex(), RESULTS)
-        self.assertFalse(d.view_result.isVisible())
-        self.assertTrue(d.result_panel.actions[1].isEnabled())
+        self.assertEqual(d.phase_tabs.currentIndex(), MONITOR)
+        actions = d.results.menu().actions()
+        self.assertEqual([a.text() for a in actions], ['任务历史…', '原始日志…', '复制交接摘要', '导出交接摘要…'])
+        self.assertTrue(actions[1].isEnabled())
+        requests = []
+        d.shortcut_requested.connect(lambda *args: requests.append(args))
+        actions[0].trigger()
+        actions[1].trigger()
+        self.assertEqual(requests, [('history', finished, None, None), ('logs', finished, None, None)])
+        exports = []
+        d.handover_requested.connect(lambda project, text: exports.append((project, text)))
+        actions[3].trigger()
+        self.assertEqual(exports[0][0], finished)
+        self.assertTrue(exports[0][1])
         window.set_projects((replace(finished, state='unknown', unresolved_tasks=True, history_job=''),))
-        self.assertIn('待核实', d.result_panel.summary.text())
-        self.assertFalse(d.result_panel.actions[1].isEnabled())
+        self.assertTrue(d.task_notice.isVisible())
+        self.assertIn('待核实', d.task_notice.text())
+        self.assertFalse(actions[1].isEnabled())
+        self.assertTrue(actions[0].isEnabled())
+        window.show_dashboard()
+        window.select_project(finished.project_id)
+        self.assertEqual(d.phase_tabs.currentIndex(), MONITOR)
 
     def test_stage_actions_and_narrow_geometry(self):
         d = self.detail
@@ -128,7 +144,7 @@ class ProjectStageTests(unittest.TestCase):
         for points in (9, 10, 12):
             apply_theme(self.scope.app, points)
             self.window.resize(800, 520)
-            for phase in (PREPARE, MONITOR, RESULTS):
+            for phase in (PREPARE, MONITOR):
                 d.phase_tabs.setCurrentIndex(phase)
                 QTest.qWait(50)
                 self.assertEqual(d.execution_scroll.horizontalScrollBar().maximum(), 0)
@@ -143,19 +159,18 @@ class ProjectStageTests(unittest.TestCase):
         window.set_projects((recovery,))
         finished = replace(self.done, power_history_job=self.power.run_id, resume_detail='续跑结束')
         window.set_projects((finished,))
-        self.assertTrue(d.view_result.isVisible())
-        d.view_result.click()
-        self.assertIn('DUT-03', d.result_panel._cells[2].text())
-        self.assertIn('失败 1', d.result_panel._cells[2].text())
+        self.assertEqual(d.phase_tabs.currentIndex(), MONITOR)
+        self.assertFalse(d.task_notice.isVisible())
+        self.assertIn('通道快照', d.channel_title.text())
+        self.assertTrue(d.original_logs.isEnabled())
         other = replace(self.power, run_id='check', task_operation='network.line_check')
         window.set_projects((other,))
-        d.phase_tabs.setCurrentIndex(MONITOR)
+        self.assertFalse(d.task_notice.isVisible())
         window.set_projects((replace(other, state='completed', state_text='已完成', can_stop=False,
                                       active_task_count=0, channel_snapshot_label='', finished_text='14:55'),))
-        self.assertIn('环境检查已结束', d.view_result.text())
-        d.view_result.click()
-        self.assertIn('环境检查', d.result_panel.summary.text())
-        self.assertTrue(d.result_panel.receipts.isHidden())
+        self.assertFalse(d.task_notice.isVisible())
+        self.assertEqual(d.task_notice.text(), '')
+        self.assertEqual(d.phase_tabs.currentIndex(), MONITOR)
         self.assertIn('当前通道配置', d.channel_title.text())
         data = self.aging.test_overview
         cleared = dict(data, rows=[dict(row, state='healthy') for row in data['rows']])
@@ -166,9 +181,8 @@ class ProjectStageTests(unittest.TestCase):
         window.follow_admitted_run(quick.project_id, quick.run_id)
         window.set_projects((quick,))
         self.assertEqual(d.phase_tabs.currentIndex(), MONITOR)
-        self.assertTrue(d.view_result.isVisible())
-        d.view_result.click()
-        self.assertFalse(d.view_result.isVisible())
+        self.assertFalse(d.task_notice.isVisible())
+        self.assertTrue(d.original_logs.isEnabled())
         window.follow_admitted_run(quick.project_id, quick.run_id)
         self.assertEqual(d.phase_tabs.currentIndex(), MONITOR)
-        self.assertTrue(d.view_result.isVisible())
+        self.assertFalse(d.task_notice.isVisible())

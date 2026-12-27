@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from line_check_assistant.test_item_config_store import TELNET_SECTION, TelnetSettings
-from src.models.property_consistency import FILE_NAME, defaults, require_property_login, validate
+from src.models.property_consistency import FILE_NAME, defaults, require_property_login, simplify_rules, validate
 
 
 def load_property_login(directory, settings):
@@ -37,7 +37,7 @@ def load_property_login(directory, settings):
     return telnet
 
 
-def load_property_settings(directory, *, migrate_legacy=False):
+def load_property_settings(directory, *, migrate_legacy=False, current_rules=False):
     path = Path(directory) / FILE_NAME
     if path.is_symlink():
         raise ValueError('属性检测配置不能通过链接重定向')
@@ -45,7 +45,8 @@ def load_property_settings(directory, *, migrate_legacy=False):
         with path.open('rb') as stream:
             raw = stream.read(524289)
     except FileNotFoundError:
-        return defaults()
+        settings = defaults(include_templates=not current_rules)
+        return simplify_rules(settings) if current_rules else settings
     if len(raw) > 524288:
         raise ValueError('属性检测配置超出长度限制')
     try:
@@ -63,6 +64,6 @@ def load_property_settings(directory, *, migrate_legacy=False):
             except (OSError, ValueError, configparser.Error):
                 # Invalid old write-parameter settings must not block this editor.
                 pass
-        return settings
+        return simplify_rules(settings) if current_rules else settings
     except (UnicodeError, json.JSONDecodeError, RecursionError, TypeError):
         raise ValueError('属性检测配置格式无效') from None

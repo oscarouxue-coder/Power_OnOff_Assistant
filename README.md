@@ -20,7 +20,7 @@
 
 - Qt「测试项配置 → 项目信息」已接入单通道样机版本查询，使用当前 Telnet 草稿，在手填版本基准下方显示只读回读结果。[版本查询阶段报告](Cheating_machine_execution_tool/validation/pyside6_migration_20261118/VERSION_QUERY_QT_REPORT.md)
 
-- Qt「测试项配置 → 测试项」支持[单次预备测试](Cheating_machine_execution_tool/line_check_assistant_README.md#单次预备测试)。在确认窗口临时勾选一台或多台样机，使用当前草稿执行，支持安全停止，保留项目通道配置。[预备测试阶段报告](Cheating_machine_execution_tool/validation/pyside6_migration_20261118/PRETEST_QT_REPORT.md)
+- Qt「测试项配置 → 测试项」同页配置[命令检测](Cheating_machine_execution_tool/line_check_assistant_README.md#命令检测)与[属性一致性](Cheating_machine_execution_tool/line_check_assistant_README.md#属性一致性检测)。[单次预备测试](Cheating_machine_execution_tool/line_check_assistant_README.md#单次预备测试)可临时选择 DUT，使用当前命令草稿执行。
 
 - Qt 项目详情的「全流程…」已接入串口日志预启动、环境线路检查与开关机测试。三项默认均不勾选，确认后执行原任务，可从项目详情请求安全停止。[全流程阶段报告](Cheating_machine_execution_tool/validation/pyside6_migration_20261118/PIPELINE_QT_REPORT.md)
 

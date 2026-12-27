@@ -6,6 +6,7 @@ import ssl
 import threading
 import time
 import uuid
+from urllib.parse import quote
 
 import requests
 from urllib3.exceptions import NewConnectionError
@@ -27,6 +28,8 @@ def _stage(path, payload):
             return "飞书关闭卡片流式状态"
         return "飞书创建卡片"
     if path.startswith("/open-apis/im/v1/messages"):
+        if path.endswith("/reactions"):
+            return "飞书添加消息表情"
         return "飞书投递互动消息" if payload.get("msg_type") == "interactive" else _SEND_STAGE
     if path.startswith("/open-apis/auth/"):
         return _TOKEN_STAGE
@@ -115,6 +118,14 @@ class FeishuApi:
         if len(json.dumps(payload, ensure_ascii=True).encode("utf-8")) > 30000:
             raise ValueError("飞书富文本回复过长，正文保留本地")
         return self._authorized("POST", _MESSAGES, payload)
+
+    def add_reaction(self, message_id, emoji_type):
+        if not isinstance(message_id, str) or not 1 <= len(message_id) <= 512:
+            raise ValueError("飞书消息ID无效")
+        if not isinstance(emoji_type, str) or not 1 <= len(emoji_type) <= 128:
+            raise ValueError("飞书表情类型无效")
+        path = "/open-apis/im/v1/messages/" + quote(message_id, safe="") + "/reactions"
+        return self._authorized("POST", path, {"reaction_type": {"emoji_type": emoji_type}})
 
 
 class NotificationError(RuntimeError):

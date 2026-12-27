@@ -488,7 +488,7 @@ class ResumeTests(unittest.TestCase):
         exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), 'exec'), env)
         for stop_at, expected in ((16, None), (17, None), (None, True)):
             with self.subTest(stop_at=stop_at):
-                worker = MagicMock()
+                worker = MagicMock(check_commands=None, property_check=None)
                 worker.test_number = 100
                 worker.config_file_path = 'test_project_config.ini'
                 worker.url = 'http://192.0.2.1'
@@ -507,7 +507,7 @@ class ResumeTests(unittest.TestCase):
                 self.assertEqual([event[1] for event in completed], list(range(1, 101 if expected else 9)))
                 self.assertEqual(worker.send_email.send_email_without_attachments.call_count, int(bool(expected)))
 
-        worker = MagicMock()
+        worker = MagicMock(check_commands=None, property_check=None)
         worker.test_number = 100
         worker.config_file_path = 'test_project_config.ini'
         worker.url = 'http://192.0.2.1'
@@ -536,7 +536,7 @@ class ResumeTests(unittest.TestCase):
         exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), 'exec'), env)
         for total, start in ((100, 99), (100, 100), (1, 1)):
             with self.subTest(total=total, start=start):
-                worker = MagicMock()
+                worker = MagicMock(check_commands=None, property_check=None)
                 worker.test_number = total
                 worker.config_file_path = 'test_project_config.ini'
                 worker.url = 'http://192.0.2.1'

@@ -21,7 +21,7 @@ import types
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Iterable, Optional, Sequence
 
 from line_check_assistant.legacy_ui_defaults_store import LegacyUiDefaultsStore
 from src.core.power_supply import channel_power_frame
@@ -51,6 +51,10 @@ LEGACY_LOGIN_SUCCESS_PATTERN = re.compile(
 LEGACY_NORMAL_CYCLE_RESULT_PATTERN = re.compile(
     r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?:\s*"
     r"通道(?P<channel>\d+)下挂的设备在第(?P<cycle>\d+)次测试时正常$"
+)
+LEGACY_RESULT_LINE_TIMESTAMP_PATTERN = re.compile(
+    rb"^(?:\d{4}-\d{2}-\d{2}(?:[-_ ]?)\d{2}:\d{2}:\d{2}"
+    rb"(?:[.,]\d+)?|\d{14})(?:\s|:|$)"
 )
 LEGACY_CYCLE_START_PATTERN = re.compile(
     r"^\*+\s*通道\s*【(?P<channel>\d+)】\s*开始第\s*(?P<cycle>\d+)\s*次测试\s*\*+$"
@@ -136,7 +140,10 @@ class LegacyPowerTestRequest:
     shared_power: bool = False
     power_bindings: tuple[PowerChannelBinding, ...] = ()
     property_source: object = None
+    property_retry_interval_seconds: int = 60
+    use_command_checks: bool = False
     suppress_legacy_push: bool = False
+    command_total_attempts: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -428,6 +435,11 @@ def prepare_legacy_power_test_request(
     ).strip()
     ping_target_ip = _extract_ipv4(request_url)
     emails = parser.get("Emails", "emails", fallback="").strip().replace('"', "")
+    property_retry_interval_seconds = 60
+    test_project_config_path = config_dir / LEGACY_TEST_PROJECT_FILENAME
+    if test_project_config_path.is_file():
+        from line_check_assistant.test_item_config_store import TestItemConfigStore
+        property_retry_interval_seconds = TestItemConfigStore(test_project_config_path).load().order.command_fail_retry_interval_time
 
     return LegacyPowerTestRequest(
         tool_root=resolved_root,
@@ -458,6 +470,7 @@ def prepare_legacy_power_test_request(
         wireless_ping_target=wifi_options.wireless_ping_target,
         shared_power=bool(power_bindings),
         power_bindings=power_bindings,
+        property_retry_interval_seconds=property_retry_interval_seconds,
     )
 
 
@@ -632,6 +645,19 @@ def _run_legacy_power_test(
                 continue
             if message_type == "property_log":
                 emit(f"[执行开关机测试] [属性一致性] {message['message']}")
+                continue
+            if message_type == "property_history":
+                channel_number = int(message.get("channel", 0))
+                cycle = int(message.get("cycle", 0))
+                status = str(message.get("status", "failed"))
+                detail = str(message.get("detail", "属性一致性检测未通过"))
+                if channel_number in completed_by_channel:
+                    if on_channel_history is not None:
+                        on_channel_history(channel_number, cycle, status, detail)
+                    if status == "failed":
+                        channel_details[channel_number] = detail
+                    elif status == "success":
+                        channel_details.pop(channel_number, None)
                 continue
             if message_type == 'wifi_log_created':
                 # 路径已由当前会话登记；不参与业务结果、进度或日志去重。
@@ -940,15 +966,18 @@ class _ForwardingLegacyLogger:
         self.message_queue = message_queue
         self.secrets = tuple(secret for secret in secrets if secret)
 
-    def _write(self, level: str, message) -> None:
+    def redact(self, message) -> str:
         text = str(message)
         for secret in self.secrets:
             text = text.replace(secret, "***")
+        return text
+
+    def _write(self, level: str, message) -> None:
         self.message_queue.put(
             {
                 "type": "log",
                 "level": level,
-                "message": text,
+                "message": self.redact(message),
                 "source": "logger",
             }
         )
@@ -976,21 +1005,66 @@ class _ForwardingLegacyLogger:
 
 
 class _ForwardingLegacyResultFile:
-    """保留旧结果文件写入，并转发完整的单轮正常结果行。"""
+    """保留旧结果文件写入，并转发完整的单轮正常结果行。
 
-    def __init__(self, opened_file, message_queue) -> None:
+    生产开关机任务可启用 ``timestamp_lines``，为每条非空物理行补充本地
+    时间戳。默认关闭以兼容只读转发和历史测试。
+    """
+
+    def __init__(self, opened_file, message_queue, *, timestamp_lines: bool = False) -> None:
         self._opened_file = opened_file
         self._message_queue = message_queue
         self._text_buffer = ""
+        self._timestamp_lines = timestamp_lines
+        self._write_buffer = b""
 
     def write(self, data):
-        written = self._opened_file.write(data)
-        if isinstance(data, (bytes, bytearray, memoryview)):
+        if isinstance(data, str):
+            payload = data.encode("utf-8")
+        elif isinstance(data, (bytes, bytearray, memoryview)):
             payload = bytes(data)
-            if isinstance(written, int):
-                payload = payload[:written]
-            self._capture(payload.decode("utf-8", errors="replace"))
-        return written
+        else:
+            raise TypeError("结果日志只支持写入 str 或 bytes")
+
+        if not self._timestamp_lines:
+            written = self._opened_file.write(payload)
+            captured = payload[:written] if isinstance(written, int) else payload
+            self._capture(captured.decode("utf-8", errors="replace"))
+            return written
+
+        self._write_buffer += payload
+        while b"\n" in self._write_buffer:
+            line, self._write_buffer = self._write_buffer.split(b"\n", 1)
+            self._write_timestamped_line(line + b"\n")
+        return len(data)
+
+    def _write_timestamped_line(self, line: bytes) -> None:
+        body = line[:-1]
+        newline = b"\n"
+        if body.endswith(b"\r"):
+            body = body[:-1]
+            newline = b"\r\n"
+        original_line = body + newline
+        self._capture(body.decode("utf-8", errors="replace"))
+        if not body or LEGACY_RESULT_LINE_TIMESTAMP_PATTERN.match(body):
+            output = original_line
+        else:
+            timestamp = time.strftime("%Y-%m-%d-%H:%M:%S", time.localtime()).encode("ascii")
+            output = timestamp + b" " + original_line
+        self._opened_file.write(output)
+
+    def _flush_timestamp_buffer(self) -> None:
+        if not self._write_buffer:
+            return
+        body = self._write_buffer
+        self._write_buffer = b""
+        self._capture(body.decode("utf-8", errors="replace").rstrip("\r"))
+        if not body or LEGACY_RESULT_LINE_TIMESTAMP_PATTERN.match(body):
+            output = body
+        else:
+            timestamp = time.strftime("%Y-%m-%d-%H:%M:%S", time.localtime()).encode("ascii")
+            output = timestamp + b" " + body
+        self._opened_file.write(output)
 
     def _capture(self, text: str) -> None:
         self._text_buffer += text
@@ -1014,10 +1088,15 @@ class _ForwardingLegacyResultFile:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
+        self._flush_timestamp_buffer()
         if self._text_buffer:
             self._forward_if_normal_cycle_result(self._text_buffer.rstrip("\r"))
             self._text_buffer = ""
         return self._opened_file.__exit__(exc_type, exc_value, traceback)
+
+    def close(self):
+        self._flush_timestamp_buffer()
+        return self._opened_file.close()
 
     def __getattr__(self, name: str):
         return getattr(self._opened_file, name)
@@ -1040,7 +1119,7 @@ def _is_legacy_command_result_file(file, mode: str) -> bool:
     )
 
 
-def _install_legacy_result_log_forwarder(message_queue, record_paths=False):
+def _install_legacy_result_log_forwarder(message_queue, record_paths=False, *, timestamp_lines=False):
     """在当前旧业务子进程内安装窄范围结果文件转发器。"""
     original_open = builtins.open
 
@@ -1055,7 +1134,9 @@ def _install_legacy_result_log_forwarder(message_queue, record_paths=False):
                                        "path": str(path)})
                 except Exception:
                     pass  # 证据登记失败不影响原文件与业务。
-            return _ForwardingLegacyResultFile(opened_file, message_queue)
+            return _ForwardingLegacyResultFile(
+                opened_file, message_queue, timestamp_lines=timestamp_lines
+            )
         return opened_file
 
     builtins.open = forwarding_open
@@ -1172,6 +1253,16 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
             from test_case.power_on_off_ssh import PowerOnOffSsh as WorkerClass
 
         secrets = _read_profile_secrets(tool_root, request.profile_filename)
+        command_checks = None
+        command_dut_channels = {}
+        if request.use_command_checks:
+            from src.services.command_check_service import NO_COMMAND_CHECKS, enabled_checks, resolve_command_dut_channels
+            command_checks = enabled_checks(tool_root / 'config')
+            command_dut_channels = resolve_command_dut_channels(tool_root / 'config', command_checks)
+            summary = f'已加载 {len(command_checks)} 项启用的命令检测' if command_checks else NO_COMMAND_CHECKS
+            if command_checks and request.command_total_attempts is not None:
+                summary += f'，重试次数 {request.command_total_attempts} 次（含首次）'
+            message_queue.put({'type': 'stage', 'message': summary})
         if request.communication_method == 'telnet' and request.connect_wifi_enable:
             output_queue = message_queue
             wifi_logs = WifiResultLogWriter(
@@ -1302,6 +1393,45 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
                 command=str(command)[:512], expected=str(expected)[:512], check=check, matched=matched,
                 output=output[:2048] if isinstance(output, str) else None))
         legacy_worker.check_observer = observe_check
+        if command_checks is not None:
+            from src.services.command_check_service import ReplyInterrupted, run_command_checks, ssh_reply, telnet_reply
+
+            def check_commands(client, output, channel, cycle, stopped, reconnect=None):
+                telnet = request.communication_method == 'telnet'
+                receive = telnet_reply if telnet else ssh_reply
+                connection_lost = False
+
+                def read(command, sent, stop):
+                    nonlocal connection_lost
+                    if connection_lost and reconnect is not None:
+                        client.logout_host()
+                        if stop() or not reconnect():
+                            raise ReplyInterrupted('重新登录 Telnet 失败')
+                    try:
+                        reply = receive(client, command, sent, stop)
+                    except (ReplyInterrupted, EOFError, OSError):
+                        connection_lost = True
+                        raise
+                    connection_lost = False
+                    return reply
+
+                def observe(command, expected, attempt, matched, reply):
+                    observer = observe_ra0 if command.split() == ['ifconfig', 'ra0'] else observe_check
+                    observer(channel, cycle, logger.redact(command), logger.redact(expected), attempt,
+                             matched, logger.redact(reply) if reply is not None else None)
+
+                def first_mismatch(command):
+                    legacy_worker.dingtalk.webhook_send_message(legacy_worker.device_type,
+                        f'通道 {channel} 执行指令：{command} ，在第一次时出现错误')
+
+                return run_command_checks(command_checks, read, output, logger,
+                    channel=channel, cycle=cycle, interval=request.property_retry_interval_seconds,
+                    stopped=lambda: stop_event.is_set() or stopped(),
+                    prompt=client.login_success_flag if telnet else '', redact=logger.redact, observed=observe,
+                    first_mismatch=first_mismatch if telnet else None, dut_channels=command_dut_channels,
+                    total_attempts=request.command_total_attempts)
+
+            legacy_worker.check_commands = check_commands
         legacy_worker.dingtalk.log = logger.info
         from src.services.feishu_notifications import TestNotificationProxy
         legacy_worker.dingtalk = TestNotificationProxy(legacy_worker.dingtalk, message_queue.put,
@@ -1313,7 +1443,29 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
                                         request.wireless_ping_enable, request.wireless_ping_target),
                 test_2g=request.wifi_test_2g_enable, test_5g=request.wifi_test_5g_enable)
         _connect_legacy_log_signals(legacy_worker, message_queue)
-        restore_result_log_open = _install_legacy_result_log_forwarder(message_queue, record_paths=True)
+        restore_result_log_open = _install_legacy_result_log_forwarder(
+            message_queue, record_paths=True, timestamp_lines=True
+        )
+
+        if request.property_source is not None:
+            from src.services.property_consistency_run import PropertyRun
+            property_run = PropertyRun.open(request.property_source, tool_root / 'config', stop_event,
+                lambda message: message_queue.put({'type': 'property_log', 'message': message}),
+                notify=message_queue.put)
+            if property_run is None:
+                message_queue.put({
+                    'type': 'log', 'level': 'error',
+                    'message': '属性一致性配置或基准不可用，已在启动设备前拦截本次挂测',
+                })
+                message_queue.put({
+                    'type': 'result', 'ok': False, 'detail': '属性一致性配置或基准不可用',
+                })
+                return
+            message_queue.put({'type': 'property_lifecycle', 'active': True})
+            legacy_worker.property_check = lambda channel, cycle: property_run.check_cycle(
+                channel, cycle, retry_times=property_run.settings['retry_count'],
+                retry_interval=request.property_retry_interval_seconds,
+            )
 
         if initialize_power:
             selected_channels = tuple(dict.fromkeys(channel.number for channel in request.channels))
@@ -1367,15 +1519,6 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
         cancelled_channels = set()
         channel_threads: dict[int, threading.Thread] = {}
         reported_ready = set()
-        if request.property_source is not None:
-            from src.services.property_consistency_run import PropertyRun
-            property_run = PropertyRun.open(request.property_source, tool_root / 'config', stop_event,
-                lambda message: message_queue.put({'type': 'property_log', 'message': message}),
-                notify=message_queue.put)
-            if property_run is not None:
-                message_queue.put({'type': 'property_lifecycle', 'active': True})
-                legacy_worker.property_window = property_run.power_window
-                legacy_worker.property_capture = property_run.keep_verified_read
 
         def run_channel(channel: LegacyPowerChannel, completed=0, attempt=0) -> None:
             legacy_worker.dingtalk.set_channel(channel.number)

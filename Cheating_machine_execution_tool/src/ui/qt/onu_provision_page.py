@@ -10,11 +10,11 @@ from PySide6.QtWidgets import (
 
 from src.models.onu_registration_models import C300CleanupCandidate
 from src.services.qt_onu_registration import BUSINESS_FIELDS
-from src.ui.qt.column_widths import resizable_columns
+from src.ui.qt.column_widths import CenteredCellCheckBox, resizable_columns
 from src.ui.qt.theme import button, label
 
 
-class _TargetCheckBox(QCheckBox):
+class _TargetCheckBox(CenteredCellCheckBox):
     def __init__(self, table, row):
         super().__init__()
         self._table = table
@@ -212,6 +212,7 @@ class OnuProvisionPage(QWidget):
             selected.toggled.connect(lambda checked, onu=target: self._select(checked, onu))
             number = self._number(0)
             number.setSpecialValueText('自动')
+            number.setAlignment(Qt.AlignmentFlag.AlignCenter)
             if row == 0:
                 header = self.table.verticalHeader()
                 # Leave room for the themed editor and the table grid line.

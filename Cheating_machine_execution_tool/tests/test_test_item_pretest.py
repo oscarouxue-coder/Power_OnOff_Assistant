@@ -108,6 +108,74 @@ class PretestServiceTests(unittest.TestCase):
         self.assertEqual((result.passed, result.unchecked), (0, 1))
         self.assertEqual(logs[-1][1], "warning")
 
+    def test_new_checks_share_verdict_and_record_rule_and_reply_once(self):
+        items = (dict(name='first', command='check idle', enabled=True, attempts=9,
+                      conditions=[dict(rule='not_contains', expected='Busy')]),
+                 dict(name='second', command='check ready', enabled=True, attempts=9,
+                      conditions=[dict(rule='equal', expected='Ready')]))
+        req = service.prepare_pretest_request([channel()], OrderConfig(0, []),
+            TelnetSettings(password='test-password', timeout=3), command_checks=items)
+        session = Session({'check idle': 'check idle\n# ', 'check ready': 'check ready\nReady\n# '})
+        result, logs, _, _ = self.run_request(req, [session])
+        self.assertEqual(session.sent[-2:], ['check idle', 'check ready'])
+        self.assertEqual((result.passed, result.failed, result.executed), (1, 1, 2))
+        transcript = '\n'.join(line for line, _ in logs)
+        self.assertIn("判断规则：等于 'Ready'", transcript)
+        self.assertIn('下发命令：check ready', transcript)
+        self.assertIn('回显 | Ready', transcript)
+        self.assertIn('失败：回显为空', transcript)
+
+    def test_scoped_checks_count_only_applicable_pairs_and_do_not_login_to_other_duts(self):
+        item = dict(name='scope', command='check ready', enabled=True, attempts=9, dut_ids=['dut-a'],
+                    conditions=[dict(rule='contains', expected='OK')])
+        options = dict(command_checks=(item,), dut_channels={'dut-a': 7})
+        order, telnet = OrderConfig(0, []), TelnetSettings(password='test-password', timeout=3)
+        with self.assertRaisesRegex(ValueError, '没有适用'):
+            service.prepare_pretest_request([channel(1)], order, telnet, **options)
+        request = service.prepare_pretest_request([channel(1), channel(7)], order, telnet, **options)
+        session = Session()
+        result, logs, factory, network = self.run_request(request, [session])
+        self.assertEqual((result.total, result.executed, result.passed), (1, 1, 1))
+        self.assertEqual(session.sent.count('check ready'), 1)
+        self.assertEqual(factory.call_args.kwargs['bind_ip'], channel(7).network_card_ip)
+        network.assert_called_once()
+        self.assertTrue(any('channel_1' in line and '跳过' in line for line, _ in logs))
+
+    def test_eight_duts_check_ssid_and_voice_with_their_own_frozen_values(self):
+        from src.models.command_checks import validate_item
+        from src.services.qt_pretest import _review_targets
+
+        channels = [channel(number) for number in range(1, 9)]
+        mapping = {f'id-{number}': 9 - number for number in range(1, 9)}
+        commands = {
+            'read ssid': [f'Lab_{number:02d}' for number in range(1, 9)],
+            'read number': ['00123', '+86123', '00456', '+86456', '00789', '+86789', '00011', '+86011'],
+        }
+        items = tuple(validate_item(dict(name=command, command=command, enabled=True, attempts=5,
+            conditions=[dict(rule='equal')], dut_ids=list(mapping),
+            expected_by_dut={key: [value] for key, value in zip(mapping, values)}))
+            for command, values in commands.items())
+        req = service.prepare_pretest_request(channels, OrderConfig(0, []),
+            TelnetSettings(password='test-password', timeout=3), command_checks=items, dut_channels=mapping)
+        targets = _review_targets(req)
+        self.assertEqual([row['command_count'] for row in targets], [2] * 8)
+        self.assertIn("等于 'Lab_08'", targets[0]['expectations'])
+        self.assertIn("等于 '+86011'", targets[0]['expectations'])
+        self.assertNotIn('Lab_01', targets[0]['expectations'])
+
+        items[0]['expected_by_dut']['id-8'] = ['changed after review']
+        sessions = [Session({command: f'{values[index]}\n#' for command, values in commands.items()})
+                    for index in (7, 6, 5, 4, 3, 2, 0, 1)]
+        result, logs, factory, _ = self.run_request(req, sessions)
+        self.assertEqual((result.total, result.executed, result.passed, result.failed), (16, 16, 12, 4))
+        self.assertEqual(factory.call_count, 8)
+        for session in sessions:
+            self.assertEqual(session.sent[-2:], list(commands))
+        transcript = '\n'.join(line for line, _ in logs if '[channel_8/' in line)
+        self.assertIn("判断规则：等于 '00123'", transcript)
+        self.assertIn('回显 | +86123', transcript)
+        self.assertIn('失败：期望不匹配', transcript)
+
     def test_post_login_command_precedes_pretest_and_does_not_count_as_test(self):
         req = request()
         req.telnet.login_success_flag = ">"

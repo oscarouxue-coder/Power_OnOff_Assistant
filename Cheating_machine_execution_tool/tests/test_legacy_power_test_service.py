@@ -889,6 +889,53 @@ class LegacyPowerTestServiceTests(unittest.TestCase):
         with self.assertRaises(queue.Empty):
             message_queue.get_nowait()
 
+    def test_result_file_timestamp_mode_prefixes_each_non_empty_line(self) -> None:
+        message_queue = queue.Queue()
+        payload = b"alpha\nbeta\n\n2026-08-08 15:37:41.904434: existing\n20260808153742 : compact\n"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            results_dir = Path(temp_dir) / "test_results" / "device_9"
+            results_dir.mkdir(parents=True)
+            result_path = results_dir / "device_9_command_results_20260808.log"
+            restore = service_module._install_legacy_result_log_forwarder(
+                message_queue, timestamp_lines=True
+            )
+            try:
+                with open(result_path, "wb", buffering=0) as result_file:
+                    midpoint = len(payload) // 2
+                    result_file.write(payload[:midpoint])
+                    result_file.write(payload[midpoint:])
+            finally:
+                restore()
+
+            lines = result_path.read_text(encoding="utf-8").splitlines()
+
+        self.assertRegex(lines[0], r"^\d{4}-\d{2}-\d{2}-\d{2}:\d{2}:\d{2} alpha$")
+        self.assertRegex(lines[1], r"^\d{4}-\d{2}-\d{2}-\d{2}:\d{2}:\d{2} beta$")
+        self.assertEqual(lines[2], "")
+        self.assertEqual(lines[3], "2026-08-08 15:37:41.904434: existing")
+        self.assertEqual(lines[4], "20260808153742 : compact")
+
+    def test_result_file_timestamp_mode_flushes_unterminated_line(self) -> None:
+        message_queue = queue.Queue()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            results_dir = Path(temp_dir) / "test_results" / "device_9"
+            results_dir.mkdir(parents=True)
+            result_path = results_dir / "device_9_command_results_20260808.log"
+            restore = service_module._install_legacy_result_log_forwarder(
+                message_queue, timestamp_lines=True
+            )
+            try:
+                with open(result_path, "wb", buffering=0) as result_file:
+                    result_file.write(b"tail without newline")
+            finally:
+                restore()
+
+            content = result_path.read_text(encoding="utf-8")
+
+        self.assertRegex(content, r"^\d{4}-\d{2}-\d{2}-\d{2}:\d{2}:\d{2} tail without newline$")
+
     def test_result_file_forwarder_ignores_unrelated_binary_files(self) -> None:
         message_queue = queue.Queue()
 

@@ -15,11 +15,16 @@ from test_ai_debug import TARGET
 from line_check_assistant.test_item_config_store import TelnetSettings
 from src.models.ai_permissions import FULL
 from src.models.ai_actions import ActionAssessment
-from src.models.capabilities import CapabilityAuthority, fingerprint
+from src.models.capabilities import CapabilityAuthority, CapabilityError, fingerprint
 from src.services.ai_capability_adapter import AiCapabilityAdapter
-from src.services.ai_version_query_service import version_route, version_selection
+from src.services.ai_version_query_service import feishu_version_result, version_route, version_selection
 from src.services.capability_service import CapabilityService
 from src.services.device_project_info_service import DeviceProjectInfo
+from src.models.feishu_remote import FeishuMessage
+from src.services.feishu_remote_service import FeishuRemoteService
+from src.services.feishu_remote_store import FeishuConfigStore
+from test_ai_core import FakeCipher
+from test_feishu_remote import configured, incoming, post_text
 
 MODULE = "src.services.capability_device_services."
 
@@ -29,6 +34,8 @@ class VersionRouteTests(unittest.TestCase):
 
     def test_clear_requests_skip_model_and_preserve_order(self):
         examples = {"当前3台样机的系统软件版本分别是？": [1, 2, 3],
+                    "3 台 DUT 的软件版本都查询一下": [1, 2, 3],
+                    "三台 DUT 的版本分别查一下": [1, 2, 3],
                     "顺序查询一下当前3台样机的系统软件版本": [1, 2, 3],
                     "查询一下通道1样机的系统软件版本": [1],
                     "查询通道1的版本": [1],
@@ -47,7 +54,8 @@ class VersionRouteTests(unittest.TestCase):
                 self.assertEqual(version_route(text, None, self.targets)["workflow"], "business")
 
     def test_ambiguous_counts_invalid_duplicates_and_missing_targets_clarify(self):
-        for text in ("查询2台样机版本", "查询通道4版本", "查询CH04版本", "查询 DUT17 的版本", "查询 DUT04 的版本", "查询通道1、1版本", "查询版本"):
+        for text in ("查询2台样机版本", "8 台 DUT 的软件版本都查询一下", "查询通道4版本", "查询CH04版本",
+                     "查询 DUT17 的版本", "查询 DUT04 的版本", "查询通道1、1版本", "查询版本"):
             with self.subTest(text=text):
                 self.assertEqual(version_route(text, None, self.targets)["intent"], "clarify")
         self.assertEqual(version_route("查询所有设备版本", None, ())["intent"], "clarify")
@@ -82,6 +90,20 @@ class VersionRouteTests(unittest.TestCase):
         self.assertIsNone(version_route("查询版本", current, self.targets, fresh=True))
         current = dict(scope="batch", batch_targets=[asdict(t) for t in self.targets[1:]])
         self.assertEqual(version_selection("查询软件版本", current, self.targets)[0], [2, 3])
+
+    def test_feishu_result_groups_outcomes_and_requires_two_current_versions_to_compare(self):
+        result = feishu_version_result([
+            dict(channel="channel_1", status="succeeded", software_version="S1"),
+            dict(channel="channel_2", status="failed", error="登录超时"),
+            dict(channel="channel_3", status="not_executed", error="授权已变化"),
+            dict(channel="channel_4", status="not_executed", error="授权已变化"),
+            dict(channel="channel_5", status="unknown"),
+        ])
+        self.assertIn("1/5", result)
+        self.assertIn("DUT02：查询失败（登录超时）", result)
+        self.assertIn("DUT03–DUT04：未执行（授权已变化）", result)
+        self.assertIn("DUT05：结果待核实", result)
+        self.assertNotIn("一致", result)
 
 
 class VersionQueryTests(unittest.TestCase):
@@ -126,6 +148,84 @@ class VersionQueryTests(unittest.TestCase):
 
     def record(self, identifier):
         return self.store.chat(identifier)["version_query"]
+
+    def test_feishu_group_and_p2p_publish_one_current_receipt_for_eight_duts(self):
+        self.targets = tuple(replace(TARGET, channel=n, port="COM" + str(n), bind_ip=f"192.168.1.{20+n}")
+                             for n in range(1, 9))
+        self.diag.configure(self.profile, self.targets)
+        template = self.snapshot["channels"][0]
+        self.snapshot["channels"] = [
+            dict(template, section=f"channel_{n}", vlan_name=f"vlan{20+n}",
+                 adapter_alias=f"vlan{20+n}", serial_port=t.port, network_card_ip=t.bind_ip)
+            for n, t in enumerate(self.targets, 1)]
+        root = Path(self.temp.name)
+        config = FeishuConfigStore(root, directory=root / "remote", cipher=FakeCipher())
+        config.save(configured(config, group_enabled=True, p2p_enabled=True))
+        project = root / "test_project_config.ini"
+        project.write_text("[project_info]\nproject_name=项目A\n", encoding="utf-8")
+        remote = FeishuRemoteService(self.service, config, project, api_factory=Mock(), autostart=False)
+        self.addCleanup(remote.close)
+        # The real Qt direct router also checks configuration/business intents before version routing.
+        self.service.remote_configuration_reply = Mock()
+        self.service.direct_authority = Mock(return_value=True)
+        self.capabilities.project_context = SimpleNamespace(identity=SimpleNamespace(project_id="feishu-test"))
+        self.service.execution = SimpleNamespace(_binding=lambda: "saved-project")
+        group = FeishuMessage.parse(incoming(), "cli_app1", "bot1")
+        direct = replace(group, chat_type="p2p", group="direct1")
+        received = []
+
+        def ask(message, text):
+            received.append(text)
+            remote._dispatch(replace(message, id=f"message-{len(received)}", text=text,
+                                     generation=remote.generations[message.chat_type]))
+            self.service.jobs.join()
+            remote._publish()
+            remote._publish()
+            posts = []
+            while not remote.outbox.empty():
+                target, post, _ = remote.outbox.get_nowait()
+                self.assertEqual((target.chat_type, target.group), (message.chat_type, message.group))
+                posts.append(post_text(post))
+            return posts
+
+        question = "8 台 DUT 的软件版本都查询一下"
+        # Old result from a separate DUT01 job which must not affect later outcome counts.
+        with patch(MODULE + "query_device_project_info", return_value=DeviceProjectInfo("OLD-S13", "OLD-T13", "old time")):
+            historical = ask(group, "查询 DUT01 的版本")
+            self.assertTrue(any("OLD-S13" in post for post in historical), historical)
+        with patch(MODULE + "query_device_project_info", side_effect=self.device):
+            wrong = ask(group, "7 台 DUT 的软件版本都查询一下")
+            self.assertEqual(len(wrong), 1)
+            self.assertIn("请重新发送版本查询", wrong[0])
+            with patch.object(self.service.capabilities, "execute",
+                              side_effect=CapabilityError("target_out_of_scope", "目标超出本次已授权设备范围")):
+                refused = ask(group, question)
+            self.assertEqual(refused, ["版本查询未执行。\n目标超出本次已授权设备范围"])
+            self.assertFalse(self.seen)
+            success = ask(group, question)
+            self.assertEqual(len(success), 1)
+            self.assertIn("8/8", success[0])
+            self.assertIn("软件版本存在差异", success[0])
+            self.assertNotIn("OLD-S13", success[0])
+            again = ask(group, question)
+            self.assertEqual(again, success)
+            self.assertEqual(len(self.seen), 16)
+
+        def match_and_change(request, emit):
+            self.seen.append(request.bind_ip)
+            if request.bind_ip == self.targets[0].bind_ip:
+                raise RuntimeError("登录超时：模拟")
+            self.snapshot["channels"][2]["network_card_ip"] = "192.168.1.99"
+            return DeviceProjectInfo("S22", "T22", "2026-11-02 06:26:19 UTC")
+
+        with patch(MODULE + "query_device_project_info", side_effect=match_and_change):
+            partial = ask(direct, question)
+        self.assertEqual(len(partial), 1)
+        self.assertIn("1/8", partial[0])
+        self.assertIn("DUT01：查询失败", partial[0])
+        self.assertIn("DUT02：软件版本 S22，内部版本 T22，ONU 编译时间 2026-11-02 06:26:19 UTC", partial[0])
+        self.assertIn("DUT03–DUT08：未执行", partial[0])
+        self.assertNotIn("OLD-S13", partial[0])
 
     def test_three_same_ip_devices_one_job_and_only_one_model_explanation(self):
         with patch(MODULE+"query_device_project_info", side_effect=self.device):

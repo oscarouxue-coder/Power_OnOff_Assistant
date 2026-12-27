@@ -550,7 +550,7 @@ class ProjectWizardTests(unittest.TestCase):
         self.assertIn('尚无运行', detail.test_type_panel.title.text())
         self.assertNotIn('监测时长', detail.test_type_panel.title.text())
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as confirm, \
-                patch.object(QMessageBox, 'warning') as warning:
+                patch.object(self.controller.blocker_review.warnings, 'enqueue') as warning:
             detail.start_button.click()
             self.wait_for(lambda: confirm.called)
             self.assertIn('持续供电业务老化', confirm.call_args.args[2])
@@ -706,6 +706,7 @@ class ProjectWizardTests(unittest.TestCase):
     def test_creation_optional_pages_preserve_inputs_and_commit_first_revision(self):
         from src.services.project_profile_store import configured_power_cycles, read_project_profile
         from src.services.qt_channel_configuration import channel_environment
+        from src.services.property_consistency_config import load_property_settings
 
         # An isolated, valid runtime template for the shared six-tab editor.
         config = self.root / 'fixture-source/Auto_power_on_off_tool/config/config.ini'
@@ -748,6 +749,17 @@ class ProjectWizardTests(unittest.TestCase):
         self.assertFalse(dialog.power_editor.pretest_button.isVisibleTo(dialog.power_editor))
         cycles = dialog.power_editor.fields['runtime']['number_of_tests']
         cycles.setText('17')
+        dialog.power_editor.tabs.setCurrentIndex(1)
+        page = dialog.power_editor.test_items_page
+        page.add_item_button.click()
+        item = page.editor
+        self.assertEqual(item.retry_count.value(), 5)
+        item.retry_count.setValue(8)
+        item.name.setText('向导命令')
+        item.command.setText('echo ready')
+        item.conditions[0][2].setPlainText('ready')
+        item._save()
+        self.wait_for(lambda: page.editor is None)
         dialog.save_draft.click()
         self.wait_for(lambda: not dialog.busy)
         dialog.reject()
@@ -756,6 +768,7 @@ class ProjectWizardTests(unittest.TestCase):
         dialog = self.controller.project_wizard.dialog
         self.assertEqual(dialog.pages.currentIndex(), 2)
         self.assertEqual(dialog.power_editor.fields['runtime']['number_of_tests'].text(), '17')
+        self.assertEqual(dialog.power_editor.test_items_page.retry_count, 8)
         dialog.skip.click()
         self.assertIn('测试循环次数  9', dialog.review.toPlainText())
         self.assertIn('已跳过', dialog.steps[2].text())
@@ -781,6 +794,7 @@ class ProjectWizardTests(unittest.TestCase):
         project = self.controller.adapter._service.projects.opened[self.window.selected_project]
         saved = project.saved_root / 'Auto_power_on_off_tool/config'
         self.assertEqual(configured_power_cycles(saved), 17)
+        self.assertEqual(load_property_settings(saved)['retry_count'], 8)
         dut = read_project_profile(saved)['duts'][0]
         self.assertEqual((dut['channel'], dut['label']), (1, '台架 A'))
         self.assertEqual(len(list((project.root / 'revisions').iterdir())), 1)
@@ -844,7 +858,7 @@ class ProjectWizardTests(unittest.TestCase):
         choice.setCurrentIndex(choice.findData(7))
         evidence = context.history / 'preparation.sqlite3'
         evidence.write_bytes(b'legacy history')
-        with patch.object(QMessageBox, 'warning') as warning:
+        with patch.object(self.controller.blocker_review.warnings, 'enqueue') as warning:
             dialog.save_button.click()
             self.wait_for(lambda: dialog.save_review is not None or warning.called)
             self.assertFalse(warning.called, dialog.feedback.text())

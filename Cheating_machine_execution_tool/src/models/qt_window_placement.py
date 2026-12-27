@@ -1,6 +1,6 @@
 """Window size and optional outer position, independent of either widget toolkit."""
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 
 DUT_STATUS_FEATURES = ('telnet', 'wan', 'wifi_2g', 'wifi_5g', 'wifi_6g', 'voice', 'tr069')
@@ -24,3 +24,4 @@ class WindowPlacement:
     x: Optional[int] = None
     y: Optional[int] = None
     legacy: bool = False
+    reference_size: Optional[Tuple[int, int]] = None

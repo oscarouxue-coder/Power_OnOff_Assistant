@@ -272,6 +272,9 @@ QWidget#ConfigurationPage {{ background: {SURFACE}; }}
 QWidget#ConfigurationViewport {{ background: {BACKGROUND}; }}
 QWidget#SystemHealthDetails {{ background: {SURFACE}; }}
 QTableView {{ background: {SURFACE}; border: 1px solid {BORDER}; gridline-color: {BORDER}; selection-background-color: {V13_PALETTE.selected_background}; selection-color: {TEXT}; }}
+QListWidget::item:enabled:selected, QTreeWidget::item:enabled:selected {{
+    background: {V13_PALETTE.selected_background}; color: {TEXT};
+}}
 QListWidget::item:focus, QTreeView::item:focus, QTableView::item:focus {{ outline: none; border: none; }}
 QHeaderView::section {{ background: #EEF4F6; color: #41576A; border: none; border-bottom: 1px solid {BORDER}; padding: 7px; }}
 QPlainTextEdit {{ background: #FAFCFE; border: 1px solid {BORDER}; border-radius: 4px; padding: 4px; }}

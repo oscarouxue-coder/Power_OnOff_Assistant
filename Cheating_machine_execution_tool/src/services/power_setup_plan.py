@@ -8,12 +8,12 @@ from src.utils.ai_redaction import DiagnosticRedactor
 
 DOMAINS = {
     'telnet': 'Telnet：完整挂测或仅上下电、开启方式、端口、超时、免密、提示符及登录后命令',
-    'order': '测试项：每轮命令顺序、期望及排除片段、尝试次数和全局重试间隔',
+    'order': '测试项：全局重试间隔与已启用的命令检测项数量，添加或修改命令检测请使用本机窗口',
     'connect_wifi': 'WiFi：启用、ONU 方案、网卡、频段或合一、认证、无线 Ping 及目标',
     'project_info': '项目信息：项目名称和三项版本基准（软件、内部软件、编译时间）',
     'runtime': '开关机运行参数：通信方式、轮次、启动等待、断电间隔和命令等待',
     'push': '消息推送：重试和最终失败分别是否启用、送达途径和接收群',
-    'property_consistency': '属性一致性：是否启用、检测项与 DUT、基准、比较规则及异常处理',
+    'property_consistency': '属性一致性：逐项启用、适用 DUT、挂测前采集基准及异常处理',
 }
 STEPS = {'upgrade': '升级', 'parameters': '写参', 'dut': 'DUT 配置', 'onu': 'ONU 注册上线'}
 ROW_FIELDS = {'number', 'enabled', 'vlan_name', 'serial_port', 'power_com', 'power_channel'}

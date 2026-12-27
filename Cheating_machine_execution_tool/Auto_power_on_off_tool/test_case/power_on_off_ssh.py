@@ -222,7 +222,8 @@ class PowerOnOffSsh(QThread):
                     return False
             gateway_ip = match_gateway_ip.search(self.url).group()
             self.logger.info(gateway_ip)
-            order_ = self.cf.read_config_file('./config/' + (self.config_file_path),
+            check_commands = getattr(self, 'check_commands', None)
+            order_ = {} if check_commands else self.cf.read_config_file('./config/' + (self.config_file_path),
                                               'order')  # 返回所有命令的键值对
             while True:
                 observe_property = getattr(self, 'property_window', None)
@@ -255,6 +256,22 @@ class PowerOnOffSsh(QThread):
 
                         time.sleep(self.startup_time)
                         # time.sleep(create_float_num(3))
+                        property_check = getattr(self, 'property_check', None)
+                        if property_check:
+                            property_result = property_check(power_num, property_cycle)
+                            if property_result is None:
+                                return None
+                            if not property_result:
+                                detail = (f'{datetime.datetime.now()}: 通道{power_num}下挂的设备在第{times}轮'
+                                          '属性一致性检测失败，跳过 Ping 和业务状态检查并结束本通道挂测\n')
+                                file.write(detail.encode())
+                                self.run_status_list[power_num - 1] = 0
+                                self.show_signal_error[str].emit(detail.strip())
+                                self.logger.error(detail.strip())
+                                return False
+                            detail = (f'{datetime.datetime.now()}: 通道{power_num}下挂的设备在第{times}轮'
+                                      '属性一致性检测成功\n')
+                            file.write(detail.encode())
                         result = self.cmd_ping.cmd_ping_gen7(network_card_ip, gateway_ip, file)
                         if result:
                             print(order_)
@@ -293,6 +310,20 @@ class PowerOnOffSsh(QThread):
                                 self.show_signal_error[str].emit(f'通道 {power_num} 登录ssh 失败')
                                 return False
                             else:
+                                if check_commands is not None:
+                                    try:
+                                        failed = check_commands(ssh, file, power_num, times,
+                                                                lambda: not self.flag)
+                                    except Exception:
+                                        ssh.close()
+                                        raise
+                                    if failed is None or failed:
+                                        ssh.close()
+                                        if failed is None:
+                                            return None
+                                        self.check_status_code(power_num, failed['command'], failed['attempts'])
+                                        file.write(f'{datetime.datetime.now()}: 通道{power_num}下挂的设备在第{times}次测试时失败\n'.encode())
+                                        return False
                                 for key, value in order_.items():
                                     if 'wait_time' in key and 'retry_times' not in key:
                                         list1 = key.rsplit(' ', maxsplit=1)

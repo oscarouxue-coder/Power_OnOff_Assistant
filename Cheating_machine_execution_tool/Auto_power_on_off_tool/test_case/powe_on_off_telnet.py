@@ -510,10 +510,11 @@ class PowerOnOffTelnet(QThread):
             gateway_ip = match_gateway_ip.search(self.url).group()
             self.logger.info(gateway_ip)
             count_pcie_error = 0
-            order_ = self.cf.read_config_file('./config/' + (self.config_file_path),
+            check_commands = getattr(self, 'check_commands', None)
+            order_ = {} if check_commands else self.cf.read_config_file('./config/' + (self.config_file_path),
                                               'order')  # 返回所有命令的键值对
 
-            if 'NME5410_T' in self.config_file_path:
+            if check_commands is None and 'NME5410_T' in self.config_file_path:
                 self.mac_data = str(67 + power_num)
                 self.pramer_data = {f'ppctl set LAN_BASE_MAC_ADDRESS="B0:B3:69:24:{self.mac_data}:50"': '',
                                     f'ppctl set WIFI_MAC_24G="B0:B3:69:24:{self.mac_data}:54"': '',
@@ -580,6 +581,23 @@ class PowerOnOffTelnet(QThread):
                             self.show_signal[str].emit(
                                 f'通道 {power_num} 发送手动停止的信号')
                             return None
+
+                        property_check = getattr(self, 'property_check', None)
+                        if property_check:
+                            property_result = property_check(power_num, property_cycle)
+                            if property_result is None:
+                                return None
+                            if not property_result:
+                                detail = (f'{datetime.datetime.now()}: 通道{power_num}下挂的设备在第{times}轮'
+                                          '属性一致性检测失败，跳过 Ping 和业务状态检查并结束本通道挂测\n')
+                                f.write(detail.encode())
+                                self.run_status_list[power_num - 1] = 0
+                                self.show_signal_error[str].emit(detail.strip())
+                                self.logger.error(detail.strip())
+                                return False
+                            detail = (f'{datetime.datetime.now()}: 通道{power_num}下挂的设备在第{times}轮'
+                                      '属性一致性检测成功\n')
+                            f.write(detail.encode())
 
                         if self.only_power_off_on:
                             if observe_property:
@@ -648,12 +666,26 @@ class PowerOnOffTelnet(QThread):
                             if result is False:
                                 return False
                             else:
+                                if check_commands is not None:
+                                    try:
+                                        failed = check_commands(tel, f, power_num, times,
+                                            lambda: self.get_current_flag(power_num) == 0,
+                                            reconnect=lambda: self.login_telnet_loop(tel, network_card_ip, power_num, f))
+                                    finally:
+                                        tel.logout_host()
+                                    if failed is None:
+                                        return None
+                                    if failed:
+                                        self.check_status_code(power_num, failed['command'], f, failed['attempts'])
+                                        f.write(f'{datetime.datetime.now()}: 通道{power_num}下挂的设备在第{times}次测试时失败\n'.encode())
+                                        return False
                                 # 先退出登录
-                                tel.logout_host()
+                                else:
+                                    tel.logout_host()
                                 # 执行命令
                                 # 循环执行指令，特殊场景
                                 loop_times = 0
-                                while True:
+                                while check_commands is None:
                                     if "NP6541_stress_test_config" in self.config_file_path:
                                         loop_times += 1
                                         timestamp = time.strftime('%Y-%m-%d-%H:%M:%S', time.localtime(time.time()))

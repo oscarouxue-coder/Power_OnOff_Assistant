@@ -1,5 +1,8 @@
 """多样机任务的阶段校验与真实结果投影，不从模型正文推断成功。"""
 from dataclasses import dataclass
+from itertools import groupby
+
+from src.models.ai_session_scope import dut_label
 
 
 READ_ONLY_TOOLS = frozenset(("ask_user", "read_test_evidence", "read_pc_environment",
@@ -8,6 +11,18 @@ READ_ONLY_TOOLS = frozenset(("ask_user", "read_test_evidence", "read_pc_environm
 LABELS = {"pending": "未执行", "completed": "已取得证据", "reachable": "Ping可达",
           "unreachable": "Ping不通", "failed": "检查/执行失败", "unknown": "结果待核实",
           "waiting": "等待回复", "stopped": "已停止", "skipped": "跳过"}
+
+
+def grouped_dut_labels(channels):
+    channels = tuple(channels)
+    if any(channel is None for channel in channels):
+        return "本机电脑"
+    labels = [dut_label(channel) for channel in channels]
+    groups = []
+    for _, run in groupby(enumerate(labels), lambda pair: int(pair[1][3:]) - pair[0]):
+        consecutive = [label for _, label in run]
+        groups.append(consecutive[0] if len(consecutive) == 1 else f"{consecutive[0]}–{consecutive[-1]}")
+    return "、".join(groups)
 
 
 @dataclass(frozen=True)

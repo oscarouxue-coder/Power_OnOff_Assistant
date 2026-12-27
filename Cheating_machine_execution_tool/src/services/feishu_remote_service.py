@@ -24,10 +24,34 @@ from src.services.feishu_remote_store import FeishuMailbox
 from src.services.message_push_config_service import load_push_project_name
 
 
+FEISHU_REACTION_EMOJI_TYPES = (
+    "OK", "THUMBSUP", "THANKS", "MUSCLE", "FINGERHEART", "APPLAUSE", "FISTBUMP", "JIAYI", "DONE",
+    "SMILE", "BLUSH", "LAUGH", "SMIRK", "LOL", "FACEPALM", "LOVE", "WINK", "PROUD", "WITTY", "SMART",
+    "SCOWL", "THINKING", "SOB", "CRY", "ERROR", "NOSEPICK", "HAUGHTY", "SLAP", "SPITBLOOD", "TOASTED",
+    "GLANCE", "DULL", "INNOCENTSMILE", "JOYFUL", "WOW", "TRICK", "YEAH", "ENOUGH", "TEARS", "EMBARRASSED",
+    "KISS", "SMOOCH", "DROOL", "OBSESSED", "MONEY", "TEASE", "SHOWOFF", "COMFORT", "CLAP", "PRAISE",
+    "STRIVE", "XBLUSH", "SILENT", "WAVE", "WHAT", "FROWN", "SHY", "DIZZY", "LOOKDOWN", "CHUCKLE", "WAIL",
+    "CRAZY", "WHIMPER", "HUG", "BLUBBER", "WRONGED", "HUSKY", "SHHH", "SMUG", "ANGRY", "HAMMER", "SHOCKED",
+    "TERROR", "PETRIFIED", "SKULL", "SWEAT", "SPEECHLESS", "SLEEP", "DROWSY", "YAWN", "SICK", "PUKE",
+    "BETRAYED", "HEADSET", "EatingFood", "MeMeMe", "Sigh", "Typing", "Lemon", "Get", "LGTM", "OnIt",
+    "OneSecond", "VRHeadset", "YouAreTheBest", "SALUTE", "SHAKE", "HIGHFIVE", "UPPERLEFT", "ThumbsDown",
+    "SLIGHT", "TONGUE", "EYESCLOSED", "RoarForYou", "CALF", "BEAR", "BULL", "RAINBOWPUKE", "ROSE", "HEART",
+    "PARTY", "LIPS", "BEER", "CAKE", "GIFT", "CUCUMBER", "Drumstick", "Pepper", "CANDIEDHAWS", "BubbleTea",
+    "Coffee", "Yes", "No", "OKR", "CheckMark", "CrossMark", "MinusOne", "Hundred", "AWESOMEN", "Pin", "Alarm",
+    "Loudspeaker", "Trophy", "Fire", "BOMB", "Music", "XmasTree", "Snowman", "XmasHat", "FIREWORKS", "2022",
+    "REDPACKET", "FORTUNE", "LUCK", "FIRECRACKER", "StickyRiceBalls", "HEARTBROKEN", "POOP",
+    "StatusFlashOfInspiration", "18X", "CLEAVER", "Soccer", "Basketball", "GeneralDoNotDisturb",
+    "Status_PrivateMessage", "GeneralInMeetingBusy", "StatusReading", "StatusInFlight", "GeneralBusinessTrip",
+    "GeneralWorkFromHome", "StatusEnjoyLife", "GeneralTravellingCar", "StatusBus", "GeneralSun", "GeneralMoonRest",
+    "MoonRabbit", "Mooncake", "JubilantRabbit", "TV", "Movie", "Pumpkin", "BeamingFace", "Delighted", "ColdSweat",
+    "FullMoonFace", "Partying", "GoGoGo", "ThanksFace", "SaluteFace", "Shrug", "ClownFace", "HappyDragon",
+)
+
+
 class FeishuRemoteService:
     def __init__(self, conversation, config_store, project_path, *, transport_factory=FeishuStream,
                  lease_factory=FeishuInstanceLease, api_factory=FeishuApi, clock=time.monotonic,
-                 autostart=True, send_interval=.35, project_guarded=False):
+                 autostart=True, send_interval=.35, project_guarded=False, reaction_picker=None):
         self.conversation, self.store = conversation, conversation.store
         self.config_store, self.project_path = config_store, Path(project_path)
         self.config = config_store.load()
@@ -45,14 +69,18 @@ class FeishuRemoteService:
         self.generations = dict(group=0, p2p=0)
         self.stop_event = threading.Event()
         self.outbox = queue.Queue(maxsize=128)
+        self.reaction_outbox = queue.Queue(maxsize=256)
+        self.reaction_picker = reaction_picker or secrets.choice
         self.updates = conversation.subscribe()
         self.reply_streams = ReplyStreamService(self.mailbox, self._stream_card, self._stream_allowed,
             self._sanitize, self._send_stream_final, self.emit, clock=self.clock)
         self.worker = threading.Thread(target=self._loop, name="feishu-ai", daemon=True)
         self.sender_thread = threading.Thread(target=self._send_loop, name="feishu-reply", daemon=True)
+        self.reaction_thread = threading.Thread(target=self._reaction_loop, name="feishu-reaction", daemon=True)
         if autostart:
             self.worker.start()
             self.sender_thread.start()
+            self.reaction_thread.start()
 
     def emit(self, text):
         self.conversation.emit("[飞书接入] " + text)
@@ -241,6 +269,13 @@ class FeishuRemoteService:
                 self.config = config
             message = replace(message, generation=self.generations[message.chat_type])
             if self.mailbox.admit(message):
+                try:
+                    emoji_type = self.reaction_picker(FEISHU_REACTION_EMOJI_TYPES)
+                    self.reaction_outbox.put_nowait((message, emoji_type))
+                except queue.Full:
+                    self.emit("飞书表情回复队列已满，未发送表情；消息仍继续处理")
+                except Exception as exc:
+                    self.emit(f"飞书表情选择失败（{type(exc).__name__}），消息仍继续处理")
                 self.emit("已接收" + ("群聊" if message.chat_type == "group" else "单聊") + "消息 " + message.id[:12])
 
     @staticmethod
@@ -373,9 +408,13 @@ class FeishuRemoteService:
             messages = self.store.chat_items(identifier)
             for index in range(cursor, len(messages)):
                 item = messages[index]
-                text = str(item.get("text", ""))
+                text = str(item.get("feishu_text") or item.get("text", ""))
+                kind = item.get("kind") or ""
                 # 待批准详情由下面的不可变操作记录生成，替换桌面按钮指引。
-                if item.get("role") == "assistant" and item.get("reply_id"):
+                if session_scope(session) == "batch" and (kind in ("batch_detail", "version_progress")
+                        or kind.startswith("version:") and ":channel:" in kind):
+                    pass  # 批量逐台记录留在本地，由终态回执统一回复。
+                elif item.get("role") == "assistant" and item.get("reply_id"):
                     if not self.reply_streams.offer(identifier, message, item, self._stream_title(message, session),
                                                    self.generations[message.chat_type]):
                         break
@@ -543,6 +582,25 @@ class FeishuRemoteService:
                 self.outbox.task_done()
             self.reply_streams.wait(self.stop_event, self.send_interval)
 
+    def _reaction_loop(self):
+        while not self.stop_event.is_set():
+            try:
+                message, emoji_type = self.reaction_outbox.get(timeout=.2)
+            except queue.Empty:
+                continue
+            try:
+                with self.lock:
+                    allowed = self._allowed(message) and message.generation == self.generations[message.chat_type]
+                if not allowed or not self.authorized_reply(message):
+                    continue
+                self.emit("下发飞书消息表情：POST /open-apis/im/v1/messages/{message_id}/reactions（凭据省略）")
+                self.api.add_reaction(message.id, emoji_type)
+                self.emit(f"飞书消息表情发送成功（{emoji_type}）")
+            except Exception as exc:
+                self.emit(f"飞书消息表情发送失败或结果未知（{type(exc).__name__}），消息继续处理")
+            finally:
+                self.reaction_outbox.task_done()
+
     def begin_close(self):
         self.conversation.router.cancel_platform("feishu")
         if self.stop_event.is_set():
@@ -561,7 +619,7 @@ class FeishuRemoteService:
 
     @property
     def idle(self):
-        return (not self.worker.is_alive() and not self.sender_thread.is_alive()
+        return (not self.worker.is_alive() and not self.sender_thread.is_alive() and not self.reaction_thread.is_alive()
                 and (self.transport is None or self.transport.idle))
 
     def close(self):

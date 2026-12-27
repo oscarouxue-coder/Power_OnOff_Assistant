@@ -568,7 +568,6 @@ class AiChatDialog(QDialog):
                 self.composer_actions.insertWidget(0, self.target_button)
                 self.composer_actions.insertWidget(2, self.permission_choice)
                 self.conversation.layout().insertWidget(2, self.status)
-            self._wide_details = not native
             self._compact_details = False
             self._reflow()
         answering = bool(self.local_evidence_pending or view and view.running)

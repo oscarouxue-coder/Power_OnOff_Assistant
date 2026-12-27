@@ -17,7 +17,7 @@ class PretestReview(QDialog):
         self.setWindowTitle('确认执行预备测试 · ' + payload['project_name'])
         layout = QVBoxLayout(self)
         layout.addWidget(ModuleHeader(self, 'inspect'))
-        layout.addWidget(label(f"共 {payload['command_count']} 条测试命令，每台按顺序逐条执行一次。"))
+        layout.addWidget(label(f"共 {payload['command_count']} 条测试命令，每台只执行各自适用的命令，每条一次。"))
 
         panel = card()
         layout.addWidget(panel, 1)
@@ -51,30 +51,47 @@ class PretestReview(QDialog):
                 rows.addWidget(label(title, 'muted'), 0, col)
         rows.setRowMinimumHeight(0, scaled(27))
         self.checks = {}
+        self.command_counts = {}
+        self.expectation_details = {}
         targets = payload['targets']
         for index, row in enumerate(targets, 1):
+            position = index * 2 - 1
             number = row['number']
+            count = row.get('command_count', payload['command_count'])
+            self.command_counts[number] = count
             highlight = QFrame(content)
             highlight.setStyleSheet(f'background: {V13_PALETTE.selected_background}; border-radius: 5px;')
-            rows.addWidget(highlight, index, 0, 1, 7)
-            check = QCheckBox(dut_label(number))
+            rows.addWidget(highlight, position, 0, 1, 7)
+            check = QCheckBox(f'{dut_label(number)} · {count} 条')
             self.checks[number] = check
             check.setChecked(len(targets) == 1)
             highlight.setVisible(check.isChecked())
             check.toggled.connect(highlight.setVisible)
             check.toggled.connect(self._update_selection)
-            rows.addWidget(check, index, 1, Qt.AlignmentFlag.AlignLeft)
+            rows.addWidget(check, position, 1, Qt.AlignmentFlag.AlignLeft)
             adapter = ElidedCaption()
             adapter.setTextFormat(Qt.TextFormat.PlainText)
             adapter.setText(row['adapter'] or '未配置')
             adapter.setToolTip('<qt>' + escape(adapter.text()) + '</qt>')
-            rows.addWidget(adapter, index, 2)
-            rows.addWidget(label(row['source'] or '未配置'), index, 3)
-            rows.addWidget(label('→', 'muted'), index, 4)
-            rows.addWidget(label(row['destination']), index, 5)
-            rows.setRowMinimumHeight(index, scaled(32))
-        rows.setRowStretch(len(targets) + 1, 1)
+            rows.addWidget(adapter, position, 2)
+            rows.addWidget(label(row['source'] or '未配置'), position, 3)
+            rows.addWidget(label('→', 'muted'), position, 4)
+            rows.addWidget(label(row['destination']), position, 5)
+            rows.setRowMinimumHeight(position, scaled(32))
+            if row.get('expectations'):
+                details = label(row['expectations'])
+                details.setTextFormat(Qt.TextFormat.PlainText)
+                details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                details.setWordWrap(True)
+                details.hide()
+                self.expectation_details[number] = details
+                rows.addWidget(details, position + 1, 1, 1, 5)
+        rows.setRowStretch(2 * len(targets) + 1, 1)
         self.scroll.setWidget(content)
+        self.show_expectations = QCheckBox('显示所选 DUT 的期望值')
+        self.show_expectations.setVisible(bool(self.expectation_details))
+        self.show_expectations.toggled.connect(self._update_selection)
+        body.addWidget(self.show_expectations)
 
         self.post_login = label(payload['post_login'])
         self.post_login.setWordWrap(True)
@@ -114,10 +131,13 @@ class PretestReview(QDialog):
             check.setChecked(checked)
 
     def _update_selection(self):
-        count = len(self.selected_channels())
+        selected = self.selected_channels()
+        count = len(selected)
         self.count.setText(f'已选 {count} / {len(self.checks)} 台')
         self.confirm.setText(f'确认执行（{count} 台）')
-        self.confirm.setEnabled(count > 0)
+        self.confirm.setEnabled(any(self.command_counts[number] for number in selected))
+        for number, details in self.expectation_details.items():
+            details.setVisible(self.show_expectations.isChecked() and number in selected)
 
 
 def review_pretest(parent, payload):

@@ -133,16 +133,18 @@ def run_preview(execution, notice):
         lines.append('每轮 · 开机等待 → 锁源有线 Ping → ' + request.communication_method.upper() + ' 登录 → 已保存测试项')
         if request.communication_method == 'telnet':
             lines.append('按登录配置发送登录后指令 ' + (cfg.telnet.login_after_input_str or '（空）'))
-        for item in cfg.order.items:
-            conditions = ' 且 '.join(('排除 ' if segment.negate else '包含 ') + segment.text for segment in item.expected_segments)
-            lines.append(f'  {item.command} · {conditions or "无期望匹配"} · 尝试 {item.retry_times} 次')
+        from src.services.command_check_service import command_scope_summary, enabled_checks, resolve_command_dut_channels
+        checks = enabled_checks(saved / 'config')
+        mapping = resolve_command_dut_channels(saved / 'config', checks)
+        numbers = (int(row['section'].rsplit('_', 1)[1]) for row in snapshot['channels'] if row['enabled'])
+        lines.append(command_scope_summary(checks, numbers, mapping))
         lines.append(f'全局命令重试间隔 {cfg.order.command_fail_retry_interval_time} 秒')
         if request.communication_method == 'telnet' and request.connect_wifi_enable:
             from src.services.legacy_power_test_service import wifi_request_summary
             lines.append('WiFi · ' + wifi_request_summary(request))
             if request.wireless_ping_enable:
                 lines.append('无线 Ping · ' + request.wireless_ping_target)
-    attributes = load_property_settings(saved / 'config')
+    attributes = load_property_settings(saved / 'config', current_rules=True)
     if attributes['enabled']:
         lines.extend(f"属性 · {item['label']} · {item['template']} / {item['selector']} · "
                      f"{item['comparison']} / {item['baseline_source']}"

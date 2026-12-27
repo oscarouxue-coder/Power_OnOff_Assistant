@@ -238,8 +238,8 @@ class PowerRunOverviewTests(unittest.TestCase):
         self.assertEqual((first.progress, first.elapsed), (None, '01:01:01'))
         self.event(15, channel=2, completed=1)
         restored = show(record)
-        self.assertEqual(restored.progress, 33)
-        self.assertIn('1 / 3', restored.progress_text)
+        self.assertEqual(restored.progress, 50)
+        self.assertIn('3 / 6', restored.progress_text)
         self.assertIsNone(show(dict(owner='another')).progress)
         for run_id in (record['owner'], record['run_id']):
             with self.subTest(run_id=run_id):

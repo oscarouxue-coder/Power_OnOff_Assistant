@@ -663,10 +663,14 @@ class BusinessInputs:
                     from src.services.qt_version_chat_receipts import version_submission
                     notice = version_submission(result, req.arguments['channel_ids'])
                 else:
+                    from src.services.ai_version_query_service import feishu_batch_version
                     versions = self.owner.version_queries
-                    versions._record(identifier, job_id=result['job_id'], channels=req.arguments['channel_ids'], state='waiting')
+                    compact_reply = feishu_batch_version(session)
+                    details = {'summary': 'skipped'} if compact_reply else {}
+                    versions._record(identifier, job_id=result['job_id'], channels=req.arguments['channel_ids'],
+                                     state='waiting', **details)
                     versions._observe(identifier, result['job_id'], req.adapter.authority(identifier))
-                    notice = '本次版本查询已结束。'
+                    notice = '' if compact_reply else '本次版本查询已结束。'
             elif result.get('job_id'):
                 notice = req.adapter.service.registry.get(req.operation).name + '已提交，可在原会话查看任务进度。'
                 if req.source.get('kind') in ('dingtalk', 'feishu'):

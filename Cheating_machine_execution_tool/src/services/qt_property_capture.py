@@ -1,6 +1,7 @@
 """Local operator workflow for confirmed pre-test property baselines."""
 from dataclasses import replace
 from pathlib import Path
+import sqlite3
 import uuid
 
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
@@ -45,12 +46,12 @@ class QtPropertyCapture:
         if revision != self.execution.configuration._revision():
             raise CapabilityError('configuration_changed', '请重新加载并保存检测项配置')
         try:
-            settings, pairs = pretest_pairs(self._directory())
+            settings, pairs = pretest_pairs(self._directory(), current_rules=True)
             load_property_login(self._directory(), settings)
         except (OSError, ValueError) as error:
             raise CapabilityError('configuration_incomplete', str(error)) from None
         if not pairs:
-            raise CapabilityError('configuration_incomplete', '请先启用并保存挂测前手动采集的检测项')
+            raise CapabilityError('configuration_incomplete', '请先启用并保存适用于参测 DUT 的属性检测项')
         numbers = tuple(sorted({target['channel'] for target, _, _ in pairs}))
         binding = self.execution._binding()
         self.execution._verify_nics(numbers, binding)
@@ -66,10 +67,20 @@ class QtPropertyCapture:
             context.stop.checkpoint()
             directory = Path(context.configuration_root) / 'Auto_power_on_off_tool/config'
             rows = capture_baseline_rows(project.identity.project_id, directory, numbers, context.stop,
-                lambda line: context.event('property', line, dispatched=True))
+                lambda line: context.event('property', line, dispatched=True), current_rules=True)
             ok = bool(rows) and all(row['state'] == 'BASELINE_CAPTURED' for row in rows) and not context.stop.is_set()
+            error = ''
+            if ok:
+                try:
+                    PropertyHistory(project.identity.project_id, project.history).clear_for_new_pretest_capture()
+                except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+                    ok = False
+                    error = f'基准采集成功，但清空旧属性记录失败：{exc}'
+                else:
+                    context.event('property', '[属性一致性] 基准采集成功，已清空本项目属性历史和旧挂测前基准',
+                                  dispatched=True)
             return dict(ok=ok, state='stopped' if context.stop.is_set() else 'succeeded' if ok else 'failed',
-                        result=rows, error='' if ok else '基准采集未完成，原基准保留')
+                        result=rows, error=error if error else '' if ok else '基准采集未完成，原基准保留')
 
         self.execution._admission_binding = binding
         try:

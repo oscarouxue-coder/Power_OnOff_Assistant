@@ -166,7 +166,7 @@ class QtPowerSetup:
                             adapters=list(self.host._inventory_adapters))
         if stage == 'configuration':
             with self._editor(stage) as (_, draft):
-                return dict(fields=DOMAINS, saved=public_value(draft.values))
+                return dict(fields=DOMAINS, saved=self._public_config(draft.values))
         if stage == 'steps':
             from src.services.power_setup_plan import COMMANDS
             registry = execution.instance_registry()
@@ -217,16 +217,17 @@ class QtPowerSetup:
         context = self.workspace.projects.opened.get(self.state['project'])
         if not context:
             raise ValueError('请重新打开原项目后继续核对配置。')
-        files = (context.config_dir / name for name in ('test_project_config.ini', 'config.ini', 'property_consistency.json'))
+        files = (context.config_dir / name for name in ('test_project_config.ini', 'config.ini',
+                 'property_consistency.json', 'command_checks.json'))
         stamps = tuple(path.stat().st_mtime_ns if path.is_file() else None for path in files)
         revision = (context.identity.project_id, context.identity.revision, stamps)
         if revision != self.config_revision:
             with self._editor('configuration') as (_, editor):
-                self.config_snapshot = public_value(editor.values)
+                self.config_snapshot = self._public_config(editor.values)
                 if not self.config_snapshot['project_info']['project_name'].strip():
                     self.config_snapshot['project_info']['project_name'] = editor.project_name
             self.config_revision = revision
-        values = merge_settings(self.config_snapshot, self.state['draft'].get('values', {}))
+        values = merge_settings(self.config_snapshot, self._configuration_edits())
         if not values['project_info']['project_name'].strip():
             values['project_info']['project_name'] = context.identity.name
         return values
@@ -455,6 +456,8 @@ class QtPowerSetup:
         if stage == 'configuration':
             edits = change.pop('values', {})
             if edits:
+                if 'command_checks' in edits or 'items' in edits.get('order', {}):
+                    raise ValueError('请在「测试项配置 → 测试项」添加或修改命令检测项')
                 from src.services.qt_configuration_service import editor_values_schema
                 schemas = editor_values_schema()['properties']
                 with self._editor(stage) as (_, draft):
@@ -463,13 +466,12 @@ class QtPowerSetup:
                         validate_schema(merged[domain], schemas[domain], domain)
                     if 'property_consistency' in edits:
                         from src.models.property_consistency import validate
-                        # A new enabled page may still be waiting for its first item.
-                        candidate = merged['property_consistency']
-                        normalized = validate(dict(candidate, enabled=False))
-                        if type(candidate.get('enabled')) is not bool:
-                            raise ValueError('属性检测总开关无效')
-                        if 'items' in edits['property_consistency']:
-                            edits['property_consistency']['items'] = normalized['items']
+                        properties = edits['property_consistency']
+                        if 'enabled' in properties:
+                            raise ValueError('请在「测试项配置 → 测试项」按检测项设置启用状态')
+                        normalized = validate(merged['property_consistency'])
+                        if 'items' in properties:
+                            properties['items'] = normalized['items']
             edits_by_domain = saved.setdefault('values', {})
             reviewed = set(saved.get('reviewed', ()))
             if reviewed.intersection(edits):
@@ -716,7 +718,7 @@ class QtPowerSetup:
             validate_schema(notice, NOTICE_SCHEMA)
             with self._editor(stage) as (_, values):
                 settings = self._settings(values)
-                public = public_value(settings)
+                public = self._public_config(settings)
                 item = next_question(public, draft)
                 if item:
                     self.config_revision = None
@@ -745,10 +747,29 @@ class QtPowerSetup:
             raise ValueError('本批已经提交，当前显示实际任务回执')
 
     def _settings(self, draft):
-        values = merge_settings(draft.values, self.state['draft'].get('values', {}))
+        values = merge_settings(draft.values, self._configuration_edits())
+        if 'property_consistency' in values:
+            from src.models.property_consistency import validate
+            values['property_consistency'] = validate(values['property_consistency'])
         if not values['project_info']['project_name'].strip():
             values['project_info']['project_name'] = draft.project_name
         return values
+
+    def _configuration_edits(self):
+        edits = deepcopy(self.state['draft'].get('values', {}))
+        if 'order' in edits:
+            edits['order'].pop('items', None)
+        edits.pop('command_checks', None)
+        edits.get('property_consistency', {}).pop('enabled', None)
+        return edits
+
+    @staticmethod
+    def _public_config(values):
+        visible = public_value(values)
+        visible['order'].pop('items', None)
+        checks = visible.pop('command_checks', {}).get('items', ())
+        visible['order']['enabled_command_checks'] = sum(bool(row['enabled']) for row in checks)
+        return visible
 
     def _inventory_notice(self, args):
         from line_check_assistant.network_ops import adapter_alias_from_display

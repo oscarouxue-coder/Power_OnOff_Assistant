@@ -157,10 +157,14 @@ class ChatProjectConfiguration:
                 raise ValueError('该版本的配置目录不可用。')
             for name in ('network_card_ip.ini', 'test_project_config.ini', 'config.ini', PROFILE_FILE):
                 checked_file(ctx.root, directory / name)
+            from src.models.command_checks import FILE_NAME as COMMAND_CHECKS_FILE
+            command_checks_path = checked_file(ctx.root, directory / COMMAND_CHECKS_FILE)
             profile = read_project_profile(directory) or {}
             kind = profile.get('test_type', '')
             fields = self._fields(directory, args.get('section', 'all'), authority, remote,
-                                  remote and ctx.identity.project_id != authority.remote_project_id)
+                                  remote and ctx.identity.project_id != authority.remote_project_id,
+                                  run_snapshot=version == 'run',
+                                  legacy_commands=version == 'run' and not command_checks_path.is_file())
             if profile and args.get('section', 'all') != 'environment':
                 fields['项目计划'] = profile['type_config']
             if profile:
@@ -176,7 +180,7 @@ class ChatProjectConfiguration:
                 **({'运行编号': args['run_id']} if version == 'run' else {}), **fields)
 
     @staticmethod
-    def _fields(directory, section, authority, remote, other_project):
+    def _fields(directory, section, authority, remote, other_project, *, run_snapshot=False, legacy_commands=False):
         result = {}
         redactor = DiagnosticRedactor()
         if section in ('environment', 'all'):
@@ -211,9 +215,25 @@ class ChatProjectConfiguration:
                 # Free-form login scripts and command arguments may embed credentials.
                 result['Telnet'] = {key: telnet[key] for key in ('port', 'timeout', 'only_power_off_on',
                                                                  'telnet_default_on', 'telnet_no_user_password_flag')}
-                result['测试项'] = [dict(序号=i, 命令名=item.command.split(maxsplit=1)[0] if item.command.strip() else '',
-                                      重试次数=item.retry_times, 匹配段数=len(item.expected_segments))
-                                for i, item in enumerate(config.order.items, 1)]
+                if legacy_commands:
+                    result['兼容命令配置'] = [dict(序号=i, 命令名=item.command.split(maxsplit=1)[0] if item.command.strip() else '',
+                                                尝试次数=item.retry_times, 匹配段数=len(item.expected_segments))
+                                            for i, item in enumerate(config.order.items, 1)]
+                    result['测试项'] = '此快照无新版命令检测清单，实际执行请核对本批日志'
+                else:
+                    from src.services.command_check_service import load_command_checks
+                    rows = load_command_checks(directory)['items']
+                    result['测试项'] = [dict(序号=i, 已启用=row['enabled'], 条件数=len(row['conditions']))
+                                      for i, row in enumerate(rows, 1)]
+                    if run_snapshot:
+                        for summary, row in zip(result['测试项'], rows):
+                            summary['快照逐项配置次数'] = row['attempts']
+                    else:
+                        from src.services.property_consistency_config import load_property_settings
+                        try:
+                            result['重试次数（含首次）'] = load_property_settings(directory)['retry_count']
+                        except (OSError, ValueError):
+                            result['重试次数（含首次）'] = '检测配置不可用'
                 result.update(WiFi=asdict(config.connect_wifi), 项目信息=asdict(config.project_info),
                               命令重试间隔=config.order.command_fail_retry_interval_time)
             else:

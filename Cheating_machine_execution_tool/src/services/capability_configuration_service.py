@@ -65,6 +65,8 @@ class ConfigurationCapabilities:
             (self.store.config_path, self.legacy.config_path)])
 
     def prepare_defaults(self, arguments, authority):
+        if self.service.devices.use_command_checks:
+            raise CapabilityError('invalid_parameters', '请在「测试项配置 → 测试项」添加命令检测项')
         path = self.directory / 'test_project_config.default.ini'
         with self.lock:
             before = self.service.files.information(path)['sha256']
@@ -81,6 +83,8 @@ class ConfigurationCapabilities:
         domain = arguments['domain']
         with self.lock:
             values = self.legacy.load() if domain == 'runtime' else asdict(getattr(self.store.load(), domain))
+            if domain == 'order' and self.service.devices.use_command_checks:
+                values.pop('items', None)
             # A read must not disclose stored credentials back to the model/remote transcript.
             values.pop('password', None)
             return dict(domain=domain, values=values, revision=self._revision(), secrets_omitted=True)
@@ -94,6 +98,8 @@ class ConfigurationCapabilities:
             if self._revision() != arguments['revision']:
                 raise CapabilityError('configuration_changed', '配置已改变，请读取当前值后重新合并')
             values = arguments['values']
+            if domain == 'order' and self.service.devices.use_command_checks and 'items' in values:
+                raise CapabilityError('invalid_parameters', '请在「测试项配置 → 测试项」添加或修改命令检测项')
             if domain == 'runtime':
                 merged = dict(self.legacy.load(), **values)
                 self.legacy.save(merged)
@@ -110,6 +116,6 @@ class ConfigurationCapabilities:
                 if domain == 'telnet':
                     merged['telnet_need_enter_password_flag'] = 0
                 config = replace(config, **{domain: MODELS[domain](**merged)})
-                self.store.save(config)
+                self.store.save(config, preserve_order=self.service.devices.use_command_checks)
             self.service.emit('[配置保存] ' + domain + '；共用配置存储写入成功，未执行设备命令')
             return self.read(dict(domain=domain), authority)

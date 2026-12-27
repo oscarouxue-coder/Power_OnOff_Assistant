@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QMessageBox, QVBoxLayout
 
 from src.models.project_review import ReviewTarget
-from src.ui.qt.blocker_review import FeedbackText, show_warning
+from src.ui.qt.blocker_review import FeedbackText
 
 
 class FeishuRepairDialog(QDialog):
@@ -68,7 +68,7 @@ class FeishuRepairController:
             self.request = None
             if result.error:
                 self._dismiss()
-                QMessageBox.warning(self.workspace.window, '飞书 SDK 未安装', result.error)
+                self.workspace.blocker_review.warning(result, '飞书 SDK 未安装')
         return True
 
     def poll(self):
@@ -81,8 +81,9 @@ class FeishuRepairController:
             return
         self._dismiss()
         if not success:
-            show_warning(self.workspace.window, '飞书 SDK 安装未完成', message,
-                         lambda: self.workspace.blocker_review.open('', ReviewTarget('log', reference='[飞书依赖]')))
+            self.workspace.blocker_review.warnings.enqueue(
+                self.workspace.window, '飞书 SDK 安装未完成', message,
+                lambda: self.workspace.blocker_review.open('', ReviewTarget('log', reference='[飞书依赖]')))
             return
         self.restart_requested = True
         self.workspace.request_close()

@@ -11,10 +11,10 @@ from unittest.mock import Mock, patch
 from src.core.ubus_http_client import UbusHttpClient, UbusTransportError
 from src.models.property_consistency import FILE_NAME, defaults, equal, normalize, template_item, validate
 from src.services.property_consistency_config import load_property_settings
-from src.services.property_consistency_history import PropertyHistory
+from src.services.property_consistency_history import PropertyHistory, timestamp
 from src.services.property_consistency_query import QueryBudget
-from src.services.property_consistency_run import (PropertyRun, PropertyRunSource, capture_baseline_rows,
-    check_pretest_baselines)
+from src.services.property_consistency_run import (PropertyRun, PropertyRunSource, baseline_scope, capture_baseline_rows,
+    check_pretest_baselines, pretest_pairs)
 from src.services.project_store import atomic_json
 
 
@@ -32,6 +32,21 @@ def property_settings(template='lan_mac'):
     return config
 
 
+def save_captured_fixture(context, config, actual):
+    item = config['items'][0]
+    item.update(baseline_source='pretest_capture', history_run='fixture-capture')
+    atomic_json(context.config_dir / FILE_NAME, config)
+    _, pairs = pretest_pairs(context.config_dir, current_rules=True)
+    history = PropertyHistory(context.identity.project_id, context.history)
+    rows = []
+    for dut, rule, channel in pairs:
+        scope = baseline_scope(context.identity.project_id, dut, rule, channel)
+        rows.append(dict(dut_id=dut['dut_id'], dut=dut['label'], item_id=rule['id'], label=rule['label'], scope=scope,
+            state='BASELINE_CAPTURED', actual=actual, value_type=rule['value_type'],
+            protected=history._protected(actual, rule, scope), finished_at=timestamp(time.time())))
+    history.save_capture(item['history_run'], rows)
+
+
 def write_fake_channels(directory):
     (directory / 'network_card_ip.ini').write_text(
         '[channel_1]\nadapter_alias=lab-a\nnetwork_card_ip=192.0.2.2\n'
@@ -45,17 +60,56 @@ class PropertyConfigurationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / FILE_NAME
             self.assertEqual(load_property_settings(directory), defaults())
+            current = load_property_settings(directory, current_rules=True)
+            self.assertEqual(current['items'], [])
+            self.assertFalse(current['enabled'])
             self.assertFalse(path.exists())
             value = property_settings()
             value['future_extension'] = {'flags': [1, 2]}
             value['items'][0]['future_value'] = 'keep'
             atomic_json(path, value)
             self.assertEqual(load_property_settings(directory), value)
-            value['schema_version'] = 2
+            value['schema_version'] = 99
             atomic_json(path, value)
             with self.assertRaisesRegex(ValueError, '版本'):
                 load_property_settings(directory)
-            self.assertIn('"schema_version": 2', path.read_text(encoding='utf-8'))
+            self.assertIn('"schema_version": 99', path.read_text(encoding='utf-8'))
+
+    def test_current_migration_keeps_closed_legacy_items_off_and_derives_activation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / FILE_NAME
+            legacy = property_settings()
+            legacy['enabled'] = False
+            atomic_json(path, legacy)
+            original = path.read_bytes()
+            current = load_property_settings(directory, current_rules=True)
+            self.assertFalse(current['enabled'])
+            self.assertFalse(current['items'][0]['enabled'])
+            self.assertEqual(current['items'][0]['baseline_source'], 'pretest_capture')
+            self.assertTrue(load_property_settings(directory)['items'][0]['enabled'])
+            current['items'][0]['enabled'] = True
+            self.assertTrue(validate(current)['enabled'])
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_retry_count_defaults_validates_and_backfills_legacy_config(self):
+        self.assertEqual(defaults()['retry_count'], 5)
+        for retry_count in (1, 99):
+            with self.subTest(retry_count=retry_count):
+                self.assertEqual(validate(dict(defaults(), retry_count=retry_count))['retry_count'], retry_count)
+        for retry_count in (0, 100, True, 5.0, '5', None):
+            with self.subTest(retry_count=retry_count), self.assertRaisesRegex(ValueError, '重试次数'):
+                validate(dict(defaults(), retry_count=retry_count))
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / FILE_NAME
+            legacy = defaults()
+            legacy.pop('retry_count')
+            atomic_json(path, legacy)
+            loaded = load_property_settings(directory)
+            self.assertEqual(loaded['retry_count'], 5)
+            self.assertNotIn('retry_count', json.loads(path.read_text(encoding='utf-8')))
+            atomic_json(path, loaded)
+            self.assertEqual(load_property_settings(directory)['retry_count'], 5)
 
     def test_old_credentials_are_only_initialized_for_local_editor_and_never_overwrite(self):
         from dataclasses import replace
@@ -177,6 +231,38 @@ class PropertyHistoryTests(unittest.TestCase):
                          ('MISMATCH', protected['display'], MAC_B))
         self.assertEqual(self.store.page(run='legacy')['rows'][-1]['actual'], protected['display'])
 
+    def test_filtered_history_overview_includes_latest_per_item_and_dut_beyond_the_page(self):
+        self.record(1, dut=DUT2)
+        self.record(2, MAC_B, dut=DUT2)
+        for cycle in range(1, 104):
+            self.record(cycle)
+        self.store.save_capture('fixture-capture', [dict(
+            dut_id=DUT1['dut_id'], dut=DUT1['label'], item_id=self.item['id'], label=self.item['label'],
+            scope='scope', protected=self.store._protected(MAC_A, self.item, 'scope'), actual=MAC_A,
+            state='BASELINE_CAPTURED', reason='', finished_at=timestamp(self.now), comparison='equal')])
+        other_item = template_item('wan_mac')
+        self.store.record('run-A', DUT1, other_item, '1', 1, 'scope', self.now, 0, .1,
+                          raw=MAC_A, attempted=True)
+        other_project = PropertyHistory('other-project', self.directory.name, lambda: self.now)
+        other_project.record('run-B', DUT1, self.item, '1', 1, 'scope', self.now, 0, .1,
+                             raw=MAC_B, attempted=True)
+
+        page = self.store.page(item=self.item['id'], dut=DUT1['dut_id'], include_overview=True)
+        self.assertEqual(len(page['rows']), 100)
+        self.assertTrue(page['before'])
+        self.assertTrue(all(row['dut_id'] == DUT1['dut_id'] and row['item_id'] == self.item['id']
+                            for row in page['rows']))
+        older = self.store.page(item=self.item['id'], dut=DUT1['dut_id'], before=page['before'])
+        self.assertEqual(len(older['rows']), 4)
+        self.assertNotIn('overview', older)
+        latest = {(row['item_id'], row['dut_id']): row for row in page['overview']
+                  if row['slot'] != 'pretest_capture'}
+        self.assertEqual(len(latest), 3)
+        self.assertEqual(latest[(self.item['id'], DUT1['dut_id'])]['cycle'], 103)
+        self.assertEqual(latest[(self.item['id'], DUT2['dut_id'])]['actual'], MAC_B)
+        capture, = (row for row in page['overview'] if row['slot'] == 'pretest_capture')
+        self.assertEqual((capture['run_id'], capture['expected']), ('fixture-capture', MAC_A))
+
     def test_manual_reference_historical_and_changed_identity_are_distinct(self):
         self.item.update(baseline_source='manual', expected={DUT1['dut_id']: MAC_A})
         self.assertEqual(self.record(1)['state'], 'PASS')
@@ -196,6 +282,29 @@ class PropertyHistoryTests(unittest.TestCase):
                 self.record(1)
         self.assertEqual(self.store.page()['rows'], [])
         self.assertEqual(self.record(2)['state'], 'BASELINE_CAPTURED')
+
+    def test_clear_for_new_pretest_capture_removes_project_history_and_old_pretest_batches(self):
+        self.assertEqual(self.record(1)['state'], 'BASELINE_CAPTURED')
+        manual = dict(template_item('software_version'),
+                      baseline_source='manual', expected={DUT1['dut_id']: 'v1'})
+        self.assertEqual(self.store.record('manual-run', DUT1, manual, 'manual-1', 1, 'scope',
+                                           self.now, 0, .1, raw='v1', attempted=True)['state'], 'PASS')
+        protected = self.store._protected(MAC_A, self.item, 'scope')
+        self.store.save_capture('pretest-old', [dict(
+            dut_id=DUT1['dut_id'], dut=DUT1['label'], item_id=self.item['id'], label=self.item['label'],
+            scope='scope', protected=protected, actual=MAC_A, state='BASELINE_CAPTURED', reason='',
+            finished_at='2026-12-24T00:00:00.000+00:00', comparison='equal')])
+        other = PropertyHistory('other-project', self.directory.name, lambda: self.now)
+        other.record('other-run', DUT1, template_item('lan_mac'), '1', 1, 'scope',
+                     self.now, 0, .1, raw=MAC_A, attempted=True)
+
+        self.store.clear_for_new_pretest_capture()
+
+        self.assertEqual(self.store.page()['rows'], [])
+        self.assertFalse(self.store.capture_matches('pretest-old', DUT1, self.item, 'scope'))
+        self.assertEqual(self.store.record('manual-run-2', DUT1, manual, 'manual-2', 1, 'scope',
+                                           self.now, 0, .1, raw='v1', attempted=True)['state'], 'PASS')
+        self.assertEqual(len(other.page()['rows']), 1)
 
     def test_invalid_first_capture_does_not_count_as_comparison_attempt(self):
         before = self.record(1, None, state='UNKNOWN', reason='field_missing')
@@ -278,6 +387,7 @@ class PropertyRunTests(unittest.TestCase):
             item['history_run'] = 'capture-A'
             atomic_json(self.root / FILE_NAME, settings)
             check_pretest_baselines('project-A', self.root / 'history', self.root, [1, 2])
+            check_pretest_baselines('project-A', self.root / 'history', self.root, [1, 2], current_rules=True)
             self.assertEqual(history.page()['attempted'], 0)
             result = history.record('run-A', DUT1, item, '1', 1, rows[0]['scope'], time.time(), 0, .1,
                 raw=MAC_B, attempted=True)
@@ -291,6 +401,58 @@ class PropertyRunTests(unittest.TestCase):
             settings['enabled'] = False
             atomic_json(self.root / FILE_NAME, settings)
             check_pretest_baselines('project-A', self.root / 'history', self.root, [1, 2])
+
+    def test_new_run_uses_exact_comparison_and_ignores_retired_history_without_a_save(self):
+        from dataclasses import replace
+        settings = property_settings('software_version')
+        settings['items'][0].update(value_type='number', comparison='tolerance', unit='V', tolerance='1',
+            on_unknown='alert', history_run='missing-legacy-batch', baseline_source='manual',
+            expected={DUT1['dut_id']: '12'})
+        path = self.root / FILE_NAME
+        atomic_json(path, settings)
+        original = path.read_bytes()
+        with patch('src.services.property_consistency_run.read_project_profile', return_value={'duts': [DUT1]}):
+            with self.assertRaisesRegex(ValueError, '基准缺失'):
+                check_pretest_baselines('project-A', self.source.history_dir, self.root, [1])
+            with self.assertRaisesRegex(ValueError, '挂测前手动基准缺失'):
+                check_pretest_baselines('project-A', self.source.history_dir, self.root, [1], current_rules=True)
+            legacy = PropertyRun.open(self.source, self.root, self.stop, self.logs.append)
+            self.assertIsNotNone(legacy)
+            self.addCleanup(legacy.close)
+            current = PropertyRun.open(replace(self.source, current_rules=True), self.root, self.stop, self.logs.append)
+            self.assertIsNotNone(current)
+            self.addCleanup(current.close)
+            old_item, new_item = legacy.items[0], current.items[0]
+            self.assertEqual(old_item['on_unknown'], 'alert')
+            self.assertEqual(new_item['on_unknown'], 'record')
+            self.assertEqual(new_item['history_run'], '')
+            self.assertEqual(new_item['baseline_source'], 'pretest_capture')
+            self.assertEqual(new_item['value_type'], 'text')
+            self.assertEqual(new_item['expected'], {})
+            self.assertTrue(equal('12', '12.5', old_item))
+            self.assertFalse(equal('12', '12.5', new_item))
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_confirmed_batch_for_old_tolerance_requires_current_rule_recapture(self):
+        settings = property_settings('software_version')
+        item = settings['items'][0]
+        item.update(value_type='number', comparison='tolerance', unit='V', tolerance='1', baseline_source='pretest_capture')
+        path = self.root / FILE_NAME
+        atomic_json(path, settings)
+        history = PropertyHistory('project-A', self.source.history_dir)
+        query = Mock(return_value=({'software_version': '12'}, '', True))
+        with patch('src.services.property_consistency_run.read_project_profile', return_value={'duts': [DUT1]}):
+            for batch, current_rules in (('old-capture', False), ('current-capture', True)):
+                rows = capture_baseline_rows('project-A', self.root, [1], self.stop, self.logs.append,
+                    query=query, inventory=lambda: [NIC], current_rules=current_rules)
+                self.assertEqual(rows[0]['state'], 'BASELINE_CAPTURED')
+                history.save_capture(batch, rows)
+                item['history_run'] = batch
+                atomic_json(path, settings)
+                check_pretest_baselines('project-A', self.source.history_dir, self.root, [1], current_rules=current_rules)
+                if not current_rules:
+                    with self.assertRaisesRegex(ValueError, '缺失或失效'):
+                        check_pretest_baselines('project-A', self.source.history_dir, self.root, [1], current_rules=True)
 
     def test_failed_or_cancelled_capture_cannot_replace_confirmed_history(self):
         settings = property_settings()
@@ -312,6 +474,48 @@ class PropertyRunTests(unittest.TestCase):
             query.assert_not_called()
             self.assertEqual(history.page()['rows'], [])
 
+    def test_startup_baseline_preflight_checks_first_valid_and_manual_per_selected_dut(self):
+        settings = property_settings()
+        settings['items'][0]['baseline_source'] = 'first_valid'
+        atomic_json(self.root / FILE_NAME, settings)
+        with patch('src.services.property_consistency_run.read_project_profile', return_value=None):
+            with self.assertRaisesRegex(ValueError, '缺少已保存的 DUT 映射'):
+                check_pretest_baselines('project-A', self.root / 'history', self.root, [1])
+        with patch('src.services.property_consistency_run.read_project_profile', return_value={'duts': [DUT1, DUT2]}):
+            check_pretest_baselines('project-A', self.root / 'history', self.root, [1])
+            settings['items'][0].update(baseline_source='manual', expected={})
+            atomic_json(self.root / FILE_NAME, settings)
+            with self.assertRaisesRegex(ValueError, 'DUT01.*基准缺失'):
+                check_pretest_baselines('project-A', self.root / 'history', self.root, [1])
+            settings['items'][0]['expected'] = {DUT1['dut_id']: MAC_A}
+            atomic_json(self.root / FILE_NAME, settings)
+            check_pretest_baselines('project-A', self.root / 'history', self.root, [1])
+
+    def test_startup_baseline_preflight_checks_reference_history_and_supported_template(self):
+        from types import SimpleNamespace
+        settings = property_settings('software_version')
+        settings['items'][0]['baseline_source'] = 'reference'
+        atomic_json(self.root / FILE_NAME, settings)
+        with patch('src.services.property_consistency_run.read_project_profile', return_value={'duts': [DUT1]}), \
+                patch('src.services.property_consistency_run.TestItemConfigStore') as store:
+            store.return_value.load.return_value.project_info = SimpleNamespace(software_version='')
+            with self.assertRaisesRegex(ValueError, '基准缺失'):
+                check_pretest_baselines('project-A', self.root / 'history', self.root, [1])
+            store.return_value.load.return_value.project_info = SimpleNamespace(software_version='v1')
+            check_pretest_baselines('project-A', self.root / 'history', self.root, [1])
+
+            settings['items'][0].update(baseline_source='manual', expected={DUT1['dut_id']: 'v1'},
+                                        history_run='missing-history')
+            atomic_json(self.root / FILE_NAME, settings)
+            with self.assertRaisesRegex(ValueError, '基准缺失'):
+                check_pretest_baselines('project-A', self.root / 'history', self.root, [1])
+
+            settings = property_settings('wifi_bssid')
+            settings['items'][0]['selector'] = '6G/1'
+            atomic_json(self.root / FILE_NAME, settings)
+            with self.assertRaisesRegex(ValueError, '不支持'):
+                check_pretest_baselines('project-A', self.root / 'history', self.root, [1])
+
     def test_power_window_cancels_late_result_and_keeps_cycle_identity(self):
         entered, release = threading.Event(), threading.Event()
         def fake_query(*_args):
@@ -330,6 +534,83 @@ class PropertyRunTests(unittest.TestCase):
         run.pending.join()
         self.assertEqual([(r['cycle'], r['state'], r['reason']) for r in reversed(run.history.page()['rows'])],
                          [(1, 'CANCELLED', 'window_closed'), (2, 'SKIPPED', 'resource_busy'), (3, 'BASELINE_CAPTURED', '')])
+
+    def test_cycle_gate_retries_only_failed_items_and_accepts_first_valid_baseline(self):
+        settings = property_settings()
+        version = dict(template_item('software_version'), enabled=True)
+        settings['items'].append(version)
+        calls, notices = [], []
+        def query(_directory, _binding, items, *_args):
+            calls.append([item['id'] for item in items])
+            if len(calls) == 1:
+                return {'lan_mac': MAC_A}, 'field_missing', True
+            return {'software_version': 'v1'}, '', True
+
+        run = self.make_run(query, settings=settings, notify=notices.append)
+        self.assertTrue(run.check_cycle(1, 4, retry_times=2, retry_interval=0))
+        self.assertEqual(calls, [['lan_mac', 'software_version'], ['software_version']])
+        rows = run.history.page()['rows']
+        by_slot_item = {(row['slot'], row['item_id']): row['state'] for row in rows}
+        self.assertEqual(by_slot_item[('cycle:4:gate:1', 'lan_mac')], 'BASELINE_CAPTURED')
+        self.assertEqual(by_slot_item[('cycle:4:gate:1', 'software_version')], 'UNKNOWN')
+        self.assertEqual(by_slot_item[('cycle:4:gate:2', 'software_version')], 'BASELINE_CAPTURED')
+        self.assertEqual([notice['status'] for notice in notices], ['retry', 'success'])
+        self.assertTrue(all(notice['type'] == 'property_history' and notice['cycle'] == 4
+                            for notice in notices))
+
+    def test_cycle_gate_records_mismatch_then_timeout_and_fails_after_total_attempts(self):
+        settings = property_settings()
+        settings['items'][0].update(baseline_source='manual', expected={DUT1['dut_id']: MAC_A})
+        notices = []
+        query = Mock(side_effect=[({'lan_mac': MAC_B}, '', True), ({}, 'timeout', True)])
+        run = self.make_run(query, settings=settings, notify=notices.append)
+        self.assertFalse(run.check_cycle(1, 5, retry_times=2, retry_interval=0))
+        self.assertEqual(query.call_count, 2)
+        self.assertEqual([notice['status'] for notice in notices], ['retry', 'failed'])
+        rows = list(reversed(run.history.page()['rows']))
+        self.assertEqual([(row['slot'], row['state'], row['reason']) for row in rows], [
+            ('cycle:5:gate:1', 'MISMATCH', ''),
+            ('cycle:5:gate:2', 'UNKNOWN', 'timeout'),
+        ])
+
+    def test_cycle_gate_wait_is_interruptible_and_does_not_write_stop_result(self):
+        notified = threading.Event()
+        notices = []
+        def notice(row):
+            notices.append(row)
+            notified.set()
+        query = Mock(return_value=({}, 'timeout', True))
+        run = self.make_run(query, notify=notice)
+        result = []
+        worker = threading.Thread(target=lambda: result.append(
+            run.check_cycle(1, 6, retry_times=4, retry_interval=30)))
+        worker.start()
+        self.assertTrue(notified.wait(1))
+        self.stop.set()
+        worker.join(1)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result, [None])
+        self.assertEqual(query.call_count, 1)
+        self.assertEqual([row['state'] for row in run.history.page()['rows']], ['UNKNOWN'])
+        self.assertEqual([notice['status'] for notice in notices], ['retry'])
+
+    def test_cycle_gate_stop_during_query_writes_no_synthetic_observation(self):
+        entered = threading.Event()
+        def blocked_query(_directory, _binding, _items, _deadline, cancelled, _emit):
+            entered.set()
+            while not cancelled():
+                time.sleep(.005)
+            return {'lan_mac': MAC_A}, 'stop_requested', True
+        run = self.make_run(blocked_query)
+        result = []
+        worker = threading.Thread(target=lambda: result.append(run.check_cycle(1, 7, retry_times=2)))
+        worker.start()
+        self.assertTrue(entered.wait(1))
+        self.stop.set()
+        worker.join(1)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result, [None])
+        self.assertEqual(run.history.page()['rows'], [])
 
     def test_final_cycle_uses_verified_existing_read_and_never_starts_new_query(self):
         readback = {}

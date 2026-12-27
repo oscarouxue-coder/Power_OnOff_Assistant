@@ -12,6 +12,7 @@ from src.core.fuzzy_match_runner import match_expected
 from src.core.telnet_transport import TelnetSession
 from src.models.test_item_pretest_models import PretestRequest, PretestResult
 from src.services.test_item_execution_service import _join_expected, _login
+from src.models.command_checks import describe, matches
 
 Output = Callable[[str, str], None]
 
@@ -20,13 +21,15 @@ class PretestCancelled(Exception):
     pass
 
 
-def prepare_pretest_draft(channels, order, telnet) -> PretestRequest:
+def prepare_pretest_draft(channels, order, telnet, *, command_checks=None, dut_channels=None) -> PretestRequest:
     """冻结候选通道和页面输入，仅校验所有通道共用的命令与登录设置。"""
-    request = copy.deepcopy(PretestRequest(tuple(channels), order, telnet))
+    request = copy.deepcopy(PretestRequest(tuple(channels), order, telnet, command_checks, dut_channels or {}))
     if not request.channels:
         raise ValueError("请先在主界面勾选要执行预备测试的通道。")
-    if not request.order.items:
+    if not request.command_count:
         raise ValueError("当前测试项页没有有效命令。")
+    if not any(request.commands_for(channel) for channel in request.channels):
+        raise ValueError('本次选择没有适用的命令检测项')
     for index, item in enumerate(request.order.items, 1):
         if not item.command.strip() or "\n" in item.command or "\r" in item.command:
             raise ValueError(f"第 {index} 条命令为空或包含换行，请修正后执行。")
@@ -39,10 +42,12 @@ def prepare_pretest_draft(channels, order, telnet) -> PretestRequest:
     return request
 
 
-def prepare_pretest_request(channels, order, telnet) -> PretestRequest:
+def prepare_pretest_request(channels, order, telnet, *, command_checks=None, dut_channels=None) -> PretestRequest:
     """冻结执行快照，在任何网络操作之前校验本次选中的全部通道。"""
-    request = prepare_pretest_draft(channels, order, telnet)
+    request = prepare_pretest_draft(channels, order, telnet, command_checks=command_checks, dut_channels=dut_channels)
     for channel in request.channels:
+        if not request.commands_for(channel):
+            continue
         if not channel.enabled or not channel.adapter_alias.strip():
             raise ValueError(f"{channel.section} 未启用或未配置网卡。")
         try:
@@ -115,8 +120,9 @@ def _read_response(session, cursor, cancel, emit, timeout):
 
 
 def run_pretest(request: PretestRequest, cancel: threading.Event, emit: Output) -> PretestResult:
-    request = prepare_pretest_request(request.channels, request.order, request.telnet)
-    result = PretestResult(len(request.channels) * len(request.order.items))
+    request = prepare_pretest_request(request.channels, request.order, request.telnet,
+                                      command_checks=request.command_checks, dut_channels=request.dut_channels)
+    result = PretestResult(sum(len(request.commands_for(channel)) for channel in request.channels))
     emit(f"[预备测试] 开始：{len(request.channels)} 个通道，每条命令仅执行一次，不重试。", "")
 
     def sleep(seconds):
@@ -129,8 +135,16 @@ def run_pretest(request: PretestRequest, cancel: threading.Event, emit: Output) 
         prefix = f"[预备测试][{channel.section}/{channel.vlan_name or channel.adapter_alias}]"
 
         def channel_emit(text, tag=""):
+            if request.telnet.password:
+                text = text.replace(request.telnet.password, '***')
             emit(f"{prefix} {text}", tag)
 
+        items = request.commands_for(channel)
+        if not items:
+            channel_emit('跳过：没有适用的命令检测项')
+            continue
+        if len(items) < request.command_count:
+            channel_emit(f'按适用 DUT 跳过 {request.command_count - len(items)} 项命令检测')
         raw = None
         try:
             channel_emit(f"准备网络：{channel.network_card_ip} → {channel.device_manage_ip}:{request.telnet.port}")
@@ -150,15 +164,18 @@ def run_pretest(request: PretestRequest, cancel: threading.Event, emit: Output) 
             session = _CancellableSession(raw, cancel)
             _login(session, request.telnet, lambda line: channel_emit(line), sleep)
             session.check()
-            for index, item in enumerate(request.order.items, 1):
+            for index, item in enumerate(items, 1):
                 session.check()
-                label = f"[{index}/{len(request.order.items)}]"
-                expected = _join_expected(item.expected_segments)
-                channel_emit(f"{label} 期望：{expected or '（未配置结果校验）'}")
+                label = f"[{index}/{len(items)}]"
+                new_check = request.command_checks is not None
+                expected = describe(item) if new_check else _join_expected(item.expected_segments)
+                command = item['command'] if new_check else item.command
+                channel_emit(f"{label} 判断规则：{expected}" if new_check else
+                             f"{label} 期望：{expected or '（未配置结果校验）'}")
                 cursor = session.cursor()
-                session.send_line(item.command, sensitive=False)
+                session.send_line(command, sensitive=False)
                 result.executed += 1
-                channel_emit(f"{label} 下发命令：{item.command}")
+                channel_emit(f"{label} 下发命令：{command}")
                 try:
                     output = _read_response(session, cursor, cancel, channel_emit, float(request.telnet.timeout))
                 except TimeoutError as exc:
@@ -172,10 +189,14 @@ def run_pretest(request: PretestRequest, cancel: threading.Event, emit: Output) 
                 except Exception:
                     result.failed += 1
                     raise
-                if not expected:
+                verdict = matches(output, item, request.telnet.login_success_flag) if new_check else match_expected(output, expected)
+                if new_check and verdict is None:
+                    result.failed += 1
+                    channel_emit(f"{label} 失败：回显为空；不重试，继续下一条。", "error")
+                elif not expected:
                     result.unchecked += 1
                     channel_emit(f"{label} 已执行，未配置结果校验。", "warning")
-                elif match_expected(output, expected):
+                elif verdict:
                     result.passed += 1
                     channel_emit(f"{label} 成功：期望匹配通过。", "success")
                 else:

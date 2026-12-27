@@ -265,6 +265,8 @@ class DeviceCapabilities:
         self.gui_diagnostic_observer = None
         self.gui_pipeline_power_scope = None
         self.gui_batch_workspace = None
+        self.use_command_checks = False
+        self.current_property_rules = False
         self.gui_batch_feishu_notify = None
         self.gui_batch_feishu_blocked = lambda: False
         self._register()
@@ -330,7 +332,7 @@ class DeviceCapabilities:
         return snapshot, result
 
     def _job(self, identifier, arguments, authority, run, *, recorded_extra=None, precheck=lambda: None,
-             power_test=False):
+             power_test=False, verified_resources=None):
         snapshot, channels = self.selected(arguments, authority)
         project = self.service.project_context
         resume = identifier == 'aging.resume'
@@ -352,7 +354,10 @@ class DeviceCapabilities:
                     directory = (root or project.saved_root) / 'Auto_power_on_off_tool/config'
                     try:
                         check_pretest_baselines(project.identity.project_id, project.history, directory,
-                            arguments['channel_ids'])
+                            arguments['channel_ids'], current_rules=self.current_property_rules)
+                        if self.use_command_checks:
+                            from src.services.command_check_service import enabled_checks, resolve_command_dut_channels
+                            resolve_command_dut_channels(directory, enabled_checks(directory))
                     except (OSError, ValueError) as error:
                         raise CapabilityError('configuration_incomplete', str(error)) from None
                 if enabled_only:
@@ -402,19 +407,22 @@ class DeviceCapabilities:
                 self.service.emit('[环境检查] 已锁定全部通道资源，准备检查')
             precheck()
         resources = ["device-business", *line_keys]
-        if not line_keys:
-            # Routing can expose just an identity. Use the job's saved snapshot owner for hardware IDs.
-            resources.extend(project_dut_keys(self.service.jobs.project_context, arguments['channel_ids'], profile))
-            overrides = authority.version_inputs if identifier == 'device.version' else None
-            resources.extend(channel_source_keys(channels, factory=identifier == 'parameters.write', overrides=overrides))
-        for channel in channels:
-            resources.append("channel:" + channel.section.rsplit("_", 1)[1])
-            if line_keys:
-                continue  # The verified batch already holds its adapters and normalized serial ports.
-            resources.append("adapter:" + adapter_alias_from_display(channel.adapter_alias or channel.vlan_name).casefold())
-            port = channel_port(channel)
-            if port:
-                resources.append("serial:" + port.upper())
+        if verified_resources is not None:
+            resources.extend(verified_resources)
+        else:
+            if not line_keys:
+                # Routing can expose just an identity. Use the job's saved snapshot owner for hardware IDs.
+                resources.extend(project_dut_keys(self.service.jobs.project_context, arguments['channel_ids'], profile))
+                overrides = authority.version_inputs if identifier == 'device.version' else None
+                resources.extend(channel_source_keys(channels, factory=identifier == 'parameters.write', overrides=overrides))
+            for channel in channels:
+                resources.append("channel:" + channel.section.rsplit("_", 1)[1])
+                if line_keys:
+                    continue  # The verified batch already holds its adapters and normalized serial ports.
+                resources.append("adapter:" + adapter_alias_from_display(channel.adapter_alias or channel.vlan_name).casefold())
+                port = channel_port(channel)
+                if port:
+                    resources.append("serial:" + port.upper())
         if identifier.startswith(('power.', 'aging.', 'pipeline.')):
             from src.services.workspace_resources import power_binding_keys, power_registration_enabled
             try:
@@ -452,14 +460,15 @@ class DeviceCapabilities:
                 if (directory / PROPERTY_CONFIG).exists():
                     from src.services.property_consistency_config import load_property_settings
                     try:
-                        enabled = load_property_settings(directory)['enabled']
+                        enabled = load_property_settings(directory, current_rules=self.current_property_rules)['enabled']
                     except (OSError, ValueError):
                         context.event('pipeline', '[属性一致性] UNKNOWN · configuration_unavailable')
                         enabled = False
                     if enabled:
                         from src.services.property_consistency_run import PropertyRunSource
                         context.property_run_source = PropertyRunSource(project.identity.project_id, context.job_id,
-                            project.history, tuple(sorted({key.casefold() for key in resources if key.startswith('adapter:')})))
+                            project.history, tuple(sorted({key.casefold() for key in resources if key.startswith('adapter:')})),
+                            current_rules=self.current_property_rules)
             if power_test and 'wifi:host' not in resources:
                 from src.services.project_execution import power_test_needs_wifi
                 root = getattr(context, 'configuration_root', self.root)
@@ -548,6 +557,7 @@ class DeviceCapabilities:
                 OnuRegistrationConfig(), legacy_tool_root=getattr(context, 'configuration_root', self.root) / "Auto_power_on_off_tool", stop_event=context.stop.event,
                 allow_independent_power=True)
             config.property_source = getattr(context, 'property_run_source', None)
+            config.use_command_checks = self.use_command_checks
             config.suppress_legacy_push = policy is not None
             if 'legacy_power_test' in tasks:
                 leases = self.service.resources
@@ -663,8 +673,17 @@ class DeviceCapabilities:
 
     def _pretest(self, arguments, authority):
         def run(context, snapshot, channels):
-            config = TestItemConfigStore(self.config_path).load(required=True)
-            request = prepare_pretest_request(channels, config.order, config.telnet)
+            root = getattr(context, 'configuration_root', None)
+            directory = resolve_config_dir(root) if root is not None else self.config_path.parent
+            config = TestItemConfigStore(directory / self.config_path.name).load(required=True)
+            checks = None
+            dut_channels = {}
+            if self.use_command_checks:
+                from src.services.command_check_service import enabled_checks, resolve_command_dut_channels
+                checks = enabled_checks(directory)
+                dut_channels = resolve_command_dut_channels(directory, checks)
+            request = prepare_pretest_request(channels, config.order, config.telnet, command_checks=checks,
+                                              dut_channels=dut_channels)
             context.event("pretest", "执行已配置命令，不修改正式挂测判据", dispatched=True)
             result = run_pretest(request, context.stop.event, lambda text, tag: context.event("pretest", text))
             ok = not (context.stop.is_set() or result.failed or result.device_errors)

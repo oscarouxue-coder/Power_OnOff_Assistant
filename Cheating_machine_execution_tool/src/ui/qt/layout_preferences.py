@@ -55,7 +55,8 @@ class WindowSizingEvents(QAbstractNativeEventFilter):
         msg = wintypes.MSG.from_address(int(message))
         if msg.message == 0x0231:  # WM_ENTERSIZEMOVE
             window = QWidget.find(msg.hWnd)
-            if isinstance(window, (QDialog, QMainWindow)) and window.isWindow() and window_key(window):
+            if (isinstance(window, (QDialog, QMainWindow)) and window.isWindow()
+                    and not window.property('windowSizeOnClose') and window_key(window)):
                 self.initial_sizes[msg.hWnd] = window.size()
         elif msg.message == 0x0232:  # WM_EXITSIZEMOVE
             initial = self.initial_sizes.pop(msg.hWnd, None)

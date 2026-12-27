@@ -2,11 +2,43 @@
 import math
 
 from PySide6.QtCore import QEvent, QMetaObject, QObject, QSettings, Qt, QTimer, Slot
-from PySide6.QtWidgets import QApplication, QHeaderView
+from PySide6.QtWidgets import (QApplication, QCheckBox, QHeaderView, QLineEdit, QStyle,
+                               QStyledItemDelegate, QStyleOptionButton, QStylePainter)
 
 from src.ui.qt.table_sorting import TableSorting
 
 MAX_WIDTH = 4096
+
+
+class CenteredCellDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.displayAlignment = Qt.AlignmentFlag.AlignCenter
+
+    def createEditor(self, parent, option, index):
+        editor = super().createEditor(parent, option, index)
+        if isinstance(editor, QLineEdit):
+            editor.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        return editor
+
+
+class CenteredCellCheckBox(QCheckBox):
+    """Keep the native indicator and hit target centered in an unlabeled cell."""
+
+    def _centered_option(self):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.rect = QStyle.alignedRect(self.layoutDirection(), Qt.AlignmentFlag.AlignCenter,
+                                         self.sizeHint().boundedTo(self.size()), self.rect())
+        return option
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_CheckBox, self._centered_option())
+
+    def hitButton(self, position):
+        area = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxClickRect, self._centered_option(), self)
+        return area.contains(position)
 
 
 class ColumnWidthPreferences(QObject):
@@ -115,13 +147,15 @@ def column_width_preferences():
 
 
 class ResizableColumns(QObject):
-    def __init__(self, view, key):
+    def __init__(self, view, key, *, sortable=True):
         super().__init__(view)
         self._preferences = column_width_preferences()
         self._view = view
         self._key = key
         self._header = view.horizontalHeader() if hasattr(view, 'horizontalHeader') else view.header()
-        self.sorting = TableSorting(view, self._header, key, self._preferences)
+        self._header.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+        view.setItemDelegate(CenteredCellDelegate(view))
+        self.sorting = TableSorting(view, self._header, key, self._preferences) if sortable else None
         self._header_viewport = self._header.viewport()
         self._view_viewport = view.viewport()
         self._columns = ()
@@ -138,7 +172,8 @@ class ResizableColumns(QObject):
         columns = tuple(columns)
         if (columns, variant) != (self._columns, self._variant):
             self._press = False
-            self.sorting.set_columns(columns, variant)
+            if self.sorting is not None:
+                self.sorting.set_columns(columns, variant)
         self._columns = columns
         self._variant = variant
         self._stretch = tuple(stretch)
@@ -228,8 +263,8 @@ class ResizableColumns(QObject):
                 self._fitting = False
 
 
-def resizable_columns(view, key, columns=(), **layout):
-    controller = ResizableColumns(view, key)
+def resizable_columns(view, key, columns=(), *, sortable=True, **layout):
+    controller = ResizableColumns(view, key, sortable=sortable)
     if columns:
         controller.set_columns(columns, **layout)
     return controller

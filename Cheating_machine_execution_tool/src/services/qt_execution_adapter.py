@@ -19,7 +19,7 @@ from line_check_assistant.onu_registration_store import OnuRegistrationConfig, O
 from src.models.capabilities import CapabilityAuthority, CapabilityError
 from src.models.project_review import InputRequired, ReviewRequired
 from src.models.qt_log_history import job_event_view
-from src.models.workbench_presentation import LogView
+from src.models.workbench_presentation import LogView, power_cycle_percentage, power_cycle_totals
 from src.services.ai_evidence_context import AiEvidenceContext
 from src.services.capability_jobs import TERMINAL
 from src.services.pipeline_orchestrator import SUBTASK_LABELS
@@ -63,7 +63,8 @@ class QtExecutionAdapter:
                   'pipeline.start': ('', '全流程执行')}
 
     def __init__(self, workspace, context, record, other_jobs_active=lambda: False, *,
-                 workspace_close_requested=lambda: False, adapter_rename=None, other_power_blocked=None):
+                 workspace_close_requested=lambda: False, adapter_rename=None, other_power_blocked=None,
+                 pretest_peer_blocker=None):
         from src.services.independent_tools import ToolContext
         self.independent = isinstance(context, ToolContext)
         self.workspace, self.context, self.record = workspace, context, record
@@ -98,11 +99,15 @@ class QtExecutionAdapter:
         self._admission_binding = None
         self.other_jobs_active = other_jobs_active
         self.other_power_blocked = other_power_blocked or other_jobs_active
+        self.pretest_peer_blocker = pretest_peer_blocker or self._default_pretest_peer_blocker
         self.workspace_close_requested = workspace_close_requested
         self.pipeline_serial = PipelineSerialPrestart()
         self.resume = QtPowerResume(self)
         self.single_power = QtSinglePower(self)
         self.job_control = QtJobControl(self)
+
+    def _default_pretest_peer_blocker(self):
+        return '其它项目正在执行设备任务，请等待安全收尾' if self.other_jobs_active() else ''
 
     def _log(self, message, level='INFO', job_id='', channel=None, *, dut_id='', step=''):
         if message.startswith('[能力执行] configuration.editor.checkpoint；'):
@@ -233,6 +238,8 @@ class QtExecutionAdapter:
             status_service=self.workspace.status, require_job_review=False)
         self.capabilities.jobs.event_output = self._log_job_event
         self.capabilities.devices.gui_batch_workspace = self.workspace
+        self.capabilities.devices.use_command_checks = not self.independent
+        self.capabilities.devices.current_property_rules = not self.independent
         self.capabilities.devices.gui_batch_feishu_notify = self.feishu_notifications.observe
         self.capabilities.devices.gui_batch_feishu_blocked = (
             lambda: self.feishu_notifications.auto_blocked or self.feishu_notifications.closing)
@@ -400,6 +407,7 @@ class QtExecutionAdapter:
         property_capture = suffix in ('property_capture', 'property_stop', 'property_confirm')
         push = suffix.startswith('push_')
         if suffix not in ('open', 'reload', 'close', 'checkpoint', 'defaults', 'save', 'wifi_interfaces',
+                          'check_defaults_load', 'check_defaults_save',
                           'property_history', 'property_export', 'property_capture', 'property_stop', 'property_confirm',
                           'pretest_preview', 'pretest_execute', 'pretest_cancel', 'pretest_stop',
                           'version_preview', 'version_execute', 'version_cancel',
@@ -441,7 +449,7 @@ class QtExecutionAdapter:
         channels = self.pretest.candidate_ids if suffix == 'pretest_execute' else ()
         authority = CapabilityAuthority('local-operator:' + self.context.identity.project_id,
             self.session, uuid.uuid4().hex, channels, source='gui',
-            approved=suffix in ('save', 'pretest_execute', 'pretest_stop', 'version_execute', 'push_execute',
+            approved=suffix in ('save', 'check_defaults_save', 'pretest_execute', 'pretest_stop', 'version_execute', 'push_execute',
                                 'property_capture', 'property_stop', 'property_confirm'))
         if pretest:
             identifier = 'pretest.editor.' + suffix.removeprefix('pretest_')
@@ -637,18 +645,34 @@ class QtExecutionAdapter:
         parameters = ()
         version_note = ''
         property_summary = ''
+        command_summary = ''
         if 'legacy_power_test' in codes:
             from src.services.property_consistency_run import check_pretest_baselines
             try:
                 property_summary = check_pretest_baselines(self.context.identity.project_id, self.context.history,
                     self.context.saved_root / 'Auto_power_on_off_tool/config',
-                    [int(c['section'].rsplit('_', 1)[1]) for c in channels])
+                    [int(c['section'].rsplit('_', 1)[1]) for c in channels], current_rules=not self.independent)
             except (OSError, ValueError) as error:
                 raise ReviewRequired('configuration_incomplete', str(error), 'configuration', 'property_consistency') from None
             from src.services.legacy_power_test_service import LegacyPowerChannel, prepare_legacy_power_test_request
             request = prepare_legacy_power_test_request(config.legacy_tool_root,
                 [LegacyPowerChannel(int(c['section'].rsplit('_', 1)[1]), c['network_card_ip']) for c in channels],
                 allow_independent_power=True)
+            from line_check_assistant.test_item_config_store import TestItemConfigStore
+            from src.services.command_check_service import command_scope_summary, enabled_checks, resolve_command_dut_channels
+            saved_config = self.context.saved_root / 'Auto_power_on_off_tool/config'
+            try:
+                checks = enabled_checks(saved_config)
+                dut_channels = resolve_command_dut_channels(saved_config, checks)
+                profile = TestItemConfigStore(saved_config / request.profile_filename).load(required=True)
+            except (OSError, ValueError) as error:
+                raise ReviewRequired('configuration_incomplete', f'无法核对已保存的命令检测配置：{error}',
+                                     'configuration', 'order') from error
+            if request.communication_method == 'telnet' and profile.telnet.only_power_off_on:
+                command_summary = '仅执行上下电，跳过命令检测'
+            else:
+                numbers = (int(row['section'].rsplit('_', 1)[1]) for row in channels)
+                command_summary = command_scope_summary(checks, numbers, dut_channels)
             from src.services.project_power_plan import check_project_power_plan
             check_project_power_plan(self.context, [ChannelConfig(**row) for row in channels],
                                      cycles=request.number_of_tests, enabled_only=operation == 'aging.start')
@@ -688,6 +712,8 @@ class QtExecutionAdapter:
             lines.append(statuses[code].summary)
         if property_summary:
             lines.append(property_summary)
+        if command_summary:
+            lines.append(command_summary)
         lines.append('；'.join(key + '=' + value for key, value in parameters))
         overview = '\n'.join(filter(None, lines))
         lines.extend(f'{dut} · {vlan} · {source} → {target} · {serial}' + (f' · {power}' if power else '')
@@ -698,7 +724,7 @@ class QtExecutionAdapter:
         line_adapters = ()
         if operation == 'network.line_check':
             from src.services.line_check_resources import verify_line_check
-            adapters = self._verify_nics(ids, preview_binding, line_check=True)
+            adapters = self._verify_nics(ids, preview_binding, network_operation='环境检查', register=False)
             verify_line_check(self.context, config.enabled_channels, self.workspace.resources, adapters)
             line_adapters = tuple(adapters.items())
             risk = '将按需启用所选网卡、设置本机静态 IP 并 Ping 样机。是否执行？'
@@ -736,7 +762,7 @@ class QtExecutionAdapter:
             raise ReviewRequired('configuration_changed', '确认后配置或任务状态已变化，未执行，请重新确认', page, field)
         adapters = {}
         if confirmation.line_adapters:
-            adapters = self._verify_nics(confirmation.channel_ids, binding, line_check=True,
+            adapters = self._verify_nics(confirmation.channel_ids, binding, network_operation='环境检查',
                                          expected=dict(confirmation.line_adapters))
         elif confirmation.power_target is None and not confirmation.aging_binding:
             adapters = self._verify_nics(confirmation.channel_ids, binding)
@@ -794,7 +820,7 @@ class QtExecutionAdapter:
             self.service_aging.register()
         return self.service_aging
 
-    def _verify_nics(self, channel_ids, binding, *, expected=None, line_check=False):
+    def _verify_nics(self, channel_ids, binding, *, expected=None, network_operation='', register=True):
         # Resolve real NIC identities before original host resource admission.
         from src.core.network_adapter import read_adapter_identities
         identities = read_adapter_identities()
@@ -806,17 +832,18 @@ class QtExecutionAdapter:
         if missing:
             raise ReviewRequired('inventory_pending', '目标网卡身份无法核实，未发送设备命令，请核对VLAN/网卡名称',
                                  'channels', 'vlan', channels=missing)
-        if line_check:
+        if network_operation:
             for alias in targets:
                 if (sum(i.alias.casefold() == alias for i in identities) != 1 or
                         sum(i.interface_guid.casefold() == aliases[alias] for i in identities) != 1):
-                    raise ReviewRequired('inventory_pending', '环境检查网卡身份不唯一，请核对网卡', 'inventory')
+                    raise ReviewRequired('inventory_pending', network_operation + '网卡身份不唯一，请核对网卡', 'inventory')
         if expected is not None and any(expected.get(alias) != aliases[alias] for alias in targets):
-            message = '目标网卡身份已变化，请重新确认环境检查' if line_check else '目标网卡身份与原批次不同，未提交续跑'
+            message = ('目标网卡身份已变化，请重新确认' + network_operation if network_operation else
+                       '目标网卡身份与原批次不同，未提交续跑')
             raise CapabilityError('configuration_changed', message)
-        if not line_check or expected is not None:
+        if register:
             for identity in identities:
-                if not line_check or identity.alias.casefold() in targets:
+                if not network_operation or identity.alias.casefold() in targets:
                     self.workspace.resources.register_adapter(identity.alias, identity.interface_guid)
             self.workspace.resources.inventory_ready = True
         if self._binding() != binding:
@@ -910,7 +937,10 @@ class QtExecutionAdapter:
         hours, seconds = divmod(elapsed, 3600)
         minutes, seconds = divmod(seconds, 60)
         progress = item['progress']
-        percentage = (max(0, min(100, int(progress[0] * 100 / progress[1]))) if progress and progress[1] > 0 else None)
+        progress_rows = tuple(item['channels'].get(number, {}) for number in item['authority'].channels)
+        totals = power_cycle_totals(progress_rows)
+        percentage = power_cycle_percentage(progress_rows) if totals is not None else (
+            max(0, min(100, int(progress[0] * 100 / progress[1]))) if progress and progress[1] > 0 else None)
         channels = []
         for channel in project.channels:
             data = item['channels'].get(channel.number, {})
@@ -960,10 +990,13 @@ class QtExecutionAdapter:
         if status['capability_id'] != SINGLE_POWER and self.parameters:
             section = '持续监测参数' if status['capability_id'] == SERVICE_AGING_START else '开关机参数'
             configuration += ((section, self.parameters),)
+        progress_text = (f'已完成 {totals[0]} / {totals[1]} 轮' if totals is not None else
+                         item.get('result_view') or ('本批次轮次回执尚不完整' if progress
+                                                     else '逐台结果见DUT配置窗口' if item.get('title')
+                                                     else '等待原业务进度事件'))
         view = replace(project, test_type=item.get('title') or self.OPERATIONS[status['capability_id']][1], state=display_state,
             state_text=state_text, elapsed=f'{hours:02d}:{minutes:02d}:{seconds:02d}',
-            progress=percentage, progress_text=(f'各 DUT 至少完成 {progress[0]} / {progress[1]} 轮' if progress else
-                item.get('result_view') or ('逐台结果见DUT配置窗口' if item.get('title') else '等待原业务进度事件')),
+            progress=percentage, progress_text=progress_text,
             channels=tuple(channels), attention_count=max(failures, int(state in ('failed', 'unknown'))),
             success_count=passed, failure_count=failed, count_unit=count_unit,
             channel_text=f'已选 {len(item["authority"].channels)} 通道', active_task_count=int(active),

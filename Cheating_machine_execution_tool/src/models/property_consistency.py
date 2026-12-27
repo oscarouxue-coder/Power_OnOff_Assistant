@@ -6,6 +6,10 @@ import re
 
 FILE_NAME = 'property_consistency.json'
 SCHEMA_VERSION = 1
+CAPTURE_SCHEMA_VERSION = 2
+PROPERTY_RETRY_COUNT_DEFAULT = 5
+PROPERTY_RETRY_COUNT_MIN = 1
+PROPERTY_RETRY_COUNT_MAX = 99
 LOGIN_METHODS = ('ubus', 'telnet')
 TEMPLATES = {
     'lan_mac': ('LAN MAC', 'mac', 'br-lan'),
@@ -33,10 +37,27 @@ def template_item(template, item_id=None):
                 unit='', tolerance='0')
 
 
-def defaults():
-    return dict(schema_version=SCHEMA_VERSION, enabled=False, aging_interval_seconds=300,
+def defaults(*, include_templates=True):
+    return dict(schema_version=SCHEMA_VERSION, enabled=False, retry_count=PROPERTY_RETRY_COUNT_DEFAULT,
+                aging_interval_seconds=300,
                 timeout_seconds=8, login_method='ubus', ubus_credentials=dict(username='', password=''),
-                items=[template_item(key) for key in TEMPLATES])
+                items=[template_item(key) for key in TEMPLATES] if include_templates else [])
+
+
+def capture_item(item):
+    """Use the template's comparison and retain only a compatible captured baseline."""
+    rules = dict(value_type=TEMPLATES[item['template']][1], comparison='equal', baseline_source='pretest_capture',
+                 expected={}, unit='', tolerance='0')
+    batch = item['history_run'] if item['baseline_source'] == 'pretest_capture' else ''
+    return dict(item, **rules, history_run=batch, on_unknown='record')
+
+
+def simplify_rules(settings):
+    """Project a saved configuration onto the current rules without rewriting its revision."""
+    legacy_disabled = settings['schema_version'] == SCHEMA_VERSION and not settings['enabled']
+    items = [capture_item(dict(item, enabled=item['enabled'] and not legacy_disabled)) for item in settings['items']]
+    return dict(settings, schema_version=CAPTURE_SCHEMA_VERSION, items=items,
+                enabled=any(item['enabled'] for item in items))
 
 
 def decimal_value(value):
@@ -98,10 +119,17 @@ def _telnet_fields(telnet):
     return telnet if isinstance(telnet, dict) else getattr(telnet, '__dict__', {})
 
 
+class PropertyLoginError(ValueError):
+    def __init__(self, message, field):
+        super().__init__(message)
+        self.field = field
+
+
 def _cms_command(fields):
     command = fields.get('login_after_input_str', '')
     if not isinstance(command, str) or not command.isprintable() or command.strip() not in ('sh', ''):
-        raise ValueError('属性一致性检测仅支持 Telnet 登录成功提示符为 > 时发送 sh 或留空回车，请核对 Telnet 登录后命令')
+        raise PropertyLoginError('属性一致性检测仅支持 Telnet 登录成功提示符为 > 时发送 sh 或留空回车，请核对 Telnet 登录后命令',
+                                 'login_after_input_str')
     return command.strip()
 
 
@@ -117,14 +145,14 @@ def require_property_login(settings, telnet=None):
         raise ValueError('属性检测登录方式不受支持')
     fields = _telnet_fields(telnet)
     if not fields:
-        raise ValueError('请先在「测试配置 → Telnet」中填写并保存登录设置')
+        raise PropertyLoginError('请先在「测试配置 → Telnet」中填写并保存登录设置', 'port')
     for key, high, label in (('port', 65535, '端口'), ('timeout', 600, '连接超时（秒）')):
         number = fields.get(key)
         if type(number) is not int or not 1 <= number <= high:
-            raise ValueError(f'属性一致性检测要求 Telnet {label}为 1–{high} 的整数')
+            raise PropertyLoginError(f'属性一致性检测要求 Telnet {label}为 1–{high} 的整数', key)
     no_auth = fields.get('telnet_no_user_password_flag', 0)
     if type(no_auth) is not int or no_auth not in (0, 1):
-        raise ValueError('属性一致性检测的 Telnet 免用户名密码登录选项无效')
+        raise PropertyLoginError('属性一致性检测的 Telnet 免用户名密码登录选项无效', 'telnet_no_user_password_flag')
     required = [('login_success_flag', '登录成功提示符')]
     if not no_auth:
         required.extend((('user', '用户名'), ('password', '密码'),
@@ -132,7 +160,7 @@ def require_property_login(settings, telnet=None):
     for key, label in required:
         value = fields.get(key)
         if not isinstance(value, str) or not value.strip() or not value.isprintable():
-            raise ValueError(f'请在「测试配置 → Telnet」中填写有效的{label}并保存')
+            raise PropertyLoginError(f'请在「测试配置 → Telnet」中填写有效的{label}并保存', key)
     if fields['login_success_flag'].strip() == '>':
         _cms_command(fields)
 
@@ -151,7 +179,8 @@ def property_login_summary(settings, telnet=None):
 
 
 def validate(value, *, require_credentials=False, telnet=None):
-    if not isinstance(value, dict) or type(value.get('schema_version')) is not int or value['schema_version'] != SCHEMA_VERSION:
+    if (not isinstance(value, dict) or type(value.get('schema_version')) is not int
+            or value['schema_version'] not in (SCHEMA_VERSION, CAPTURE_SCHEMA_VERSION)):
         raise ValueError('属性检测配置版本不受支持')
     if type(value.get('enabled')) is not bool:
         raise ValueError('属性检测总开关无效')
@@ -163,6 +192,9 @@ def validate(value, *, require_credentials=False, telnet=None):
     if not isinstance(rows, list) or len(rows) > 40:
         raise ValueError('检测项最多 40 条')
     result = deepcopy(value)
+    retry_count = result.setdefault('retry_count', PROPERTY_RETRY_COUNT_DEFAULT)
+    if type(retry_count) is not int or not PROPERTY_RETRY_COUNT_MIN <= retry_count <= PROPERTY_RETRY_COUNT_MAX:
+        raise ValueError(f'属性一致性检测重试次数须为 {PROPERTY_RETRY_COUNT_MIN}–{PROPERTY_RETRY_COUNT_MAX} 的整数')
     if result.setdefault('login_method', 'ubus') not in LOGIN_METHODS:
         raise ValueError('属性检测登录方式不受支持')
     credentials = result.setdefault('ubus_credentials', dict(username='', password=''))
@@ -181,7 +213,9 @@ def validate(value, *, require_credentials=False, telnet=None):
             raise ValueError(f'第 {i} 行 · {exc}') from None
         seen.add(item['id'])
         result['items'][i - 1] = item
-    if result['enabled'] and not any(item['enabled'] for item in result['items']):
+    if result['schema_version'] == CAPTURE_SCHEMA_VERSION:
+        result = simplify_rules(result)
+    elif result['enabled'] and not any(item['enabled'] for item in result['items']):
         raise ValueError('请至少启用一个检测项')
     if require_credentials:
         require_property_login(result, telnet)

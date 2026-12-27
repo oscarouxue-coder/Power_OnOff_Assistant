@@ -43,6 +43,9 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.nic = patch('src.core.network_adapter.read_adapter_identities', return_value=self.identities)
         self.nic.start()
         self.addCleanup(self.nic.stop)
+        ipv4 = patch('src.services.line_check_resources.adapters_ipv4', return_value=[])
+        ipv4.start()
+        self.addCleanup(ipv4.stop)
         self.pipeline = patch('src.services.capability_device_services.PipelineOrchestrator', self.engine.factory)
         self.pipeline.start()
         self.addCleanup(self.pipeline.stop)
@@ -1028,11 +1031,15 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertEqual(self.adapter.jobs[identifier]['channels'][7]['status'], 'failed')
 
     def test_all_sixteen_channels_reach_original_worker_and_keep_individual_results(self):
+        from src.models.property_consistency import FILE_NAME, defaults
         from src.services import legacy_power_test_service as legacy
+        from src.services.project_store import atomic_json
         from test_legacy_power_test_service import _CompletedProcess, _FakeProcessContext
 
         numbers = tuple(range(1, 17))
         configure_project(self.workspace, self.context, numbers)
+        atomic_json(self.context.config_dir / FILE_NAME, dict(defaults(), retry_count=6))
+        self.workspace.projects.save(self.context)
         expected = legacy.prepare_legacy_power_test_request(self.context.saved_root / 'Auto_power_on_off_tool',
             [legacy.LegacyPowerChannel(n, f'192.0.2.{n}') for n in numbers])
         requests = []
@@ -1055,6 +1062,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
             multiprocessing.get_context.return_value = context
             confirmation = self.adapter.prepare('aging.start')
             self.assertEqual(confirmation.channel_ids, numbers)
+            self.assertIn('本次跳过命令检测', confirmation.summary)
             identifier = self.adapter.confirm(confirmation.token)
             self.wait_for(lambda: self.adapter.idle)
         self.adapter.poll()
@@ -1067,7 +1075,8 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertTrue(any(row['source'] == 'channel_result' for row in channel_evidence))
         self.assertTrue(all(row['channel'] == 16 for row in channel_evidence))
         self.assertIn(self.context.root / 'runs', request.tool_root.parents)
-        self.assertEqual(replace(request, tool_root=expected.tool_root), replace(expected, shared_power=True))
+        self.assertEqual(replace(request, tool_root=expected.tool_root),
+                         replace(expected, shared_power=True, use_command_checks=True, command_total_attempts=6))
         view = self.resume_view(numbers)
         self.assertEqual((view.run_id, view.state), (identifier, 'failed'))
         self.assertEqual([(c.number, c.state, c.cycle, c.total) for c in view.channels],
@@ -1241,6 +1250,23 @@ class QtExecutionAdapterTests(unittest.TestCase):
                 dict(command='fixture draft command', retry_times=19,
                      expected_segments=[dict(text='MATCHED', negate=False)])]))
 
+    def test_pretest_preview_carries_saved_dut_scope_and_blocks_missing_mapping(self):
+        self.save_target_profile()
+        payload = self.pretest_payload()
+        key = next(row['dut_id'] for row in self.profile['duts'] if row['channel'] == 7)
+        item = dict(name='scope', enabled=True, command='echo fixture', attempts=3,
+                    conditions=[dict(rule='contains', expected='fixture')], dut_ids=[key])
+        payload['command_checks'] = dict(schema_version=1, items=[item])
+        preview = self.adapter.configuration_command('pretest_preview', payload)
+        self.assertEqual({row['number']: row['command_count'] for row in preview['targets']}, {1: 0, 7: 1})
+        with self.assertRaisesRegex(CapabilityError, '没有适用'):
+            self.adapter.configuration_command('pretest_execute',
+                dict(token=payload['token'], confirmation=preview['confirmation'], channel_ids=[1]))
+        self.assertFalse(self.adapter.jobs)
+        item['dut_ids'] = ['removed-dut']
+        with self.assertRaisesRegex(CapabilityError, '适用 DUT.*映射'):
+            self.adapter.configuration_command('pretest_preview', payload)
+
     def resume_pipeline(self, *, acknowledge_live=False, numbers=(1, 7)):
         if numbers != (1, 7):
             self.identities = configure_project(self.workspace, self.context, numbers=numbers)
@@ -1268,20 +1294,21 @@ class QtExecutionAdapterTests(unittest.TestCase):
     def test_channel_stage_and_completed_count_follow_the_same_run_and_channel(self):
         self.start()
         context, _ = self.engine.calls[0]
-        context.app._set_power_test_channel_progress(7, 68, 100, '等待重试')
+        context.app._set_power_test_channel_progress(1, 10, 500, 'fixture stage')
+        context.app._set_power_test_channel_progress(7, 20, 500, '等待重试')
         context.app._set_power_test_channel_state(7, 'retry', '连接超时')
         view = self.resume_view((1, 7, 8))
-        self.assertEqual(view.progress_text, '各 DUT 至少完成 68 / 100 轮')
+        self.assertEqual((view.progress_text, view.progress), ('已完成 30 / 1000 轮', 3))
         first, retry, absent = view.channels
-        self.assertEqual((first.stage, first.cycle), ('fixture stage', 68))
+        self.assertEqual((first.stage, first.cycle, first.total), ('fixture stage', 10, 500))
         self.assertEqual((retry.stage, retry.cycle, retry.total, retry.detail),
-                         ('等待重试', 68, 100, '连接超时'))
+                         ('等待重试', 20, 500, '连接超时'))
         self.assertEqual((absent.stage, absent.cycle, absent.total), ('', None, None))
         self.adapter.stop(view.run_id)
         self.engine.release_stop.set()
         self.wait_for(lambda: self.adapter.idle)
         stopped = self.resume_view().channels[1]
-        self.assertEqual((stopped.state, stopped.cycle, stopped.stage), ('stopped', 68, '等待重试'))
+        self.assertEqual((stopped.state, stopped.cycle, stopped.stage), ('stopped', 20, '等待重试'))
 
     def test_late_previous_batch_events_preserve_current_run_channel_and_history(self):
         previous = self.start()
@@ -1294,6 +1321,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertNotEqual(previous, current)
         current_projection = self.engine.calls[1][0].app
         current_projection._set_power_test_progress(12, 100)
+        current_projection._set_power_test_channel_progress(1, 12, 100, 'current cycle')
         current_projection._set_power_test_channel_progress(7, 12, 100, 'current cycle')
         current_projection._record_power_test_channel_history(7, 12, 'running', 'current history')
         before = self.resume_view((7,))
@@ -1304,6 +1332,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
 
         # Deliver the previous worker's callbacks after the new run is on screen.
         previous_projection._set_power_test_progress(99, 100)
+        previous_projection._set_power_test_channel_progress(1, 99, 100, 'previous cycle')
         previous_projection._set_power_test_channel_progress(7, 99, 100, 'previous cycle')
         previous_projection._set_power_test_channel_state(7, 'failed', 'previous failure')
         previous_projection._record_power_test_channel_history(7, 99, 'failed', 'previous history')
@@ -1324,10 +1353,9 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertTrue(any('previous history' in event['message'] for event in old_record['events']))
 
     def test_qt_resume_live_uses_original_queue_only_once(self):
-        from src.models.property_consistency import FILE_NAME
-        from src.services.project_store import atomic_json
-        from test_property_consistency import property_settings
-        atomic_json(self.context.config_dir / FILE_NAME, property_settings())
+        from test_property_consistency import MAC_A, property_settings, save_captured_fixture
+        self.save_target_profile()
+        save_captured_fixture(self.context, property_settings(), MAC_A)
         self.workspace.projects.save(self.context)
         harness, parent = self.resume_pipeline(acknowledge_live=True)
         self.assertEqual([row.number for row in self.resume_view().channels if row.can_resume], [7])
@@ -1674,6 +1702,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         from src.models.property_consistency import FILE_NAME, defaults
         from src.services.project_store import atomic_json
         from line_check_assistant.test_item_config_store import TestItemConfigStore
+        from test_property_consistency import MAC_A, save_captured_fixture
 
         self.save_target_profile()
         config = dict(defaults(), login_method='telnet', enabled=True)
@@ -1697,9 +1726,15 @@ class QtExecutionAdapterTests(unittest.TestCase):
         saved = self.adapter.configuration_command('save', dict(args, values=draft.values))
         self.adapter.configuration_command('close', dict(token=saved.token))
         self.assertNotIn('test-telnet-', (self.context.config_dir / FILE_NAME).read_text(encoding='utf-8'))
+        from src.services.property_consistency_config import load_property_settings
+        save_captured_fixture(self.context, load_property_settings(self.context.config_dir), MAC_A)
+        self.workspace.projects.save(self.context)
         power = self.adapter.prepare('aging.start')
         self.adapter.discard_confirmation(power.token)
-        self.save_target_profile('service_aging')
+        from src.services.project_profile_store import write_project_profile
+        write_project_profile(self.context.config_dir, dict(self.profile, test_type='service_aging',
+            type_config=dict(collectors=['voice'], target_hours=1)))
+        self.workspace.projects.save(self.context)
         aging = self.adapter.prepare('service_aging.start')
         for preview in (power.summary, power.overview, aging.summary):
             self.assertIn('Telnet 登录', preview)
@@ -1707,6 +1742,33 @@ class QtExecutionAdapterTests(unittest.TestCase):
             self.assertNotIn('test-telnet-', preview)
         self.assertFalse(self.engine.calls)
         self.assertNotIn('test-telnet-', str(self.events))
+
+    def test_new_power_start_passes_current_property_rules_with_an_unmodified_legacy_snapshot(self):
+        from src.models.property_consistency import FILE_NAME
+        from src.services.project_store import atomic_json
+        from test_property_consistency import property_settings, save_captured_fixture
+
+        self.save_target_profile()
+        config = property_settings('software_version')
+        config['items'][0].update(value_type='number', comparison='tolerance', unit='V', tolerance='1',
+                                  history_run='missing-legacy-batch', on_unknown='alert')
+        atomic_json(self.context.config_dir / FILE_NAME, config)
+        self.workspace.projects.save(self.context)
+        saved_file = self.context.saved_root / 'Auto_power_on_off_tool/config' / FILE_NAME
+        original = saved_file.read_bytes()
+        with self.assertRaisesRegex(CapabilityError, '挂测前手动基准缺失'):
+            self.adapter.prepare('aging.start')
+        self.assertFalse(self.engine.calls)
+        self.assertEqual(saved_file.read_bytes(), original)
+        save_captured_fixture(self.context, config, '12')
+        self.workspace.projects.save(self.context)
+        saved_file = self.context.saved_root / 'Auto_power_on_off_tool/config' / FILE_NAME
+        captured_config = saved_file.read_bytes()
+        self.start()
+        pipeline, _ = self.engine.calls[0]
+        self.assertTrue(pipeline.property_source.current_rules)
+        self.assertEqual((pipeline.legacy_tool_root / 'config' / FILE_NAME).read_bytes(), captured_config)
+        self.assertEqual(saved_file.read_bytes(), captured_config)
 
     def test_property_capture_uses_saved_scope_and_confirmation_then_configuration_save(self):
         from src.models.property_consistency import FILE_NAME, defaults, template_item
@@ -1735,10 +1797,19 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertFalse(self.engine.calls)
         draft = self.adapter.configuration_command('open', {})
         store = PropertyHistory(self.context.identity.project_id, self.context.history)
+        old_target, old_item, old_channel = pretest_pairs(self.context.config_dir, (1, 7))[1][0]
+        old_scope = baseline_scope(self.context.identity.project_id, old_target, old_item, old_channel)
+        old_protected = store._protected('02:01:02:03:04:05', old_item, old_scope)
+        store.save_capture('old-batch', [dict(
+            dut_id=old_target['dut_id'], dut=old_target['label'], item_id=old_item['id'],
+            label=old_item['label'], scope=old_scope, protected=old_protected,
+            actual=old_protected['display'], state='BASELINE_CAPTURED', reason='',
+            finished_at=timestamp(time.time()), comparison=old_item['comparison'])])
+        self.assertEqual(len(store.page()['rows']), 1)
 
-        def fake_capture(project, directory, numbers, stop, emit):
+        def fake_capture(project, directory, numbers, stop, emit, *, current_rules=False):
             rows = []
-            for target, item, channel in pretest_pairs(directory, numbers)[1]:
+            for target, item, channel in pretest_pairs(directory, numbers, current_rules=current_rules)[1]:
                 scope = baseline_scope(project, target, item, channel)
                 protected = store._protected('02:01:02:03:04:05', item, scope)
                 rows.append(dict(dut_id=target['dut_id'], dut=target['label'], item_id=item['id'], label=item['label'],
@@ -1751,11 +1822,13 @@ class QtExecutionAdapterTests(unittest.TestCase):
             self.wait_for(lambda: self.adapter.idle)
             self.adapter.poll()
             capture.assert_called_once()
+            self.assertTrue(capture.call_args.kwargs['current_rules'])
         self.assertEqual(self.adapter.property_capture.snapshot()['state'], 'succeeded')
         self.assertEqual(len(self.adapter.property_capture.snapshot()['rows']), 2)
         self.assertEqual([row['actual'] for row in self.adapter.property_capture.snapshot()['rows']],
                          ['02:01:02:03:04:05'] * 2)
         self.assertEqual(store.page()['rows'], [])
+        self.assertFalse(store.capture_matches('old-batch', old_target, old_item, old_scope))
         confirmed = self.adapter.configuration_command('property_confirm', dict(token=draft.token))
         self.assertEqual(confirmed['batch'], view['job_id'])
         self.assertEqual(store.page()['attempted'], 0)
@@ -1766,7 +1839,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         saved = self.adapter.configuration_command('save', dict(token=draft.token, revision=draft.revision, values=draft.values))
         check_pretest_baselines(self.context.identity.project_id, self.context.history, self.context.config_dir, [1, 7])
         entered = Event()
-        def cancelled_capture(project, directory, numbers, stop, emit):
+        def cancelled_capture(project, directory, numbers, stop, emit, *, current_rules=False):
             entered.set()
             if not stop.event.wait(3):
                 raise AssertionError('fixture cancellation not received')
@@ -1890,7 +1963,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
             self.assertIn('登录后指令', prompt['post_login'])
             self.assertIn('不会自动保存', prompt['risk'])
             self.assertEqual(prompt['targets'], tuple(dict(number=n, adapter=f'VLAN{100 + n}',
-                source=f'192.0.2.{n}', destination='192.0.2.200:23') for n in (1, 7)))
+                source=f'192.0.2.{n}', destination='192.0.2.200:23', command_count=1) for n in (1, 7)))
             self.assertNotIn('fixture-private-password', str(prompt))
             self.assertFalse(telnet.called)
             pending = self.adapter.pretest.pending.request
@@ -1982,8 +2055,8 @@ class QtExecutionAdapterTests(unittest.TestCase):
                 confirmation=draft['confirmation'], channel_ids=[8, 1, 5]))
             self.wait_for(lambda: self.adapter.idle)
         self.adapter.poll()
-        verify.assert_called_once()
-        self.assertEqual(verify.call_args.args[0], (1, 5, 8))
+        self.assertEqual([call.args[0] for call in verify.call_args_list], [(1, 5, 8), (1, 5, 8)])
+        self.assertFalse(verify.call_args.kwargs['register'])
         runner.assert_called_once()
         self.assertEqual([row.section for row in runner.call_args.args[0].channels],
                          ['channel_1', 'channel_5', 'channel_8'])

@@ -145,7 +145,7 @@ class ServiceAging:
         from src.services.property_consistency_run import check_pretest_baselines
         try:
             return check_pretest_baselines(self.context.identity.project_id, self.context.history, directory,
-                plan['channel_ids'])
+                plan['channel_ids'], current_rules=True)
         except (OSError, ValueError) as error:
             raise ReviewRequired('configuration_incomplete', str(error), 'configuration', 'property_consistency') from None
 
@@ -192,7 +192,7 @@ class ServiceAging:
                               dut_id=dut['dut_id'], channel=dut['channel'], step='lan_ping', level='WARN')
             from src.services.property_consistency_run import PropertyRun, PropertyRunSource
             source = PropertyRunSource(job.project_id, job.job_id, self.context.history,
-                tuple(key.casefold() for key in plan['resources'] if key.startswith('adapter:')))
+                tuple(key.casefold() for key in plan['resources'] if key.startswith('adapter:')), current_rules=True)
             def property_log(message):
                 if self.emit_event is not None:
                     self.emit_event('[属性一致性] ' + message, job_id=job.job_id, step='property_consistency')

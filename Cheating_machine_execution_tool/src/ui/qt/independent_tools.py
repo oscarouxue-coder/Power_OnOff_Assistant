@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBox
 
 from src.services.independent_tools import FIELDS, IDS, TOOLS
 from src.ui.qt.blocker_review import FeedbackText
+from src.ui.qt.column_widths import resizable_columns
 from src.ui.qt.project_detail import TOOL_ITEMS
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.theme import button, label
@@ -63,11 +64,11 @@ class ToolSetup(QDialog):
             self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
             self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
             self.table.horizontalHeader().setMinimumSectionSize(68)
-            self.table.horizontalHeader().setStretchLastSection(True)
             widths = dict(number=72, vlan_name=104, adapter_alias=144, serial_port=110,
                           power_com=110, power_channel=94)
-            for col, key in enumerate(self.fields):
-                self.table.setColumnWidth(col, widths.get(key, 142))
+            resizable_columns(self.table, 'tools/targets', self.fields, variant=self.kind,
+                              widths=tuple(widths.get(key, 142) for key in self.fields),
+                              stretch=(len(self.fields) - 1,), sortable=False)
             layout.addWidget(self.table, 1)
             self.resize(min(1140, max(620, 160 * len(self.fields))), 360)
         else:
@@ -166,14 +167,17 @@ class ToolSetup(QDialog):
                 edit = QSpinBox()
                 edit.setRange(1, 16)
                 edit.setValue(value or next(n for n in range(1, 17) if n not in used))
+                edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
             elif key in ('serial_port', 'power_com', 'adapter_alias', 'power_channel'):
                 edit = QComboBox()
                 edit.setEditable(True)
                 if key == 'power_channel':
                     edit.addItems([str(n) for n in range(1, 17)])
                 edit.setEditText(value)
+                edit.lineEdit().setAlignment(Qt.AlignmentFlag.AlignCenter)
             else:
                 edit = QLineEdit(value)
+                edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
             edit.setAccessibleName(COLUMNS[key])
             self.table.setCellWidget(index, col, edit)
         self.table.setCurrentCell(index, 0)

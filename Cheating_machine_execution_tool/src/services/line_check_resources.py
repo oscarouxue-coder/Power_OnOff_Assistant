@@ -114,6 +114,11 @@ def line_check_blocker(project, channels, aliases, entries):
 
 def verify_line_check(project, channels, coordinator, aliases):
     """Refresh source ownership at preview, confirmation and inside the acquired lease."""
+    return verify_network_resources(project, channels, coordinator, aliases, '环境检查')
+
+
+def verify_network_resources(project, channels, coordinator, aliases, operation):
+    """Check the intended static IP and the addresses a network operation can replace."""
     try:
         entries = coordinator.lease_entries()
         keys = _requested(project, channels, aliases, ())
@@ -122,7 +127,7 @@ def verify_line_check(project, channels, coordinator, aliases):
             keys = _requested(project, channels, aliases, adapters_ipv4())
             reason = _conflict(keys, entries, project.identity.project_id)
     except (OSError, ValueError, WifiEnvironmentError, sqlite3.Error) as error:
-        raise ReviewRequired('inventory_pending', '无法核实环境检查资源：' + str(error), 'inventory') from error
+        raise ReviewRequired('inventory_pending', '无法核实' + operation + '资源：' + str(error), 'inventory') from error
     if reason:
         raise ReviewRequired('resource_busy', reason, 'inventory')
     return tuple(keys)

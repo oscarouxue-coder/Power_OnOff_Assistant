@@ -102,6 +102,14 @@ class PropertyHistory:
                 db.execute('INSERT INTO observations(project,run,dut,item,slot,state,attempted,payload) VALUES(?,?,?,?,?,?,?,?)',
                     (*key, 'pretest_capture', 'BASELINE_CAPTURED', 0, encoded(payload)))
 
+    def clear_for_new_pretest_capture(self):
+        """Clear visible history and obsolete pre-test capture batches for this project."""
+        with closing(self._connect(write=True)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('DELETE FROM observations WHERE project=?', (self.project_id,))
+            db.execute('DELETE FROM incidents WHERE project=?', (self.project_id,))
+            db.execute("DELETE FROM baselines WHERE project=? AND source='pretest_capture'", (self.project_id,))
+
     def capture_matches(self, batch, target, item, scope):
         if not batch:
             return False
@@ -230,13 +238,19 @@ class PropertyHistory:
                    'WHERE project=? AND run=? AND dut=? AND item=? AND incident=?',
                    (when, row['recovered_at'], confirmed, unknown, elapsed, state, alerted, *key, incident))
 
-    def page(self, *, run='', dut='', before=None, limit=100):
+    def page(self, *, run='', dut='', item='', before=None, limit=100, include_overview=False):
+        """Page matching records and optionally return the project-wide overview."""
         if not 1 <= limit <= 100:
             raise ValueError('记录页大小无效')
         db = self._connect()
         if db is None:
-            return dict(rows=[], counts={}, before=None, attempted=0)
+            page = dict(rows=[], counts={}, before=None, attempted=0)
+            if include_overview:
+                page['overview'] = []
+            return page
         with closing(db):
+            if include_overview:
+                db.execute('BEGIN')
             where, args = 'project=?', [self.project_id]
             if run:
                 where += ' AND run=?'
@@ -244,6 +258,9 @@ class PropertyHistory:
             if dut:
                 where += ' AND dut=?'
                 args.append(dut)
+            if item:
+                where += ' AND item=?'
+                args.append(item)
             counts = db.execute(f'SELECT state,COUNT(*),SUM(attempted) FROM observations WHERE {where} GROUP BY state',
                                 args).fetchall()
             if before is not None:
@@ -251,10 +268,18 @@ class PropertyHistory:
                 args.append(before)
             rows = db.execute(f'SELECT id,payload FROM observations WHERE {where} ORDER BY id DESC LIMIT ?',
                               (*args, limit + 1)).fetchall()
-            return dict(rows=[dict(json.loads(payload), id=identifier) for identifier, payload in rows[:limit]],
+            page = dict(rows=[dict(json.loads(payload), id=identifier) for identifier, payload in rows[:limit]],
                         counts={state: count for state, count, _ in counts},
                         attempted=sum(attempted for _, _, attempted in counts),
                         before=rows[limit - 1][0] if len(rows) > limit else None)
+            if include_overview:
+                overview = db.execute(
+                    "SELECT payload FROM observations WHERE id IN (SELECT MAX(id) FROM observations "
+                    "WHERE project=? AND slot<>'pretest_capture' GROUP BY item,dut) "
+                    "UNION ALL SELECT payload FROM observations WHERE project=? AND slot='pretest_capture'",
+                    (self.project_id, self.project_id))
+                page['overview'] = [json.loads(payload) for (payload,) in overview]
+            return page
 
     def export(self, destination):
         path = Path(destination)

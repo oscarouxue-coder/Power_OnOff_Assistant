@@ -1,5 +1,6 @@
 """GUI-only configuration transactions over original stores; no device I/O."""
 from copy import deepcopy
+from configparser import Error as ConfigParserError
 from dataclasses import asdict
 import hashlib
 import os
@@ -12,17 +13,21 @@ from line_check_assistant.legacy_ui_defaults_store import LegacyUiDefaultsStore
 from line_check_assistant.test_item_config_store import (TestItemConfigStore, TestProjectConfig,
     TelnetSettings, OrderConfig, OrderItem, ExpectedSegment, ConnectWifiSettings, ProjectInfoSettings)
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
+from src.models.command_checks import FILE_NAME as COMMAND_CHECKS_FILE, validate as validate_command_checks
 from src.models.project_review import ReviewRequired
-from src.models.property_consistency import FILE_NAME as PROPERTY_FILE, defaults as property_defaults, validate as validate_properties
+from src.models.property_consistency import (FILE_NAME as PROPERTY_FILE, defaults as property_defaults,
+    simplify_rules, validate as validate_properties)
 from src.models.qt_configuration import ConfigurationDraft
 from src.models.wifi_test_models import WifiTestOptions
 from src.services.capability_configuration_service import configuration_schema, load_default_order
+from src.services.command_check_service import load_command_checks, resolve_command_dut_channels
 from src.services.message_push_config_service import MessagePushConfigService
 from src.services.project_store import configuration_digest, atomic_json
-from src.services.project_profile_store import read_project_profile
+from src.services.project_profile_store import active_project_duts, read_project_profile
 from src.services.property_consistency_config import load_property_settings
 from src.services.property_consistency_history import PropertyHistory
 from src.services.qt_editor_recovery import QtEditorRecovery
+from src.services.test_item_defaults import load_defaults, save_defaults
 from src.services.wifi_connection_service import validate_wifi_options
 
 
@@ -42,6 +47,7 @@ def editor_values_schema():
     properties['push'] = push_values_schema()
     required = tuple(properties)
     properties['property_consistency'] = dict(type='object', additionalProperties=True)
+    properties['command_checks'] = dict(type='object', additionalProperties=True)
     return object_schema(properties, required)
 
 
@@ -61,10 +67,16 @@ class QtConfigurationService:
             ('checkpoint', self.checkpoint, object_schema({'token': token, 'revision': editor_revision,
                 'values': dict(type='object', additionalProperties=True)}, ('token', 'revision', 'values')), 'read'),
             ('defaults', self.defaults, object_schema({'token': token}, ('token',)), 'read'),
+            ('check_defaults_load', self.check_defaults_load, object_schema({'token': token}, ('token',)), 'read'),
+            ('check_defaults_save', self.check_defaults_save, object_schema({'token': token,
+                'command_items': dict(type='array', maxItems=100, items=dict(type='object', additionalProperties=True)),
+                'property_items': dict(type='array', maxItems=40, items=dict(type='object', additionalProperties=True))},
+                ('token', 'command_items', 'property_items')), 'modify'),
             ('wifi_interfaces', self.wifi_interfaces, object_schema({'token': token}, ('token',)), 'read'),
             ('property_history', self.property_history, object_schema({'token': token,
                 'before': dict(type='integer', minimum=1), 'run': dict(type='string', maxLength=80),
-                'dut': dict(type='string', maxLength=80)}, ('token',)), 'read'),
+                'dut': dict(type='string', maxLength=80), 'item': dict(type='string', maxLength=80),
+                'include_overview': dict(type='boolean')}, ('token',)), 'read'),
             ('property_export', self.property_export, object_schema({'token': token,
                 'destination': dict(type='string', minLength=1, maxLength=1000)}, ('token', 'destination')), 'read'),
             ('save', self.save, object_schema({'token': token, 'revision': editor_revision,
@@ -113,6 +125,11 @@ class QtConfigurationService:
                            or not isinstance(segment['text'], str) or type(segment['negate']) is not bool
                            for segment in item['expected_segments']):
                         return False
+            elif domain == 'command_checks':
+                try:
+                    validate_command_checks(recovered, allow_unconfigured=True)
+                except ValueError:
+                    return False
             elif any(type(recovered[key]) is not (str if domain == 'telnet' and key in ('port', 'timeout')
                      else type(value)) for key, value in fields.items()):
                 return False
@@ -130,25 +147,36 @@ class QtConfigurationService:
         config_dir = self.context.config_dir
         before = self._revision()
         values = self.read_values(config_dir)
+        try:
+            values['command_checks'] = load_command_checks(config_dir)
+        except (OSError, ValueError) as error:
+            raise CapabilityError('invalid_parameters', '无法读取命令检测配置，请核对原文件') from error
         error = ''
         try:
-            values['property_consistency'] = load_property_settings(config_dir, migrate_legacy=True)
+            values['property_consistency'] = load_property_settings(config_dir, migrate_legacy=True, current_rules=True)
         except (OSError, ValueError):
             error = '属性检测配置不受支持或无法读取，原文件保留'
-        project_test_type = ''
         try:
-            profile = read_project_profile(config_dir) or {}
-            project_test_type = profile.get('test_type', '')
-            duts = tuple((row['dut_id'], row['label']) for row in profile.get('duts', ()))
+            profile = read_project_profile(config_dir)
         except (OSError, ValueError):
-            duts = ()
+            profile = None
+        duts = tuple((row['dut_id'], row['label']) for row in profile['duts']) if profile else ()
+        active_dut_ids = set()
+        if profile:
+            try:
+                active_dut_ids = {row['dut_id'] for row in active_project_duts(profile, config_dir)}
+            except (OSError, ValueError, ConfigParserError):
+                error = '。'.join(filter(None, (error, '无法读取已保存的通道配置，请在环境配置中核对适用 DUT')))
+        inactive_dut_ids = frozenset(key for key, _ in duts if key not in active_dut_ids)
         try:
-            history = self._property_store().page()
+            history = self._property_store().page(include_overview=True)
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             history = dict(error='无法读取属性检测历史')
         if before != self._revision():
             raise CapabilityError('configuration_changed', '读取期间配置已变化，请重新加载')
         recovered, warning = self.recovery.read(before) if recover else (None, '')
+        if recovered is not None:
+            recovered.setdefault('command_checks', values['command_checks'])
         if recovered is not None and 'property_consistency' in values:
             recovered.setdefault('property_consistency', values['property_consistency'])
             if isinstance(recovered['property_consistency'], dict):
@@ -158,19 +186,27 @@ class QtConfigurationService:
                     deepcopy(values['property_consistency']['ubus_credentials']))
         if recovered is not None and not self._has_recovery_fields(recovered, values):
             recovered, warning = None, 'Qt 恢复草稿字段无效，原文件保留'
+        if recovered is not None and 'property_consistency' in recovered:
+            try:
+                recovered['property_consistency'] = simplify_rules(recovered['property_consistency'])
+            except (AttributeError, KeyError, TypeError):
+                recovered, warning = None, 'Qt 恢复草稿字段无效，原文件保留'
         return ConfigurationDraft(self.context.identity.project_id, self.context.identity.name,
             self.token, before, values, tuple(name for name in FILES if not (config_dir / name).is_file()),
             recovered, warning, self.recovery.legacy_path.exists(), duts, error, history,
-            project_test_type=project_test_type)
+            project_test_type=profile['test_type'] if profile else '', inactive_test_dut_ids=inactive_dut_ids)
 
     def _property_store(self):
         return PropertyHistory(self.context.identity.project_id, self.context.history)
 
     def property_history(self, arguments, authority):
         self._guard(arguments['token'])
+        item, dut = arguments.get('item', ''), arguments.get('dut', '')
         try:
-            return self._property_store().page(run=arguments.get('run', ''), dut=arguments.get('dut', ''),
-                                               before=arguments.get('before'))
+            page = self._property_store().page(run=arguments.get('run', ''), dut=dut, item=item,
+                before=arguments.get('before'),
+                include_overview=arguments.get('include_overview', False))
+            return dict(page, selection=(item, dut))
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             raise CapabilityError('property_history_unreadable', '无法读取属性检测历史') from None
 
@@ -253,6 +289,35 @@ class QtConfigurationService:
         self.capabilities.emit('[Qt配置] 已读取原默认命令模板，等待本机保存；全局重试间隔保留')
         return deepcopy(asdict(order)['items'])
 
+    def check_defaults_load(self, arguments, authority):
+        self._guard(arguments['token'])
+        self.capabilities.emit('[Qt配置] 正在加载本机默认检查项')
+        try:
+            items = load_defaults(self.workspace.shared_settings_dir)
+        except FileNotFoundError:
+            self.capabilities.emit('[Qt配置] 跳过加载：本机尚未保存默认检查项')
+            raise CapabilityError('check_defaults_missing', '本机尚未保存默认检查项，当前草稿已保留') from None
+        except (OSError, ValueError, TypeError, KeyError):
+            self.capabilities.emit('[Qt配置] 默认检查项读取失败，当前草稿已保留')
+            raise CapabilityError('check_defaults_unreadable', '默认检查项读取失败，当前草稿已保留') from None
+        count = len(items['command_items']) + len(items['property_items'])
+        self.capabilities.emit(f'[Qt配置] 已加载 {count} 项默认检查项，等待保存项目配置')
+        return items
+
+    def check_defaults_save(self, arguments, authority):
+        self._guard(arguments['token'])
+        self.capabilities.emit('[Qt配置] 正在保存本机默认检查项')
+        try:
+            count = save_defaults(self.workspace.shared_settings_dir, arguments['command_items'], arguments['property_items'])
+        except (ValueError, TypeError, KeyError):
+            self.capabilities.emit('[Qt配置] 默认检查项校验失败，原模板已保留')
+            raise CapabilityError('check_defaults_invalid', '请核对当前检查项，原默认模板已保留') from None
+        except OSError:
+            self.capabilities.emit('[Qt配置] 默认检查项写入失败，原模板已保留')
+            raise CapabilityError('check_defaults_unwritable', '默认检查项保存失败，请检查本机数据目录权限') from None
+        self.capabilities.emit(f'[Qt配置] 已保存 {count} 项本机默认检查项')
+        return count
+
     def wifi_interfaces(self, arguments, authority):
         self._guard(arguments['token'])
         from src.core.wifi_interfaces import list_wifi_interface_names
@@ -287,14 +352,22 @@ class QtConfigurationService:
     @classmethod
     def write_initial_settings(cls, directory, settings):
         if 'values' in settings:
-            cls.write_values(directory, *cls._capture(settings['values'], directory))
+            values = settings['values']
+            cls.write_values(directory, *cls._capture(values, directory), preserve_order='command_checks' in values)
+            if 'command_checks' in values:
+                atomic_json(directory / COMMAND_CHECKS_FILE, validate_command_checks(values['command_checks']))
+            if 'property_consistency' in values:
+                settings = load_property_settings(directory)
+                retry_count = validate_properties(values['property_consistency'])['retry_count']
+                if retry_count != settings['retry_count']:
+                    atomic_json(directory / PROPERTY_FILE, dict(settings, retry_count=retry_count))
         else:
             store = LegacyUiDefaultsStore(directory / FILES[1])
             store.save(dict(store.load(), number_of_tests=str(settings['cycles'])))
 
     @staticmethod
-    def write_values(directory, config, runtime, push):
-        TestItemConfigStore(directory / FILES[0]).save(config)
+    def write_values(directory, config, runtime, push, *, preserve_order=False):
+        TestItemConfigStore(directory / FILES[0]).save(config, preserve_order=preserve_order)
         LegacyUiDefaultsStore(directory / FILES[1]).save(runtime)
         MessagePushConfigService(directory / FILES[1]).save(push)
 
@@ -316,15 +389,25 @@ class QtConfigurationService:
             raise ReviewRequired('configuration_changed', '磁盘配置或项目版本已改变，未覆盖；请先重新加载并核对', 'configuration', 'reload')
         self.workspace.guard_project_workers(self.context)
         config_dir = self.context.config_dir
+        values = arguments['values']
+        command_checks = None
+        if 'command_checks' in values:
+            try:
+                command_checks = validate_command_checks(values['command_checks'])
+                resolve_command_dut_channels(config_dir, [item for item in command_checks['items'] if item['enabled']])
+            except (OSError, ValueError) as error:
+                raise CapabilityError('invalid_parameters', str(error)) from None
         property_values = None
         if 'property_consistency' in arguments['values']:
             try:
-                property_values = validate_properties(arguments['values']['property_consistency'],
-                    require_credentials=True, telnet=arguments['values']['telnet'])
+                property_values = validate_properties(simplify_rules(values['property_consistency']),
+                    require_credentials=True, telnet=values['telnet'])
             except ValueError as error:
                 raise CapabilityError('invalid_parameters', str(error)) from None
+            except (AttributeError, KeyError, TypeError):
+                raise CapabilityError('invalid_parameters', '属性检测配置格式无效') from None
         try:
-            config, runtime, push = self._capture(arguments['values'], config_dir)
+            config, runtime, push = self._capture(values, config_dir)
         except Exception:
             raise CapabilityError('invalid_parameters', '配置校验失败，请检查整数、运行参数、WiFi选项及推送字段；未写入文件') from None
         owner = 'gui:qt-configuration:' + uuid.uuid4().hex
@@ -337,9 +420,13 @@ class QtConfigurationService:
                 staging = Path(temporary).resolve()
                 staging.relative_to(self.context.root.resolve())
                 self.workspace.projects._copy_config(config_dir, staging)
-                self.write_values(staging, config, runtime, push)
+                self.write_values(staging, config, runtime, push, preserve_order=command_checks is not None)
                 files = FILES
-                if property_values is not None and (property_values != property_defaults()
+                if command_checks is not None:
+                    atomic_json(staging / COMMAND_CHECKS_FILE, command_checks)
+                    files = (*files, COMMAND_CHECKS_FILE)
+                if property_values is not None and (
+                        property_values != simplify_rules(property_defaults(include_templates=False))
                         or (config_dir / PROPERTY_FILE).is_file()):
                     atomic_json(staging / PROPERTY_FILE, property_values)
                     files = (*files, PROPERTY_FILE)

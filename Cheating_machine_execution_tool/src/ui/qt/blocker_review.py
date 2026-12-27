@@ -1,34 +1,133 @@
 """Shared Qt status feedback and navigation to fields requiring operator review."""
+from collections import deque
+from contextlib import contextmanager
+from functools import cached_property
 from html import escape
 
-from PySide6.QtCore import QEvent, QPoint, Qt
+from shiboken6 import isValid
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMessageBox, QScrollArea, QSizePolicy, QStackedWidget,
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMessageBox, QScrollArea, QSizePolicy, QStackedWidget,
                                QStatusBar, QStyle, QStyleOption, QTabWidget, QWidget)
 
+from src.ui.qt.project_warning import ProjectWarning
 from src.ui.qt.theme import V13_PALETTE, button, label
 from src.ui.qt.showcase_components import STATUS_STYLES, StatusStyle, semantic_icon
 
 
-def show_warning(parent, title, message, review=None):
-    if review is None:
-        QMessageBox.warning(parent, title, message)
-        return
-    box = QMessageBox(QMessageBox.Icon.Warning, title, message, QMessageBox.StandardButton.Ok, parent)
-    box.setTextFormat(Qt.TextFormat.PlainText)
-    close = box.button(QMessageBox.StandardButton.Ok)
-    close.setText('确定')
-    box.setDefaultButton(close)
-    box.setEscapeButton(close)
-    go = box.addButton('前往确认', QMessageBox.ButtonRole.ActionRole)
-    def finished(_):
-        selected = box.clickedButton() is go
+class WarningQueue(QObject):
+    """Present one receipt at a time outside the workspace poll stack."""
+
+    def __init__(self, workspace):
+        super().__init__(workspace)
+        self._pending = deque()
+        self._recent = deque(maxlen=256)
+        self._active = None
+        self._depth = 0
+        self._closing = False
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._present)
+        workspace.closing_changed.connect(self._set_closing)
+
+    @contextmanager
+    def batch(self):
+        self._depth += 1
+        try:
+            yield
+        finally:
+            self._depth -= 1
+            self._schedule()
+
+    def enqueue(self, parent, title, message, review=None, *, request_id=0, project_file=False, occupied=False):
+        if self._closing:
+            return
+        # Adapter IDs are positive and unique per workspace. Synthetic receipts
+        # without a real request ID must never suppress independent operations.
+        if request_id > 0:
+            if request_id in self._recent:
+                return
+            self._recent.append(request_id)
+        self._pending.append((parent, title, message, review, project_file, occupied))
+        self._schedule()
+
+    def _schedule(self):
+        if self._pending and self._active is None and not self._depth and not self._timer.isActive():
+            self._timer.start(0)
+
+    def _present(self):
+        if self._depth or self._active is not None:
+            return
+        while self._pending:
+            parent, title, message, review, project_file, occupied = self._pending[0]
+            if not isValid(parent) or not parent.isVisible():
+                self._pending.popleft()
+                continue
+            if QApplication.activePopupWidget() is not None or parent.window().isMinimized():
+                # Wait for the next poll after the menu closes or the window is restored.
+                return
+            modal = QApplication.activeModalWidget()
+            if modal is not None and modal is not parent and not modal.isAncestorOf(parent):
+                # The next workspace batch will retry after this confirmation.
+                return
+            self._pending.popleft()
+            if project_file and not review:
+                box = ProjectWarning(parent, title, message, occupied=occupied)
+                go = None
+            else:
+                box, go = self._message_box(parent, title, message, review)
+            self._active = (box, go, review)
+            box.finished.connect(self._finished)
+            box.destroyed.connect(self._destroyed)
+            parent.installEventFilter(self)
+            box.show()
+            return
+
+    @staticmethod
+    def _message_box(parent, title, message, review):
+        box = QMessageBox(QMessageBox.Icon.Warning, title, '', QMessageBox.StandardButton.Ok, parent)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(message)
+        close = box.button(QMessageBox.StandardButton.Ok)
+        close.setText('确定')
+        box.setDefaultButton(close)
+        box.setEscapeButton(close)
+        go = box.addButton('前往确认', QMessageBox.ButtonRole.ActionRole) if review else None
+        # Preserve the modality of static warning() and the review dialog's open().
+        box.setWindowModality(Qt.WindowModality.WindowModal if review else Qt.WindowModality.ApplicationModal)
+        return box, go
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind == QEvent.Type.Hide and not event.spontaneous() and self._active is not None:
+            box = self._active[0]
+            if isValid(box) and watched is box.parentWidget():
+                box.reject()
+        return False
+
+    def _finished(self, _result):
+        box, go, review = self._active
+        parent = box.parentWidget()
+        parent.removeEventFilter(self)
+        selected = go is not None and box.clickedButton() is go
+        box.destroyed.disconnect(self._destroyed)
         box.deleteLater()
-        if selected:
+        self._active = None
+        self._schedule()
+        if selected and not self._closing and parent.isVisible():
             review()
 
-    box.finished.connect(finished)
-    box.open()
+    def _destroyed(self):
+        self._active = None
+        self._schedule()
+
+    def _set_closing(self, closing):
+        self._closing = closing
+        if closing:
+            self._pending.clear()
+            self._timer.stop()
+            if self._active is not None:
+                self._active[0].reject()
 
 
 # Job snapshots and the presentation layer use different names for some states.
@@ -227,6 +326,11 @@ class BlockerReview:
         self._status_button = None
         self._status_action = None
 
+    @cached_property
+    def warnings(self):
+        # Navigation-only workspaces do not own a Qt controller or a poll loop.
+        return WarningQueue(self.workspace)
+
     def action(self, result, identifier=''):
         target = getattr(result, 'review', None)
         if target is None:
@@ -246,7 +350,14 @@ class BlockerReview:
         return lambda: self.open(identifier, target)
 
     def warning(self, result, title, parent=None, identifier=''):
-        show_warning(parent or self.workspace.window, title, result.error, self.action(result, identifier))
+        owner = parent or self.workspace.window
+        # All three can return from a native file/directory picker into the
+        # same workbench. Preserve separate dialogs for actionable reviews.
+        project_file = (owner is self.workspace.window and
+                        getattr(result, 'operation', '') in ('open', 'duplicate', 'import_legacy'))
+        self.warnings.enqueue(owner, getattr(result, 'error_title', '') or title,
+                              result.error, self.action(result, identifier), request_id=getattr(result, 'identifier', 0),
+                              project_file=project_file, occupied=getattr(result, 'project_occupied', False))
 
     def inline(self, dialog, result, identifier=''):
         dialog.feedback.show_review(result.error, self.action(result, identifier),

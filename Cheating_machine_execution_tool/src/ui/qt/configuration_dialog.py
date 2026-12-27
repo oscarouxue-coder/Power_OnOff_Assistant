@@ -2,12 +2,14 @@
 from copy import deepcopy
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
-    QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
+    QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
 from src.models.ai_session_scope import dut_label
 from line_check_assistant.test_item_config_store import WIFI_AUTH_MODE_OPTIONS, WIFI_CIPHER_OPTIONS
 from src.ui.qt.blocker_review import ReviewFeedback, focus_widget
-from src.models.property_consistency import property_login_summary, validate as validate_properties
-from src.ui.qt.property_consistency_page import PropertyConsistencyPage
+from src.models.command_checks import defaults as command_defaults, has_dut_expectations
+from src.models.property_consistency import (PROPERTY_RETRY_COUNT_DEFAULT, property_login_summary,
+    require_property_login, validate as validate_properties)
+from src.ui.qt.property_consistency_page import TestItemsPage
 from src.ui.qt.showcase_components import ModuleHeader, configure_password_field
 from src.ui.qt.theme import BACKGROUND, DANGER, assert_gui_thread, button, card, label
 
@@ -21,9 +23,10 @@ VERSION_FIELDS = (('software_version', '软件版本'), ('internal_software_vers
 
 class ConfigurationDialog(QDialog):
     save_requested = Signal(object)
+    defaults_load_requested = Signal(object)
+    defaults_save_requested = Signal(object)
     reload_requested = Signal(object)
     checkpoint_requested = Signal(object)
-    defaults_requested = Signal(object)
     wifi_interfaces_requested = Signal(object)
     pretest_requested = Signal(object)
     pretest_stop_requested = Signal(object)
@@ -49,6 +52,7 @@ class ConfigurationDialog(QDialog):
         self.dirty = False
         self.discard_revision = ''
         self._loading = False
+        self._recovery_timer = None
         self._checkpoint_timer = QTimer(self)
         self._checkpoint_timer.setSingleShot(True)
         self._checkpoint_timer.setInterval(500)
@@ -91,6 +95,33 @@ class ConfigurationDialog(QDialog):
             return
         available = self.screen().availableGeometry()
         self.resize(min(980, int(available.width() * .88)), min(740, int(available.height() * .88)))
+
+    def defer_recovery(self, prompt):
+        """Keep the draft read-only until the editor has painted and the operator decides."""
+        timer = self._recovery_timer = QTimer(self)
+        timer.setSingleShot(True)
+        self.set_busy(True)
+
+        def ask():
+            if not self.isVisible() or self.isMinimized():
+                return
+            self._recovery_timer = None
+            timer.deleteLater()
+            prompt()
+
+        timer.timeout.connect(ask)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        # Leave the paint stack before entering the modal confirmation loop.
+        timer = self._recovery_timer
+        if timer is not None and not timer.isActive() and self.isVisible() and not self.isMinimized():
+            timer.start(0)
+
+    def hideEvent(self, event):
+        if self._recovery_timer is not None:
+            self._recovery_timer.stop()
+        super().hideEvent(event)
 
     def _changed(self, *_args):
         if not self._loading:
@@ -184,108 +215,48 @@ class ConfigurationDialog(QDialog):
         if not all(key in fields for key in ('telnet_no_user_password_flag', 'only_power_off_on')):
             return
         page = self.property_page
-        property_login = page is not None and page.enabled.isChecked() and page.login_method.currentData() == 'telnet'
+        settings = page.value if page is not None else None
+        property_login = (settings is not None and settings['login_method'] == 'telnet'
+                          and any(item['enabled'] for item in settings['items']))
         enabled = not fields['telnet_no_user_password_flag'].currentData() and (
             not fields['only_power_off_on'].currentData() or property_login)
         for key in ('user', 'password'):
             fields[key].setEnabled(enabled)
 
-    def _order(self, values, *, recovering=False):
+    def _order(self, values):
         layout = self._page('测试项')
         top = QHBoxLayout()
-        self.interval = QLineEdit(str(values['command_fail_retry_interval_time']))
+        self.interval = QLineEdit(str(values['order']['command_fail_retry_interval_time']))
         self.interval.setMaximumWidth(90)
         self.interval.textChanged.connect(self._changed)
         top.addWidget(label('全局重试间隔（秒）'))
         top.addWidget(self.interval)
         top.addStretch()
-        top.addWidget(button('添加命令', lambda: self.add_command()))
-        if not self.embedded:
-            top.addWidget(button('恢复默认', self.request_defaults))
         layout.addLayout(top)
-        self.command_host = QWidget()
-        self.command_layout = QVBoxLayout(self.command_host)
-        self.command_layout.setContentsMargins(0, 0, 0, 0)
-        self.command_layout.setSpacing(12)
-        layout.addWidget(self.command_host)
-        items = values['items']
-        if not items and not recovering:
-            items = [{'command': '', 'retry_times': 5, 'expected_segments': []}]
-        for item in items:
-            self.add_command(item)
+        draft = self.draft
+        property_values = values.get('property_consistency')
+        page = TestItemsPage(property_values if not self.embedded else None,
+            draft.property_duts, draft.property_history, draft.property_error if not self.embedded else '',
+            values.get('command_checks', command_defaults()), project_test_type=draft.project_test_type,
+            inactive_dut_ids=draft.inactive_test_dut_ids, embedded=self.embedded,
+            initial_retry_count=(property_values or {}).get('retry_count', PROPERTY_RETRY_COUNT_DEFAULT))
+        self.test_items_page = page
+        page.edited.connect(self._changed)
         self.pretest_button = button('执行预备测试…', self.request_pretest)
-        layout.addWidget(self.pretest_button, 0, Qt.AlignmentFlag.AlignLeft)
+        page.actions.addWidget(self.pretest_button)
         self.pretest_button.setVisible(not self.embedded)
-        layout.addStretch()
-
-    def add_command(self, item=None):
-        assert_gui_thread()
-        item = item or {'command': '', 'retry_times': 5, 'expected_segments': []}
-        group = card()
-        content = QVBoxLayout(group)
-        content.setContentsMargins(12, 10, 12, 10)
-        top = QHBoxLayout()
-        number = label(str(len(self.commands) + 1))
-        command = QLineEdit(item['command'])
-        command.setPlaceholderText('测试命令')
-        command.textChanged.connect(self._changed)
-        retry = QLineEdit(str(item['retry_times']))
-        retry.setMaximumWidth(60)
-        retry.textChanged.connect(self._changed)
-        top.addWidget(number)
-        top.addWidget(command, 1)
-        top.addWidget(label('重试'))
-        top.addWidget(retry)
-        row = dict(widget=group, number=number, command=command, retry=retry, segments=[], layout=content)
-        menu = QMenu(group)
-        menu.addAction('添加期望段', lambda: self.add_segment(row))
-        menu.addAction('删除命令', lambda: self.remove_command(row))
-        more = button('⋯')
-        more.setToolTip('添加期望段 / 删除命令')
-        more.setMenu(menu)
-        top.addWidget(more)
-        content.addLayout(top)
-        self.command_layout.addWidget(group)
-        self.commands.append(row)
-        for segment in item['expected_segments']:
-            self.add_segment(row, segment)
-        self._changed()
-        return row
-
-    def add_segment(self, row, value=None):
-        value = value or {'text': '', 'negate': False}
-        widget = QWidget()
-        layout = QHBoxLayout(widget)
-        layout.setContentsMargins(0, 0, 0, 0)
-        negate = QCheckBox('否定')
-        negate.setChecked(value['negate'])
-        negate.toggled.connect(self._changed)
-        text = QLineEdit(value['text'])
-        text.setPlaceholderText('期望匹配内容（多个段按 AND 匹配）')
-        text.textChanged.connect(self._changed)
-        segment = dict(widget=widget, text=text, negate=negate)
-        layout.addWidget(negate)
-        layout.addWidget(text, 1)
-        remove = button('×', lambda: self.remove_segment(row, segment))
-        remove.setToolTip('删除此期望段')
-        layout.addWidget(remove)
-        row['layout'].addWidget(widget)
-        row['segments'].append(segment)
-        self._changed()
-
-    def remove_segment(self, row, segment):
-        row['segments'].remove(segment)
-        row['layout'].removeWidget(segment['widget'])
-        segment['widget'].deleteLater()
-        self._changed()
-
-    def remove_command(self, row):
-        self.commands.remove(row)
-        self.command_layout.removeWidget(row['widget'])
-        row['widget'].deleteLater()
-        for index, entry in enumerate(self.commands, 1):
-            entry['number'].setText(str(index))
-        self._changed()
+        if not self.embedded:
+            self.property_page = page
+            page.defaults_load_requested.connect(self.request_load_defaults)
+            page.defaults_save_requested.connect(self.request_save_defaults)
+            page.edited.connect(self._credentials_state)
+            page.history_requested.connect(lambda args: self.property_history_requested.emit(
+                dict(args, token=self.draft.token)))
+            page.export_requested.connect(lambda destination: self.property_export_requested.emit(
+                dict(token=self.draft.token, destination=destination)))
+            page.capture_requested.connect(self.request_property_capture)
+            page.confirm_capture_requested.connect(self.request_property_confirm)
+        layout.addWidget(page, 1)
 
     def _wifi(self, values):
         layout = self._page('WiFi')
@@ -412,33 +383,18 @@ class ConfigurationDialog(QDialog):
         self.draft = draft
         values = draft.recovered_values if restore else draft.values
         self.fields = {name: {} for name in draft.values}
-        self.commands = []
         while self.tabs.count():
             page = self.tabs.widget(0)
             self.tabs.removeTab(0)
             page.deleteLater()
         self.property_page = None
         self._telnet(values['telnet'])
-        self._order(values['order'], recovering=restore)
+        self._order(values)
         self._wifi(values['connect_wifi'])
         self._project_info(values['project_info'])
         self._runtime(values['runtime'])
         self._push(values['push'])
-        if not self.embedded:
-            self.property_page = PropertyConsistencyPage(values.get('property_consistency'),
-                draft.property_duts, draft.property_history, draft.property_error,
-                project_test_type=draft.project_test_type)
-            self.property_page.edited.connect(self._changed)
-            self.property_page.enabled.toggled.connect(self._credentials_state)
-            self.property_page.login_method.currentIndexChanged.connect(self._credentials_state)
-            self._credentials_state()
-            self.property_page.history_requested.connect(lambda args: self.property_history_requested.emit(
-                dict(args, token=self.draft.token)))
-            self.property_page.export_requested.connect(lambda destination: self.property_export_requested.emit(
-                dict(token=self.draft.token, destination=destination)))
-            self.property_page.capture_requested.connect(self.request_property_capture)
-            self.property_page.confirm_capture_requested.connect(self.request_property_confirm)
-            self._page('属性一致性检测').addWidget(self.property_page)
+        self._credentials_state()
         self.tabs.setCurrentIndex(selected)
         self._loading = False
         self.dirty = restore
@@ -492,12 +448,13 @@ class ConfigurationDialog(QDialog):
 
     def raw_values(self):
         values = self._capture_fields(deepcopy(self.draft.values), raw=True)
-        if self.property_page is not None and self.property_page.values() is not None:
-            values['property_consistency'] = self.property_page.values()
-        values['order'] = dict(command_fail_retry_interval_time=self.interval.text(), items=[
-            dict(command=row['command'].text(), retry_times=row['retry'].text(), expected_segments=[
-                dict(text=segment['text'].text(), negate=segment['negate'].isChecked())
-                for segment in row['segments']]) for row in self.commands])
+        property_values = self.test_items_page.values()
+        if property_values is not None:
+            values['property_consistency'] = property_values
+        values['order']['command_fail_retry_interval_time'] = self.interval.text()
+        for row in values['order']['items']:
+            row['retry_times'] = str(row['retry_times'])
+        values['command_checks'] = deepcopy(self.test_items_page.commands)
         return values
 
     def _checkpoint(self):
@@ -506,27 +463,38 @@ class ConfigurationDialog(QDialog):
             self.checkpoint_requested.emit(dict(token=self.draft.token, revision=self.draft.revision, values=values))
 
     def capture(self, *, pretest=False):
-        values = self._capture_fields(deepcopy({'telnet': self.draft.values['telnet']} if pretest else self.draft.values))
-        items = []
-        for row in self.commands:
-            command = row['command'].text().strip()
-            segments = [dict(text=s['text'].text(), negate=s['negate'].isChecked())
-                for s in row['segments'] if s['text'].text().strip()]
-            if not command and not segments:
-                continue
-            retry = 1 if pretest else self._integer(row['retry'].text(), '重试次数')
-            items.append(dict(command=command, retry_times=retry, expected_segments=segments))
-        interval = 0 if pretest else self._integer(self.interval.text(), '全局重试间隔')
-        values['order'] = dict(command_fail_retry_interval_time=interval, items=items)
+        source = {'telnet': self.draft.values['telnet']} if pretest else self.draft.values
+        values = self._capture_fields(deepcopy(source))
+        values['command_checks'] = deepcopy(self.test_items_page.commands)
         if pretest:
             return dict(token=self.draft.token, revision=self.draft.revision, **values)
-        if self.property_page is not None and self.property_page.values() is not None:
+        try:
+            interval = self._integer(self.interval.text(), '全局重试间隔')
+            if interval < 0:
+                raise ValueError('全局重试间隔不能为负数')
+            values['order']['command_fail_retry_interval_time'] = interval
+        except ValueError:
+            focus_widget(self.interval)
+            raise
+        page = self.test_items_page
+        property_values = page.values()
+        if property_values is not None:
             try:
-                values['property_consistency'] = validate_properties(
-                    self.property_page.values(), require_credentials=True, telnet=values['telnet'])
+                property_settings = validate_properties(property_values)
             except ValueError:
-                self.tabs.setCurrentIndex(self.tabs.count() - 1)
+                focus_widget(page.add_item_button)
                 raise
+            try:
+                require_property_login(property_settings, values['telnet'])
+            except ValueError as error:
+                if property_settings['login_method'] == 'ubus':
+                    self.tabs.setCurrentIndex(1)
+                    page.edit_item(settings_error=str(error))
+                else:
+                    self.tabs.setCurrentIndex(0)
+                    focus_widget(self.fields['telnet'][getattr(error, 'field', 'login_success_flag')])
+                raise
+            values['property_consistency'] = property_settings
         return dict(token=self.draft.token, revision=self.draft.revision, values=values)
 
     def set_busy(self, value):
@@ -537,11 +505,56 @@ class ConfigurationDialog(QDialog):
         self.tabs.setEnabled(not locked)
         self.save_button.setEnabled(not locked)
         self.reload_button.setEnabled(not locked)
-        self.close_button.setEnabled(not value)
+        self.close_button.setEnabled(not value or self._recovery_timer is not None)
         self.pretest_stop_button.setVisible(active)
         self.pretest_stop_button.setEnabled(not value and state in ('queued', 'running'))
         self.property_stop_button.setVisible(capturing)
         self.property_stop_button.setEnabled(not value and capturing)
+
+    def _default_checks_ready(self):
+        page = self.test_items_page
+        return not self.embedded and self.tabs.isEnabled() and page.value is not None and page.editor is None
+
+    def _begin_default_checks(self):
+        if self._checkpoint_timer.isActive():
+            self._checkpoint_timer.stop()
+            self._checkpoint()
+        self.set_busy(True)
+
+    def request_load_defaults(self):
+        if not self._default_checks_ready():
+            return
+        page = self.test_items_page
+        if page.commands['items'] or page.value['items']:
+            if QMessageBox.question(self, '加载默认检查项',
+                    '将用本机默认检查项替换当前草稿里的全部检查项。点击「保存」后才会更新项目配置。是否继续？',
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+        self._begin_default_checks()
+        self.defaults_load_requested.emit(dict(token=self.draft.token))
+
+    def request_save_defaults(self):
+        page = self.test_items_page
+        if not self._default_checks_ready() or not page.visible_items:
+            return
+        scope = ('逐 DUT 项保留命令和判断规则，加载后须重新选择 DUT 并填写期望值；其他项适用于全部 DUT。'
+                 if any(has_dut_expectations(item) for item in page.commands['items'] if item['enabled'])
+                 else '模板中的检查项统一适用于全部 DUT。')
+        if QMessageBox.question(self, '保存为默认检查项',
+                f'将当前列表的 {len(page.visible_items)} 项检查保存为本机默认检查项，并覆盖已有模板。\n'
+                f'{scope}是否继续？',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self._begin_default_checks()
+        self.defaults_save_requested.emit(dict(token=self.draft.token,
+            command_items=page.commands['items'], property_items=page.value['items']))
+
+    def apply_default_checks(self, items):
+        self.test_items_page.apply_default_items(items)
+        count = len(items['command_items']) + len(items['property_items'])
+        self.feedback.setText(f'已加载 {count} 项默认检查项，请保存项目配置', state='dirty')
 
     def request_property_capture(self):
         if self.busy or self.dirty:
@@ -554,7 +567,7 @@ class ConfigurationDialog(QDialog):
             self.feedback.show_required(str(error))
             return
         message = '\n'.join(filter(None, ('请确认相关 DUT 已正常上电并就绪。', login,
-                                           '将只读采集已保存的手动基准检测项，是否继续？')))
+                                           '将只读采集已保存的启用属性检测项。采集成功后会立即清空本项目属性历史和旧挂测前基准，失败或取消不会清空。是否继续？')))
         if QMessageBox.question(self, '获取基准值', message,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
@@ -570,7 +583,7 @@ class ConfigurationDialog(QDialog):
         if self.busy or self.dirty:
             self.feedback.setText('配置已编辑，请保存后重新获取基准值', state='warning')
             return
-        if QMessageBox.question(self, '确认基准', '将确认本次所有有效采集值，并选择为当前项目基准。原历史不变，保存配置后生效。是否继续？',
+        if QMessageBox.question(self.property_page.records, '确认基准', '本次采集已成功，旧属性历史和旧挂测前基准已清空。确认本次所有有效采集值后将写入新的基准批次，保存配置后生效。是否继续？',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         self.set_busy(True)
@@ -590,7 +603,7 @@ class ConfigurationDialog(QDialog):
         elif view['confirmed']:
             self.feedback.setText('已确认基准，保存配置后生效', state='completed')
         else:
-            self.feedback.setText('采集完成，请核对结果', state='warning')
+            self.feedback.setText('采集成功，旧属性历史已清空，请核对结果', state='warning')
 
     @property
     def _push_trial_active(self):
@@ -699,22 +712,6 @@ class ConfigurationDialog(QDialog):
         self.set_busy(True)
         self.reload_requested.emit(dict(token=self.draft.token, discard_recovery=True))
 
-    def request_defaults(self):
-        if self.busy:
-            return
-        answer = QMessageBox.question(self, '恢复默认测试项', '用原默认模板替换当前命令草稿？全局重试间隔保留，仍需点击保存。',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-        if answer == QMessageBox.StandardButton.Yes:
-            self.set_busy(True)
-            self.defaults_requested.emit(dict(token=self.draft.token))
-
-    def set_default_commands(self, items):
-        for row in tuple(self.commands):
-            self.remove_command(row)
-        for item in items:
-            self.add_command(item)
-        self._changed()
-
     def request_wifi_interfaces(self):
         if not self.busy:
             self.set_busy(True)
@@ -747,7 +744,7 @@ class ConfigurationDialog(QDialog):
         if self.embedded:
             event.accept()
             return
-        if self.busy:
+        if self.busy and self._recovery_timer is None:
             self.feedback.setText('正在处理配置操作，请等待结果后关闭', state='waiting')
             event.ignore()
         elif self._pretest_view[2]:

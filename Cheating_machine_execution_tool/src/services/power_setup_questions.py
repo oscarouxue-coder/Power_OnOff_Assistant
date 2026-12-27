@@ -22,8 +22,8 @@ FIELDS = {
     'runtime': [('communication_method', '通信方式'), ('number_of_tests', '测试轮次'),
                 ('startup_time', '启动等待（秒）'), ('interval_time', '断电间隔（秒）'),
                 ('wait_command_done', '命令完成后等待（秒）')],
-    'property_consistency': [('enabled', '属性一致性检测'), ('login_method', '属性检测登录方式'),
-                             ('items', '属性检测项与比较规则'),
+    'property_consistency': [('items', '已启用的属性检测项'), ('login_method', '属性检测登录方式'),
+                             ('retry_count', '重试次数（含首次）'),
                              ('aging_interval_seconds', '老化检测间隔（秒）'), ('timeout_seconds', '查询超时（秒）')],
 }
 
@@ -52,8 +52,6 @@ class Question:
 
     @property
     def needs_value(self):
-        if self.domain == 'property_consistency' and self.key == 'items':
-            return self.display == '无已启用检测项'
         return self.display == '未填写' and (self.domain == 'runtime' or self.key == 'wireless_ping_target')
 
     @property
@@ -82,14 +80,14 @@ def _display(domain, key, value):
                 rule = {'equal': '精确一致', 'strip': '修剪空白', 'casefold': '忽略大小写',
                         'strip_casefold': '修剪空白并忽略大小写', 'tolerance': '数值容差'}[item['comparison']]
                 actions = {'record': '记录', 'alert': '告警', 'fail_property': '标记属性项失败'}
-                parts = [targets, item['selector'], '基准 ' + source, item['history_run'], '比较 ' + rule]
-                if item['comparison'] == 'tolerance':
-                    parts.append('容差 ' + item['tolerance'] + item['unit'])
+                parts = [targets, item['selector'], '基准 ' + source, '比较 ' + rule]
+                if item['baseline_source'] == 'pretest_capture' and item['history_run']:
+                    parts.append('已确认采集批次')
                 for dut, expected in item['expected'].items():
                     if isinstance(expected, dict):
                         expected = ' / '.join(str(v) for v in expected.values())
                     parts.append(f'{dut} 期望 {expected}')
-                parts.extend(('不一致时' + actions[item['on_mismatch']], '未知时' + actions[item['on_unknown']]))
+                parts.append('不一致时' + actions[item['on_mismatch']])
                 lines.append(item['label'] + '（' + '，'.join(filter(None, parts)) + '）')
         return '\n'.join(lines) or '无已启用检测项'
     if key in FLAGS:
@@ -134,6 +132,8 @@ def questions(settings, draft):
     for domain in FIELDS:
         values = settings.get(domain, {})
         for key, label in _active_fields(domain, values):
+            if domain == 'order' and key == 'items' and 'enabled_command_checks' in values:
+                continue
             yield Question(domain, key, label, _display(domain, key, values.get(key)))
 
 
@@ -155,6 +155,9 @@ def next_question(settings, draft):
 
 def configuration_summary(settings, draft):
     sections = {key: [] for key in DOMAINS}
+    count = settings.get('order', {}).get('enabled_command_checks')
+    if count is not None:
+        sections['order'].append(f'已启用 {count} 项命令检测' if count else '本次跳过命令检测')
     displayed = set()
     for item in questions(settings, draft):
         domain = 'push' if item.domain == 'notice' else item.domain
@@ -166,6 +169,8 @@ def configuration_summary(settings, draft):
         labels.update(dingtalk_flag='项目自动推送', at_all='群通知 @所有人', baud_rate='波特率',
                       selected_profile='电源配置', telnet_enable='Telnet 开启方式')
         for key in edits:
+            if domain == 'order' and key == 'items' and count is not None:
+                continue
             if domain + '.' + key not in displayed:
                 sections[domain].append(labels.get(key, key) + ' ' + _display(domain, key, settings[domain][key]))
     return '\n'.join(DOMAINS[key].split('：')[0] + '：' + '，'.join(values) for key, values in sections.items())

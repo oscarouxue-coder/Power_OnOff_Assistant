@@ -16,8 +16,8 @@ from PySide6.QtWidgets import (QBoxLayout, QDialog, QDialogButtonBox, QFormLayou
     QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QMenu, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSplitter, QStackedWidget, QStyle, QStyleOptionButton, QStylePainter, QTableView, QVBoxLayout, QWidget)
 from src.ui.qt.channel_table_model import ChannelTableModel
-from src.ui.qt.project_stages import (PREPARE, MONITOR, RESULTS, StageTabs, PreparationPanel, ResultPanel,
-                                      task_caption, aging_recovered, same_aging_batch, UNCERTAIN)
+from src.ui.qt.project_stages import (PREPARE, MONITOR, StageTabs, PreparationPanel,
+                                      entry_phase, task_notice, aging_recovered, same_aging_batch)
 from src.ui.qt.progress_widgets import SyncedProgressBar
 from src.ui.qt.power_metric_detail import POWER_METRIC_LABELS, PowerMetricDetailDialog
 from src.models.project_profile import COLLECTOR_LABELS
@@ -456,14 +456,12 @@ class ProjectDetail(QWidget):
         self.overview_title = label('运行概览', 'muted')
         breadcrumb.addWidget(self.overview_title)
         breadcrumb.addStretch()
-        self.view_result = button('测试已结束 · 查看结果', lambda: self.phase_tabs.setCurrentIndex(RESULTS), 'link')
-        self.view_result.setIcon(semantic_icon('report'))
-        breadcrumb.addWidget(self.view_result)
-        self.view_result.hide()
+        self.task_notice = label('', 'muted')
+        breadcrumb.addWidget(self.task_notice)
+        self.task_notice.hide()
         self.inspection_entry = AgingInspectionEntry(self)
         breadcrumb.addWidget(self.inspection_entry)
         self.config_toggle = button('收起配置', self.toggle_configuration)
-        breadcrumb.addWidget(self.config_toggle)
         self.navigation_row.addLayout(breadcrumb)
         header = card()
         self.header_layout = QHBoxLayout(header)
@@ -525,11 +523,14 @@ class ProjectDetail(QWidget):
                 control.setIcon(semantic_icon(icon))
         self.results.setMenu(QMenu(self.results))
         self.results.menu().addAction('任务历史…', partial(self._shortcut, 'history'))
+        self.original_logs = self.results.menu().addAction('原始日志…', lambda: self._shortcut('logs'))
+        self.original_logs.setEnabled(False)
         self.results.menu().addAction('复制交接摘要', partial(self._handover, False))
         self.results.menu().addAction('导出交接摘要…', partial(self._handover, True))
         controls = QHBoxLayout()
         for control in (self.tools, self.quick_environment, self.quick_config, self.results):
             controls.addWidget(control)
+        controls.addWidget(self.config_toggle)
         self.tool_row.addLayout(controls)
         self.navigation_row.addLayout(self.tool_row)
         layout.addLayout(self.navigation_row)
@@ -551,9 +552,7 @@ class ProjectDetail(QWidget):
         self.execution_layout.addWidget(self.preparation)
         if refreshed:
             self.setup_panel = PreparationPanel(self.execution, self.quick_environment, self.quick_config, self.tool_actions)
-            self.result_panel = ResultPanel(self.execution, self._shortcut, self._handover)
             self.execution_layout.addWidget(self.setup_panel)
-            self.execution_layout.addWidget(self.result_panel)
             self.phase_tabs.currentChanged.connect(self._change_phase)
         self.test_type_panel = TestTypePanel(refreshed=refreshed)
         self.test_type_panel.hide()
@@ -900,7 +899,7 @@ class ProjectDetail(QWidget):
             return
         if self.project.run_id == run_id:
             self._follow = None
-            self.phase_tabs.select_admitted(self.project)
+            self.phase_tabs.select_snapshot(MONITOR)
             self._present_phase(self.project)
             self.execution_scroll.verticalScrollBar().setValue(0)
         else:
@@ -913,17 +912,12 @@ class ProjectDetail(QWidget):
         idle = not aging and bool(setup_summary(project))
         show_batch = not preparing or idle
         self.setup_panel.setVisible(preparing)
-        self.result_panel.setVisible(phase == RESULTS)
         if preparing:
             self.setup_panel.present(project)
-        if phase == RESULTS:
-            self.phase_tabs.result_pending = False
-            self.result_panel.present(project)
-        self.view_result.setVisible(self.phase_tabs.result_pending)
-        if self.phase_tabs.result_pending:
-            uncertain = project.unresolved_tasks or (project.overview_state or project.state) in UNCERTAIN
-            self.view_result.setText('结果待核实 · 查看结果' if uncertain else task_caption(project) + '已结束 · 查看结果')
-        if aging and phase == RESULTS and project.run_id and not same_aging_batch(project):
+        notice = task_notice(project)
+        self.task_notice.setText(notice)
+        self.task_notice.setVisible(bool(notice))
+        if aging and notice and project.run_id and not same_aging_batch(project):
             show_batch = False
         self.summary.setVisible(not aging and show_batch)
         self.channel_card.setVisible(not aging and show_batch)
@@ -936,7 +930,7 @@ class ProjectDetail(QWidget):
         self.test_type_panel.setVisible(bool(project.project_type) and project.project_type != 'power_cycle' and show_batch)
         if not idle:
             title = '通道运行状态'
-            if phase == RESULTS:
+            if notice:
                 title = '通道快照' if project.channel_snapshot_label else '当前通道配置'
             self.channel_title.setText(title + '   ' + project.channel_text)
         if aging:
@@ -946,7 +940,7 @@ class ProjectDetail(QWidget):
                                              and any(r['state'] == 'abnormal' for r in data.get('rows', ()))))
         else:
             self.aging_alert.hide()
-        self.activity.setVisible(bool(self.activity.text()) and not (phase == RESULTS and project.finished_text))
+        self.activity.setVisible(bool(self.activity.text()))
 
     def set_project(self, project, *, entering=False):
         assert_gui_thread()
@@ -961,15 +955,17 @@ class ProjectDetail(QWidget):
             self._metric_dialog.refresh_review(project)
         new_scope = self.project is None or self.project.project_id != project.project_id
         if self._refreshed:
-            self.phase_tabs.present(project, entering=entering)
             if entering or new_scope:
+                self.phase_tabs.select_snapshot(entry_phase(project))
                 self._follow = None
                 self.execution_scroll.verticalScrollBar().setValue(0)
             elif self._follow == (project.project_id, project.run_id):
                 self._follow = None
-                self.phase_tabs.select_admitted(project)
+                self.phase_tabs.select_snapshot(MONITOR)
                 self.execution_scroll.verticalScrollBar().setValue(0)
         self.project = None
+        self.original_logs.setEnabled(bool(project.history_job))
+        self.original_logs.setToolTip('查看本次任务的原始事件' if project.history_job else '未匹配到原任务，请从任务历史核对')
         self.test_type_panel.set_project(project)
         self.inspection_entry.set_project(project)
         cycles_visible = project.project_type != 'service_aging'
@@ -1314,8 +1310,6 @@ class ProjectDetail(QWidget):
         super().resizeEvent(event)
         self._fit_tools()
         self._fit_header()
-        if self._refreshed:
-            self.run_id.setVisible(self.height() >= scaled(700) and bool(self.project and self.project.run_id))
 
     def _fit_tools(self):
         controls = (self.tools, self.quick_environment, self.quick_config, self.results, self.phase_tabs)

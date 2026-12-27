@@ -145,6 +145,7 @@ class PipelineContext:
     allow_independent_power: bool = False
     property_source: Optional[Any] = None
     suppress_legacy_push: bool = False
+    use_command_checks: bool = False
 
     @property
     def enabled_channels(self) -> List[ChannelConfig]:
@@ -769,6 +770,10 @@ class PipelineOrchestrator:
             request = replace(request, shared_power=True)
         if self.ctx.property_source is not None:
             request = replace(request, property_source=self.ctx.property_source)
+        if self.ctx.use_command_checks:
+            from src.services.property_consistency_config import load_property_settings
+            retry_count = load_property_settings(request.tool_root / 'config')['retry_count']
+            request = replace(request, use_command_checks=True, command_total_attempts=retry_count)
         if self.ctx.suppress_legacy_push:
             request = replace(request, suppress_legacy_push=True)
         diagnostic_observer = _get_attr(self.ctx.app, "_observe_ai_power_event", None)

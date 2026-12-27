@@ -253,6 +253,18 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(request.call_args.kwargs["timeout"], 10)
         self.assertFalse(request.call_args.kwargs["allow_redirects"])
 
+    def test_add_reaction_uses_message_id_and_emoji_type(self):
+        request = Mock(side_effect=[self.response(dict(code=0, tenant_access_token="token", expire=7200)),
+                                    self.response(dict(code=0, data=dict(reaction_id="reaction1")))])
+        api = FeishuApi("cli_app1", "app-secret", requester=request)
+        api.add_reaction("om_a/b", "THUMBSUP")
+        call = request.call_args_list[1]
+        self.assertEqual(call.args[0], "POST")
+        self.assertTrue(call.args[1].endswith("/messages/om_a%2Fb/reactions"))
+        self.assertEqual(call.kwargs["json"], {"reaction_type": {"emoji_type": "THUMBSUP"}})
+        self.assertEqual(call.kwargs["timeout"], 10)
+        self.assertFalse(call.kwargs["allow_redirects"])
+
     def test_oversized_post_rejected_before_any_network_request(self):
         request = Mock()
         api = FeishuApi("cli_app1", "app-secret", requester=request)
@@ -340,6 +352,14 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("DUT04", self.sent[0][1])
         self.assertIn("异常", self.sent[0][1])
         self.assertNotIn("private-client-code", self.sent[0][1])
+
+    def test_property_alert_and_recovery_each_keep_their_notification(self):
+        for normal, title in ((False, "属性一致性检测出现异常"), (True, "属性一致性检测已确认恢复")):
+            self.assertTrue(self.notifier.enqueue(dict(id=f"property-{normal}", kind="property", channel=1, normal=normal)))
+            self.send_queued()
+            self.assertIn(title, self.sent[-1][1])
+            self.assertIn("DUT01", self.sent[-1][1])
+        self.assertEqual(len(self.sent), 2)
 
     def test_power_failure_templates_send_only_confirmed_fields(self):
         events = []
@@ -485,7 +505,7 @@ class ConversationTests(unittest.TestCase):
 
     def close_remote(self):
         self.remote.begin_close()
-        for thread in (self.remote.worker, self.remote.sender_thread):
+        for thread in (self.remote.worker, self.remote.sender_thread, self.remote.reaction_thread):
             if thread.ident is not None:
                 thread.join(4)
                 self.assertFalse(thread.is_alive())
@@ -538,7 +558,7 @@ class ConversationTests(unittest.TestCase):
         with patch.object(self.service.router, "_resolve", return_value=decision):
             identifier = self.dispatch("只查这台电脑网络")
         self.assertEqual(self.store.chat(identifier)["scope"], "pc")
-        self.assertEqual(sum("已接收" in str(post) for _, post, _ in self.remote.outbox.queue), 1)
+        self.assertEqual(sum("已接收" in str(post) for _, post, _ in self.remote.outbox.queue), 0)
         self.remote._dispatch(replace(self.message, text="状态", generation=self.remote.generations[self.message.chat_type]))
         self.remote._publish()
         replies = [str(item) for item in list(self.remote.outbox.queue)]
@@ -718,6 +738,30 @@ class ConversationTests(unittest.TestCase):
         self.remote.receive(incoming(), "bot1")
         self.assertIsNotNone(self.remote.mailbox.next())
         self.assertIsNone(self.remote.mailbox.next())
+
+    def test_admitted_group_and_direct_messages_queue_one_random_reaction(self):
+        self.remote.reaction_picker = Mock(return_value="THUMBSUP")
+        self.remote.receive(incoming(identifier="group-message"), "bot1")
+        self.remote.receive(incoming(identifier="group-message"), "bot1")
+        self.remote.receive(incoming(kind="p2p", identifier="direct-message"), "bot1")
+        self.assertEqual(self.remote.reaction_outbox.qsize(), 2)
+        first = self.remote.reaction_outbox.get_nowait()
+        second = self.remote.reaction_outbox.get_nowait()
+        self.assertEqual((first[0].id, first[1]), ("group-message", "THUMBSUP"))
+        self.assertEqual((second[0].id, second[1]), ("direct-message", "THUMBSUP"))
+
+    def test_reaction_failure_is_logged_without_text_fallback_or_replay(self):
+        self.remote.api.add_reaction.side_effect = RuntimeError("network")
+        self.remote.reaction_picker = Mock(return_value="OK")
+        self.remote.reaction_thread.start()
+        self.remote.receive(incoming(identifier="reaction-failure"), "bot1")
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not any("消息表情发送失败" in text for text in self.logs):
+            time.sleep(.02)
+        self.remote.receive(incoming(identifier="reaction-failure"), "bot1")
+        self.assertTrue(any("消息表情发送失败" in text for text in self.logs))
+        self.assertFalse(any("已接收，等待执行" in text for text in self.logs))
+        self.assertEqual(self.remote.api.add_reaction.call_count, 1)
 
     def test_dm_all_application_users_need_no_individual_pairing(self):
         self.remote.receive(incoming(kind="p2p", user="new-member"), "bot1")
@@ -952,6 +996,83 @@ class ConversationTests(unittest.TestCase):
             self.remote._publish()
         self.assertEqual([call.args[1] for call in reply.call_args_list], [r[2] for r in records])
 
+    def test_batch_blocked_before_dispatch_publishes_one_conclusion(self):
+        from src.models.ai_batch import BatchStage
+        targets = [replace(TARGET, channel=n, port=f"COM{100+n}") for n in range(1, 9)]
+        self.diag.configure(self.profile, targets)
+        decision = dict(intent="switch", scope="batch", channel=None,
+                        channels=[target.channel for target in targets], question="开关机测试", clarification="")
+        affected = []
+
+        def simulate_child(child, *_):
+            affected.append(self.store.chat(child)["target"]["channel"])
+            self.service.batch.record_tool(child, "start_aging_test", {
+                "status": "blocked", "code": "target_out_of_scope", "error": "目标超出本次已授权设备范围"})
+            self.service.message(child, "assistant", "逐台重复的模型答复")
+            self.service.message(child, "system", "本轮恢复状态：无临时修改", "recovery")
+
+        with patch.object(self.service.router, "_resolve", return_value=decision), \
+                patch.object(self.service.batch, "plan", return_value=[BatchStage("device", "all", "核对任务")]), \
+                patch.object(self.service, "_run", side_effect=simulate_child), \
+                patch.object(self.service.batch, "summarize"):
+            identifier = self.dispatch("对 DUT01 至 DUT08 逐台执行开关机测试")
+        self.remote._publish()
+        self.remote._publish()
+        self.assertEqual(affected, list(range(1, 9)))
+        self.assertEqual(self.remote.outbox.qsize(), 1)
+        body = post_text(self.remote.outbox.get_nowait()[1])
+        self.assertIn("开关机测试未启动", body)
+        self.assertIn("DUT01–DUT08：未执行（目标超出本次授权范围）", body)
+        self.assertIn("核对本次授权", body)
+        self.assertNotIn("target_out_of_scope", body)
+        self.assertNotIn("逐台重复", body)
+        self.assertNotIn("本轮恢复状态", body)
+        self.assertTrue(any("逐台重复的模型答复" in item["text"] for item in self.store.chat_items(identifier)))
+
+    def test_batch_questions_and_recovery_warnings_are_forwarded(self):
+        from src.models.ai_batch import BatchStage
+        self.diag.configure(self.profile, [TARGET, replace(TARGET, channel=2, port="COM102")])
+        decision = dict(intent="switch", scope="batch", channel=None, channels=[1, 2],
+                        question="检查", clarification="")
+
+        def simulate_child(child, *_):
+            self.service.message(child, "assistant", "请提供故障时间", "question")
+            self.service.message(child, "system", "本轮恢复状态：恢复待完成", "recovery")
+            self.store.update_chat(child, pending={"question": "请提供故障时间"}, batch_cleanup_unconfirmed=True)
+
+        with patch.object(self.service.router, "_resolve", return_value=decision), \
+                patch.object(self.service.batch, "plan", return_value=[BatchStage("device", "all", "核对任务")]), \
+                patch.object(self.service, "_run", side_effect=simulate_child):
+            identifier = self.dispatch("检查 DUT01 和 DUT02")
+        self.remote._publish()
+        self.remote._publish()
+        posts = [post_text(post) for _, post, _ in self.remote.outbox.queue]
+        self.assertEqual(len(posts), 3)
+        self.assertIn("【DUT01】请提供故障时间", posts[0])
+        self.assertIn("【DUT01】本轮恢复状态：恢复待完成", posts[1])
+        self.assertIn("批量任务已暂停", posts[2])
+        self.assertIn("DUT02：未执行", posts[2])
+        self.assertEqual(self.store.chat(identifier)["status"], "共享资源或清理异常，已暂停")
+
+    def test_batch_plan_error_is_reported_once_before_device_execution(self):
+        from src.services.ai_batch_service import BatchPlanError
+        self.diag.configure(self.profile, [TARGET, replace(TARGET, channel=2, port="COM102")])
+        decision = dict(intent="switch", scope="batch", channel=None, channels=[1, 2],
+                        question="检查", clarification="")
+        with patch.object(self.service.router, "_resolve", return_value=decision), \
+                patch.object(self.service.batch, "plan", side_effect=BatchPlanError("invalid-stage-detail")), \
+                patch.object(self.service, "_run") as execute:
+            identifier = self.dispatch("检查 DUT01 和 DUT02")
+        execute.assert_not_called()
+        self.remote._publish()
+        self.remote._publish()
+        posts = [post_text(post) for _, post, _ in self.remote.outbox.queue]
+        self.assertEqual(len(posts), 1)
+        self.assertIn("批量任务未执行", posts[0])
+        self.assertNotIn("invalid-stage-detail", posts[0])
+        self.assertTrue(any("invalid-stage-detail" in line for line in self.logs))
+        self.assertIsNone(self.store.chat(identifier)["batch_request"])
+
     def test_status_and_approval_are_formatted_and_preserve_exact_parameters(self):
         identifier, action, token = self.prepare_action()
         posts = []
@@ -995,20 +1116,22 @@ class ConversationTests(unittest.TestCase):
         self.assertTrue(any("根据已有证据" in str(c) for c in self.api.send_post.call_args_list))
         self.assertEqual(len(self.requests), 2)  # 一次路由识别、一次排障；重复回调均不重放。
 
-    def test_send_failure_never_replays_model_or_tools(self):
-        self.api.send_post.side_effect = RuntimeError("network")
+    def test_reaction_failure_never_replays_model_or_tools(self):
+        self.api.add_reaction.side_effect = RuntimeError("network")
         self.remote.transport = self.transport
         self.remote.send_interval = .001
         self.remote.worker.start()
         self.remote.sender_thread.start()
+        self.remote.reaction_thread.start()
         self.remote.receive(incoming(), "bot1")
         deadline = time.monotonic() + 3
-        while time.monotonic() < deadline and not any("回复发送失败" in text for text in self.logs):
+        while time.monotonic() < deadline and (len(self.requests) < 2 or
+                                               not any("消息表情发送失败" in text for text in self.logs)):
             time.sleep(.02)
         self.remote.receive(incoming(), "bot1")
         self.service.jobs.join()
-        self.assertEqual(len(self.requests), 2)  # 回复失败不重做路由或排障。
-        self.assertTrue(any("回复发送失败" in text for text in self.logs))
+        self.assertEqual(len(self.requests), 2)  # 表情失败不重做路由或排障。
+        self.assertTrue(any("消息表情发送失败" in text for text in self.logs))
 
     @patch("src.services.ai_action_service.run_local_command")
     def test_actual_action_chain_requires_approval_and_executes_exactly_once(self, execute):

@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 from test_legacy_power_test_service import _write_config_tree
 from src.services import legacy_power_test_service as legacy
 from src.services.property_consistency_run import PropertyRun
+from src.models.property_consistency import defaults as property_defaults
 from src.models.power_channel_mapping import PowerChannelBinding
 
 
@@ -30,7 +31,8 @@ class ImmediateEvent(threading.Event):
 class SelectedPowerInitializationTests(unittest.TestCase):
     def run_worker(self, numbers, communication="telnet", *, initialize_power=True,
                    stop_after=None, fail_at=None, initially_stopped=False, wifi_cancel=False, shared_power=False,
-                   serial_port="COM105", cycle_power=False, power_bindings=(), property_runner=None):
+                   serial_port="COM105", cycle_power=False, power_bindings=(), property_runner=None,
+                   property_interval_seconds=None):
         event = ImmediateEvent()
         if initially_stopped:
             event.set()
@@ -77,8 +79,9 @@ class SelectedPowerInitializationTests(unittest.TestCase):
                 timeline.append(("run", channel))
                 if cycle_power:
                     self.serial.write(legacy.channel_power_frame(channel, True))
-                    if hasattr(self, 'property_window'):
-                        self.property_window(channel, 1, 2)()
+                    property_check = getattr(self, 'property_check', None)
+                    if property_check:
+                        property_check(channel, 1)
                     self.serial.write(legacy.channel_power_frame(channel, False))
                 if wifi_cancel:
                     assert isinstance(self.wifi_scheduler, legacy.PowerTestWifiScheduler)
@@ -96,8 +99,18 @@ class SelectedPowerInitializationTests(unittest.TestCase):
             setattr(module, attr, value)
             modules[name] = module
         with tempfile.TemporaryDirectory() as temporary:
+            config_root = _write_config_tree(Path(temporary), serial_port=serial_port)
+            if property_interval_seconds is not None:
+                config_path = config_root / "config" / "config.ini"
+                config_path.write_text(
+                    config_path.read_text(encoding="utf-8")
+                    + "\n[other_config]\ncommand_fail_retry_interval_time = "
+                    + str(property_interval_seconds)
+                    + "\n",
+                    encoding="utf-8",
+                )
             request = replace(legacy.prepare_legacy_power_test_request(
-                _write_config_tree(Path(temporary), serial_port=serial_port),
+                config_root,
                 tuple(legacy.LegacyPowerChannel(n, f"192.168.1.{100 + n}") for n in numbers),
             ), communication_method=communication, connect_wifi_enable=False, shared_power=shared_power,
                 power_bindings=power_bindings, property_source='fixture-scope' if property_runner else None)
@@ -120,23 +133,23 @@ class SelectedPowerInitializationTests(unittest.TestCase):
         return frames, timeline, output, event
 
     @patch.object(legacy.time, 'time', new=lambda: 1700000000.0)
-    def test_property_observer_branch_keeps_power_frames_waits_and_worker_verdict(self):
+    def test_property_check_is_injected_with_project_retries_and_global_interval(self):
         for communication in ('telnet', 'ssh'):
             with self.subTest(communication=communication):
-                close_window = Mock()
                 collector = Mock()
-                collector.power_window.return_value = close_window
+                collector.settings = property_defaults()
+                collector.check_cycle.return_value = True
+                self.assertEqual(collector.settings['retry_count'], 5)
                 basic_frames, basic_timeline, basic_output, basic_event = self.run_worker((5,), communication,
                                                                                           cycle_power=True)
                 frames, timeline, output, event = self.run_worker((5,), communication, cycle_power=True,
-                                                                  property_runner=collector)
+                    property_runner=collector, property_interval_seconds=17)
                 lifecycle = [row['active'] for row in output if row['type'] == 'property_lifecycle']
                 output = [row for row in output if row['type'] != 'property_lifecycle']
                 self.assertEqual((frames, timeline, output, event.waits),
                                  (basic_frames, basic_timeline, basic_output, basic_event.waits))
                 self.assertEqual(lifecycle, [True, False], output)
-                collector.power_window.assert_called_once_with(5, 1, 2)
-                close_window.assert_called_once()
+                collector.check_cycle.assert_called_once_with(5, 1, retry_times=5, retry_interval=17)
                 collector.cancel.assert_called_once()
                 collector.close.assert_called_once()
 

@@ -18,6 +18,7 @@ class ConfigurationDraft:
     property_error: str = ''
     property_history: dict = field(default_factory=dict, repr=False)
     project_test_type: str = ''
+    inactive_test_dut_ids: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)

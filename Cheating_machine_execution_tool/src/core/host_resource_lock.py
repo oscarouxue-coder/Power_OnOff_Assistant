@@ -1,5 +1,6 @@
 """Process lifetime locks for physical resources; no device I/O or thread ownership."""
 import ctypes
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -10,7 +11,10 @@ from functools import wraps
 
 
 class HostResourceBusy(RuntimeError):
-    pass
+    def __init__(self, *args, external_key=''):
+        super().__init__(*args)
+        # Only an OS-confirmed conflict identifies an external owner.
+        self.external_key = external_key
 
 
 def physical_key(key):
@@ -85,16 +89,19 @@ class HostResourceLock:
                 return handle
             if handle:
                 self._close(handle)
-            raise HostResourceBusy("物理资源已被其它进程占用或无法取得系统保护：" + key)
+            raise HostResourceBusy("物理资源已被其它进程占用或无法取得系统保护：" + key,
+                                   external_key=key if handle and error == 183 else '')
         import fcntl
         directory = Path(tempfile.gettempdir()) / "linecheck-physical-locks"
         directory.mkdir(exist_ok=True)
         stream = (directory / digest).open("a+b")
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        except OSError as error:
             stream.close()
-            raise HostResourceBusy("物理资源已被其它进程占用：" + key) from None
+            conflict = error.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
+            raise HostResourceBusy("物理资源已被其它进程占用：" + key,
+                                   external_key=key if conflict else '') from None
         return stream
 
     @staticmethod

@@ -736,6 +736,7 @@ class QtWorkbenchTests(unittest.TestCase):
                     self.assertGreaterEqual(panel.form.grid.indexOf(row['group']), 0)
 
     def test_dut_target_highlight_tracks_selection_and_keeps_result_colors(self):
+        from PySide6.QtWidgets import QHBoxLayout
         from src.ui.qt.dut_configuration_dialog import DutConfigurationDialog
         from src.ui.qt.theme import V13_PALETTE as colors
         from src.ui.qt.visual_preview_data import module_preview_snapshots
@@ -744,6 +745,25 @@ class QtWorkbenchTests(unittest.TestCase):
         dialog = DutConfigurationDialog(snapshot, self.window)
         dialog._allow_close = True
         dialog.show()
+
+        self.app.processEvents()
+        self.assertEqual(dialog.scroll.horizontalScrollBar().maximum(), 0)
+        for view in dialog.targets.values():
+            card_layout = view['card'].layout()
+            self.assertIsInstance(card_layout, QHBoxLayout)
+            self.assertGreaterEqual(card_layout.indexOf(view['selected']), 0)
+            self.assertGreaterEqual(card_layout.indexOf(view['result']), 0)
+            detail_widgets = [card_layout.itemAt(index).widget()
+                              for index in range(card_layout.count())
+                              if card_layout.itemAt(index).widget() is not None and
+                              card_layout.itemAt(index).widget() not in (view['selected'], view['result'])]
+            self.assertEqual(len(detail_widgets), 1)
+            detail = detail_widgets[0]
+            self.assertFalse(getattr(detail, 'wordWrap', lambda: False)())
+            self.assertNotIn('\n', detail.text())
+            self.assertLessEqual(abs(view['selected'].geometry().center().y() - detail.geometry().center().y()), 2)
+            self.assertLessEqual(abs(view['selected'].geometry().center().y() -
+                                     view['result'].geometry().center().y()), 2)
 
         def assert_selection(*selected):
             self.app.processEvents()
@@ -970,6 +990,27 @@ class QtWorkbenchTests(unittest.TestCase):
         QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(actions[2]).center())
         self.assertEqual(requests, ['power', 'power', 'upgrade'])
         self.assertTrue(detail.overview_title.isVisible())
+
+    def test_configuration_toggle_follows_results_action(self):
+        self.window.select_project(self.window.projects[0].project_id)
+        detail = self.window.detail
+        self.app.processEvents()
+
+        self.assertTrue(detail.results.isVisible())
+        self.assertTrue(detail.config_toggle.isVisible())
+        self.assertGreaterEqual(detail.config_toggle.geometry().left(), detail.results.geometry().right())
+
+        initial_visibility = detail.config_scroll.isVisible()
+        expected_text = '查看配置' if initial_visibility else '收起配置'
+        detail.config_toggle.click()
+        self.app.processEvents()
+        self.assertEqual(detail.config_toggle.text(), expected_text)
+        self.assertEqual(detail.config_scroll.isVisible(), not initial_visibility)
+
+        detail.config_toggle.click()
+        self.app.processEvents()
+        self.assertEqual(detail.config_toggle.text(), '收起配置' if initial_visibility else '查看配置')
+        self.assertEqual(detail.config_scroll.isVisible(), initial_visibility)
 
     def test_form_wheel_scrolls_without_editing_values(self):
         from PySide6.QtWidgets import (QComboBox, QDialog, QScrollArea, QSpinBox, QStyle,
@@ -1524,6 +1565,93 @@ class QtWorkbenchTests(unittest.TestCase):
                 self.assertEqual(activated.count(), 2)
                 self.assertEqual(activated.at(1), [original])
 
+    def assert_selected_row_is_readable(self, view, text_inset):
+        from src.ui.qt.theme import V13_PALETTE
+
+        index = view.currentIndex()
+        self.assertTrue(view.selectionModel().isSelected(index))
+        row = view.visualRect(index)
+        self.assertTrue(view.viewport().rect().contains(row.center()))
+        # Exclude the checkbox and row edges so only the label can supply dark pixels.
+        label = row.adjusted(text_inset, 2, -8, -2)
+        label.setWidth(min(label.width(), view.fontMetrics().horizontalAdvance(index.data())))
+        image = view.viewport().grab(label).toImage()
+        ink = sum(image.pixelColor(x, y).lightness() < 120
+                  for y in range(image.height()) for x in range(image.width()))
+        self.assertGreater(ink, 10, index.data())
+        fill = view.viewport().grab(row).toImage()
+        self.assertEqual(fill.pixelColor(fill.width() - round(6 * fill.devicePixelRatio()),
+                                         fill.height() // 2).name(), V13_PALETTE.selected_background.lower())
+
+    def test_qt_monitor_selected_channel_text_survives_focus_and_scrolling(self):
+        from src.ui.qt.ai_chat_dialog import AiChatDialog
+
+        targets = [(channel, f'DUT{channel:02d} · VLAN{100 + channel} · COM{channel}')
+                   for channel in range(1, 25)]
+        chat = AiChatDialog(self.window.projects[0], self.window)
+        chat.show_monitor(dict(token='fixture', model='fixture', permission='full_access',
+            targets=targets, active=(4,), policy={}, status=dict(enabled=False, queued=0, running=0,
+                cleaning=0, waiting_approval=0)))
+        dialog = chat.monitor_dialog
+        self.assertTrue(QTest.qWaitForWindowExposed(dialog, 2000))
+        self.app.setActiveWindow(dialog)
+        channels = dialog.channels
+        channels.setFocus()
+        self.assertTrue(channels.hasFocus())
+        QTest.keyClick(channels, Qt.Key.Key_Home)
+        for _ in range(3):
+            QTest.keyClick(channels, Qt.Key.Key_Down)
+        self.assertEqual(channels.currentRow(), 3)
+        self.assertEqual(channels.currentItem().checkState(), Qt.CheckState.Checked)
+        self.assert_selected_row_is_readable(channels, 22)
+
+        QTest.keyClick(channels, Qt.Key.Key_Space)
+        self.assertEqual(channels.currentItem().checkState(), Qt.CheckState.Unchecked)
+        self.assert_selected_row_is_readable(channels, 22)
+        QTest.keyClick(channels, Qt.Key.Key_End)
+        self.assertEqual(channels.currentRow(), len(targets) - 1)
+        self.assertGreater(channels.verticalScrollBar().value(), 0)
+        self.assert_selected_row_is_readable(channels, 22)
+        previous = channels.item(channels.currentRow() - 1)
+        QTest.mouseClick(channels.viewport(), Qt.MouseButton.LeftButton,
+                         pos=channels.visualItemRect(previous).center())
+        self.assertEqual(channels.currentItem(), previous)
+        self.assertEqual(previous.checkState(), Qt.CheckState.Unchecked)
+        self.assert_selected_row_is_readable(channels, 22)
+
+        dialog.keywords.setFocus()
+        self.assertFalse(channels.hasFocus())
+        self.assert_selected_row_is_readable(channels, 22)
+        channels.setFocus()
+        self.assertTrue(channels.hasFocus())
+        self.assert_selected_row_is_readable(channels, 22)
+
+    def test_qt_chat_selected_tool_receipt_text_stays_visible(self):
+        from src.models.qt_ai_chat import ChatSessionView, ChatToolReceipt, ChatWorkspaceView
+        from src.ui.qt.ai_chat_dialog import AiChatDialog
+
+        dialog = AiChatDialog(self.window.projects[0], self.window)
+        session = ChatSessionView('thread', '模拟会话', 'DUT01', 'fixture', '')
+        receipts = (ChatToolReceipt('读取版本', 'evidence-1', False),
+                    ChatToolReceipt('检查网络', 'evidence-2', True))
+        dialog.show_view(ChatWorkspaceView((session,), session.identifier, (), receipts=receipts))
+        dialog.show()
+        self.assertTrue(QTest.qWaitForWindowExposed(dialog, 2000))
+        dialog.resize(1320, 650)
+        self.app.setActiveWindow(dialog)
+        if not dialog.detail_toggle.isChecked():
+            QTest.mouseClick(dialog.detail_toggle, Qt.MouseButton.LeftButton)
+        tree = dialog.receipts
+        self.assertTrue(tree.isVisible())
+        first = tree.model().index(0, 0)
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualRect(first).center())
+        self.assertTrue(tree.hasFocus())
+        self.assertEqual(tree.currentIndex(), first)
+        self.assert_selected_row_is_readable(tree, 4)
+        QTest.keyClick(tree, Qt.Key.Key_Down)
+        self.assertEqual(tree.currentIndex(), tree.model().index(1, 0))
+        self.assert_selected_row_is_readable(tree, 4)
+
     def test_qt_monitor_confirms_only_checked_project_channels(self):
         from PySide6.QtGui import QPalette
         from PySide6.QtWidgets import QLabel
@@ -1832,6 +1960,7 @@ class QtWorkbenchTests(unittest.TestCase):
         from src.ui.qt.theme import V13_PALETTE
 
         dialog = AiChatDialog(self.window.projects[0], self.window)
+        self.addCleanup(dialog.close)
         view = ChatWorkspaceView((ChatSessionView('fixture', '模拟会话', 'DUT01', 'fixture', '等待'),),
                                  'fixture', (), writable=True, project_permission='ask',
                                  target_choices=(1, 3, 7), selected_targets=(1,))
@@ -1840,8 +1969,9 @@ class QtWorkbenchTests(unittest.TestCase):
         dialog.resize(1320, 720)
         dialog.show()
         QTest.qWait(30)
-        if not dialog.detail_toggle.isChecked():
-            dialog.detail_toggle.click()
+        self.assertTrue(dialog.details.isVisible())
+        self.assertTrue(dialog.detail_toggle.isChecked())
+        self.assertEqual(dialog.detail_toggle.text(), '收起详情')
         target, session = dialog.target_button, dialog.detail_menu
         self.assertEqual(target.text(), '当前目标：DUT01')
         self.assertEqual(session.text(), '会话操作')
@@ -1880,14 +2010,36 @@ class QtWorkbenchTests(unittest.TestCase):
         target.menu().actions()[1].trigger()
         self.assertEqual(submitted.pop(), ('ai_chat_targets', ('fixture', (1, 3))))
 
-        dialog.show_view(replace(view, selected_targets=(1, 3, 7)))
+        dialog.detail_toggle.click()
+        self.assertFalse(dialog.details.isVisible())
+        self.assertEqual(dialog.detail_toggle.text(), '任务详情')
+        updated = replace(view, selected_targets=(1, 3, 7))
+        dialog.show_view(updated)
+        self.assertFalse(dialog.details.isVisible())
+        other_session = replace(view.sessions[0], identifier='other-session', engine='zcode')
+        dialog.show_view(replace(updated, sessions=(*view.sessions, other_session), selected=other_session.identifier))
+        self.assertFalse(dialog.details.isVisible())
+        dialog.show_view(updated)
+        self.assertFalse(dialog.details.isVisible())
+        dialog.detail_toggle.click()
+        self.assertTrue(dialog.details.isVisible())
+
         dialog.resize(900, 650)
         QTest.qWait(30)
+        self.assertFalse(dialog.details.isVisible())
+        self.assertTrue(dialog.conversation.isVisible())
         self.assertEqual(target.text(), '当前目标：DUT01、DUT03、DUT07')
         self.assertGreaterEqual(target.width(), target.fontMetrics().horizontalAdvance(target.text()) + 30)
         self.assertLess(target.geometry().right(), dialog.permission_choice.geometry().left())
+        dialog.detail_toggle.click()
+        self.assertTrue(dialog.details.isVisible())
+        self.assertFalse(dialog.conversation.isVisible())
+        self.assertEqual(dialog.detail_toggle.text(), '返回对话')
+        dialog.detail_toggle.click()
+        self.assertTrue(dialog.conversation.isVisible())
         dialog.resize(1320, 720)
         QTest.qWait(30)
+        self.assertTrue(dialog.details.isVisible())
         dialog.set_busy(True)
         for control in (target, session):
             self.assertFalse(control.isEnabled())
@@ -1900,7 +2052,6 @@ class QtWorkbenchTests(unittest.TestCase):
         output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         if output:
             self.assertTrue(dialog.grab().save(str(Path(output) / 'ai-chat-menu-buttons.png')))
-        dialog.close()
 
     def test_qt_chat_keeps_typing_focus_after_send(self):
         from dataclasses import replace
@@ -2726,7 +2877,7 @@ class QtWorkbenchTests(unittest.TestCase):
         from PySide6.QtWidgets import QToolTip
         from src.ui.qt.typography import scaled
 
-        running = replace(projects()[0], project_type='power_cycle', progress_text='各 DUT 至少完成 68 / 100 轮')
+        running = replace(projects()[0], project_type='power_cycle', progress_text='已完成 68 / 100 轮')
         pending = replace(projects()[1], project_type='power_cycle', progress_text='尚无实时轮次数据',
                           progress=None, run_id='')
         self.window.set_projects((running, pending))
@@ -3180,6 +3331,16 @@ class QtWorkbenchTests(unittest.TestCase):
                 self.assertTrue(detail.rect().contains(control.mapTo(detail, control.rect().topLeft())))
                 self.assertTrue(detail.rect().contains(control.mapTo(detail, control.rect().bottomRight())))
 
+    def test_project_detail_resize_does_not_show_run_id_as_top_level_window(self):
+        from PySide6.QtWidgets import QApplication
+
+        detail = self.window.detail
+        detail.resize(detail.width(), 800)
+        self.app.processEvents()
+
+        self.assertFalse(detail.run_id.isVisible())
+        self.assertFalse(any(widget is detail.run_id for widget in QApplication.topLevelWidgets()))
+
     def test_cards_table_search_and_navigation_share_identity(self):
         dashboard = self.window.dashboard
         cards = dashboard.cards
@@ -3495,7 +3656,10 @@ class QtWorkbenchTests(unittest.TestCase):
             (directory / f'geometry-{scale:g}.json').write_text(json.dumps(results, indent=2) + '\n', encoding='utf-8')
 
 
-class QtProjectWorkspaceTests(unittest.TestCase):
+from qt_warning_probe import WarningProbeMixin
+
+
+class QtProjectWorkspaceTests(WarningProbeMixin, unittest.TestCase):
     def setUp(self):
         from qt_execution_fakes import block_live_model_transport, install_native_fixture_locks
         from src.core.ai_client import DiagnosticModelClient
@@ -3505,6 +3669,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.scope = install_qt_test_scope(self)
         self.app = self.scope.app
         for target, empty in (('src.core.network_adapter.read_adapter_identities', ()),
+                              ('src.services.line_check_resources.adapters_ipv4', []),
                               ('src.core.serial_inventory.list_serial_port_names', [])):
             enumeration = patch(target, return_value=empty)
             enumeration.start()
@@ -4805,6 +4970,139 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.wait_for(lambda: header.sectionSize(0) == comparison_width)
         preview.close()
 
+    def test_qt_test_items_restore_column_widths_and_center_refreshed_data(self):
+        from PySide6.QtWidgets import QStyleOptionViewItem
+        from src.models.property_consistency import defaults
+        from src.ui.qt.column_widths import install_column_width_preferences
+        from src.ui.qt.property_consistency_page import TestItemsPage
+
+        previous = self.app.dutpilot_column_widths
+        self.addCleanup(setattr, self.app, 'dutpilot_column_widths', previous)
+        filename = self.root / 'test-item-column-widths.ini'
+        preferences = install_column_width_preferences(self.app, filename)
+        self.addCleanup(preferences.deleteLater)
+        commands = dict(items=[dict(name='2.4G Wi-Fi', command='ifconfig ra0', enabled=True,
+                                    conditions=[dict(rule='contains', expected='UP BROADCAST')])])
+
+        def open_page(combined):
+            page = TestItemsPage(defaults(include_templates=False) if combined else None, (), {}, '', commands,
+                                 self.window, embedded=not combined)
+            page.setWindowFlag(Qt.WindowType.Window, True)
+            page.resize(1050, 360)
+            page.show()
+            self.addCleanup(page.close)
+            self.app.processEvents()
+            return page
+
+        def drag(table, column, delta):
+            bar = table.horizontalScrollBar()
+            bar.setValue(0 if column == 0 else bar.maximum())
+            header = table.horizontalHeader()
+            self.assertFalse(header.stretchLastSection())
+            viewport = header.viewport()
+            width = header.sectionSize(column)
+            point = QPoint(header.sectionViewportPosition(column) + width - 2, viewport.height() // 2)
+            self.assertTrue(viewport.rect().contains(point), point)
+            QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=point)
+            QTest.mouseMove(viewport, point + QPoint(delta, 0), delay=20)
+            QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=point + QPoint(delta, 0))
+            self.app.processEvents()
+            self.assertEqual(header.sectionSize(column), width + delta)
+            return width + delta
+
+        def assert_centered(table, column):
+            self.assertEqual(table.horizontalHeader().defaultAlignment(), Qt.AlignmentFlag.AlignCenter)
+            index = table.model().index(0, column)
+            self.assertTrue(index.isValid())
+            option = QStyleOptionViewItem()
+            table.itemDelegate().initStyleOption(option, index)
+            self.assertEqual(option.displayAlignment, Qt.AlignmentFlag.AlignCenter)
+
+        combined = open_page(True)
+        first = drag(combined.items, 0, 41)
+        last = drag(combined.items, 5, -23)
+        combined.set_history(dict(overview=[], rows=[dict(dut='DUT01', label='LAN MAC', state='PASS', expected='ab',
+                                  actual='ab', baseline_source='pretest_capture', finished_at=None, reason='', run_id='r1')]))
+        assert_centered(combined.items, 2)
+        assert_centered(combined.history, 2)
+        self.assertEqual(combined.items.item(0, 1).toolTip(), 'ifconfig ra0')
+        combined.records.show()
+        self.app.processEvents()
+        history_first = drag(combined.history, 0, 29)
+        combined.records.close()
+        combined.close()
+
+        embedded = open_page(False)
+        self.assertNotEqual(embedded.items.columnWidth(0), first)
+        embedded_first = drag(embedded.items, 0, 22)
+        self.assertEqual(embedded.items.columnCount(), 5)
+        assert_centered(embedded.items, 4)
+        embedded.close()
+        preferences.flush()
+        reloaded = install_column_width_preferences(self.app, filename)
+        self.addCleanup(reloaded.deleteLater)
+
+        combined = open_page(True)
+        self.assertEqual((combined.items.columnWidth(0), combined.items.columnWidth(5)), (first, last))
+        combined.records.show()
+        self.app.processEvents()
+        self.assertEqual(combined.history.columnWidth(0), history_first)
+        self.assertGreater(combined.history.horizontalScrollBar().maximum(), 0)
+        combined.records.close()
+        embedded = open_page(False)
+        self.assertEqual(embedded.items.columnWidth(0), embedded_first)
+
+    def test_qt_data_table_alignment_preserves_native_editors_and_checkbox_input(self):
+        from PySide6.QtWidgets import QStyleOptionViewItem, QTabWidget
+        from src.services.independent_tools import defaults
+        from src.ui.qt.ai_chat_dialog import AiChatDialog
+        from src.ui.qt.independent_tools import ToolSetup
+        from src.ui.qt.peer_configuration_dialog import PeerConfigurationDialog
+        from src.ui.qt.table_sorting import SortableTreeItem
+
+        center = Qt.AlignmentFlag.AlignCenter
+        demo_projects = projects()
+        dashboard = self.window.dashboard
+        dashboard.set_projects(demo_projects)
+        chat = AiChatDialog(demo_projects[0], self.window)
+        self.addCleanup(chat.close)
+        chat.receipts.addTopLevelItem(SortableTreeItem(0, ('查询版本', '已回执', 'r1')))
+        for view in (dashboard.table, chat.receipts):
+            option = QStyleOptionViewItem()
+            index = view.model().index(0, 0)
+            self.assertTrue(index.isValid())
+            view.itemDelegate().initStyleOption(option, index)
+            self.assertEqual(option.displayAlignment, center)
+
+        tools = ToolSetup(self.controller.independent, 'independent-dut', defaults('dut'))
+        self.addCleanup(tools.close)
+        tools.show()
+        for key in ('number', 'adapter_alias', 'device_manage_ip'):
+            editor = tools.table.cellWidget(0, tools.fields.index(key))
+            if key == 'adapter_alias':
+                editor = editor.lineEdit()
+            self.assertEqual(editor.alignment(), center)
+        self.assertFalse(tools.table.horizontalHeader().stretchLastSection())
+
+        peer = PeerConfigurationDialog(self.window, 'feishu', dict(enabled=True, instance_id='local', alias='本机',
+            host='', port=18762, vpn=False, certificate='', private_key='', peers=[], members=[], channels=[],
+            capabilities=[], private_enabled=False, private_members=[], private_projects=[], projects=[]))
+        self.addCleanup(peer.close)
+        peer.show()
+        peer.findChild(QTabWidget).setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertEqual(peer.table.cellWidget(0, 4).alignment(), center)
+        self.assertEqual(peer.table.cellWidget(0, 6).alignment(), center)
+        self.assertFalse(peer.table.horizontalHeader().stretchLastSection())
+        tls = peer.table.cellWidget(0, 3)
+        self.assertTrue(tls.isVisible())
+        self.assertTrue(tls.isChecked())
+        QTest.mouseClick(tls, Qt.MouseButton.LeftButton, pos=tls.rect().center())
+        self.assertFalse(peer.values()['peers'][0]['tls'])
+        tls.setFocus()
+        QTest.keyClick(tls, Qt.Key.Key_Space)
+        self.assertTrue(peer.values()['peers'][0]['tls'])
+
     def test_qt_device_resource_details_follow_real_leases_and_unresolved_protection(self):
         from PySide6.QtWidgets import QAbstractItemView
 
@@ -5940,7 +6238,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
         with patch.object(adapter._service.projects, 'dirty', side_effect=fail_once), \
                 patch.object(adapter, 'take_updates', side_effect=observe), \
-                patch.object(QMessageBox, 'warning', return_value=QMessageBox.StandardButton.Ok) as modal:
+                patch.object(self.controller.blocker_review.warnings, 'enqueue') as modal:
             self.wait_for(lambda: any(refreshes) and '自动刷新失败' in self.window.statusBar().currentMessage())
             self.assertTrue(self.window.refresh_warning.isVisible())
             self.assertEqual(failures, [selected])
@@ -9191,7 +9489,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         dut.targets[1]['selected'].setChecked(False)
         self.dut_harness.release.clear()
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
-                patch.object(QMessageBox, 'warning') as warning:
+                patch.object(self.controller.blocker_review.warnings, 'enqueue') as warning:
             dut.preview('query')
             self.assertTrue(writer.username.isReadOnly())
             self.assertTrue(writer.password.isReadOnly())
@@ -10374,7 +10672,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             panel = dialog.wifi_panels[feature]
             self.assertTrue(panel.isVisible())
             with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes), \
-                    patch('PySide6.QtWidgets.QMessageBox.warning') as blocked:
+                    patch.object(self.controller.blocker_review.warnings, 'enqueue') as blocked:
                 QTest.mouseClick(dialog.query_button, Qt.MouseButton.LeftButton)
                 self.wait_for(lambda: blocked.called or bool(panel.query_id) and not dialog.active and not dialog.busy)
                 self.assertFalse(blocked.called, str(blocked.call_args))
@@ -12016,7 +12314,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
         with patch.object(threading.Thread, 'start', fail_close), \
                 patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
-                patch.object(QMessageBox, 'warning') as warning:
+                patch.object(self.controller.blocker_review.warnings, 'enqueue') as warning:
             dialog.close_tab(index)
             self.wait_for(lambda: warning.called and not dialog.busy)
         self.assertIn('COM7960 停止请求未受理，原监控继续', dialog.feedback.text())
@@ -12048,7 +12346,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertIn('vlan116', dialog.views)
         manager.acquire_control('fixture-upgrade', SerialSettings('COM216'))
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes), \
-             patch('src.ui.qt.blocker_review.show_warning') as warning:
+             patch.object(self.controller.blocker_review.warnings, 'enqueue') as warning:
             dialog.close_tab(index)
             self.wait_for(lambda: warning.called and not dialog.busy)
         self.assertIn('vlan116', dialog.views)
@@ -12074,7 +12372,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             return release(owner, port, **options)
 
         with patch.object(manager, 'release', side_effect=release_monitor), \
-                patch('src.ui.qt.blocker_review.show_warning') as warning:
+                patch.object(self.controller.blocker_review.warnings, 'enqueue') as warning:
             dialog.close()
             self.wait_for(lambda: warning.called and not dialog.busy)
         self.wait_for(lambda: 'vlan122' not in dialog.views and not dialog.detaching and dialog.stop_button.isEnabled())
@@ -12646,7 +12944,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
         # Verification can fail after the operator has already confirmed.
         with patch('src.ui.qt.workspace_controller.review_execution', return_value=yes), \
-                patch.object(QMessageBox, 'warning') as warn, \
+                patch.object(self.controller.blocker_review.warnings, 'enqueue') as warn, \
                 patch.object(execution, '_verify_nics', side_effect=CapabilityError(
                     'configuration_changed', '确认后网卡配置已变化，未执行')):
             self.wait_for(dialog.start_button.isEnabled)
@@ -12679,9 +12977,12 @@ class QtProjectWorkspaceTests(unittest.TestCase):
 
     def test_qt_disjoint_project_power_starts_and_stop_is_project_scoped(self):
         from PySide6.QtWidgets import QMessageBox
+        from src.core.power_supply import channel_power_frame
+        from src.services.power_on_service import turn_off_selected_channels
         from src.ui.qt.project_stages import MONITOR, PREPARE
         from line_check_assistant.config_store import ChannelConfigStore
         from qt_execution_fakes import ControlledPipeline, configure_project
+        from test_power_supply import FakeSerial
 
         first_engine, first = self._configured_execution(numbers=(1,))
         workspace = self.controller.adapter._service
@@ -12701,11 +13002,45 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                   patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
                 self.wait_for(self.window.detail.start_button.isEnabled)
                 self.window.detail.start_button.click()
-                self.wait_for(first_engine.started.is_set)
+                self.wait_for(lambda: first_engine.started.is_set() and self.window.detail.project.state == 'running')
+                self.assertFalse(self.window.detail.tool_actions[1].isEnabled())
                 self.window.select_project(second)
                 self.wait_for(lambda: self.window.detail.project.parallel_power_available)
                 self.assertTrue(self.window.detail.start_button.isEnabled())
                 self.assertTrue(self.window.detail.environment_button.isEnabled())
+                self.window.detail.phase_tabs.setCurrentIndex(PREPARE)
+                power = self.window.detail.setup_panel.shortcuts[0]
+                self.wait_for(power.isEnabled)
+                fake = FakeSerial()
+                ports = []
+
+                def open_serial(**options):
+                    ports.append(options['port'])
+                    return fake
+
+                def down(port, numbers, **options):
+                    return turn_off_selected_channels(port, numbers, serial_factory=open_serial, **options)
+
+                with patch('src.core.network_adapter.read_adapter_identities', return_value=nics), \
+                        patch('src.services.qt_single_power.turn_off_selected_channels', side_effect=down):
+                    for answer in (QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes):
+                        QTest.mouseClick(power, Qt.MouseButton.LeftButton)
+                        self.wait_for(lambda: second in self.controller.power_windows)
+                        dialog = self.controller.power_windows[second]
+                        self.assertIn('DUT08 → COM803/CH8', dialog.port.text())
+                        dialog.action.setCurrentIndex(dialog.action.findData('down'))
+                        with patch.object(QMessageBox, 'question', return_value=answer) as review:
+                            QTest.mouseClick(dialog.review_button, Qt.MouseButton.LeftButton)
+                            self.wait_for(lambda: review.called)
+                            self.assertIn('DUT08 → COM803/CH8', review.call_args.args[2])
+                        self.wait_for(lambda: second not in self.controller.power_windows and not self.controller._preparing)
+                        if answer == QMessageBox.StandardButton.No:
+                            self.assertEqual(ports, [])
+                    self.wait_for(lambda: self.window.detail.project.task_operation == 'power.qt_single'
+                                  and self.window.detail.project.state == 'completed')
+                self.assertEqual(ports, ['COM803'])
+                self.assertEqual(fake.writes, [channel_power_frame(8, False)])
+                self.assertFalse(first_engine.stop_observed.is_set())
                 workspace.resources.acquire('fixture-conflict', first, '模拟设备验证项目', ('source-ip:192.0.2.8',))
                 try:
                     button = self.window.detail.environment_button
@@ -12717,9 +13052,10 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 self.wait_for(button.isEnabled)
                 line = ControlledPipeline()
                 line.finish.set()
+                devices = self.controller.adapter._executions[second].capabilities.devices
                 with patch('src.core.network_adapter.read_adapter_identities', return_value=nics), \
                         patch('src.services.line_check_resources.adapters_ipv4', return_value=[]), \
-                        patch('src.services.capability_device_services.PipelineOrchestrator', line.factory):
+                        patch.object(devices, 'pipeline_factory', line.factory):
                     button.click()
                     self.wait_for(line.started.is_set)
                     self.assertEqual(line.calls[0][1], {'env_check'})
@@ -12727,7 +13063,6 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                                   and self.window.detail.project.state == 'completed'
                                   and self.window.detail.start_button.isEnabled())
                     self.assertFalse(first_engine.stop_observed.is_set())
-                devices = self.controller.adapter._executions[second].capabilities.devices
                 with patch('src.core.network_adapter.read_adapter_identities', return_value=nics), \
                         patch.object(devices, 'pipeline_factory', second_engine.factory):
                     self.window.detail.start_button.click()
@@ -12751,9 +13086,9 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 self.window.detail.phase_tabs.setCurrentIndex(PREPARE)
                 second_engine.finish.set()
                 self.wait_for(lambda: self.window.detail.project.state == 'completed')
-                self.wait_for(self.window.detail.view_result.isVisible)
+                self.wait_for(lambda: not self.window.detail.task_notice.isVisible())
                 self.assertEqual(self.window.detail.phase_tabs.currentIndex(), PREPARE)
-                self.assertIn('开关机挂测已结束', self.window.detail.view_result.text())
+                self.assertEqual(self.window.detail.task_notice.text(), '')
         finally:
             first_engine.finish.set()
             first_engine.release_stop.set()
@@ -12992,7 +13327,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             config.write_bytes(config.read_bytes() + b'\n# changed before local approval\n')
             return QMessageBox.StandardButton.Yes
         with patch('src.ui.qt.workspace_controller.review_execution', side_effect=change_configuration), \
-             patch('src.ui.qt.blocker_review.show_warning') as warning:
+             patch.object(self.controller.blocker_review.warnings, 'enqueue') as warning:
             self.controller.start_test()
             self.wait_for(lambda: warning.called)
         self.assertFalse(engine.calls)
@@ -13144,6 +13479,221 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.wait_for(lambda: project.project_id in self.controller.configuration_editors)
         return project.project_id, self.controller.configuration_editors[project.project_id]
 
+    def test_qt_test_item_defaults_menu_replaces_only_the_current_project_draft(self):
+        from PySide6.QtGui import QContextMenuEvent
+        from PySide6.QtWidgets import QMessageBox
+        from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
+        from src.models.command_checks import FILE_NAME as COMMAND_FILE
+        from src.models.property_consistency import capture_item, template_item
+        from src.services.project_profile_store import write_project_profile
+
+        load, save = '加载默认检查项', '保存为默认检查项'
+
+        def context_menu(widget, point):
+            event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, widget.mapToGlobal(point))
+            self.app.sendEvent(widget, event)
+            popup = self.app.activePopupWidget()
+            self.assertIsNotNone(popup)
+            return popup, {action.text(): action for action in popup.actions()}
+
+        def click_action(menu, action):
+            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
+
+        identifier, source = self._open_configuration()
+        source.tabs.setCurrentIndex(1)
+        page = source.test_items_page
+        viewport = page.items.viewport()
+        self.app.processEvents()
+        menu, actions = context_menu(viewport, viewport.rect().center())
+        self.assertTrue(actions[load].isEnabled())
+        self.assertFalse(actions[save].isEnabled())
+        menu.close()
+
+        command = dict(name='新草稿命令', command='echo fixture', enabled=True, attempts=5, dut_ids=['old-dut'],
+                       conditions=[dict(rule='equal', expected='fixture')])
+        property_item = dict(capture_item(template_item('lan_mac', 'original-item')), enabled=True,
+                             dut_ids=['old-dut'], history_run='original-batch')
+        page.commands['items'] = [command]
+        page.value['items'] = [property_item]
+        page._show_items()
+        page.edited.emit()
+        page.items_splitter.setSizes((240, 180))
+        self.app.processEvents()
+
+        row_point = page.items.visualItemRect(page.items.item(0, 0)).center()
+        menu, actions = context_menu(viewport, row_point)
+        self.assertIn('编辑选中项', actions)
+        self.assertNotIn(load, actions)
+        self.assertNotIn(save, actions)
+        menu.close()
+        self.assertGreater(page.items_blank.height(), 30)
+        menu, actions = context_menu(page.items_blank, page.items_blank.rect().center())
+        self.assertEqual(list(actions), [load, save])
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as question:
+            click_action(menu, actions[save])
+            self.wait_for(lambda: not source.busy and '已保存 2 项' in source.feedback.text())
+            self.assertIn('全部 DUT', question.call_args.args[2])
+            source.close()
+        self.wait_for(lambda: identifier not in self.controller.configuration_editors)
+        source_dir = self.controller.adapter._service.projects.opened[identifier].config_dir
+        self.assertFalse((source_dir / COMMAND_FILE).exists())
+
+        self.controller.submit('create', self.root / 'destination', '目标项目')
+        self.wait_for(lambda: len(self.window.projects) == 2 and self.window.selected_project != identifier)
+        destination = self.window.selected_project
+        directory = self.controller.adapter._service.projects.opened[destination].config_dir
+        profile = write_project_profile(directory, dict(test_type='power_cycle', environment_channels=True,
+            duts=[dict(label='目标样机', channel=1)], type_config=dict(target_cycles=100)))
+        channel_store = ChannelConfigStore(directory / 'network_card_ip.ini')
+        channel_store.save_selected_environment([ChannelConfig('channel_1', enabled=True)], '')
+        self.controller.open_configuration()
+        self.wait_for(lambda: destination in self.controller.configuration_editors)
+        target = self.controller.configuration_editors[destination]
+        target.tabs.setCurrentIndex(1)
+        page = target.test_items_page
+        target.interval.setText('47')
+        target.fields['project_info']['software_version'].setText('保留的版本草稿')
+        page.value.update(retry_count=7, ubus_credentials=dict(username='fixture-user', password='fixture-password'))
+        page.commands['items'] = [dict(command, name='目标原草稿', dut_ids=[])]
+        page._show_items()
+        viewport = page.items.viewport()
+        self.app.processEvents()
+        blank = QPoint(12, viewport.height() - 12)
+        self.assertFalse(page.items.indexAt(blank).isValid())
+        for answer in (QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes):
+            menu, actions = context_menu(viewport, blank)
+            with patch.object(QMessageBox, 'question', return_value=answer) as question:
+                click_action(menu, actions[load])
+                self.assertIn('替换', question.call_args.args[2])
+            if answer == QMessageBox.StandardButton.No:
+                self.assertFalse(target.busy)
+                self.assertEqual(page.items.item(0, 0).text(), '目标原草稿')
+
+        self.wait_for(lambda: not target.busy and page.items.rowCount() == 2)
+        self.assertTrue(target.dirty)
+        self.assertEqual(target.interval.text(), '47')
+        self.assertEqual(target.fields['project_info']['software_version'].text(), '保留的版本草稿')
+        self.assertEqual(page.value['retry_count'], 7)
+        self.assertEqual(page.value['ubus_credentials']['username'], 'fixture-user')
+        self.assertEqual([page.items.item(row, 3).text() for row in (0, 1)], ['全部 DUT', '全部 DUT'])
+        self.assertEqual(page.value['items'][0]['history_run'], '')
+        self.assertNotEqual(page.value['items'][0]['id'], 'original-item')
+        self.assertFalse((directory / COMMAND_FILE).exists())
+
+        page.edit_item(0)
+        page.editor.scope.item(0).setCheckState(Qt.CheckState.Checked)
+        page.editor._save()
+        self.wait_for(lambda: page.editor is None)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            target.request_save()
+            self.wait_for(lambda: not target.busy and not target.dirty)
+        self.assertEqual(target.draft.values['command_checks']['items'][0]['dut_ids'], [profile['duts'][0]['dut_id']])
+        self.assertEqual(target.draft.values['order']['command_fail_retry_interval_time'], 47)
+
+    def test_qt_test_items_use_available_height_and_restore_dragged_proportions(self):
+        from PySide6.QtWidgets import QDialog, QVBoxLayout
+        from src.ui.qt.column_widths import ColumnWidthPreferences
+        from src.ui.qt.configuration_dialog import ConfigurationDialog
+
+        filename = self.root / 'test-items-height.ini'
+        store = ColumnWidthPreferences(self.app, filename)
+        preferences = patch.object(self.app, 'dutpilot_layout', store, create=True)
+        preferences.start()
+        self.addCleanup(preferences.stop)
+        configuration_key = 'splitters/v1/test-items/configuration/0-1'
+        wizard_key = 'splitters/v1/test-items/wizard/0-1'
+
+        def open_tab(dialog):
+            dialog.tabs.setCurrentIndex(1)
+            self.app.processEvents()
+            page = dialog.test_items_page
+            self.assertTrue(page.items_splitter.handle(1).isVisible())
+            return page
+
+        def drag(page, distance):
+            handle = page.items_splitter.handle(1)
+            start = handle.rect().center()
+            target = start + QPoint(0, distance)
+            QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseMove(handle, target, delay=20)
+            QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=target)
+            self.app.processEvents()
+
+        def assert_full_height(dialog, page):
+            scroll = dialog.tabs.currentWidget()
+            handle = page.items_splitter.handle(1)
+            bottom = handle.mapTo(scroll.viewport(), QPoint(0, handle.height())).y()
+            self.assertEqual(scroll.viewport().height() - bottom, scroll.widget().layout().contentsMargins().bottom())
+            self.assertEqual(page.items_splitter.sizes()[1], 0)
+            self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+
+        def assert_proportion(page, ratio):
+            def restored():
+                sizes = page.items_splitter.sizes()
+                return abs(sizes[0] - round(sum(sizes) * ratio)) <= 1
+            self.wait_for(restored)
+
+        identifier, dialog = self._open_configuration()
+        dialog.resize(960, 700)
+        page = open_tab(dialog)
+        assert_full_height(dialog, page)
+        self.assertEqual(page.items.verticalScrollBar().maximum(), 0)
+        page.commands['items'] = [dict(name=f'检测项 {i + 1}', command='echo fixture', enabled=True,
+                                       conditions=[dict(rule='equal', expected='fixture')]) for i in range(40)]
+        page._show_items()
+        self.app.processEvents()
+        bar = page.items.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        full_height = page.items.height()
+        default_scroll_range = bar.maximum()
+        drag(page, -150)
+        self.assertLess(page.items.height(), full_height)
+        self.assertGreater(bar.maximum(), default_scroll_range)
+        page.items.scrollToBottom()
+        self.assertTrue(page.items.viewport().rect().contains(page.items.visualItemRect(page.items.item(39, 0)).center()))
+        drag(page, 60)
+        self.assertGreater(page.items.height(), full_height - 150)
+        self.assertLess(page.items.height(), full_height)
+        self.assertFalse(dialog.dirty)
+        ratio = store.ratios(configuration_key, 2)[0]
+        assert_proportion(page, ratio)
+
+        dialog.resize(dialog.width(), dialog.minimumHeight())
+        self.app.processEvents()
+        self.assertEqual(page.items.height(), page.items.minimumHeight())
+        self.assertTrue(dialog.save_button.isVisible())
+        self.assertEqual(store.ratios(configuration_key, 2)[0], ratio)
+        dialog.resize(960, 700)
+        assert_proportion(page, ratio)
+
+        host = QDialog(self.window)
+        self.addCleanup(host.deleteLater)
+        embedded = ConfigurationDialog(dialog.draft, host, embedded=True)
+        QVBoxLayout(host).addWidget(embedded)
+        host.resize(960, 610)
+        host.show()
+        embedded_page = open_tab(embedded)
+        assert_full_height(embedded, embedded_page)
+        drag(embedded_page, -120)
+        wizard_ratio = store.ratios(wizard_key, 2)[0]
+        self.assertNotEqual(wizard_ratio, ratio)
+        self.assertEqual(store.ratios(configuration_key, 2)[0], ratio)
+        self.assertFalse(embedded.dirty)
+        host.close()
+
+        dialog.close()
+        self.wait_for(lambda: identifier not in self.controller.configuration_editors
+                      and self.window.detail.edit_button.isEnabled())
+        store.flush()
+        reopened_store = ColumnWidthPreferences(self.app, filename)
+        self.app.dutpilot_layout = reopened_store
+        self.assertEqual(reopened_store.ratios(wizard_key, 2)[0], wizard_ratio)
+        QTest.mouseClick(self.window.detail.edit_button, Qt.MouseButton.LeftButton)
+        self.wait_for(lambda: identifier in self.controller.configuration_editors)
+        reopened = self.controller.configuration_editors[identifier]
+        reopened.resize(960, 700)
+        assert_proportion(open_tab(reopened), ratio)
+
     def test_qt_configuration_buttons_never_show_as_temporary_windows(self):
         from PySide6.QtCore import QEvent, QObject
         from PySide6.QtWidgets import QDialog, QPushButton, QVBoxLayout
@@ -13188,6 +13738,16 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                 self.assertTrue(button.isHidden())
                 self.assertFalse(button.isWindow())
                 self.assertIs(button.window(), host)
+            embedded.tabs.setCurrentIndex(1)
+            QTest.mouseClick(embedded.test_items_page.add_item_button, Qt.MouseButton.LeftButton)
+            item_editor = embedded.test_items_page.editor
+            self.assertEqual(item_editor.category.currentText(), '自定义命令')
+            self.assertEqual(item_editor.category.count(), 1)
+            self.assertTrue(item_editor.template.isHidden())
+            self.assertIsNone(item_editor.settings)
+            self.assertTrue(item_editor.command.isVisible())
+            item_editor.reject()
+            self.wait_for(lambda: embedded.test_items_page.editor is None)
             host.close()
             host.deleteLater()
             self.assertEqual(flashes, [], 'Configuration buttons were shown as native top-level windows')
@@ -13197,26 +13757,33 @@ class QtProjectWorkspaceTests(unittest.TestCase):
     def test_qt_property_capture_preview_confirmation_and_stop_controls(self):
         from src.models.property_consistency import template_item
         from src.services.property_consistency_history import timestamp
-        from PySide6.QtWidgets import QTabWidget
         project, dialog = self._open_configuration()
         page = dialog.property_page
-        dialog.tabs.setCurrentIndex(dialog.tabs.count() - 1)
-        page.findChild(QTabWidget).setCurrentIndex(1)
+        dialog.tabs.setCurrentIndex(1)
+        page.duts = (('fixture-dut', 'DUT01'),)
         page.value['items'] = [dict(template_item('lan_mac'), enabled=True, baseline_source='pretest_capture')]
         page._show_items()
-        self.assertEqual(page.items.item(0, 3).text(), '挂测前手动采集值')
+        self.assertTrue(page.capture_button.isVisible())
+        self.assertEqual(page.items.item(0, 4).text(), '待采集')
+        self.assertEqual(page.items.item(0, 5).text(), '未检测')
         self.assertFalse(page.confirm_capture_button.isVisible())
         active = dict(job_id='fake-capture', state='running', active=True, confirmed=False, rows=[], error='')
         dialog.show_property_capture(active)
         self.assertTrue(dialog.property_stop_button.isVisible())
         self.assertFalse(dialog.save_button.isEnabled())
         self.assertFalse(dialog.close())
-        complete = dict(active, state='succeeded', active=False, rows=[dict(dut='DUT01', label='LAN MAC',
-            state='BASELINE_CAPTURED', actual='02:01:02:03:04:05', reason='', finished_at=timestamp(time.time()))])
+        failed = dict(active, state='failed', active=False, error='采集失败')
+        dialog.show_property_capture(failed)
+        self.assertFalse(page.records.isVisible())
+        self.assertEqual(page.items.item(0, 4).text(), '待采集')
+        complete = dict(active, state='succeeded', active=False, rows=[dict(dut='DUT01', dut_id='fixture-dut',
+            label='LAN MAC', item_id='lan_mac', state='BASELINE_CAPTURED',
+            actual='02:01:02:03:04:05', reason='', finished_at=timestamp(time.time()))])
         dialog.show_property_capture(complete)
         self.assertFalse(dialog.property_stop_button.isVisible())
         self.assertTrue(dialog.save_button.isEnabled())
         self.assertTrue(page.confirm_capture_button.isVisible())
+        self.assertEqual(page.items.item(0, 4).text(), '待确认 · 02:01:02:03:04:05')
         self.assertEqual(page.history.item(0, 2).text(), '采集成功')
         self.assertEqual(page.history.item(0, 4).text(), '02:01:02:03:04:05')
         self.assertEqual(page.history.item(0, 4).toolTip(), '02:01:02:03:04:05')
@@ -13224,27 +13791,340 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(page.values()['items'][0]['history_run'], 'fake-capture')
         self.assertTrue(dialog.dirty)
         self.assertFalse(page.confirm_capture_button.isVisible())
+        self.assertFalse(page.records.isVisible())
+        self.assertEqual(page.items.item(0, 4).text(), '02:01:02:03:04:05')
+
+    def _open_property_settings(self, dialog):
+        dialog.tabs.setCurrentIndex(1)
+        page = dialog.property_page
+        if page.editor is None:
+            row = next((row for row, (kind, _) in enumerate(page.visible_items) if kind == 'property'), None)
+            page.edit_item(row)
+        editor = page.editor
+        self.assertIsNotNone(editor)
+        self.assertTrue(editor.settings.isVisible())
+        return editor.settings
+
+    def test_qt_per_dut_command_expectations_preserve_text_and_validate_paste(self):
+        from types import SimpleNamespace
+        from src.ui.qt.pretest_review import PretestReview
+
+        _, dialog = self._open_configuration()
+        dialog.tabs.setCurrentIndex(1)
+        page = dialog.test_items_page
+        page.duts = tuple((f'dut-{number}', f'DUT{number:02d}') for number in range(1, 9))
+        page.add_item_button.click()
+        editor = page.editor
+        editor.category.setCurrentText('自定义命令')
+        editor.name.setText('语音号码')
+        editor.command.setText('read number')
+        editor.expected_source.setCurrentIndex(editor.expected_source.findData('per_dut'))
+        editor._save()
+        self.assertIn('请选择适用 DUT', editor.feedback.text())
+        for index in range(editor.scope.count()):
+            editor.scope.item(index).setCheckState(Qt.CheckState.Checked)
+        editor.conditions[0][1].setCurrentText('等于')
+        table = editor.expected_table
+        self.assertEqual(table.rowCount(), 8)
+        self.assertTrue(table.isVisible())
+        editor._save()
+        self.assertIn('DUT01', editor.feedback.text())
+
+        values = ['00010', '+8620', '00030', '00040', '00050', '00060', '00070', '00080']
+        paste = '\r\n'.join(f'DUT{index:02d}\t{values[index - 1]}' for index in range(8, 0, -1))
+        table.setCurrentCell(0, 1)
+        with patch('src.ui.qt.command_expectation_table.QApplication',
+                   SimpleNamespace(clipboard=lambda: SimpleNamespace(text=lambda: paste))):
+            QTest.keyClick(table, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(table.item(0, 1).text(), '00010')
+        for invalid in ('DUT01\tnew\nDUT01\trepeat', 'DUT01\tnew\nDUT09\tunknown', 'DUT01\tnew\nDUT02\t'):
+            with self.assertRaisesRegex(ValueError, '第 2 行'):
+                table.paste_expectations(invalid, 1)
+            self.assertEqual(table.item(0, 1).text(), '00010')
+        editor.add_condition('not_contains', '')
+        table.paste_expectations('\n'.join(f'DUT{number:02d}\tdisabled' for number in range(1, 9)), 2)
+        editor.scope.item(1).setCheckState(Qt.CheckState.Unchecked)
+        editor.scope.item(1).setCheckState(Qt.CheckState.Checked)
+        editor.expected_source.setCurrentIndex(editor.expected_source.findData('shared'))
+        editor.expected_source.setCurrentIndex(editor.expected_source.findData('per_dut'))
+        self.assertEqual(table.item(1, 1).text(), '+8620')
+        self.assertEqual(table.item(1, 2).text(), 'disabled')
+        editor._save()
+        self.wait_for(lambda: page.editor is None)
+        saved, = page.commands['items']
+        self.assertEqual(saved['expected_by_dut']['dut-1'], ['00010', 'disabled'])
+        page.edit_item(0)
+        editor = page.editor
+        self.assertEqual(editor.expected_table.item(1, 1).text(), '+8620')
+        editor.reject()
+        self.wait_for(lambda: page.editor is None)
+
+        pending = {key: value for key, value in saved.items() if key != 'dut_ids'}
+        pending['expected_by_dut'] = {}
+        page.apply_default_items(dict(command_items=[pending], property_items=[]))
+        self.assertEqual(page.items.item(0, 3).text(), '待配置')
+        page.edit_item(0)
+        editor = page.editor
+        self.assertEqual(editor.expected_source.currentData(), 'per_dut')
+        self.assertEqual(editor.expected_table.rowCount(), 0)
+        editor.reject()
+
+        targets = tuple(dict(number=number, adapter=f'vlan10{number}', source=f'192.168.1.10{number}',
+                             destination='192.168.1.1:23', command_count=1,
+                             expectations=f'等于 {value!r}')
+                        for number, value in enumerate(values, 1))
+        review = PretestReview(dialog, dict(project_name='模拟项目', command_count=1, targets=targets,
+                                           post_login='登录后无命令', risk='核对目标'))
+        self.addCleanup(review.deleteLater)
+        review.show()
+        review.checks[2].setChecked(True)
+        review.show_expectations.setChecked(True)
+        self.app.processEvents()
+        self.assertEqual(review.selected_channels(), (2,))
+        self.assertTrue(review.expectation_details[2].isVisible())
+        self.assertIn('+8620', review.expectation_details[2].text())
+        self.assertTrue(all(detail.isHidden() for number, detail in review.expectation_details.items() if number != 2))
+        self.assertEqual(review.scroll.horizontalScrollBar().maximum(), 0)
+        review.close()
+
+    def test_qt_test_items_require_confirmation_and_summarize_each_dut(self):
+        from PySide6.QtWidgets import QCheckBox
+        from src.models.command_checks import MAX_ITEMS
+        from src.services.property_consistency_history import timestamp
+
+        _, dialog = self._open_configuration()
+        dialog.tabs.setCurrentIndex(1)
+        page = dialog.test_items_page
+        page.duts = (('dut-a', '样机甲'), ('dut-b', '样机乙'))
+        self.assertEqual(page.items.rowCount(), 0)
+        self.assertEqual(page.values()['items'], [])
+        self.assertEqual(page.commands['items'], [])
+        self.assertEqual([page.items.horizontalHeaderItem(i).text() for i in range(page.items.columnCount())],
+                         ['检测名称', '查询模板 / 命令', '判断规则', '适用 DUT', '基准 / 重试次数', '最新结果'])
+
+        def choose_row_action(row, name):
+            point = page.items.visualItemRect(page.items.item(row, 0)).center()
+            page.items.customContextMenuRequested.emit(point)
+            menu = self.app.activePopupWidget()
+            self.assertIsNotNone(menu)
+            actions = {action.text(): action for action in menu.actions()}
+            self.assertNotIn('显示未启用项', actions)
+            self.assertNotIn('补齐属性默认模板', actions)
+            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(actions[name]).center())
+
+        def open_row(row):
+            page.items.cellDoubleClicked.emit(row, 0)
+            self.assertIsNotNone(page.editor)
+            return page.editor
+
+        page.add_item_button.click()
+        editor = page.editor
+        self.assertEqual(editor.category.count(), 4)
+        self.assertTrue(editor.category.isVisible())
+        self.assertEqual(editor.name.text(), 'LAN MAC')
+        self.assertNotIn('启用此项', [box.text() for box in editor.findChildren(QCheckBox)])
+        editor.selector.setText('new-draft-selector')
+        editor.category.setCurrentText('自定义命令')
+        self.assertTrue(editor.template.isHidden())
+        editor.category.setCurrentText('MAC 地址')
+        self.assertEqual(editor.selector.text(), 'new-draft-selector')
+        editor.selector.clear()
+        editor._save()
+        self.assertIs(page.editor, editor)
+        self.assertIn('接口', editor.feedback.text())
+        self.assertEqual(page.items.rowCount(), 0)
+        self.assertFalse(dialog.dirty)
+        editor.reject()
+        self.wait_for(lambda: page.editor is None)
+        self.assertEqual(page.items.rowCount(), 0)
+        page.add_item_button.click()
+        page.editor.name.setText('样机 MAC')
+        page.editor.selector.setText('fixture-bridge')
+        page.editor._save()
+        self.wait_for(lambda: page.editor is None)
+        self.assertEqual(page.items.rowCount(), 1)
+        original = page.value['items'][0]
+        self.assertTrue(original['enabled'])
+        self.assertEqual(page.items.item(0, 0).text(), '样机 MAC')
+        self._add_command_check(dialog, 'echo first', 'equal', 'first', dut='dut-b')
+        self._add_command_check(dialog, 'echo second', 'equal', 'second')
+        self.assertEqual(page.items.rowCount(), 3)
+        self.assertTrue(all(item['enabled'] for item in page.commands['items']))
+        self.assertEqual(page.items.item(0, 4).text(), f'{page.retry_count} 次')
+        page._move_command(0, 1)
+        self.assertEqual([item['command'] for item in page.commands['items']], ['echo second', 'echo first'])
+        original['history_run'] = 'confirmed-capture'
+
+        now = timestamp(time.time())
+        shared = dict(item_id=original['id'], label='样机 MAC', baseline_source='pretest_capture',
+                      reason='', baseline_at=now, finished_at=now, expected='02:01:02:03:04:05')
+        capture = dict(shared, run_id='confirmed-capture', slot='pretest_capture', dut_id='dut-a',
+                       dut='样机甲', state='BASELINE_CAPTURED', actual=shared['expected'])
+        result = dict(capture, run_id='test-run', slot='2', state='MISMATCH', actual='02:01:02:03:04:07')
+        page.set_history(dict(rows=[], overview=[capture, result]))
+        self.assertEqual(page.items.item(2, 4).text(), '已采集 1/2')
+        self.assertEqual(page.items.item(2, 5).text(), '不一致 1 · 未检测 1')
+
+        choose_row_action(2, '复制选中项')
+        self.assertEqual(page.items.rowCount(), 3)
+        editor = page.editor
+        self.assertEqual(editor.windowTitle(), '添加检测项')
+        self.assertEqual(editor.name.text(), '样机 MAC')
+        self.assertEqual(editor.selector.text(), 'fixture-bridge')
+        editor.reject()
+        self.wait_for(lambda: page.editor is None)
+        self.assertEqual(page.items.rowCount(), 3)
+        choose_row_action(2, '复制选中项')
+        page.editor.name.setText('样机 MAC 副本')
+        page.editor._save()
+        self.wait_for(lambda: page.editor is None)
+        self.assertEqual(page.items.rowCount(), 4)
+        duplicate = page.value['items'][1]
+        self.assertTrue(duplicate['enabled'])
+        self.assertNotEqual(duplicate['id'], original['id'])
+        self.assertEqual(duplicate['history_run'], '')
+        self.assertEqual(original['history_run'], 'confirmed-capture')
+        self.assertEqual(page.items.item(3, 4).text(), '待采集')
+        choose_row_action(3, '删除选中项')
+        self.assertEqual(page.items.rowCount(), 3)
+
+        choose_row_action(1, '复制选中项')
+        self.assertEqual(page.items.rowCount(), 3)
+        self.assertEqual(page.editor.command.text(), 'echo first')
+        self.assertEqual(page.editor._selected_duts(), ['dut-b'])
+        page.editor._save()
+        self.wait_for(lambda: page.editor is None)
+        self.assertEqual(page.commands['items'][2], page.commands['items'][1])
+        self.assertEqual(page.items.rowCount(), 4)
+
+        page.value['items'] += [dict(original, id=f'saved-{index}', history_run='') for index in range(39)]
+        page._show_items()
+        page.add_item_button.click()
+        editor = page.editor
+        self.assertEqual(editor.category.count(), 1)
+        self.assertEqual(editor.category.currentText(), '自定义命令')
+        self.assertTrue(editor.template.isHidden())
+        editor.reject()
+        self.wait_for(lambda: page.editor is None)
+        command = page.commands['items'][0]
+        page.commands['items'] = [dict(command, name=f'已保存命令 {index}') for index in range(MAX_ITEMS)]
+        page._show_items()
+        self.assertFalse(page.add_item_button.isEnabled())
+        page.add_item_button.click()
+        self.assertIsNone(page.editor)
+        editor = open_row(0)
+        editor.name.setText('已编辑命令')
+        editor._save()
+        self.wait_for(lambda: page.editor is None)
+        self.assertEqual(len(page.commands['items']), MAX_ITEMS)
+        self.assertEqual(page.commands['items'][0]['name'], '已编辑命令')
+        self.assertTrue(page.commands['items'][0]['enabled'])
+
+    def test_qt_test_items_scope_follows_saved_environment(self):
+        from PySide6.QtWidgets import QMessageBox
+        from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
+        from src.models.command_checks import FILE_NAME as COMMAND_FILE, defaults as command_defaults
+        from src.models.property_consistency import FILE_NAME, capture_item, defaults, template_item
+        from src.services.project_profile_store import write_project_profile
+        from src.services.project_store import atomic_json
+
+        identifier, dialog = self._open_configuration()
+        directory = self.controller.adapter._service.projects.opened[identifier].config_dir
+        labels = [f'DUT{number:02}' for number in range(1, 9)]
+        profile = write_project_profile(directory, dict(test_type='power_cycle', environment_channels=True,
+            duts=[dict(label=name, channel=number) for number, name in enumerate(labels, 1)],
+            type_config=dict(target_cycles=100)))
+        inactive = profile['duts'][4]['dut_id']
+        channel_store = ChannelConfigStore(directory / 'network_card_ip.ini')
+        channels = [ChannelConfig(f'channel_{number}', enabled=number != 5) for number in range(1, 9)]
+        channel_store.save_selected_environment(channels, '')
+        command = dict(name='已保存的命令', command='echo output', enabled=True, attempts=1, dut_ids=[inactive],
+                       conditions=[dict(rule='contains', expected='output')])
+        atomic_json(directory / COMMAND_FILE, dict(command_defaults(), items=[command]))
+        lan_mac = dict(capture_item(template_item('lan_mac')), enabled=True, history_run='capture-fixture')
+        serial = dict(capture_item(template_item('serial_number')), enabled=True, dut_ids=[inactive])
+        atomic_json(directory / FILE_NAME, dict(defaults(), enabled=True, items=[lan_mac, serial]))
+
+        def scope_labels(editor):
+            return [editor.scope.item(index).text() for index in range(editor.scope.count())]
+
+        dialog.tabs.setCurrentIndex(1)
+        dialog.request_reload()
+        self.wait_for(lambda: not dialog.busy and dialog.draft.project_test_type == 'power_cycle')
+        page = dialog.test_items_page
+        active_labels = labels[:4] + labels[5:]
+        page.add_item_button.click()
+        editor = page.editor
+        self.assertEqual(scope_labels(editor), active_labels)
+        editor.category.setCurrentIndex(editor.category.findData('自定义命令'))
+        self.assertEqual(scope_labels(editor), active_labels)
+        self.assertEqual(editor._selected_duts(), [])
+        editor.reject()
+        self.wait_for(lambda: page.editor is None)
+
+        for row in (0, 2):
+            self.assertEqual(page.items.item(row, 3).text(), 'DUT05（通道未启用）')
+            page.edit_item(row)
+            editor = page.editor
+            self.assertEqual(scope_labels(editor), active_labels + ['DUT05（通道未启用）'])
+            self.assertEqual(editor._selected_duts(), [inactive])
+            if row == 0:
+                editor._save()
+                self.assertEqual(page.commands['items'][0]['dut_ids'], [inactive])
+            else:
+                editor.reject()
+            self.wait_for(lambda: page.editor is None)
+
+        self.assertEqual(page.items.item(2, 5).text(), '无适用的已启用 DUT')
+        first_dut = profile['duts'][0]['dut_id']
+        page.set_history(dict(rows=[], overview=[dict(item_id='lan_mac', run_id='capture-fixture',
+            slot='pretest_capture', dut_id=first_dut, state='BASELINE_CAPTURED', actual='02:01:02:03:04:05',
+            expected='02:01:02:03:04:05')]))
+        self.assertEqual(page.items.item(1, 4).text(), '已采集 1/7')
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            dialog.close()
+        self.wait_for(lambda: identifier not in self.controller.configuration_editors
+                      and self.window.detail.edit_button.isEnabled())
+        channels[4].enabled = True
+        channel_store.save_selected_environment(channels, '')
+        self.controller.open_configuration()
+        self.wait_for(lambda: identifier in self.controller.configuration_editors)
+        dialog = self.controller.configuration_editors[identifier]
+        dialog.tabs.setCurrentIndex(1)
+        page = dialog.test_items_page
+        self.assertEqual(page.items.item(0, 3).text(), 'DUT05')
+        page.add_item_button.click()
+        self.assertEqual(scope_labels(page.editor), labels)
+        page.editor.reject()
+        self.wait_for(lambda: page.editor is None)
+
+    def _apply_property_settings(self, dialog, settings):
+        editor = dialog.property_page.editor
+        self.assertIs(editor.settings, settings)
+        from PySide6.QtWidgets import QDialogButtonBox
+        editor.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+        self.wait_for(lambda: dialog.property_page.editor is None)
 
     def _check_property_telnet_login(self, dialog, directory):
         from PySide6.QtWidgets import QMessageBox
         from src.services.property_consistency_config import load_property_settings
 
-        page = dialog.property_page
         telnet = dialog.fields['telnet']
-        self.assertEqual(page.login_method.currentText(), 'UBUS')
+        settings = self._open_property_settings(dialog)
+        self.assertEqual(settings.login_method.currentText(), 'UBUS')
         self.assertFalse(dialog.dirty)
-        page.login_method.setCurrentText('Telnet')
-        self.assertTrue(dialog.dirty)
-        self.assertEqual(page.values()['login_method'], 'telnet')
-        for field in (page.ubus_username, page.ubus_password):
+        settings.login_method.setCurrentText('Telnet')
+        self.assertFalse(dialog.dirty)
+        for field in (settings.ubus_username, settings.ubus_password):
             self.assertTrue(field.isHidden())
-            self.assertTrue(page.credential_form.labelForField(field).isHidden())
+            self.assertTrue(settings.credential_form.labelForField(field).isHidden())
+        self._apply_property_settings(dialog, settings)
+        self.assertTrue(dialog.dirty)
+        self.assertEqual(dialog.property_page.values()['login_method'], 'telnet')
         telnet['only_power_off_on'].setCurrentIndex(1)
         telnet['telnet_no_user_password_flag'].setCurrentIndex(0)
         self.assertTrue(telnet['user'].isEnabled())
-        page.enabled.setChecked(False)
-        self.assertFalse(telnet['user'].isEnabled())
-        page.enabled.setChecked(True)
         telnet['telnet_no_user_password_flag'].setCurrentIndex(1)
         self.assertFalse(telnet['password'].isEnabled())
         telnet['telnet_no_user_password_flag'].setCurrentIndex(0)
@@ -13255,6 +14135,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         telnet['login_after_input_str'].setText('unapproved')
         with self.assertRaises(ValueError):
             dialog.capture()
+        self.assertIsNone(dialog.property_page.editor)
+        self.assertEqual(dialog.tabs.currentIndex(), 0)
         telnet['login_after_input_str'].setText('sh')
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
             dialog.request_save()
@@ -13262,10 +14144,8 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(load_property_settings(directory)['login_method'], 'telnet')
         dialog.request_reload()
         self.wait_for(lambda: not dialog.busy)
-        page = dialog.property_page
-        self.assertEqual(page.login_method.currentText(), 'Telnet')
+        self.assertEqual(dialog.property_page.values()['login_method'], 'telnet')
         self.assertTrue(dialog.fields['telnet']['password'].isEnabled())
-        self.assertTrue(page.ubus_password.isHidden())
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as confirm:
             dialog.request_property_capture()
         prompt = confirm.call_args.args[2]
@@ -13273,13 +14153,15 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertIn('sh', prompt)
         self.assertNotIn('fixture-', prompt)
         self.assertFalse(dialog.busy)
-        page.login_method.setCurrentText('UBUS')
-        self.assertFalse(dialog.fields['telnet']['user'].isEnabled())
-        for field in (page.ubus_username, page.ubus_password):
+        settings = self._open_property_settings(dialog)
+        settings.login_method.setCurrentText('UBUS')
+        for field in (settings.ubus_username, settings.ubus_password):
             self.assertTrue(field.isVisible())
-            self.assertTrue(page.credential_form.labelForField(field).isVisible())
-        self.assertEqual(page.ubus_username.text(), 'fixture-property-user')
-        self.assertEqual(page.ubus_password.text(), 'fixture-property-secret')
+            self.assertTrue(settings.credential_form.labelForField(field).isVisible())
+        self.assertEqual(settings.ubus_username.text(), 'fixture-property-user')
+        self.assertEqual(settings.ubus_password.text(), 'fixture-property-secret')
+        self._apply_property_settings(dialog, settings)
+        self.assertFalse(dialog.fields['telnet']['user'].isEnabled())
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
             dialog.request_reload()
             self.wait_for(lambda: not dialog.busy and not dialog.dirty)
@@ -13295,48 +14177,52 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         project, dialog = self._open_configuration()
         context = self.controller.adapter._service.projects.opened[project]
         page = dialog.property_page
-        dialog.tabs.setCurrentIndex(dialog.tabs.count() - 1)
-        self.assertTrue(page.aging_settings.isHidden())  # No confirmed aging profile.
-        write_project_profile(context.config_dir, dict(test_type='power_cycle', duts=[],
-                                                      type_config=dict(target_cycles=100)))
+        dialog.tabs.setCurrentIndex(1)
+        settings = self._open_property_settings(dialog)
+        self.assertTrue(settings.aging_settings.isHidden())  # No confirmed aging profile.
+        page.editor.reject()
+        self.wait_for(lambda: page.editor is None)
+        profile = write_project_profile(context.config_dir, dict(test_type='power_cycle',
+            duts=[dict(label='DUT01', channel=1)], type_config=dict(target_cycles=100)))
         dialog.request_reload()
         self.wait_for(lambda: not dialog.busy and dialog.draft.project_test_type == 'power_cycle')
         page = dialog.property_page
-        self.assertTrue(page.aging_settings.isHidden())
-        self.assertFalse(page.interval.isVisible())
-        self.assertFalse(page.timeout.isVisible())
-        self.assertFalse(page.aging_settings.layout().labelForField(page.interval).isVisible())
-        self.assertFalse(page.aging_settings.layout().labelForField(page.timeout).isVisible())
-        self.assertFalse(page.enabled.isChecked())
-        self.assertEqual(page.ubus_username.text(), '')
-        self.assertEqual(page.ubus_password.text(), '')
-        self.assertEqual(page.ubus_password.echoMode(), QLineEdit.EchoMode.Password)
-        self.assertIsNotNone(password_eye(page.ubus_password))
+        settings = self._open_property_settings(dialog)
+        self.assertTrue(settings.aging_settings.isHidden())
+        self.assertFalse(settings.interval.isVisible())
+        self.assertFalse(settings.timeout.isVisible())
+        self.assertFalse(settings.aging_settings.layout().labelForField(settings.interval).isVisible())
+        self.assertFalse(settings.aging_settings.layout().labelForField(settings.timeout).isVisible())
+        self.assertFalse(hasattr(page.editor, 'enabled'))
+        self.assertEqual(settings.ubus_username.text(), '')
+        self.assertEqual(settings.ubus_password.text(), '')
+        self.assertEqual(settings.ubus_password.echoMode(), QLineEdit.EchoMode.Password)
+        self.assertIsNotNone(password_eye(settings.ubus_password))
         dirty = dialog.dirty
-        QTest.mouseClick(password_eye(page.ubus_password), Qt.MouseButton.LeftButton)
-        self.assertEqual(page.ubus_password.echoMode(), QLineEdit.EchoMode.Normal)
-        QTest.mouseClick(password_eye(page.ubus_password), Qt.MouseButton.LeftButton)
-        self.assertEqual(page.ubus_password.echoMode(), QLineEdit.EchoMode.Password)
+        QTest.mouseClick(password_eye(settings.ubus_password), Qt.MouseButton.LeftButton)
+        self.assertEqual(settings.ubus_password.echoMode(), QLineEdit.EchoMode.Normal)
+        QTest.mouseClick(password_eye(settings.ubus_password), Qt.MouseButton.LeftButton)
+        self.assertEqual(settings.ubus_password.echoMode(), QLineEdit.EchoMode.Password)
         self.assertEqual(dialog.dirty, dirty)
-        self.assertEqual(page.items.item(0, 0).text(), '未启用')
-        self.assertFalse(page.items.item(0, 0).data(Qt.ItemDataRole.UserRole))
+        self.assertEqual(page.items.rowCount(), 0)
         self.assertFalse((context.config_dir / FILE_NAME).exists())
-        page.enabled.setChecked(True)
-        dialog.request_save()
-        self.assertIn('至少启用', dialog.feedback.text())
-        page.edit_item(0)
+        initial_rows = page.items.rowCount()
+        self.assertEqual(page.items.rowCount(), initial_rows)
         item_editor = page.editor
-        self.assertEqual(item_editor.expected_text.echoMode(), QLineEdit.EchoMode.Normal)
-        item_editor.enabled.setChecked(True)
+        self.assertFalse(hasattr(item_editor, 'expected_text'))
         item_editor._save()
         self.wait_for(lambda: page.editor is None)
-        self.assertEqual(page.items.item(0, 0).text(), '已启用')
-        self.assertTrue(page.items.item(0, 0).data(Qt.ItemDataRole.UserRole))
-        self.assertEqual(page.items.item(0, 0).textAlignment(), Qt.AlignmentFlag.AlignCenter)
+        self.assertEqual(page.items.item(0, 0).text(), 'LAN MAC')
+        self.assertTrue(page.values()['items'][0]['enabled'])
         dialog.request_save()
         self.assertIn('UBUS', dialog.feedback.text())
-        page.ubus_username.setText('fixture-property-user')
-        page.ubus_password.setText('fixture-property-secret')
+        self.assertTrue(page.editor.settings.isVisible())
+        self.assertFalse(hasattr(page.editor, 'template'))
+        settings = page.editor.settings
+        settings.ubus_username.setText('fixture-property-user')
+        settings.ubus_password.setText('fixture-property-secret')
+        self._apply_property_settings(dialog, settings)
+        self.assertEqual(page.items.rowCount(), initial_rows + 1)
         self.assertTrue(dialog.dirty)
         self.assertFalse((context.config_dir / FILE_NAME).exists())
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.No):
@@ -13346,9 +14232,10 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             dialog.request_save()
             self.wait_for(lambda: not dialog.busy and not dialog.dirty)
         self.assertTrue(load_property_settings(context.config_dir)['enabled'])
-        self.assertTrue(dialog.property_page.enabled.isChecked())
-        self.assertEqual(dialog.property_page.ubus_username.text(), 'fixture-property-user')
-        self.assertEqual(dialog.property_page.ubus_password.text(), 'fixture-property-secret')
+        self.assertEqual(len(load_property_settings(context.config_dir)['items']), 1)
+        self.assertTrue(dialog.property_page.values()['enabled'])
+        self.assertEqual(dialog.property_page.values()['ubus_credentials']['username'], 'fixture-property-user')
+        self.assertEqual(dialog.property_page.values()['ubus_credentials']['password'], 'fixture-property-secret')
         self.assertTrue(dialog.property_page.values()['items'][0]['enabled'])
         saved = load_property_settings(context.config_dir)
         saved.update(aging_interval_seconds=420, timeout_seconds=12)
@@ -13356,40 +14243,51 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         dialog.request_reload()
         self.wait_for(lambda: not dialog.busy and dialog.property_page.values()['timeout_seconds'] == 12)
         page = dialog.property_page
-        self.assertTrue(page.aging_settings.isHidden())
+        settings = self._open_property_settings(dialog)
+        self.assertTrue(settings.aging_settings.isHidden())
         self.assertEqual(page.values()['aging_interval_seconds'], 420)
+        page.editor.name.setText('LAN MAC 已编辑')
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
-            page.enabled.setChecked(False)
+            self._apply_property_settings(dialog, settings)
             dialog.request_save()
             self.wait_for(lambda: not dialog.busy and not dialog.dirty)
-            self.assertEqual(load_property_settings(context.config_dir)['timeout_seconds'], 12)
-            self.assertEqual(load_property_settings(context.config_dir)['aging_interval_seconds'], 420)
-            dialog.property_page.enabled.setChecked(True)
-            dialog.request_save()
-            self.wait_for(lambda: not dialog.busy and not dialog.dirty)
-        dialog.tabs.setCurrentIndex(dialog.tabs.count() - 1)
+        edited = load_property_settings(context.config_dir)
+        self.assertEqual(edited['timeout_seconds'], 12)
+        self.assertEqual(edited['aging_interval_seconds'], 420)
+        self.assertEqual(edited['items'][0], dict(saved['items'][0], label='LAN MAC 已编辑'))
+        dialog.tabs.setCurrentIndex(1)
         output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         if output:
             self.assertTrue(dialog.grab().save(str(Path(output) / 'property-settings.png')))
 
         self._check_property_telnet_login(dialog, context.config_dir)
         store = PropertyHistory(project, context.history)
-        target = dict(dut_id='synthetic-dut', label='DUT01', channel=1)
-        item = load_property_settings(context.config_dir)['items'][0]
+        target = profile['duts'][0]
+        item = dict(load_property_settings(context.config_dir)['items'][0], baseline_source='first_valid')
         from time import time
         for cycle, mac in ((1, '02:01:02:03:04:05'), (2, '02:01:02:03:04:07')):
             store.record('fake-power-run', target, item, str(cycle), cycle, 'native-test-scope',
                          time(), float(cycle), .01, raw=mac, attempted=True)
         page = dialog.property_page
-        page.history_requested.emit({})
+        requests = []
+        dialog.property_history_requested.connect(requests.append)
+        point = page.items.visualItemRect(page.items.item(0, 1)).center()
+        page.items.customContextMenuRequested.emit(point)
+        self.app.processEvents()
+        menu = self.app.activePopupWidget()
+        self.assertIsNotNone(menu)
+        action = next(action for action in menu.actions() if action.text() == '查看基准与结果…')
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
+        self.assertTrue(page.records.isVisible())
+        self.assertEqual(requests[0]['item'], item['id'])
         self.wait_for(lambda: page.history.rowCount() == 2)
-        from PySide6.QtWidgets import QTabWidget
-        page.findChild(QTabWidget).setCurrentIndex(1)
+        self.assertEqual(page.items.item(0, 5).text(), '不一致 · 02:01:02:03:04:07')
         self.assertEqual(page.history.item(0, 2).text(), '不一致')
         self.assertEqual(page.history.item(0, 3).text(), '02:01:02:03:04:05')
         self.assertEqual(page.history.item(0, 4).text(), '02:01:02:03:04:07')
         if output:
-            self.assertTrue(dialog.grab().save(str(Path(output) / 'property-history.png')))
+            self.assertTrue(page.records.grab().save(str(Path(output) / 'property-history.png')))
+        page.records.reject()
 
         self.controller.submit('create', self.root / 'other-property-project', '属性项目 B')
         self.wait_for(lambda: len(self.window.projects) == 2)
@@ -13402,35 +14300,44 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         QTest.mouseClick(self.window.detail.edit_button, Qt.MouseButton.LeftButton)
         self.wait_for(lambda: other in self.controller.configuration_editors)
         other_dialog = self.controller.configuration_editors[other]
-        other_dialog.tabs.setCurrentIndex(other_dialog.tabs.count() - 1)
+        other_dialog.tabs.setCurrentIndex(1)
         other_page = other_dialog.property_page
+        settings = self._open_property_settings(other_dialog)
         self.assertEqual(other_dialog.draft.project_test_type, 'service_aging')
-        self.assertEqual(other_page.login_method.currentData(), 'ubus')
-        other_page.login_method.setCurrentText('Telnet')
-        self.assertTrue(other_page.ubus_username.isHidden())
-        self.assertTrue(other_page.aging_settings.isVisible())
-        self.assertTrue(other_page.interval.isVisible())
-        self.assertTrue(other_page.timeout.isVisible())
-        self.assertEqual(other_page.interval.value(), 300)
-        self.assertEqual(other_page.timeout.value(), 8)
-        other_page.interval.setValue(600)
-        other_page.timeout.setValue(15)
+        self.assertEqual(settings.login_method.currentData(), 'ubus')
+        settings.login_method.setCurrentText('Telnet')
+        self.assertTrue(settings.ubus_username.isHidden())
+        self.assertTrue(settings.aging_settings.isVisible())
+        self.assertTrue(settings.interval.isVisible())
+        self.assertTrue(settings.timeout.isVisible())
+        self.assertEqual(settings.interval.value(), 300)
+        self.assertEqual(settings.timeout.value(), 8)
+        settings.interval.setValue(600)
+        settings.timeout.setValue(15)
+        self._apply_property_settings(other_dialog, settings)
+        other_telnet = other_dialog.fields['telnet']
+        other_telnet['telnet_no_user_password_flag'].setCurrentIndex(1)
+        other_telnet['login_success_flag'].setText('#')
         with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
             other_dialog.request_save()
             self.wait_for(lambda: not other_dialog.busy and not other_dialog.dirty)
         other_dialog.request_reload()
         self.wait_for(lambda: not other_dialog.busy)
         other_page = other_dialog.property_page
-        self.assertEqual(other_page.login_method.currentData(), 'telnet')
-        self.assertTrue(other_page.ubus_password.isHidden())
-        self.assertTrue(other_page.aging_settings.isVisible())
-        self.assertEqual(other_page.interval.value(), 600)
-        self.assertEqual(other_page.timeout.value(), 15)
-        self.assertFalse(other_page.enabled.isChecked())
-        self.assertEqual(other_page.ubus_username.text(), '')
-        self.assertEqual(other_page.ubus_password.text(), '')
+        settings = self._open_property_settings(other_dialog)
+        self.assertEqual(settings.login_method.currentData(), 'telnet')
+        self.assertTrue(settings.ubus_password.isHidden())
+        self.assertTrue(settings.aging_settings.isVisible())
+        self.assertEqual(settings.interval.value(), 600)
+        self.assertEqual(settings.timeout.value(), 15)
+        self.assertEqual(other_page.items.rowCount(), 1)
+        self.assertTrue(other_page.values()['items'][0]['enabled'])
+        self.assertEqual(settings.ubus_username.text(), '')
+        self.assertEqual(settings.ubus_password.text(), '')
+        other_page.editor.reject()
+        self.wait_for(lambda: other_page.editor is None)
         self.assertEqual(other_page.history.rowCount(), 0)
-        self.assertTrue(page.enabled.isChecked())
+        self.assertTrue(page.values()['enabled'])
 
     def test_qt_configuration_recovers_raw_editor_input_and_confirmed_discard(self):
         from PySide6.QtWidgets import QDialog, QLineEdit, QMessageBox
@@ -13446,20 +14353,19 @@ class QtProjectWorkspaceTests(unittest.TestCase):
                     dict(defaults(), aging_interval_seconds=450, timeout_seconds=13))
         dialog.request_reload()
         self.wait_for(lambda: not dialog.busy and dialog.draft.project_test_type == 'power_cycle')
-        self.assertTrue(dialog.property_page.aging_settings.isHidden())
         config = context.config_dir / 'test_project_config.ini'
         original = config.read_bytes()
         recovery = context.root / 'ui/qt_editor_recovery.json'
         dialog.fields['telnet']['port'].setText('-')
         dialog.fields['telnet']['password'].setText('private-recovery-fixture')
-        dialog.property_page.ubus_username.setText('fixture-property-user')
-        dialog.property_page.ubus_password.setText('private-property-recovery-fixture')
-        dialog.property_page.login_method.setCurrentText('Telnet')
+        settings = self._open_property_settings(dialog)
+        self.assertTrue(settings.aging_settings.isHidden())
+        settings.ubus_username.setText('fixture-property-user')
+        settings.ubus_password.setText('private-property-recovery-fixture')
+        settings.login_method.setCurrentText('Telnet')
+        self._apply_property_settings(dialog, settings)
         dialog.interval.setText('incomplete')
-        row = dialog.add_command()
-        row['command'].setText('  unfinished fixture  ')
-        row['retry'].clear()
-        dialog.add_segment(row, dict(text='', negate=True))
+        self._add_command_check(dialog, 'echo recovery', 'not_contains', 'fail')
         self.wait_for(lambda: '恢复草稿已保存' in dialog.feedback.text())
         self.assertNotIn(b'private-recovery-fixture', recovery.read_bytes())
         self.assertNotIn(b'private-property-recovery-fixture', recovery.read_bytes())
@@ -13470,6 +14376,11 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         answers = QMessageBox.StandardButton
         draft_actions = []
         def keep_draft(box):
+            editor = self.controller.configuration_editors[identifier]
+            self.assertTrue(editor.windowHandle().isExposed())
+            self.assertTrue(editor.busy)
+            self.assertFalse(any(control.isEnabled() for control in
+                                 (editor.tabs, editor.save_button, editor.reload_button)))
             draft_actions.extend(box.button(key).text() for key in (answers.Yes, answers.No, answers.Cancel))
             draft_actions.extend([box.defaultButton().text(), box.escapeButton().text()])
             return answers.Cancel
@@ -13482,27 +14393,31 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.wait_for(self.window.detail.edit_button.isEnabled)
         with patch.object(QMessageBox, 'exec', return_value=answers.Yes):
             self.controller.open_configuration()
-            self.wait_for(lambda: identifier in self.controller.configuration_editors)
+            self.wait_for(lambda: identifier in self.controller.configuration_editors
+                          and self.controller.configuration_editors[identifier].dirty)
         restored = self.controller.configuration_editors[identifier]
         self.assertTrue(restored.dirty)
-        self.assertTrue(restored.property_page.aging_settings.isHidden())
+        settings = self._open_property_settings(restored)
+        self.assertTrue(settings.aging_settings.isHidden())
         self.assertEqual(restored.property_page.values()['aging_interval_seconds'], 450)
         self.assertEqual(restored.property_page.values()['timeout_seconds'], 13)
-        self.assertEqual(restored.property_page.login_method.currentData(), 'telnet')
-        self.assertTrue(restored.property_page.ubus_username.isHidden())
-        self.assertTrue(restored.property_page.ubus_password.isHidden())
-        self.assertEqual(restored.property_page.ubus_username.text(), 'fixture-property-user')
-        self.assertEqual(restored.property_page.ubus_password.text(), 'private-property-recovery-fixture')
-        self.assertEqual(restored.property_page.ubus_password.echoMode(), QLineEdit.EchoMode.Password)
-        self.assertIsNotNone(password_eye(restored.property_page.ubus_password))
+        self.assertEqual(settings.login_method.currentData(), 'telnet')
+        self.assertTrue(settings.ubus_username.isHidden())
+        self.assertTrue(settings.ubus_password.isHidden())
+        self.assertEqual(settings.ubus_username.text(), 'fixture-property-user')
+        self.assertEqual(settings.ubus_password.text(), 'private-property-recovery-fixture')
+        self.assertEqual(settings.ubus_password.echoMode(), QLineEdit.EchoMode.Password)
+        self.assertIsNotNone(password_eye(settings.ubus_password))
+        restored.property_page.editor.reject()
+        self.wait_for(lambda: restored.property_page.editor is None)
         self.assertEqual(restored.fields['telnet']['port'].text(), '-')
         self.assertEqual(restored.fields['telnet']['password'].text(), 'private-recovery-fixture')
         self.assertEqual(restored.fields['telnet']['password'].echoMode(), QLineEdit.EchoMode.Password)
         self.assertIsNotNone(password_eye(restored.fields['telnet']['password']))
         self.assertEqual(restored.interval.text(), 'incomplete')
-        self.assertEqual(restored.commands[-1]['command'].text(), '  unfinished fixture  ')
-        self.assertEqual(restored.commands[-1]['retry'].text(), '')
-        self.assertTrue(restored.commands[-1]['segments'][-1]['negate'].isChecked())
+        self.assertEqual(restored.test_items_page.commands['items'][0]['command'], 'echo recovery')
+        self.assertEqual(restored.test_items_page.commands['items'][0]['conditions'],
+                         [dict(rule='not_contains', expected='fail')])
         self.assertEqual(config.read_bytes(), original)
         output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         if output:
@@ -13516,11 +14431,19 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(config.read_bytes(), original)
 
     def test_qt_configuration_tabs_save_and_reopen_original_values(self):
+        from PySide6.QtGui import QTextCursor
         from PySide6.QtWidgets import QCheckBox, QLineEdit, QMessageBox
         from line_check_assistant.test_item_config_store import TestItemConfigStore
+        from src.services.project_profile_store import write_project_profile
         identifier, dialog = self._open_configuration()
+        context = self.controller.adapter._service.projects.opened[identifier]
+        profile = write_project_profile(context.config_dir, dict(test_type='power_cycle',
+            type_config=dict(target_cycles=100), duts=[dict(label='样机甲', channel=1), dict(label='样机乙', channel=2)]))
+        selected_dut = profile['duts'][0]['dut_id']
+        dialog.request_reload()
+        self.wait_for(lambda: not dialog.busy and len(dialog.test_items_page.duts) == 2)
         self.assertEqual([dialog.tabs.tabText(i) for i in range(dialog.tabs.count())],
-            ['Telnet', '测试项', 'WiFi', '项目信息', '开关机运行参数', '消息推送', '属性一致性检测'])
+            ['Telnet', '测试项', 'WiFi', '项目信息', '开关机运行参数', '消息推送'])
         dialog.fields['telnet']['password'].setText('qt-private-fixture')
         self.assertEqual(dialog.fields['telnet']['password'].echoMode(), QLineEdit.EchoMode.Password)
         self.assertIsNotNone(password_eye(dialog.fields['telnet']['password']))
@@ -13535,10 +14458,97 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertFalse(dialog.fields['telnet']['password'].isEnabled())
         self.assertEqual(dialog.fields['telnet']['password'].text(), 'qt-private-fixture')
         dialog.interval.setText('0')
-        for row in tuple(dialog.commands):
-            dialog.remove_command(row)
-        row = dialog.add_command(dict(command='echo fixture', retry_times=3, expected_segments=[dict(text='first', negate=False)]))
-        dialog.add_segment(row, dict(text='second', negate=True))
+        dialog.tabs.setCurrentIndex(1)
+        page = dialog.test_items_page
+        self.assertEqual(page.commands['items'], [])
+        self.assertIsNone(page.add_item_button.menu())
+        self.assertFalse(hasattr(page, 'settings_toggle'))
+        self.assertNotIn('类型', [page.items.horizontalHeaderItem(i).text() for i in range(page.items.columnCount())])
+        initial_row_count = page.items.rowCount()
+        QTest.mouseClick(page.add_item_button, Qt.MouseButton.LeftButton)
+        item_editor = page.editor
+        self.assertEqual(item_editor.windowTitle(), '添加检测项')
+        self.assertEqual([item_editor.category.itemText(i) for i in range(item_editor.category.count())],
+                         ['MAC 地址', '设备信息', 'WAN 配置', '自定义命令'])
+        self.assertEqual(item_editor.template.currentText(), 'LAN MAC')
+        self.assertTrue(item_editor.selector.isVisible())
+        self.assertTrue(item_editor.command_fields.isHidden())
+        self.assertTrue(item_editor.settings.isVisible())
+        for removed in ('settings_toggle', 'unknown', 'source', 'kind', 'rule', 'expected_text'):
+            self.assertFalse(hasattr(item_editor, removed))
+        self.app.processEvents()
+        property_x = item_editor.selector.mapTo(item_editor, QPoint(0, 0)).x()
+        initial_retry_count = item_editor.settings.retry_count.value()
+        item_editor.settings.retry_count.setValue(initial_retry_count + 1)
+        item_editor.scope.item(0).setCheckState(Qt.CheckState.Checked)
+        self.assertEqual([item_editor.template.itemData(i) for i in range(item_editor.template.count())],
+                         ['lan_mac', 'wan_mac', 'wifi_bssid'])
+        item_editor.template.setCurrentIndex(item_editor.template.findData('wifi_bssid'))
+        self.assertEqual(item_editor.name.text(), 'Wi-Fi MAC/BSSID')
+        item_editor.selector.setText('5G/2')
+        item_editor.name.setText('自定检测名称')
+        item_editor.category.setCurrentIndex(item_editor.category.findData('设备信息'))
+        self.assertEqual([item_editor.template.itemData(i) for i in range(item_editor.template.count())],
+                         ['serial_number', 'software_version', 'hardware_version'])
+        self.assertTrue(item_editor.selector.isHidden())
+        item_editor.template.setCurrentIndex(item_editor.template.findData('hardware_version'))
+        item_editor.category.setCurrentIndex(item_editor.category.findData('WAN 配置'))
+        self.assertEqual(item_editor.query_template(), 'wan_service')
+        self.assertTrue(item_editor.template.isHidden())
+        self.assertTrue(item_editor.selector.isVisible())
+        item_editor.selector.setText('fixture-wan')
+        item_editor.category.setCurrentIndex(item_editor.category.findData('自定义命令'))
+        self.app.processEvents()
+        self.assertTrue(item_editor.command.isVisible())
+        self.assertTrue(item_editor.property_fields.isHidden())
+        self.assertTrue(item_editor.settings.isVisible())
+        from PySide6.QtWidgets import QLabel
+        self.assertEqual([label.text() for label in item_editor.findChildren(QLabel)
+                          if '次数' in label.text() and label.isVisibleTo(item_editor)], ['重试次数'])
+        self.assertEqual(item_editor.scope.item(0).checkState(), Qt.CheckState.Checked)
+        self.assertEqual(item_editor.command.mapTo(item_editor, QPoint(0, 0)).x(), property_x)
+        self.assertEqual(item_editor.settings.retry_count.value(), initial_retry_count + 1)
+        item_editor.command.setText('echo cancelled')
+        item_editor.conditions[0][2].setPlainText('cancelled')
+        item_editor.category.setCurrentIndex(item_editor.category.findData('MAC 地址'))
+        self.assertEqual(item_editor.query_template(), 'wifi_bssid')
+        self.assertEqual(item_editor.selector.text(), '5G/2')
+        self.assertEqual(item_editor.name.text(), '自定检测名称')
+        item_editor.category.setCurrentIndex(item_editor.category.findData('设备信息'))
+        self.assertEqual(item_editor.query_template(), 'hardware_version')
+        item_editor.category.setCurrentIndex(item_editor.category.findData('WAN 配置'))
+        self.assertEqual(item_editor.selector.text(), 'fixture-wan')
+        item_editor.category.setCurrentIndex(item_editor.category.findData('自定义命令'))
+        self.assertEqual(item_editor.command.text(), 'echo cancelled')
+        self.assertEqual(item_editor.conditions[0][2].toPlainText(), 'cancelled')
+        item_editor.add_button.click()
+        item_editor.add_button.click()
+        self.wait_for(lambda: all(row.height() >= text.height() for row, _, text in item_editor.conditions))
+        previous = None
+        for row, choice, text in item_editor.conditions:
+            remove = row.layout().itemAt(2).widget()
+            self.assertEqual(choice.mapTo(item_editor, QPoint(0, 0)).x(), property_x)
+            self.assertEqual((text.y(), text.height()), (choice.y(), choice.height()))
+            self.assertTrue(text.viewport().rect().contains(text.cursorRect()))
+            for field in (choice, text, remove):
+                self.assertTrue(row.rect().contains(field.geometry()),
+                                f'{type(field).__name__}: row {row.rect()}, field {field.geometry()}')
+            if previous is not None:
+                self.assertEqual(row.y() - previous.geometry().bottom() - 1, 6)
+            previous = row
+        remove.click()
+        self.assertEqual(len(item_editor.conditions), 2)
+        item_editor.reject()
+        self.wait_for(lambda: page.editor is None)
+        self.assertEqual(page.items.rowCount(), initial_row_count)
+        self.assertEqual(page.commands['items'], [])
+        self.assertEqual(page.values()['retry_count'], initial_retry_count)
+        self._add_command_check(dialog, 'echo fixture', 'contains', 'first\nline', second=('not_contains', 'second'),
+                                retry_count=initial_retry_count + 2, dut=selected_dut)
+        self.assertEqual(page.items.item(0, 1).text(), 'echo fixture')
+        self.assertEqual(page.items.item(0, 3).text(), '样机甲')
+        self.assertEqual(page.items.item(0, 4).text(), f'{initial_retry_count + 2} 次')
+        self.assertEqual(page.items.rowCount(), 1)
         dialog.fields['runtime']['number_of_tests'].setText('43')
         context = self.controller.adapter._service.projects.opened[identifier]
         old_revision = context.identity.revision
@@ -13548,7 +14558,13 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         loaded = TestItemConfigStore(context.config_dir / 'test_project_config.ini').load()
         self.assertEqual(loaded.telnet.password, 'qt-private-fixture')
         self.assertEqual(loaded.order.command_fail_retry_interval_time, 0)
-        self.assertEqual(loaded.order.items[0].expected_segments[1].negate, True)
+        from src.services.command_check_service import load_command_checks
+        self.assertTrue(loaded.order.items)
+        self.assertNotEqual(loaded.order.items[0].command, 'echo fixture')
+        self.assertEqual(load_command_checks(context.config_dir)['items'][0]['conditions'],
+                         [dict(rule='contains', expected='first\nline'), dict(rule='not_contains', expected='second')])
+        self.assertEqual(load_command_checks(context.config_dir)['items'][0]['dut_ids'], [selected_dut])
+        self.assertEqual(dialog.property_page.values()['retry_count'], initial_retry_count + 2)
         self.assertFalse(self.window.detail.start_button.isEnabled())
         dialog.close()
         self.wait_for(lambda: not self.controller.adapter._executions[identifier].editor_open)
@@ -13556,6 +14572,31 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.wait_for(lambda: identifier in self.controller.configuration_editors)
         dialog = self.controller.configuration_editors[identifier]
         self.assertEqual(dialog.fields['telnet']['password'].text(), 'qt-private-fixture')
+        self.assertEqual(dialog.test_items_page.retry_count, initial_retry_count + 2)
+        dialog.tabs.setCurrentIndex(1)
+        page = dialog.test_items_page
+        page.edit_item(0)
+        self.app.processEvents()
+        self.assertEqual(page.editor.template.currentText(), '自定义查询命令')
+        self.assertEqual(page.editor.command.text(), 'echo fixture')
+        self.assertEqual(page.editor.conditions[0][2].toPlainText(), 'first\nline')
+        for _, choice, text in page.editor.conditions:
+            self.assertEqual((text.y(), text.height()), (choice.y(), choice.height()))
+        multiline = page.editor.conditions[0][2]
+        multiline.moveCursor(QTextCursor.MoveOperation.End)
+        self.assertGreater(multiline.verticalScrollBar().value(), 0)
+        self.assertTrue(multiline.viewport().rect().contains(multiline.cursorRect()))
+        self.assertEqual(page.editor.scope.item(0).checkState(), Qt.CheckState.Checked)
+        self.assertEqual(page.editor.template.count(), 1)
+        page.editor.reject()
+        self.wait_for(lambda: page.editor is None)
+        self.assertNotIn(('property', 0), page.visible_items)
+        settings = self._open_property_settings(dialog)
+        self.assertIs(page.editor.settings, settings)
+        self.assertEqual(page.editor.query_template(), 'lan_mac')
+        self.assertTrue(page.editor.adding)
+        page.editor.reject()
+        self.wait_for(lambda: page.editor is None)
         output = os.environ.get('DUTPILOT_QT_CAPTURE_DIRECTORY')
         with patch('src.core.wifi_interfaces.list_wifi_interface_names', return_value=['Fixture Wi-Fi', 'Fixture Wi-Fi 2']):
             dialog.request_wifi_interfaces()
@@ -13578,6 +14619,28 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertLessEqual(dialog.fields['telnet']['password'].width(), 460)
         if output:
             self.assertTrue(dialog.grab().save(str(Path(output) / 'configuration-small.png')))
+
+    def _add_command_check(self, dialog, command, rule, expected, *, second=None, retry_count=None, dut=None):
+        page = dialog.test_items_page
+        dialog.tabs.setCurrentIndex(1)
+        QTest.mouseClick(page.add_item_button, Qt.MouseButton.LeftButton)
+        editor = page.editor
+        editor.category.setCurrentIndex(editor.category.findData('自定义命令'))
+        editor.name.setText('Fixture check')
+        editor.command.setText(command)
+        _, choice, text = editor.conditions[0]
+        choice.setCurrentIndex(choice.findData(rule))
+        text.setPlainText(expected)
+        if second:
+            editor.add_condition(*second)
+        if retry_count is not None:
+            editor.settings.retry_count.setValue(retry_count)
+        if dut is not None:
+            row = next(editor.scope.item(i) for i in range(editor.scope.count())
+                       if editor.scope.item(i).data(Qt.ItemDataRole.UserRole) == dut)
+            row.setCheckState(Qt.CheckState.Checked)
+        editor._save()
+        self.wait_for(lambda: page.editor is None)
 
     def _drive_pretest_review(self, editor, interact):
         """Operate the real nested dialog and surface assertion errors outside its event loop."""
@@ -13622,7 +14685,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         config = self.controller.adapter._service.projects.opened[identifier].config_dir / 'network_card_ip.ini'
         original = config.read_bytes()
         editor.tabs.setCurrentIndex(1)
-        editor.set_default_commands([dict(command='echo selected', retry_times=5, expected_segments=[])])
+        self._add_command_check(editor, 'echo selected', 'contains', 'selected')
 
         def choose_seven(review):
             self.assertEqual(tuple(review.checks), numbers)
@@ -13706,9 +14769,23 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.assertEqual(single.result(), QDialog.DialogCode.Rejected)
 
     def test_qt_pretest_freezes_editor_draft_and_closing_requests_safe_stop(self):
-        from PySide6.QtWidgets import QLabel
+        from PySide6.QtWidgets import QLabel, QMessageBox
         from src.models.test_item_pretest_models import PretestResult
+        from qt_execution_fakes import configure_project
         engine, identifier = self._configured_execution()
+        workspace = self.controller.adapter._service
+        self.controller.submit('create', self.root / 'parallel-aging', '独立挂测项目')
+        self.wait_for(lambda: len(self.window.projects) == 2)
+        aging = next(row.project_id for row in self.window.projects if row.project_id != identifier)
+        nics = configure_project(workspace, workspace.projects.opened[aging], (3,), 'COM103')
+        self.controller.submit('refresh')
+        self.window.select_project(aging)
+        with patch('src.core.network_adapter.read_adapter_identities', return_value=nics), \
+                patch('src.ui.qt.workspace_controller.review_execution', return_value=QMessageBox.StandardButton.Yes):
+            self.wait_for(self.window.detail.start_button.isEnabled)
+            self.window.detail.start_button.click()
+            self.wait_for(engine.started.is_set)
+        self.window.select_project(identifier)
         self.controller.open_configuration()
         self.wait_for(lambda: identifier in self.controller.configuration_editors)
         dialog = self.controller.configuration_editors[identifier]
@@ -13716,7 +14793,7 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         source = context.config_dir / 'test_project_config.ini'
         original = source.read_bytes()
         dialog.tabs.setCurrentIndex(1)
-        dialog.set_default_commands([dict(command='echo fixture', retry_times=7, expected_segments=[])])
+        self._add_command_check(dialog, 'echo fixture', 'equal', 'fixture')
         dialog.interval.setText('无效输入')
         dialog.fields['telnet']['password'].setText('pretest-private-fixture')
         dialog.fields['telnet']['login_success_flag'].setText('>')
@@ -13764,8 +14841,9 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self._drive_pretest_review(dialog, confirm)
             self.wait_for(lambda: entered.is_set() and dialog.pretest_stop_button.isEnabled())
             self.assertEqual([c.section for c in requests[0].channels], ['channel_1', 'channel_7'])
-            self.assertEqual(requests[0].order.items[0].retry_times, 1)
-            self.assertEqual(requests[0].order.items[0].command, 'echo fixture')
+            self.assertEqual(requests[0].order.items, [])
+            self.assertEqual(requests[0].command_checks[0]['command'], 'echo fixture')
+            self.assertEqual(requests[0].command_checks[0]['conditions'], [dict(rule='equal', expected='fixture')])
             self.assertFalse(dialog.tabs.isEnabled())
             self.assertFalse(dialog.close())
             self.wait_for(stopping.is_set)
@@ -13776,7 +14854,9 @@ class QtProjectWorkspaceTests(unittest.TestCase):
             self.assertTrue(dialog.tabs.isEnabled())
             self.assertTrue(dialog.dirty)
             self.assertEqual(source.read_bytes(), original)
-            self.assertFalse(engine.calls)
+            self.assertEqual(len(engine.calls), 1)
+            self.assertFalse(engine.stop_observed.is_set())
+            self.assertEqual(next(row for row in self.window.projects if row.project_id == aging).state, 'running')
             if output:
                 self.assertTrue(dialog.grab().save(str(Path(output) / 'pretest-stopped.png')))
 
@@ -15761,13 +16841,15 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.controller.open_configuration()
         self.wait_for(lambda: project in self.controller.configuration_editors)
         configuration = self.controller.configuration_editors[project]
-        expected = {'test_item_config': check_and_resize(configuration, 'test_item_config', capture=True)}
+        size = check_and_resize(configuration, 'test_item_config', capture=True)
+        screen = configuration.screen().availableGeometry()
+        expected = {'test_item_config': dict(size, screen_width=screen.width(), screen_height=screen.height())}
         configuration.close()
         self.wait_for(lambda: project not in self.controller.configuration_editors and self.window.projects[0].can_start)
         self.controller.open_configuration()
         self.wait_for(lambda: project in self.controller.configuration_editors)
         configuration = self.controller.configuration_editors[project]
-        self.assertEqual((configuration.width(), configuration.height()), tuple(expected['test_item_config'].values()))
+        self.assertEqual((configuration.width(), configuration.height()), (size['width'], size['height']))
         configuration.close()
         self.wait_for(lambda: project not in self.controller.configuration_editors and self.window.projects[0].can_start)
 
@@ -15811,6 +16893,109 @@ class QtProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(json.loads(saved.read_text(encoding='utf-8'))['window_sizes'],
             {'pipeline': {'width': 710, 'height': 430}})
         self.assertEqual(json.loads(state.read_text(encoding='utf-8'))['window_sizes'], expected)
+
+    def test_qt_configuration_windows_restore_last_close_over_legacy_ratios(self):
+        import ctypes
+        from ctypes import wintypes
+        from PySide6.QtWidgets import QMessageBox
+        from src.models.qt_window_placement import WindowPlacement
+        from src.ui.qt.column_widths import ColumnWidthPreferences
+        from src.ui.qt.layout_preferences import install_window_layout, window_key
+
+        _, project = self._configured_execution()
+        preferences = ColumnWidthPreferences(self.app, self.root / 'layout.ini')
+        install_window_layout(self.app, preferences)
+
+        def remove_layout():
+            self.app.removeEventFilter(preferences.window_events)
+            self.app.removeNativeEventFilter(preferences.native_events)
+            del self.app.dutpilot_layout
+
+        self.addCleanup(remove_layout)
+        state = self.root / 'power-test/ui/module_windows.json'
+        bounds = self.window.screen().availableGeometry()
+        methods = {'test_item_config': 'open_configuration', 'channel_configuration': 'open_channels'}
+        legacy = {'test_item_config': f'windows/v1/projects/{project}/test_item_config',
+                  'channel_configuration': 'windows/v1/ChannelConfigurationDialog'}
+        seed_width, seed_height = min(775, bounds.width() * 3 // 4), min(500, bounds.height() * 3 // 4)
+        legacy_ratios = seed_width / bounds.width(), seed_height / bounds.height()
+        for key in legacy.values():
+            preferences.remember_ratios(key, legacy_ratios)
+
+        def open_editor(identifier, module):
+            getattr(self.controller, methods[module])()
+            self.wait_for(lambda: identifier in self.controller.configuration_editors)
+            editor = self.controller.configuration_editors[identifier]
+            self.wait_for(lambda: not editor.busy)
+            return editor
+
+        def closed(identifier):
+            self.wait_for(lambda: identifier not in self.controller.configuration_editors
+                          and any(row.project_id == identifier and row.can_configure for row in self.window.projects))
+
+        expected = {}
+        for module, delta in (('test_item_config', 31), ('channel_configuration', 66)):
+            editor = open_editor(project, module)
+            self.assertEqual((editor.width(), editor.height()), (seed_width, seed_height))
+            send = ctypes.windll.user32.SendMessageW
+            hwnd = wintypes.HWND(int(editor.winId()))
+            send(hwnd, 0x0231, 0, 0)
+            editor.resize(seed_width + delta, seed_height + delta // 2)
+            self.app.processEvents()
+            send(hwnd, 0x0232, 0, 0)
+            expected[module] = (editor.width(), editor.height())
+            self.assertEqual(preferences.ratios(window_key(editor), 2),
+                             legacy_ratios if module == 'test_item_config' else ())
+            editor.dirty = True
+            with patch('PySide6.QtWidgets.QMessageBox.question', return_value=QMessageBox.StandardButton.No):
+                self.assertFalse(editor.close())
+            self.assertIsNone(self.controller.adapter.module_window_placement(project, module))
+            editor.dirty = False
+            if module == 'test_item_config':
+                editor.showMaximized()
+                self.wait_for(editor.isMaximized)
+                self.assertTrue(editor.close())
+            else:
+                QTest.keyClick(editor, Qt.Key.Key_Escape)
+            closed(project)
+            placement = self.controller.adapter.module_window_placement(project, module)
+            self.assertEqual((placement.width, placement.height), expected[module])
+            self.assertEqual(placement.reference_size, (bounds.width(), bounds.height()))
+            editor = open_editor(project, module)
+            self.assertEqual((editor.width(), editor.height()), expected[module])
+            self.assertTrue(editor.close())
+            closed(project)
+
+        other_root = self.root / 'separate-window-sizes'
+        self.controller.submit('create', other_root, '另一项目')
+        self.wait_for(lambda: len(self.window.projects) == 2 and self.window.selected_project != project)
+        other = self.window.selected_project
+        for module in methods:
+            self.assertIsNone(self.controller.adapter.module_window_placement(other, module))
+        self.controller.adapter.remember_window_placement(other, 'channel_configuration', WindowPlacement(
+            2 * seed_width, 2 * seed_height, reference_size=(2 * bounds.width(), 2 * bounds.height())))
+        editor = open_editor(other, 'channel_configuration')
+        self.assertEqual((editor.width(), editor.height()), (seed_width, seed_height))
+        self.assertTrue(editor.close())
+        closed(other)
+        self.window.select_project(project)
+
+        old_adapter = self.controller.adapter
+        self.window.close()
+        self.wait_for(lambda: old_adapter.closed.is_set() and not self.window.isVisible())
+        saved = json.loads(state.read_text(encoding='utf-8'))['window_sizes']
+        self.assertEqual(saved, {key: dict(width=width, height=height, screen_width=bounds.width(),
+                                          screen_height=bounds.height()) for key, (width, height) in expected.items()})
+        self.window = MainWindow(demo=False)
+        self.controller = WorkspaceController(self.window, Path(__file__).resolve().parents[1],
+                                              directory=self.root / 'workspace')
+        self.window.show()
+        self.wait_for(lambda: self.controller.ready and self.window.selected_project == project)
+        for module, size in expected.items():
+            editor = open_editor(project, module)
+            self.assertEqual((editor.width(), editor.height()), size)
+            self.assertTrue(editor.close())
+            closed(project)
 
     def test_qt_tool_windows_restore_project_geometry_and_save_on_parent_close(self):
         from PySide6.QtWidgets import QMessageBox

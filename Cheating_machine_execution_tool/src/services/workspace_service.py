@@ -72,6 +72,8 @@ class WorkspaceService:
     def __init__(self, source_root, directory=None, emit=lambda text: None):
         self.source_root = Path(source_root).resolve()
         self.directory = Path(directory) if directory else workspace_data_dir()
+        user_root = self.directory if directory is not None else self.directory.parent
+        self.shared_settings_dir = user_root / 'shared-settings'
         self.directory.mkdir(parents=True, exist_ok=True)
         self.emit = emit
         self._closed = False

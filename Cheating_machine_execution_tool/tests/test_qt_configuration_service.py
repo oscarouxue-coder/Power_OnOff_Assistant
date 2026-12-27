@@ -1,4 +1,5 @@
 """Temporary projects, original stores, no GUI/network/serial/message sends."""
+from configparser import MissingSectionHeaderError
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
@@ -10,8 +11,11 @@ from unittest.mock import patch, PropertyMock
 from line_check_assistant.legacy_ui_defaults_store import LegacyUiDefaultsStore
 from line_check_assistant.test_item_config_store import TestItemConfigStore
 from src.models.capabilities import CapabilityAuthority, CapabilityError
+from src.models.property_consistency import capture_item, template_item
 from src.services.message_push_config_service import MessagePushConfigService
+from src.services.project_profile_store import write_project_profile
 from src.services.qt_workspace_adapter import QtWorkspaceAdapter
+from src.services.test_item_defaults import FILE_NAME as DEFAULT_CHECKS_FILE
 
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -65,7 +69,7 @@ class QtConfigurationTests(unittest.TestCase):
         before = self.bytes()
         draft = self.open()
         self.assertEqual(set(draft.values), {'telnet', 'order', 'connect_wifi', 'project_info', 'runtime', 'push',
-                                             'property_consistency'})
+            'property_consistency', 'command_checks'})
         self.assertFalse(draft.values['property_consistency']['enabled'])
         runtime = self.adapter._executions[self.identifier]
         for source in ('local', 'dingtalk', 'feishu'):
@@ -77,14 +81,129 @@ class QtConfigurationTests(unittest.TestCase):
         self.assertEqual(self.bytes(), before)
         self.assertNotIn('values=', repr(draft))
 
+    def test_shared_check_defaults_survive_restart_without_writing_either_project(self):
+        directory = self.root / 'workspace'
+        before = self.bytes()
+        draft = self.open()
+        command = dict(name='共享命令', command='echo fixture', enabled=True, attempts=3, dut_ids=['source-dut'],
+                       conditions=[dict(rule='contains', expected='fixture')])
+        property_item = dict(capture_item(template_item('lan_mac', 'source-property')), enabled=True,
+                             dut_ids=['source-dut'], history_run='source-baseline', on_mismatch='alert')
+        args = dict(token=draft.token, command_items=[command, dict(command, enabled=False)], property_items=[property_item])
+        runtime = self.adapter._executions[self.identifier]
+        for source in ('local', 'feishu', 'dingtalk'):
+            authority = CapabilityAuthority('synthetic', 'session', 'operation', (), source=source, approved=True)
+            for suffix, payload in (('save', args), ('load', dict(token=draft.token))):
+                with self.assertRaises(CapabilityError) as error:
+                    runtime.capabilities.execute('configuration.editor.check_defaults_' + suffix, payload, authority)
+                self.assertEqual(error.exception.code, 'source_forbidden')
+        self.assertEqual(self.command('configuration_check_defaults_save', self.identifier, args).payload, 2)
+        self.assertEqual(self.bytes(), before)
+        template = directory / 'shared-settings' / DEFAULT_CHECKS_FILE
+        for source_key in ('source-dut', 'source-property', 'source-baseline'):
+            self.assertNotIn(source_key, template.read_text(encoding='utf-8'))
+
+        self.cleanup_worker()
+        self.adapter = QtWorkspaceAdapter(SOURCE, directory=directory)
+        self.results.clear()
+        self.wait_for(lambda: (0, 'ready') in self.results)
+        self.identifier = self.command('create', self.root / 'other', '另一个项目').project_id
+        self.context = self.adapter._service.projects.opened[self.identifier]
+        target = self.open()
+        before = self.bytes()
+        loaded = self.command('configuration_check_defaults_load', self.identifier, dict(token=target.token)).payload
+        self.assertEqual(self.bytes(), before)
+        self.assertEqual(loaded['command_items'], [{key: value for key, value in command.items() if key != 'dut_ids'}])
+        item, = loaded['property_items']
+        self.assertEqual((item['template'], item['selector'], item['on_mismatch']), ('lan_mac', 'br-lan', 'alert'))
+        self.assertEqual((item['history_run'], item['dut_ids'], item['expected']), ('', [], {}))
+        self.assertNotEqual(item['id'], property_item['id'])
+        self.assertEqual(target.values['command_checks']['items'], [])
+
+    def test_shared_check_defaults_missing_corrupt_and_failed_overwrite_keep_data(self):
+        draft = self.open()
+        load_args = dict(token=draft.token)
+        template = self.adapter._service.shared_settings_dir / DEFAULT_CHECKS_FILE
+        result = self.command('configuration_check_defaults_load', self.identifier, load_args, expected_error=True)
+        self.assertIn('尚未保存', result.error)
+        self.assertFalse(template.exists())
+        command = dict(name='原模板', command='echo fixture', enabled=True, attempts=1,
+                       conditions=[dict(rule='equal', expected='fixture')])
+        args = dict(load_args, command_items=[command], property_items=[])
+        self.assertEqual(self.command('configuration_check_defaults_save', self.identifier, args).payload, 1)
+        previous = template.read_bytes()
+        with patch('src.services.test_item_defaults.atomic_json', side_effect=PermissionError):
+            result = self.command('configuration_check_defaults_save', self.identifier,
+                                  dict(args, command_items=[dict(command, name='改名')]), expected_error=True)
+        self.assertIn('保存失败', result.error)
+        self.assertEqual(template.read_bytes(), previous)
+        self.command('configuration_check_defaults_save', self.identifier, dict(args, command_items=[]), expected_error=True)
+        self.assertEqual(template.read_bytes(), previous)
+        template.write_bytes(b'{invalid')
+        before = self.bytes()
+        result = self.command('configuration_check_defaults_load', self.identifier, load_args, expected_error=True)
+        self.assertIn('读取失败', result.error)
+        self.assertEqual(self.bytes(), before)
+        self.assertEqual(template.read_bytes(), b'{invalid')
+
+    def test_per_dut_default_requires_new_values_and_saves_the_new_project_binding(self):
+        source = self.open()
+        command = dict(name='语音检查', command='read number', enabled=True, attempts=3,
+                       conditions=[dict(rule='equal')], dut_ids=['source-dut'],
+                       expected_by_dut={'source-dut': ['+86123']})
+        args = dict(token=source.token, command_items=[command], property_items=[])
+        self.assertEqual(self.command('configuration_check_defaults_save', self.identifier, args).payload, 1)
+        template = self.adapter._service.shared_settings_dir / DEFAULT_CHECKS_FILE
+        self.assertNotIn('source-dut', template.read_text(encoding='utf-8'))
+        self.assertNotIn('+86123', template.read_text(encoding='utf-8'))
+
+        self.identifier = self.command('create', self.root / 'target', '目标项目').project_id
+        self.context = self.adapter._service.projects.opened[self.identifier]
+        profile = write_project_profile(self.context.config_dir, dict(test_type='power_cycle',
+            duts=[dict(label='DUT01', channel=1)], type_config=dict(target_cycles=100)))
+        key = profile['duts'][0]['dut_id']
+        target = self.open()
+        loaded = self.command('configuration_check_defaults_load', self.identifier, dict(token=target.token)).payload
+        pending, = loaded['command_items']
+        self.assertEqual((pending['command'], pending['conditions'], pending['expected_by_dut']),
+                         ('read number', [{'rule': 'equal'}], {}))
+        self.assertNotIn('dut_ids', pending)
+        values = deepcopy(target.values)
+        values['command_checks']['items'] = [pending]
+        before = self.bytes()
+        outcome = self.save(target, values, expected_error=True)
+        self.assertIn('选择适用 DUT', outcome.error)
+        self.assertEqual(self.bytes(), before)
+
+        raw = deepcopy(values)
+        raw['telnet'].update(port=str(raw['telnet']['port']), timeout=str(raw['telnet']['timeout']))
+        raw['order']['command_fail_retry_interval_time'] = str(raw['order']['command_fail_retry_interval_time'])
+        for item in raw['order']['items']:
+            item['retry_times'] = str(item['retry_times'])
+        self.command('configuration_checkpoint', self.identifier,
+                     dict(token=target.token, revision=target.revision, values=raw))
+        self.command('configuration_close', self.identifier, dict(token=target.token))
+        target = self.open()
+        self.assertEqual(target.recovered_values['command_checks']['items'], [pending])
+
+        rebound = dict(pending, dut_ids=[key], expected_by_dut={key: ['00123']})
+        values['command_checks']['items'] = [rebound]
+        saved = self.save(target, values).payload
+        self.assertEqual(saved.values['command_checks']['items'], [rebound])
+        self.command('configuration_close', self.identifier, dict(token=target.token))
+        self.assertEqual(self.open().values['command_checks']['items'], [rebound])
+
     def test_six_domains_save_through_original_stores_and_commit_project_revision(self):
         draft = self.open()
         old_revision = self.context.identity.revision
         values = deepcopy(draft.values)
         values['telnet'].update(password='private-fixture-password%', user='fixture-user', telnet_default_on=0,
             telnet_no_user_password_flag=1, only_power_off_on=1, login_after_input_str='')
-        values['order'] = dict(command_fail_retry_interval_time=0, items=[dict(command='echo fixture', retry_times=3,
-            expected_segments=[dict(text='first', negate=False), dict(text='second', negate=True)])])
+        self.assertEqual(draft.values['command_checks']['items'], [])
+        self.assertTrue(draft.values['order']['items'])
+        values['order']['command_fail_retry_interval_time'] = 0
+        values['command_checks']['items'] = [dict(name='fixture', command='echo fixture', enabled=True, attempts=3,
+            conditions=[dict(rule='contains', expected='first'), dict(rule='not_contains', expected='second')])]
         values['connect_wifi'].update(enable=0, test_2g_enable=0, wireless_card_name='retained disabled card',
             wireless_ping_enable=0, wireless_ping_target='retained.invalid', auth_mode='WPA3-PSK')
         values['project_info']['software_version'] = 'fixture-version'
@@ -99,6 +218,8 @@ class QtConfigurationTests(unittest.TestCase):
         self.assertEqual(TestItemConfigStore(self.context.config_dir / 'test_project_config.ini').load().telnet.password,
             'private-fixture-password%')
         self.assertEqual(current.values['order'], values['order'])
+        self.assertEqual(current.values['command_checks'], values['command_checks'])
+        self.assertTrue((self.context.saved_root / 'Auto_power_on_off_tool/config/command_checks.json').is_file())
         self.assertEqual(current.values['runtime']['number_of_tests'], '37')
         self.assertEqual(current.values['runtime']['telnet_enable'], '1')
         self.assertEqual(current.values['connect_wifi']['wireless_card_name'], 'retained disabled card')
@@ -107,6 +228,31 @@ class QtConfigurationTests(unittest.TestCase):
         log_text = '\n'.join(entry.message for entry in self.logs)
         self.assertNotIn('private-fixture', log_text)
         self.assertNotIn('private-fixture', repr(result))
+
+    def test_test_item_scope_reloads_current_channels_and_keeps_project_dut_names(self):
+        directory = self.context.config_dir
+        path = directory / 'network_card_ip.ini'
+        path.write_text('[channel_1]\nenabled = 1\n[channel_2]\nenabled = 0\n', encoding='utf-8')
+        profile = write_project_profile(directory, dict(test_type='power_cycle', environment_channels=True,
+            duts=[dict(label=f'DUT{number:02}', channel=number) for number in range(1, 4)],
+            type_config=dict(target_cycles=100)))
+        expected = tuple((row['dut_id'], row['label']) for row in profile['duts'])
+        draft = self.open()
+        self.assertEqual(draft.property_duts, expected)
+        self.assertEqual(draft.inactive_test_dut_ids, {expected[1][0], expected[2][0]})
+
+        with patch('src.services.qt_configuration_service.active_project_duts',
+                   side_effect=MissingSectionHeaderError(path.name, 1, 'invalid ini')):
+            broken = self.command('configuration_reload', self.identifier, dict(token=draft.token)).payload
+        self.assertEqual(broken.property_duts, expected)
+        self.assertEqual(broken.inactive_test_dut_ids, {key for key, _ in expected})
+        self.assertIn('无法读取已保存的通道配置', broken.property_error)
+
+        write_project_profile(directory, dict(profile, environment_channels=False))
+        legacy = self.command('configuration_reload', self.identifier, dict(token=draft.token)).payload
+        self.assertEqual(legacy.property_duts, expected)
+        self.assertFalse(legacy.inactive_test_dut_ids)
+        self.assertFalse(legacy.property_error)
 
     def test_encrypted_recovery_survives_workspace_restart_and_explicit_save_clears_it(self):
         draft = self.open()
