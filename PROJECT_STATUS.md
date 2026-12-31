@@ -1,5 +1,7 @@
 # 项目交接状态
 
+2026-12-31，DUTPilot V1.3.8 为 GitHub 唯一 Latest。构建提交 `9bfd5202` 通过完整八类门禁。安装包为 61.07 MiB，两个正式附件与更新清单均已核对。本地安装包在独立工作树 `DUTPilot-release-v1.3.8` 的主源码目录 `dist/qt-v1.3.8-9bfd5202/DUTPilot_Setup.exe`。异机安装、更新、回退及卸载待复验。见 [下载 V1.3.8](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.8) 和 [安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。
+
 2026-12-30，Qt「DUT 配置 → 语音」支持[批量配置语音账号](Cheating_machine_execution_tool/line_check_assistant_README.md#批量配置语音账号)。名称及账号按 DUT 编号递增，可选择数字段和步长，并为单台覆盖名称、账号或密码。确认后逐台下发并回读。真实样机及 SIP 注册待[验收基线 §2.13、§3](ACCEPTANCE_BASELINE.md)现场复验。
 
 2026-12-30，Qt 跨项目操作按本次实际资源准入。版本查询、DUT 与 OLT 查询、写参、固件升级、ONU 操作、预备测试、挂测、续跑和全流程可在其他项目运行期间按独立资源执行，保留各业务确认和停止边界。真实设备和长期挂测待复验。见[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md#跨项目并行操作)和[验收基线 §2.18、§3](ACCEPTANCE_BASELINE.md)。
@@ -20,7 +22,7 @@
 
 2026-12-23，Qt 项目详情「环境检查」可在其他项目执行设备任务期间按资源独立性启动。冲突提示和实际占用可在按钮悬停及「设备管理 → 资源保护」核对。源码现场复验见[验收基线 §2.18、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-23，[DUTPilot V1.3.7](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.7) 为唯一 Latest。源码提交 `ed355430` 通过完整八类门禁，安装包和校验文件均已核对。两份更新清单与发布信息一致，已清理旧 Release 并保留历史标签。
+2026-12-23，DUTPilot V1.3.7 正式发布。源码提交 `ed355430` 通过完整八类门禁，安装包、校验文件和两份更新清单均已核对。V1.3.8 发布后移除了该 Release，`v1.3.7` 标签保留。
 
 本地安装包位于独立工作树 `DUTPilot-release-v1.3.7-ed355430` 的主源码目录 `dist/qt-v1.3.7-ed355430/DUTPilot_Setup.exe`，60.96 MiB。首次从便携版手动迁移，安装版使用[检查更新](Cheating_machine_execution_tool/line_check_assistant_README.md#安装版更新)。异机安装、自动发现、更新、回退和卸载待复验，详见[安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。本次交付包括以下工作台和设备功能。
 

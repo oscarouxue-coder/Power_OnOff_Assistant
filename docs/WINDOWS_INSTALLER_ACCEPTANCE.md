@@ -103,3 +103,16 @@ git diff --check
 |---|---:|---|
 | DUTPilot_Setup.exe | 63,916,730 | `7b1d1b852a25395aa11c7aa5ae9b84f1357c1692200ca15bfc4c724ba9bfe10d` |
 | DUTPilot_Setup.exe.sha256.txt | 86 | `2a29faa75fd95b3ace3c809f83174d05897a9cf453674dc73b758b988afbe59d` |
+
+## V1.3.8 正式构建与发布
+
+- 2026-12-31，构建提交 `9bfd5202` 通过完整八类门禁。运行 4,306 项，286 项指定回归全部执行，612 个窗口受管且隔离违规 0 项。标签 `v1.3.8` 指向该提交。
+- 标准构建批次 `qt-v1.3.8-9bfd5202` 使用 CPython 3.9.10 x64、PyInstaller 5.10.1、PySide6 6.8.3 和 NSIS 3.13。通过 `PACKAGE_ARCHIVE_OK` 和 `SETUP_STATIC_OK`。便携 ZIP 为 63,852,093 字节，SHA256 为 `91d9880ae8678b77e0f1329cd5a7cbe45f1d0d1e981425afb7ba701a4d63785f`。
+- 安装包为 61.07 MiB，超过 60 MiB 提示线。与已核验的 V1.3.7 比较，安装包增加 116,733 字节，便携 ZIP 增加 116,799 字节，主程序增加 111,998 字节，Qt 依赖体积相同。完整明细见构建目录的 `PACKAGING_REPORT.json`。
+- 草稿和正式版的两个附件均通过大小和摘要核对。工作流输出 `UPDATE_MANIFEST_VERIFIED v1.3.8 c96fa6e236a7c4dfa90efd4f4fc4d4a8ec11d603`，与远端 `updates` 分支头一致。`latest.json` 和 `versions/v1.3.8.json` 逐字节匹配正式发布元数据。随后移除 V1.3.7 Release 及附件，复核新版为唯一正式 Release，历史标签均保留。见 [GitHub 正式版](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.8) 和 [更新清单工作流](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/actions/runs/52886639463)。
+- 构建机未运行新程序、安装器和卸载器。异机安装、启动自动检查、更新、回退和卸载仍待目标电脑复验。
+
+| 附件 | 字节 | SHA256 |
+|---|---:|---|
+| DUTPilot_Setup.exe | 64,033,463 | `265e74ac2997f6f4db5f5d6af805d8dafc140622c6d9dd68d60f3c0eb5ee21de` |
+| DUTPilot_Setup.exe.sha256.txt | 86 | `1bc7a7a1d5a4e8efc175fa8a46867f13d606b5332ae4379553c30fc66b5ae986` |

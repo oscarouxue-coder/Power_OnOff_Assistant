@@ -1,5 +1,12 @@
 # 开发记录
 
+## 2026-12-31 - 发布 DUTPilot V1.3.8 安装版
+
+- 构建提交 `9bfd5202` 纳入当前产品改动。修正 `tests/test_app_update.py` 的版本断言和 `tests/test_qt_channel_evidence.py` 的运行快照路径，涉及的 88 项专项全部通过。提交门禁另有一次 Windows 回环连接中止，原用例单独复跑通过。最终完整八类门禁运行 4,306 项，286 项指定回归全部执行，612 个窗口受管且隔离违规 0 项。编译 523 个文件，覆盖 507 个源码文件，耗时 1,024.78 秒。
+- 从干净的独立工作树执行标准构建。移动工作台目录前等待 PyInstaller 文件句柄释放。通过 `PACKAGE_ARCHIVE_OK`、`SETUP_STATIC_OK` 与最终 Git 复核，安装包 61.07 MiB，较已验证的 V1.3.7 增加 116,733 字节。构建明细见 [安装版验证](docs/WINDOWS_INSTALLER_ACCEPTANCE.md)。
+- GitHub 草稿和正式版的两个附件大小与 SHA256 均和本地一致。V1.3.8 为唯一正式 Release。核对更新工作流输出、`updates` 分支头及两份清单一致后，删除 V1.3.7 Release 及附件。复核此前的远端标签均保留。见 [GitHub 正式版](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.8) 和 [更新清单工作流](https://github.com/oscarouxue-coder/Power_OnOff_Assistant/actions/runs/52886639463)。
+- 发布记录同步至项目状态、验收基线和安装版验证。构建机未运行成品、安装器或卸载器。异机安装与真实设备验收继续按既有条目执行。
+
 ## 2026-12-31 - 细化飞书挂测指令异常
 
 - **类型**　优化
