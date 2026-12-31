@@ -1,25 +1,25 @@
 {
   "schema": 1,
-  "tag_name": "v1.3.7",
+  "tag_name": "v1.3.8",
   "draft": false,
   "prerelease": false,
-  "html_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.7",
-  "published_at": "2026-12-23T13:38:04Z",
-  "body": "## 本版更新\n\n- 项目使用独立网卡和资源时，可在其他项目挂测期间进行环境检查。悬停可查看冲突原因。\n- AI 助手按原任务和轮次排查异常，版本查询可区分已选和全部样机，本机和远程按任务显示进度与结果。\n- 诊断报告按实际任务阶段显示，默认收起已恢复且仅留证的记录，修复误报忙碌的问题。\n- 飞书开关机异常通知显示具体失败项，便于定位 Ping、登录和 WiFi 等问题。\n- ONU 注册可一次查询 ONU 类型和 DBA 模板，直接更新两个下拉框。\n- 修复运行概览中悬停查看轮次时偶尔出现空黑框的问题。\n- 安装版每次启动检查新版，持续运行时每 24 小时检查一次。下载和重启由你决定。\n\n## 下载与升级\n\n- **已使用安装版**　打开「全局设置 → 检查更新…」，下载完成后，等测试任务结束再选择「重启并更新」。\n- **首次安装或从便携版迁移**　下载下方的 `DUTPilot_Setup.exe` 和 `DUTPilot_Setup.exe.sha256.txt`。在下载目录用 PowerShell 运行 `Get-FileHash .\\DUTPilot_Setup.exe -Algorithm SHA256`，与校验文件中的摘要核对一致后运行安装向导。\n- 便携版用户请先安全退出旧程序，备份原目录、配置和独立项目。安装后从开始菜单或桌面快捷方式启动。",
+  "html_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.8",
+  "published_at": "2026-12-31T02:29:21Z",
+  "body": "## 更新内容\n\n- 跨项目操作按本次实际使用的设备和接口判定是否可并行。其他项目仍在挂测时，可继续进行资源独立的预备测试、设备查询和配置。\n- 预备测试支持一次性核对 LAN MAC 等属性，属性基准与挂测记录可在同一窗口查看。\n- DUT 语音账号支持批量递增和逐台覆盖。改进同时设置 WiFi 信道和带宽时的下发顺序与回读校验。\n- 新项目按统一目录保存数据。旧项目可从菜单整理目录，删除的项目可从 Windows 回收站还原。\n- 开关机运行统计更简洁。飞书挂测异常会显示已确认的失败原因和实际尝试次数。\n\n## 下载和安装\n\n下载 `DUTPilot_Setup.exe` 和 `DUTPilot_Setup.exe.sha256.txt`，核对安装包 SHA256 后运行安装向导。已安装版本可从「全局设置 → 检查更新…」获取新版。从旧便携版迁移时，请先备份原有项目数据。",
   "assets": [
     {
       "name": "DUTPilot_Setup.exe",
-      "browser_download_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/download/v1.3.7/DUTPilot_Setup.exe",
-      "size": 63916730,
+      "browser_download_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/download/v1.3.8/DUTPilot_Setup.exe",
+      "size": 64033463,
       "state": "uploaded",
-      "digest": "sha256:7b1d1b852a25395aa11c7aa5ae9b84f1357c1692200ca15bfc4c724ba9bfe10d"
+      "digest": "sha256:265e74ac2997f6f4db5f5d6af805d8dafc140622c6d9dd68d60f3c0eb5ee21de"
     },
     {
       "name": "DUTPilot_Setup.exe.sha256.txt",
-      "browser_download_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/download/v1.3.7/DUTPilot_Setup.exe.sha256.txt",
+      "browser_download_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/download/v1.3.8/DUTPilot_Setup.exe.sha256.txt",
       "size": 86,
       "state": "uploaded",
-      "digest": "sha256:2a29faa75fd95b3ace3c809f83174d05897a9cf453674dc73b758b988afbe59d"
+      "digest": "sha256:1bc7a7a1d5a4e8efc175fa8a46867f13d606b5332ae4379553c30fc66b5ae986"
     }
   ]
 }

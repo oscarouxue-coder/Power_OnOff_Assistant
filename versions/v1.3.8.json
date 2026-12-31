@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "tag_name": "v1.3.8",
+  "draft": false,
+  "prerelease": false,
+  "html_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/tag/v1.3.8",
+  "published_at": "2026-12-31T02:29:21Z",
+  "body": "## 更新内容\n\n- 跨项目操作按本次实际使用的设备和接口判定是否可并行。其他项目仍在挂测时，可继续进行资源独立的预备测试、设备查询和配置。\n- 预备测试支持一次性核对 LAN MAC 等属性，属性基准与挂测记录可在同一窗口查看。\n- DUT 语音账号支持批量递增和逐台覆盖。改进同时设置 WiFi 信道和带宽时的下发顺序与回读校验。\n- 新项目按统一目录保存数据。旧项目可从菜单整理目录，删除的项目可从 Windows 回收站还原。\n- 开关机运行统计更简洁。飞书挂测异常会显示已确认的失败原因和实际尝试次数。\n\n## 下载和安装\n\n下载 `DUTPilot_Setup.exe` 和 `DUTPilot_Setup.exe.sha256.txt`，核对安装包 SHA256 后运行安装向导。已安装版本可从「全局设置 → 检查更新…」获取新版。从旧便携版迁移时，请先备份原有项目数据。",
+  "assets": [
+    {
+      "name": "DUTPilot_Setup.exe",
+      "browser_download_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/download/v1.3.8/DUTPilot_Setup.exe",
+      "size": 64033463,
+      "state": "uploaded",
+      "digest": "sha256:265e74ac2997f6f4db5f5d6af805d8dafc140622c6d9dd68d60f3c0eb5ee21de"
+    },
+    {
+      "name": "DUTPilot_Setup.exe.sha256.txt",
+      "browser_download_url": "https://github.com/oscarouxue-coder/Power_OnOff_Assistant/releases/download/v1.3.8/DUTPilot_Setup.exe.sha256.txt",
+      "size": 86,
+      "state": "uploaded",
+      "digest": "sha256:1bc7a7a1d5a4e8efc175fa8a46867f13d606b5332ae4379553c30fc66b5ae986"
+    }
+  ]
+}
