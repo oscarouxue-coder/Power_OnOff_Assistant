@@ -37,6 +37,24 @@ class LegacyRun:
 
 
 @dataclass(frozen=True)
+class PowerBatchFilter:
+    first_day: str = ''
+    last_day: str = ''
+    state: str = ''
+
+
+@dataclass(frozen=True)
+class PowerBatch:
+    job_id: str
+    capability: str
+    state: str
+    started: str
+    finished: str
+    submitted: str
+    channels: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class HistoryEventFilter:
     keyword: str = ''
     level: str = ''

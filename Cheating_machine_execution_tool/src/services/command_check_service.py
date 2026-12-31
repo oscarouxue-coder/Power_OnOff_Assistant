@@ -1,15 +1,46 @@
 """Load and execute the business checks frozen in a project configuration."""
 import json
+import re
 from threading import Event, Thread
 import time
 
-from src.models.command_checks import FILE_NAME, checks_for_channel, defaults, describe, is_prompt, matches, validate
+from src.models.command_checks import (
+    FILE_NAME, checks_for_channel, defaults, describe, is_prompt, matches, output_value, validate,
+)
 from src.services.project_profile_store import read_project_profile
 
 
 NO_COMMAND_CHECKS = '本次跳过命令检测：没有启用的命令检测项'
 NO_APPLICABLE_CHECKS = '本次跳过命令检测：当前选择没有适用的命令检测项'
 REPLY_TIMEOUT = 10
+WIRELESS_QUERY_INTERFACES = ('wl0', 'wl1', 'wl2', 'ra0')
+_WIRELESS_QUERY = re.compile(r'ifconfig[ \t]+([a-z0-9]+)')
+
+
+def wireless_query_interface(command):
+    match = _WIRELESS_QUERY.fullmatch(command)
+    return match[1] if match and match[1] in WIRELESS_QUERY_INTERFACES else ''
+
+
+def command_failure_cause(command, reply, reason=''):
+    interface = wireless_query_interface(command)
+    if interface and isinstance(reply, str):
+        missing = f'ifconfig: {interface}: error fetching interface information: Device not found'
+        if any(line.strip() == missing for line in reply.splitlines()):
+            return 'interface_missing'
+    if reason == '等待回显超时':
+        return 'reply_timeout'
+    if reason == '等待 SSH 下发确认超时':
+        return 'dispatch_timeout'
+    if reason in ('设备连接中断', 'SSH 指令通道异常', '重新登录 Telnet 失败') or reason.startswith('连接异常（'):
+        return 'connection'
+    if reason.startswith('SSH 指令退出状态 '):
+        return 'command_error'
+    if reason == '回显为空' or (not reason and not output_value(reply or '', command)):
+        return 'no_reply'
+    if reason in ('', '判断条件未全部满足'):
+        return 'mismatch'
+    return ''
 
 
 def load_command_checks(directory):
@@ -139,7 +170,7 @@ def ssh_reply(client, command, sent, stopped):
 
 def run_command_checks(items, read, log_file, logger, *, channel, cycle, interval, stopped,
                        prompt='', redact=lambda value: value, observed=None, first_mismatch=None, dut_channels=None,
-                       total_attempts=None):
+                       total_attempts=None, on_failed=None):
     """Return the failed item, an empty dict on completion, or None on stop."""
     def record(line, *, warning=False):
         line = redact(line)
@@ -157,9 +188,10 @@ def run_command_checks(items, read, log_file, logger, *, channel, cycle, interva
         record(f'{scope} {NO_APPLICABLE_CHECKS}')
     elif len(applicable) < len(items):
         record(f'{scope} 按适用 DUT 跳过 {len(items) - len(applicable)} 项命令检测')
-    for item in applicable:
+    for position, item in enumerate(applicable, 1):
         command, expected = item['command'], describe(item)
         total = item['attempts'] if total_attempts is None else total_attempts
+        failure_causes = []
         record(f'指令: {command} 的执行 timeout: {REPLY_TIMEOUT},execute_times: {total}')
         record(f'开始执行指令： {command}')
         for attempt in range(1, total + 1):
@@ -191,6 +223,8 @@ def run_command_checks(items, read, log_file, logger, *, channel, cycle, interva
                     record(f'指令 {command} 重试了 {attempt - 1}次之后，执行成功')
                     logger.warning(redact(f'通道 {channel} 发送指令 {command} 重试了 {attempt - 1}次之后，执行成功'))
                 break
+            if on_failed is not None:
+                failure_causes.append(command_failure_cause(command, reply, reason))
             if attempt < total:
                 record(f'通道 {channel} 执行指令：{command}，在第{attempt}次时出现错误；'
                        f'准备第{attempt + 1}/{total}次验证', warning=True)
@@ -203,5 +237,7 @@ def run_command_checks(items, read, log_file, logger, *, channel, cycle, interva
                     time.sleep(min(0.1, max(0, deadline - time.monotonic())))
         record('*' * 50)
         if not matched:
-            return dict(item, command=redact(command))
+            if on_failed is not None:
+                on_failed(item, position, total, tuple(failure_causes))
+            return dict(item, command=redact(command), attempts=total)
     return {}

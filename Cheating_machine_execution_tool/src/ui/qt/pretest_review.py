@@ -17,7 +17,12 @@ class PretestReview(QDialog):
         self.setWindowTitle('确认执行预备测试 · ' + payload['project_name'])
         layout = QVBoxLayout(self)
         layout.addWidget(ModuleHeader(self, 'inspect'))
-        layout.addWidget(label(f"共 {payload['command_count']} 条测试命令，每台只执行各自适用的命令，每条一次。"))
+        property_count = payload.get('property_count', 0)
+        header = (f"命令检测 {payload['command_count']} 条，属性检测 {property_count} 项。每台仅执行适用项，每项一次。"
+                  if property_count else f"共 {payload['command_count']} 条测试命令，每台只执行各自适用的命令，每条一次。")
+        heading = label(header)
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
 
         panel = card()
         layout.addWidget(panel, 1)
@@ -53,6 +58,8 @@ class PretestReview(QDialog):
         self.checks = {}
         self.command_counts = {}
         self.expectation_details = {}
+        self.property_rows = {}
+        self.blocker_details = {}
         targets = payload['targets']
         for index, row in enumerate(targets, 1):
             position = index * 2 - 1
@@ -62,13 +69,28 @@ class PretestReview(QDialog):
             highlight = QFrame(content)
             highlight.setStyleSheet(f'background: {V13_PALETTE.selected_background}; border-radius: 5px;')
             rows.addWidget(highlight, position, 0, 1, 7)
-            check = QCheckBox(f'{dut_label(number)} · {count} 条')
+            check = QCheckBox(f'{dut_label(number)} · {count} 条' if not property_count else dut_label(number))
             self.checks[number] = check
             check.setChecked(len(targets) == 1)
             highlight.setVisible(check.isChecked())
             check.toggled.connect(highlight.setVisible)
             check.toggled.connect(self._update_selection)
             rows.addWidget(check, position, 1, Qt.AlignmentFlag.AlignLeft)
+            details_row = QVBoxLayout()
+            if property_count:
+                properties = row.get('property_count', 0)
+                blockers = row.get('property_blockers', ())
+                state = f'基准未就绪 {len(blockers)} 项' if blockers else '基准就绪' if properties else ''
+                summary = label(f'命令 {count} 条 · 属性 {properties} 项' + (f' · {state}' if state else ''), 'muted')
+                details_row.addWidget(summary)
+                self.property_rows[number] = properties
+                if blockers:
+                    details = label('\n'.join(blockers))
+                    details.setTextFormat(Qt.TextFormat.PlainText)
+                    details.setStyleSheet(f'color: {V13_PALETTE.warning.text};')
+                    details.setWordWrap(True)
+                    self.blocker_details[number] = details
+                    details_row.addWidget(details)
             adapter = ElidedCaption()
             adapter.setTextFormat(Qt.TextFormat.PlainText)
             adapter.setText(row['adapter'] or '未配置')
@@ -85,7 +107,10 @@ class PretestReview(QDialog):
                 details.setWordWrap(True)
                 details.hide()
                 self.expectation_details[number] = details
-                rows.addWidget(details, position + 1, 1, 1, 5)
+                details_row.addWidget(details)
+            if details_row.count():
+                details_row.setContentsMargins(0, 0, 0, scaled(4))
+                rows.addLayout(details_row, position + 1, 1, 1, 5)
         rows.setRowStretch(2 * len(targets) + 1, 1)
         self.scroll.setWidget(content)
         self.show_expectations = QCheckBox('显示所选 DUT 的期望值')
@@ -95,7 +120,11 @@ class PretestReview(QDialog):
 
         self.post_login = label(payload['post_login'])
         self.post_login.setWordWrap(True)
+        self.post_login.setVisible(bool(payload['post_login']))
         layout.addWidget(self.post_login)
+        if property_count:
+            login = label('属性检测使用项目已保存的登录设置。', 'muted')
+            layout.addWidget(login)
         warning = QHBoxLayout()
         icon = label('')
         ink = V13_PALETTE.warning.text
@@ -106,6 +135,11 @@ class PretestReview(QDialog):
         self.risk.setStyleSheet(f'color: {ink}; font-weight: 600;')
         warning.addWidget(self.risk, 1)
         layout.addLayout(warning)
+
+        self.baseline_feedback = label('请核对所选 DUT，获取、确认并保存缺少的基准。')
+        self.baseline_feedback.setStyleSheet(f'color: {V13_PALETTE.warning.text};')
+        self.baseline_feedback.setWordWrap(True)
+        layout.addWidget(self.baseline_feedback)
 
         actions = QHBoxLayout()
         actions.addStretch()
@@ -120,7 +154,7 @@ class PretestReview(QDialog):
         self.cancel.setFocus()
         self._update_selection()
         screen = self.screen().availableGeometry()
-        height = scaled(262 + 32 * min(len(targets), 8))
+        height = scaled(262 + (55 if property_count else 32) * min(len(targets), 8))
         self.resize(min(scaled(620), int(screen.width() * .92)), min(height, int(screen.height() * .88)))
 
     def selected_channels(self):
@@ -135,7 +169,12 @@ class PretestReview(QDialog):
         count = len(selected)
         self.count.setText(f'已选 {count} / {len(self.checks)} 台')
         self.confirm.setText(f'确认执行（{count} 台）')
-        self.confirm.setEnabled(any(self.command_counts[number] for number in selected))
+        blocked = any(number in self.blocker_details for number in selected)
+        has_checks = any(self.command_counts[number] or self.property_rows.get(number) for number in selected)
+        self.confirm.setEnabled(has_checks and not blocked)
+        self.baseline_feedback.setVisible(blocked)
+        for number, details in self.blocker_details.items():
+            details.setVisible(number in selected)
         for number, details in self.expectation_details.items():
             details.setVisible(self.show_expectations.isChecked() and number in selected)
 

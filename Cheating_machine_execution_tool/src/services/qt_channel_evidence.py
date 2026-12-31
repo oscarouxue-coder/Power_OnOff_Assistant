@@ -96,7 +96,7 @@ def _channels(directory):
 
 def incident_case_scope(context, record, target):
     _verify_binding(target, context, record)
-    directory = context.root / 'runs' / target.run_id / 'Auto_power_on_off_tool/config'
+    directory = context.runs / target.run_id / 'Auto_power_on_off_tool/config'
     profile = normalize_project_profile(_json(directory / PROFILE_FILE), assign_ids=False)
     dut = next(row for row in profile['duts'] if row['dut_id'] == target.dut_id)
     return {'测试类型': '持续老化', '型号': profile['model'],
@@ -113,7 +113,7 @@ def display_channels(context, record):
     run_id = record.get('run_id')
     if not isinstance(run_id, str) or not re.fullmatch('[0-9a-f]{32}', run_id):
         return ()
-    run = context.root / 'runs' / run_id
+    run = context.runs / run_id
     if record.get('_path') != run / 'run.json' or record.get('project_id') != context.identity.project_id:
         return ()
     try:
@@ -125,7 +125,7 @@ def display_channels(context, record):
 def _verify_binding(target, context, record):
     if context.identity.project_id != target.project_id or not re.fullmatch('[0-9a-f]{32}', target.run_id):
         raise ValueError('项目与运行批次不一致')
-    run = context.root / 'runs' / target.run_id
+    run = context.runs / target.run_id
     manifest = run / 'run.json'
     expected = dict(owner=target.job_id, project_id=target.project_id, run_id=target.run_id,
                     revision=target.revision, operation=START)

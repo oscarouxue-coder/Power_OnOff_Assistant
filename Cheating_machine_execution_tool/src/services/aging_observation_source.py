@@ -13,6 +13,8 @@ import time
 from typing import Optional
 from uuid import uuid4
 
+from src.models.project import DATA_DIRECTORY
+
 
 @dataclass(frozen=True)
 class Observation:
@@ -46,8 +48,9 @@ def _job_directory(context, job_id):
     if (not isinstance(job_id, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}', job_id)
             or PureWindowsPath(job_id + '.jsonl').is_reserved()):
         raise ValueError('无效的本地批次文件名')
-    history = Path(context.root) / 'history'
-    if (not history.is_absolute() or history != Path(context.history) or '..' in history.parts
+    root, history = Path(context.root), Path(context.history)
+    if (not history.is_absolute() or history not in (root / 'history', root / DATA_DIRECTORY / 'history')
+            or '..' in history.parts
             or history.drive.startswith('\\\\')):
         raise ValueError('项目本地历史目录不匹配')
     return history / 'aging-input'

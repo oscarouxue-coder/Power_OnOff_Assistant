@@ -98,8 +98,15 @@ class WorkspaceResources:
     def register_adapter(self, alias, guid):
         if alias and guid:
             with self.lock:
-                self.aliases[str(alias).split(" [", 1)[0].casefold()] = str(guid).casefold()
-                alias_key = physical_key('adapter:' + str(alias).split(' [', 1)[0])
+                name = str(alias).split(' [', 1)[0].casefold()
+                guid = str(guid).strip('{}').casefold()
+                alias_key = physical_key('adapter:' + name)
+                old_guid = self.aliases.get(name)
+                if old_guid == guid:
+                    return
+                if old_guid and any(alias_key in keys for _, keys in self.owners.values()):
+                    raise ReviewRequired('configuration_changed', '活动任务的网卡身份已变化：' + name, 'inventory')
+                self.aliases[name] = guid
                 for owner, (project, keys) in tuple(self.owners.items()):
                     if alias_key in keys:
                         self.acquire(owner, project, self.labels[owner], keys)
@@ -114,7 +121,7 @@ class WorkspaceResources:
             if kind == "adapter":
                 value = value.split(" [", 1)[0]
                 result.add('adapter:' + value)
-                value = self.aliases.get(value, value)
+                value = self.aliases.get(value, value.strip('{}'))
                 key = "adapter:" + value
             if kind == "pon":
                 result.add("olt:" + _pon_parent(value))

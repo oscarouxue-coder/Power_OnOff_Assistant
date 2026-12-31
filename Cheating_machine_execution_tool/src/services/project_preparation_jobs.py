@@ -9,7 +9,7 @@ from src.services.project_profile_store import active_project_duts, read_project
 
 
 def _original_target(context, dut, job_id, capability):
-    runs = context.root / 'runs'
+    runs = context.runs
     match = None
     for path in runs.glob('*/run.json'):
         if path.resolve() != path:
@@ -110,7 +110,7 @@ def preparation_job_receipt(context, dut, step, job_id, started):
     run = _original_target(context, dut, job_id, capability)
     if step in ('firmware', 'parameters', 'onu'):
         from line_check_assistant.config_store import ChannelConfigStore
-        directory = context.root / 'runs' / run / 'Auto_power_on_off_tool/config'
+        directory = context.runs / run / 'Auto_power_on_off_tool/config'
         profile = read_project_profile(directory)
         if step == 'onu':
             sn = dut['hardware_id'].casefold()

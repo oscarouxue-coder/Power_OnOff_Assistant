@@ -5,7 +5,7 @@ import sqlite3
 from time import monotonic
 
 from src.core.host_resource_lock import HostResourceBusy, HostResourceLock
-from src.models.project import FORMAT_VERSION, PROJECT_FILE
+from src.models.project import read_project_identity
 from src.services.ai_action_service import INCOMPLETE_STATES
 from src.services.ai_store import DiagnosticStore
 from src.services.project_store import ProjectStore
@@ -26,11 +26,8 @@ def _project_database(owner, project, stack):
         if project in host._ai_chats:
             raise ValueError('项目 AI 正在收尾')
         return None, None
-    descriptor = context.root / PROJECT_FILE
-    if descriptor.resolve() != descriptor:
-        raise ValueError('项目清单指向其他位置')
-    identity = json.loads(descriptor.read_text(encoding='utf-8'))
-    if identity.get('project_id') != project or identity.get('format_version') != FORMAT_VERSION:
+    identity = read_project_identity(context.root)
+    if identity.project_id != project or identity.format_version != context.identity.format_version:
         raise ValueError('项目身份或格式已变化')
     ProjectStore._validate_paths(context)
     path = context.history / 'ai' / 'diagnostics.sqlite3'

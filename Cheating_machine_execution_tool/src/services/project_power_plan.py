@@ -126,7 +126,7 @@ def check_project_power_resume(project, projection, profile, channels, power_ser
         raise CapabilityError('configuration_changed', '续跑 DUT 档案与原批次不一致，未提交续跑')
     archive = getattr(original, 'configuration_root', None)
     if (original.project_id != project.identity.project_id or archive is None or
-            archive.parent != project.root / 'runs' or archive.resolve() != archive or
+            archive.parent != project.runs or archive.resolve() != archive or
             read_project_profile(archive / 'Auto_power_on_off_tool/config') != profile or
             configuration_digest(archive / 'Auto_power_on_off_tool/config') != original.power_config_digest):
         raise CapabilityError('configuration_changed', '原批次运行快照中的 DUT 档案无法核对')

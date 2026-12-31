@@ -49,6 +49,10 @@ class RemoteInstanceInbox:
                 self.db.execute("UPDATE inbox SET state='processing' WHERE id=?", (row[0],))
             return json.loads(row[1]) if row else None
 
+    def has_pending(self):
+        with self.lock:
+            return self.db.execute("SELECT 1 FROM inbox WHERE state IN ('received','processing') LIMIT 1").fetchone() is not None
+
     def finish(self, request_id, receipt):
         with self.lock, self.db:
             self.db.execute("UPDATE inbox SET state=?,receipt=? WHERE id=?", (receipt["state"], canonical(receipt), request_id))

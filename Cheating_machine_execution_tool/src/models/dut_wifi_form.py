@@ -314,7 +314,7 @@ def editor_wifi_choices(shared, dual, mode, peer_mode, *, six_ghz=False, width='
     return options
 
 
-def editor_wifi_conflict(shared, values, *, six_ghz=False):
+def editor_wifi_conflict(shared, values, *, six_ghz=False, assigned_channels=()):
     """Only active radios affect the current page. Blank fields retain each DUT's own values."""
     band = '6G' if six_ghz else values.get('band', '')
     dual = not six_ghz and values.get('dual_band_enabled') is True
@@ -330,7 +330,13 @@ def editor_wifi_conflict(shared, values, *, six_ghz=False):
     for prefix, label in radios:
         mode, width, channel = (values.get(prefix + key) or ''
                                 for key in ('operating_mode', 'channel_bandwidth', 'channel'))
-        conflict = radio_conflict(shared, mode, width, channel, band=label, prefix=prefix)
+        checked = shared
+        if prefix + 'channel' in assigned_channels:
+            # The per-DUT preview checks the assigned channel against the pending width.
+            checked = dict(shared)
+            checked.pop(prefix + 'channel_limits', None)
+            channel = ''
+        conflict = radio_conflict(checked, mode, width, channel, band=label, prefix=prefix)
         if conflict:
             return conflict
         if channel and prefix + 'channel' in shared and channel not in shared[prefix + 'channel']:

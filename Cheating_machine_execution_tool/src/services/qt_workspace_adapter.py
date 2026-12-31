@@ -6,6 +6,7 @@ project database, scheduler, capability authority or device execution engine.
 from collections import deque
 from configparser import Error as IniError
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -21,7 +22,7 @@ import threading
 import time
 from typing import Optional
 
-from src.core.host_resource_lock import HostResourceBusy
+from src.core.host_resource_lock import HostResourceBusy, HostResourceLock
 from src.models.ai_session_scope import dut_label
 from src.models.workbench_presentation import (ChannelView, LogView, ProjectView, SavedChannelBinding,
     WorkspaceHealthView, WorkspaceResourceView, power_cycle_percentage, power_cycle_totals)
@@ -30,10 +31,12 @@ from src.models.qt_ai_cases import CASE_OPERATIONS
 from src.models.qt_ai_reports import REPORT_HANDOFF_OPERATIONS, REPORT_OPERATIONS
 from src.models.qt_device_inventory import DeviceInventoryView, DeviceLeaseView
 from src.models.project_review import InputRequired, ReviewRequired, ReviewTarget
+from src.services.capability_jobs import TERMINAL
 from src.services.qt_host_inventory import read_host_inventory
 from src.services.qt_controlled_extensions import EXTENSION_OPERATIONS, QtControlledExtensions
 from src.services.qt_project_wizard_service import QtProjectWizardService, WIZARD_COMMANDS, WIZARD_CREATION_COMMANDS
 from src.services.project_store import WizardCreateError
+from src.services.project_recycle import ProjectRecycle, move_to_recycle_bin, remove_recycled_project_references
 from src.services.qt_power_setup import OPERATIONS as POWER_SETUP_OPERATIONS
 from src.services.qt_workspace_chat import WORKSPACE_CHAT_OPERATIONS
 from src.services.qt_version_tasks import advance as advance_version_tasks
@@ -99,7 +102,7 @@ def _run_config_directory(context, record):
     if (record.get('project_id') != context.identity.project_id or not record.get('owner')
             or not isinstance(run_id, str) or not re.fullmatch('[0-9a-f]{32}', run_id)):
         return None
-    run = context.root / 'runs' / run_id
+    run = context.runs / run_id
     manifest = run / 'run.json'
     directory = run / 'Auto_power_on_off_tool/config'
     if (record.get('_path') == manifest and manifest.resolve() == manifest and manifest.is_file()
@@ -252,6 +255,7 @@ class QtWorkspaceAdapter:
         self._power_overviews = {}
         self._adapter_rename = None
         self._project_closes = {}
+        self._recycle_receipts = {}
         self._chat_management = queue.Queue(maxsize=self.MAX_PENDING)
         self._chat_close_sessions = {}
         self._close_receipts = {}
@@ -279,8 +283,9 @@ class QtWorkspaceAdapter:
     def submit(self, operation, *args, serial_input_receipt=None):
         if serial_input_receipt is not None and operation not in self.SERIAL_INPUT:
             raise ValueError('即时发送回执仅适用于串口输入')
-        if operation not in ('create', 'open', 'import_legacy', 'save', 'rename', 'duplicate', 'close', 'refresh', 'refresh_inventory', 'export_logs',
-                             'history_jobs', 'history_events', 'open_power_log', 'open_history_result', 'open_project_directory',
+        if operation not in ('create', 'open', 'import_legacy', 'migrate_project_layout', 'save', 'rename', 'duplicate', 'close', 'delete_project', 'refresh', 'refresh_inventory', 'export_logs',
+                             'history_jobs', 'history_events', 'history_power_batches', 'open_power_log',
+                             'open_history_result', 'open_history_result_directory', 'open_project_directory',
                              'single_power_options', 'tool_read', 'tool_import', 'tool_apply', 'tool_login', 'forget_recent', 'remote_scope_read', 'remote_scope_save',
                              'imported_connection_choices', 'imported_connection_select',
                              *WIZARD_COMMANDS,
@@ -771,7 +776,37 @@ class QtWorkspaceAdapter:
             else:
                 raise ValueError('项目草稿未保存，需要本机操作员明确保存或放弃')
 
-    def _close_project(self, context, choice):
+    def _prepare_project_recycle(self, context, directory, name, revision):
+        service = self._service
+        project = context.identity.project_id
+        execution = self._executions.get(project)
+        chat = self._ai_chats.get(project)
+        if self._closing.is_set() or self.update_close_requested or project in self._project_closes:
+            raise ValueError('工作区或项目正在关闭，未移入回收站')
+        if execution is not None and execution.editor_open:
+            raise ValueError('请先关闭本项目配置编辑器，再删除项目')
+        status = service.status.snapshot(context)
+        if status.active_task_count or (execution is not None and
+                (not execution.ready_to_close or execution.pending or execution.resume.pending
+                 or (execution.terminal and execution.terminal.tabs))):
+            raise ValueError('项目仍有任务、待确认操作或串口会话，请等待结束后再删除')
+        if status.unknown_task_count or service.resources.unknown_for(project):
+            raise ValueError('项目仍有待核实任务，请先核实原任务')
+        from src.services.power_worker_lifetime import guard_power_worker_review
+        guard_power_worker_review(context)
+        if ((chat is not None and (chat.maintenance_busy or chat.conversation.running or chat.conversation.executors))
+                or (self._archive_read is not None and self._archive_read[2] == project)
+                or any(owner is not None and owner.project_id == project
+                       for _, owner, _, _ in self._history_reads.values())
+                or (self._model_settings and self._model_settings.probe and self._model_settings.probe[1] is context)
+                or (self._platform_configuration and project in self._platform_configuration.trials)):
+            raise ValueError('项目有后台操作正在进行，请等待结束后再删除')
+        lease = service.projects.leases.get(project)
+        if lease is None or not lease.acquired:
+            raise ValueError('无法核实项目独占保护，未移入回收站')
+        return ProjectRecycle.prepare(service, context, directory, name, revision)
+
+    def _close_project(self, context, choice, *, recycle=None):
         project_id = context.identity.project_id
         controller = self._service.controllers.get(project_id)
         if controller is not None and controller is not self._ai_chats.get(project_id):
@@ -781,14 +816,20 @@ class QtWorkspaceAdapter:
             raise ValueError('请先关闭本项目配置编辑器，再关闭项目')
         if execution is not None and not execution.ready_to_close:
             raise ValueError('测试业务仍在安全收尾，项目未关闭')
-        self._settle_close_draft(context, choice)
+        if recycle is not None:
+            if not self._service.prepare_project_close(context, idle_only=True):
+                raise ValueError('项目远程请求仍在收尾，请等待结束后再删除')
+            if self._direct_platforms is not None and not self._direct_platforms.prepare_project_recycle(project_id):
+                raise ValueError('项目平台消息或审批仍在处理，请等待结束后再删除')
+        else:
+            self._settle_close_draft(context, choice)
         if execution is not None and execution.feishu_notifications.service is not None:
             if not execution.closing:
                 execution.begin_close()
             if execution.feishu_notifications.busy:
                 self._project_closes[project_id] = choice
                 return
-        if not self._service.prepare_project_close(context) or self._cancel_history(project_id):
+        if recycle is None and (not self._service.prepare_project_close(context) or self._cancel_history(project_id)):
             self._project_closes[project_id] = choice
             return
         self._material_report_cache.pop(project_id, None)
@@ -813,12 +854,38 @@ class QtWorkspaceAdapter:
             self._executions.pop(context.identity.project_id)
         if self._model_settings is not None:
             self._model_settings.close_project(context)
-        self._service.projects.close(context)
-        self._historical_pretests.pop(project_id, None)
-        self._power_overviews.pop(project_id, None)
-        with self.lock:
-            self._module_window_sizes.pop(project_id, None)
-            self._power_worker_checks.pop(project_id, None)
+        # Retain an extra reference to the project's OS lock while close releases its own.
+        lease = HostResourceLock(['project:' + project_id]) if recycle is not None else nullcontext()
+        with lease:
+            self._service.projects.close(context)
+            self._historical_pretests.pop(project_id, None)
+            self._power_overviews.pop(project_id, None)
+            with self.lock:
+                self._module_window_sizes.pop(project_id, None)
+                self._power_worker_checks.pop(project_id, None)
+            if recycle is not None:
+                return self._recycle_closed_project(recycle)
+
+    def _recycle_closed_project(self, target):
+        service = self._service
+        key = target.identity.project_id
+        try:
+            target.verify(service.projects)
+            self._emit(f'[删除项目] 请求 Windows 移入回收站：{target.root}')
+            move_to_recycle_bin(target.root)
+        except (OSError, ValueError) as error:
+            reason = str(error) if isinstance(error, ValueError) else '目录无法访问或已变化'
+            recovery = ('项目已关闭，可通过「打开项目…」重新打开原目录。' if target.root.is_dir() else
+                        '项目已关闭，请在 Windows 中核对原路径和回收站。')
+            raise ValueError(f'{reason}。{recovery}') from error
+        problems = remove_recycled_project_references(service, target)
+        if self.missing_projects.get(key) == str(target.root):
+            self.missing_projects.pop(key, None)
+        self._emit(f'[删除项目] 已移入回收站：{target.identity.name} · {target.root}')
+        warning = '未能保存' + '、'.join(problems) if problems else ''
+        if warning:
+            self._emit(f'[删除项目] {warning}：{target.root}', 'WARN')
+        return self._recent_projects(), warning
 
     def _refresh_monitor_models(self):
         for chat in self._ai_chats.values():
@@ -835,72 +902,33 @@ class QtWorkspaceAdapter:
             self._model_test_progress = ProjectCommandResult(request, 'ai_model_test_progress', project, payload=rows)
 
     def _other_active(self, identifier):
-        return [item for key, item in self._executions.items() if key != identifier and not item.idle]
+        return [item for key, item in tuple(self._executions.items()) if key != identifier and not item.idle]
 
     def _unverified_device_peer(self, others):
-        # A queued handoff or device job without an identifiable reservation is unsafe.
+        # Compare live jobs with their own published reservations. A waiting
+        # continuation will acquire its resources when it actually starts.
         resources = self._service.resources
         for peer in others:
+            reason = f'项目“{peer.context.identity.name}”任务资源待核实'
             if peer.capabilities is None:
-                return f'项目“{peer.context.identity.name}”任务资源待核实'
+                return reason
             jobs = peer.capabilities.jobs
             with jobs.lock:
-                live = [key for key, thread in jobs.threads.items() if thread.is_alive()]
+                live = [jobs._row(key) for key, thread in jobs.threads.items() if thread.is_alive()]
             if not resources.lock.acquire(blocking=False):
                 return '正在核对资源占用，请稍候'
             try:
-                if (peer.resume.has_waiting and not live or
-                        any(not resources.owners.get(key, (None, ()))[1] for key in live)):
-                    return f'项目“{peer.context.identity.name}”任务资源待核实，请等待收尾'
+                for job in live:
+                    if job['state'] in TERMINAL:
+                        continue  # Any resources still held are checked by their leases.
+                    expected = set(resources.keys(job['request']['resources']))
+                    project, held = resources.owners.get(job['job_id'], (None, ()))
+                    missing = expected.difference(held)
+                    if expected and (project != peer.context.identity.project_id or missing):
+                        return reason + '：' + '、'.join(sorted(missing or expected))
             finally:
                 resources.lock.release()
         return ''
-
-    def _pretest_peer_blocker(self, context):
-        others = self._other_active(context.identity.project_id)
-        for peer in others:
-            if not peer.has_only_power_tasks(include_continuous=True):
-                return f'项目“{peer.context.identity.name}”正在执行不可与预备测试并行的任务，请等待安全收尾'
-        if not self._parallel_test_allowed(context, 'aging.start', others):
-            return '无法核实预备测试与正在运行的老化项目使用独立样机和网卡，请核对项目的通道或样机标识'
-        return self._unverified_device_peer(others)
-
-    @staticmethod
-    def _parallel_test_allowed(context, operation, others):
-        if not others:
-            return True
-        if operation == 'power.qt_single':
-            return all(item.has_only_power_tasks(include_shared_power=True) for item in others)
-        if operation not in ('aging.start', 'aging.resume', 'service_aging.start'):
-            return False
-        if operation != 'service_aging.start' and all(item.has_only_power_tasks(include_shared_power=True) for item in others):
-            return True
-        if not all(item.has_only_power_tasks(include_continuous=True) for item in others):
-            return False
-        # Parallel mixed tests need a common physical lock for every active DUT.
-        from line_check_assistant.config_store import ChannelConfigStore
-        from line_check_assistant.network_ops import adapter_alias_from_display
-        from src.services.project_profile_store import active_project_duts, read_project_profile
-        by_channel = []
-        by_identity = []
-        for project in (context, *(item.context for item in others)):
-            directory = project.saved_root / 'Auto_power_on_off_tool/config'
-            profile = read_project_profile(directory)
-            if not profile:
-                return False
-            active = active_project_duts(profile, directory)
-            if not active:
-                return False
-            by_identity.append(all(dut['hardware_id'] for dut in active))
-            if profile.get('environment_channels'):
-                adapters = {int(row.section.rsplit('_', 1)[1]) for row in
-                            ChannelConfigStore(directory / 'network_card_ip.ini').load()
-                            if row.enabled and row.section.rsplit('_', 1)[1].isdecimal()
-                            and adapter_alias_from_display(row.adapter_alias or row.vlan_name)}
-                by_channel.append(all(dut['channel'] in adapters for dut in active))
-            else:
-                by_channel.append(False)
-        return all(by_channel) or all(by_identity)
 
     def _execution(self, context):
         from src.services.qt_execution_adapter import QtExecutionAdapter
@@ -911,8 +939,7 @@ class QtWorkspaceAdapter:
         if identifier not in self._executions:
             self._executions[identifier] = QtExecutionAdapter(self._service, context, self._record,
                 other_jobs_active=lambda: bool(self._other_active(identifier)),
-                other_power_blocked=lambda: not self._parallel_test_allowed(context, 'aging.resume', self._other_active(identifier)),
-                pretest_peer_blocker=lambda: self._pretest_peer_blocker(context),
+                peer_resource_blocker=lambda: self._unverified_device_peer(self._other_active(identifier)),
                 workspace_close_requested=self._closing.is_set, adapter_rename=self._adapter_rename)
             self._executions[identifier].feishu_notifications.set_auto_blocked(self._feishu_auto_blocked)
             if identifier not in self._tools:
@@ -967,16 +994,22 @@ class QtWorkspaceAdapter:
             except Exception as error:
                 future.set_exception(error)
 
-    def _guard_adapter_rename(self, editor):
+    def _guard_adapter_rename(self, editor, affected=(), keys=()):
         from src.models.capabilities import CapabilityError
-        if self._closing.is_set() or self._project_closes or self._service.maintenance.active:
+        project = editor.context.identity.project_id
+        affected = set(affected) | {project}
+        if self._closing.is_set() or affected.intersection(self._project_closes) or self._service.maintenance.active:
             raise CapabilityError('rename_unavailable', '工作区正在退出、关闭项目或维护，未改名')
-        if not self._service.idle or any(not execution.idle for execution in self._executions.values()):
-            raise CapabilityError('resource_busy', '仍有设备任务等待或运行，请等待收尾后再改名')
-        if any(execution.editor_open and execution.channel_editor is not editor for execution in self._executions.values()):
-            raise CapabilityError('editor_open', '请先关闭其他项目的配置窗口，并按提示处理未保存的输入')
-        if self._inventory_requests:
-            raise CapabilityError('inventory_pending', '网卡正在刷新，请等待刷新完成')
+        for identifier in affected:
+            execution = self._executions.get(identifier)
+            if identifier != project and execution is not None and execution.editor_open:
+                raise CapabilityError('editor_open', f'请先处理项目“{execution.context.identity.name}”的配置窗口')
+        if keys:
+            from src.services.line_check_resources import check_resource_conflicts
+            reason = self._unverified_device_peer(self._other_active(project))
+            if reason:
+                raise CapabilityError('inventory_pending', reason)
+            check_resource_conflicts(editor.context, self._service.resources, keys)
 
     def _publish_adapter_rename(self, adapters, old, new, guid):
         resources = self._service.resources
@@ -1081,8 +1114,16 @@ class QtWorkspaceAdapter:
         with self._service.status.lock:
             return dict(self._service.status.records.get(job, {}))
 
+    def _active_history_jobs(self, project_id):
+        execution = self._executions.get(project_id)
+        jobs = execution.capabilities.jobs if execution and execution.capabilities else None
+        if jobs is None:
+            return frozenset()
+        with jobs.lock:
+            return frozenset(jobs.controls)
+
     def _request_history(self, identifier, operation, args):
-        from src.services.qt_log_history import read_log_history
+        from src.services.qt_log_history import read_log_history, read_power_batches
         project_id, *options = args
         if self._closing.is_set() or project_id in self._project_closes:
             raise ValueError('项目或工作区正在关闭，已取消任务历史读取')
@@ -1158,8 +1199,12 @@ class QtWorkspaceAdapter:
             self._emit(f'[留存报告] 请求 #{identifier} · {context.identity.name} · 已受理')
             self._history_reads[identifier] = (operation, context.identity, cancel, future)
             return
-        self._emit('[任务历史] 开始读取：' + context.identity.name)
-        if operation in AGING_HISTORY:
+        title = '挂测历史' if operation == 'history_power_batches' else '任务历史'
+        self._emit(f'[{title}] 开始读取：{context.identity.name}')
+        if operation == 'history_power_batches':
+            future = self._history_reader.submit(read_power_batches, context, self._service.status, *options,
+                active_jobs=self._active_history_jobs(project_id), closing_event=cancel)
+        elif operation in AGING_HISTORY:
             from src.services.service_aging import ServiceAging
             service = ServiceAging(context)
             if operation == 'aging_history_runs':
@@ -1196,19 +1241,14 @@ class QtWorkspaceAdapter:
             error = ''
             page = None
             if cancel.is_set() and (operation not in ('aging_history_export', 'history_material_batch_summary',
-                                                       'history_material_report_save') or future.cancelled()):
-                error = '项目或工作区正在关闭，已取消任务历史读取'
+                                                       'history_material_report_save', 'migrate_project_layout') or future.cancelled()):
+                error = ('工作区正在关闭，已取消目录整理' if operation == 'migrate_project_layout' else
+                         '项目或工作区正在关闭，已取消任务历史读取')
             else:
                 try:
                     page = future.result()
                     if operation == 'history_jobs':
-                        execution = self._executions.get(project.project_id)
-                        jobs = execution.capabilities.jobs if execution and execution.capabilities else None
-                        if jobs is not None:
-                            with jobs.lock:
-                                active = set(jobs.controls)
-                        else:
-                            active = set()
+                        active = self._active_history_jobs(project.project_id)
                         page = replace(page, entries=tuple(
                             replace(row, state='unknown') if row.state in ('running', 'queued', 'stop_requested')
                             and row.job_id not in active else row for row in page.entries))
@@ -1217,11 +1257,14 @@ class QtWorkspaceAdapter:
                 except ValueError as problem:
                     error = str(problem)
                 except Exception:
-                    error = ('保存报告失败，请核对项目存储目录后重试' if operation == 'history_material_report_save' else
+                    error = ('目录整理未完成，请核对项目目录后重试' if operation == 'migrate_project_layout' else
+                             '保存报告失败，请核对项目存储目录后重试' if operation == 'history_material_report_save' else
                              '项目历史暂时无法读取，请核对数据库后重试')
-            if operation in ('channel_evidence', 'platform_peer_check', 'platform_notification_network_open'):
+            if operation in ('channel_evidence', 'platform_peer_check', 'platform_notification_network_open', 'migrate_project_layout'):
                 if operation == 'platform_peer_check' and error:
                     self._emit('[项目路由] ' + error, 'WARN')
+                if operation == 'migrate_project_layout' and error:
+                    self._emit('[项目目录整理] ' + error, 'WARN')
                 self.results.put_nowait(ProjectCommandResult(identifier, operation, project.project_id if project else '', error, page))
                 continue
             if operation == 'history_material_summary':
@@ -1255,13 +1298,14 @@ class QtWorkspaceAdapter:
                 self._emit(f'[留存报告] 请求 #{identifier} · {project.name} · {detail}', 'WARN' if error else 'INFO')
                 self.results.put_nowait(ProjectCommandResult(identifier, operation, project.project_id, error, page))
                 continue
+            title = '挂测历史' if operation == 'history_power_batches' else '任务历史'
             if error:
-                self._emit(f'[任务历史] {project.name}：{error}', 'WARN')
+                self._emit(f'[{title}] {project.name}：{error}', 'WARN')
             elif operation in AGING_HISTORY:
                 count = page if operation == 'aging_history_export' else len(page['rows'])
                 self._emit(f'[业务老化历史] {project.name} · {operation} 完成，共 {count} 条')
             else:
-                self._emit(f'[任务历史] 已读取 {len(page.entries)} 条：{project.name}')
+                self._emit(f'[{title}] 已读取 {len(page.entries)} 条：{project.name}')
             self.results.put_nowait(ProjectCommandResult(identifier, operation, project.project_id, error, page))
 
     def _cache_material_report(self, identifier, project_id, summary):
@@ -1307,6 +1351,7 @@ class QtWorkspaceAdapter:
             from src.services.qt_power_logs import history_result_files
             context = replace(self._context(project_id))
             job, = options
+            self._emit(f'[批次结果] 开始核对结果文件：{context.identity.name} · {job}')
             read = partial(history_result_files, context, job, self._history_result_record(job))
         elif operation == 'channel_history':
             from src.services.qt_log_history import read_channel_history
@@ -1363,6 +1408,9 @@ class QtWorkspaceAdapter:
                 self._emit('[运行记录] ' + error, 'WARN')
             else:
                 self._emit(f'[运行记录] 已读取 {len(payload.entries)} 条旧工作台记录 · {project_id}')
+        if operation == 'history_result_files':
+            detail = error or f'已核对 {len(payload)} 份结果文件'
+            self._emit('[批次结果] ' + detail, 'WARN' if error else 'INFO')
         self.results.put_nowait(ProjectCommandResult(identifier, operation, project_id, error, payload))
 
     def _platform_settings(self):
@@ -1592,21 +1640,30 @@ class QtWorkspaceAdapter:
             return message
         if operation == 'open_power_log':
             return self._execution(context).open_power_log(*args[1:])
-        if operation == 'open_history_result':
-            from src.services.qt_power_logs import open_history_result_file
-            job, path = args[1:]
+        if operation in ('open_history_result', 'open_history_result_directory'):
+            from src.services.qt_power_logs import open_history_result_directory, open_history_result_file
+            job, *selection = args[1:]
+            self._emit(f'[批次结果] 核对所选批次：{context.identity.name} · {job}')
             try:
-                if self._closing.is_set():
-                    raise ValueError('工作区正在关闭，未打开结果文件')
-                channel = open_history_result_file(context, job, self._history_result_record(job), path)
+                if self._closing.is_set() or args[0] in self._project_closes:
+                    raise ValueError('项目或工作区正在关闭，未打开批次结果')
+                record = self._history_result_record(job)
+                channel = None
+                if operation == 'open_history_result_directory':
+                    path = open_history_result_directory(context, job, record)
+                    detail = f'已请求 Windows 打开批次结果目录：{path}'
+                else:
+                    path, = selection
+                    channel = open_history_result_file(context, job, record, path)
+                    detail = f'已打开 {dut_label(channel)} 的批次文件'
             except (OSError, ValueError) as error:
                 detail = str(error) if isinstance(error, ValueError) else '批次文件无法读取，请核对归档位置'
                 self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'WARN', context.identity.project_id,
                                      context.identity.name, '[批次结果] ' + detail, job))
                 raise ValueError(detail) from error
-            detail = f'已打开 {dut_label(channel)} 的批次文件'
+            message = detail if channel is None else f'{detail}：{path.name}'
             self._record(LogView(datetime.now().strftime('%H:%M:%S'), 'INFO', context.identity.project_id,
-                                 context.identity.name, f'[批次结果] {detail}：{path.name}', job, channel))
+                                 context.identity.name, '[批次结果] ' + message, job, channel))
             return detail
         if operation == 'job_stop_active':
             return self._execution(context).job_control.stop_active(args[1])
@@ -1617,34 +1674,15 @@ class QtWorkspaceAdapter:
             execution = self._execution(context)
             if execution.closing or self._closing.is_set():
                 raise ValueError('工作区正在退出，升级操作未执行')
-            needs_peer_admission = operation in ('upgrade_preview', 'upgrade_execute') or (
-                operation == 'upgrade_save' and execution.independent)
-            if needs_peer_admission and any(
-                    not item.has_only_power_tasks(include_shared_power=True) for item in self._other_active(context.identity.project_id)):
-                raise ValueError('当前Qt阶段仅准入一个设备任务，请等待其它项目收尾')
             return execution.upgrade_command(operation[len('upgrade_'):], args[1])
         if operation.startswith('parameter_'):
-            needs_peer_admission = operation in ('parameter_preview', 'parameter_execute') or (
-                args[0] in self._tools and operation in ('parameter_save', 'parameter_select_table'))
-            if needs_peer_admission and self._other_active(context.identity.project_id):
-                from src.models.capabilities import CapabilityError
-                raise CapabilityError('resource_busy', '其它项目仍在执行设备任务，请等待收尾')
             return self._execution(context).parameter_command(operation[len('parameter_'):], args[1])
         if operation.startswith('onu_'):
-            needs_peer_admission = operation in ('onu_preview', 'onu_execute', 'onu_prepare_registration',
-                'onu_register', 'onu_prepare_delete', 'onu_delete', 'onu_prepare_cleanup') or (
-                args[0] in self._tools and operation in ('onu_save_profile', 'onu_save_business'))
-            if needs_peer_admission and self._other_active(context.identity.project_id):
-                from src.models.capabilities import CapabilityError
-                raise CapabilityError('resource_busy', '其它项目仍在执行设备任务，请等待收尾')
             return self._execution(context).onu_command(operation[len('onu_'):], args[1])
         if operation.startswith('dut_'):
             execution = self._execution(context)
             if execution.closing or self._closing.is_set():
                 raise ValueError('工作区正在退出，DUT操作未执行')
-            if operation in ('dut_preview', 'dut_execute') and any(key != context.identity.project_id and not item.idle
-                    for key, item in self._executions.items()):
-                raise ValueError('当前Qt阶段仅准入一个设备任务，请等待其它项目收尾')
             payload = execution.dut_command(operation[len('dut_'):], args[1] if len(args) > 1 else {})
             if operation == 'dut_show':
                 payload.update(read_dut_window_state(context))
@@ -1669,18 +1707,6 @@ class QtWorkspaceAdapter:
             if execution.closing:
                 raise ValueError('项目正在收尾，配置操作未执行')
             return execution.configuration_command(operation[len('configuration_'):], args[1] if len(args) > 1 else {})
-        if operation in ('prepare_execution', 'confirm_execution'):
-            others = self._other_active(context.identity.project_id)
-            if others:
-                from src.models.capabilities import CapabilityError
-                kind = args[1] if operation == 'prepare_execution' else self._execution(context).pending_operation(args[1])
-                if kind == 'network.line_check':
-                    reason = self._unverified_device_peer(others)
-                    if reason:
-                        raise ReviewRequired('qt_parallel_pending', reason, 'project', 'task')
-                elif not self._parallel_test_allowed(context, kind, others):
-                    raise ReviewRequired('qt_parallel_pending', '其它项目有设备任务正在执行，请等待收尾后再启动此操作',
-                                         'project', 'task', project_id=others[0].context.identity.project_id)
         if operation == 'pipeline_status':
             return self._execution(context).pipeline_status()
         if operation == 'single_power_options':
@@ -2018,14 +2044,7 @@ class QtWorkspaceAdapter:
                 if not reason:
                     reason = line_check_blocker(context, saved_channels, self._service.resources.aliases,
                                                 self._device_leases.entries)
-                project = replace(project, line_check_blocker=reason,
-                                  parallel_line_check_available=bool(others and not reason))
-            if others:
-                start = 'service_aging.start' if project.project_type == 'service_aging' else 'aging.start'
-                project = replace(project, can_start=False, other_project_busy=True,
-                    parallel_power_available=project.can_start and self._parallel_test_allowed(context, start, others),
-                    parallel_single_power_available=project.can_start and project.project_type != 'service_aging'
-                    and self._parallel_test_allowed(context, 'power.qt_single', others))
+                project = replace(project, line_check_blocker=reason)
             rows.append(project)
         return rows
 
@@ -2094,19 +2113,38 @@ class QtWorkspaceAdapter:
             if execution is None or execution.ready_to_close:
                 self._project_closes.pop(identifier)
                 error_text = ''
+                recycling = self._recycle_receipts.get(identifier)
+                payload = None
                 try:
-                    self._close_project(self._context(identifier), choice)
+                    context = self._context(identifier)
+                    payload = self._close_project(context, choice, recycle=recycling[1] if recycling else None)
                     if identifier in self._project_closes:
                         continue
                     self._publish()
                 except Exception as error:
-                    error_text = type(error).__name__ + '：项目未关闭，请核对草稿和收尾状态'
-                    self._emit(error_text, 'ERROR')
+                    if recycling:
+                        error_text = self._project_recycle_error(identifier, error)
+                    else:
+                        error_text = type(error).__name__ + '：项目未关闭，请核对草稿和收尾状态'
+                        self._emit(error_text, 'ERROR')
+                if recycling:
+                    request, _ = self._recycle_receipts.pop(identifier)
+                    self.results.put_nowait(ProjectCommandResult(request, 'delete_project', identifier, error_text, payload))
                 receipts = self._close_receipts.pop(identifier, ())
                 if receipts and not error_text:
                     self._emit('[Qt项目管理] 项目关闭完成：' + identifier)
                 for request in receipts:
                     self.results.put_nowait(ProjectCommandResult(request, 'close', identifier, error_text))
+
+    def _project_recycle_error(self, project_id, error):
+        from src.models.capabilities import CapabilityError
+
+        detail = (str(error) if isinstance(error, (ValueError, CapabilityError)) else
+                  '无法完成项目删除，请核对原目录和执行日志')
+        self._emit('[删除项目] 未完成：' + detail, 'WARN')
+        if project_id not in self._service.projects.opened:
+            self._publish()
+        return detail
 
     def _worker(self):
         try:
@@ -2230,6 +2268,8 @@ class QtWorkspaceAdapter:
                     project_id = args[0]
                 previous_ids = set(self._service.projects.opened)
                 try:
+                    if args and isinstance(args[0], str) and args[0] in self._recycle_receipts:
+                        raise ValueError('项目正在为移入回收站收尾，请等待操作结果')
                     if operation in ('channel_evidence', 'history_material_summary', 'history_material_batch_summary',
                                      'history_material_report_save', 'history_material_reports'):
                         project_id = args[0]
@@ -2248,6 +2288,14 @@ class QtWorkspaceAdapter:
                             self._emit(f'[留存报告] 请求 #{identifier} · 未受理', 'WARN')
                         continue
                     self._flush_window_placements()
+                    if operation == 'migrate_project_layout':
+                        from src.services.project_layout_migration import migrate_project_layout
+                        if self._closing.is_set():
+                            raise ValueError('工作区正在关闭，已取消目录整理')
+                        future = self._history_reader.submit(migrate_project_layout, self._service.projects, args[0])
+                        self._history_reads[identifier] = (operation, None, threading.Event(), future)
+                        deferred = True
+                        continue
                     if operation in FEISHU_REPAIR_OPERATIONS:
                         self._change_feishu_repair(operation)
                         continue
@@ -2333,15 +2381,27 @@ class QtWorkspaceAdapter:
                         self._request_inventory(identifier, operation, args)
                         deferred = True
                         continue
-                    if operation in ('history_jobs', 'history_events') or operation in AGING_HISTORY:
+                    if operation in ('history_jobs', 'history_events', 'history_power_batches') or operation in AGING_HISTORY:
                         project_id = args[0]
                         self._request_history(identifier, operation, args)
                         deferred = True
                         continue
-                    if operation in ('open_power_log', 'open_history_result',
+                    if operation in ('open_power_log', 'open_history_result', 'open_history_result_directory',
                                      'open_project_directory', 'remote_scope_read', 'remote_scope_save'):
                         project_id = args[0] if args and operation != 'remote_scope_save' else ''
                         payload = self._execute(operation, args)
+                        continue
+                    if operation == 'delete_project':
+                        project_id, directory, name, revision = args
+                        context = self._context(project_id)
+                        self._emit(f'[删除项目] 开始核对：{name} · {directory}')
+                        target = self._prepare_project_recycle(context, directory, name, revision)
+                        payload = self._close_project(context, '', recycle=target)
+                        if project_id in self._project_closes:
+                            self._recycle_receipts[project_id] = (identifier, target)
+                            deferred = True
+                        else:
+                            self._publish()
                         continue
                     if operation not in ('refresh', 'configuration_checkpoint', 'serial_poll', 'dut_poll', 'upgrade_poll', 'upgrade_logs', 'parameter_poll', 'parameter_logs', 'onu_poll'):
                         self._emit('[Qt项目管理] 开始项目操作：' + operation)
@@ -2389,6 +2449,9 @@ class QtWorkspaceAdapter:
                 except Exception as error:
                     if not project_id and args and isinstance(args[0], str) and args[0] in previous_ids:
                         project_id = args[0]
+                    if operation == 'delete_project':
+                        error_text = self._project_recycle_error(project_id, error)
+                        continue
                     input_required = isinstance(error, InputRequired) or getattr(error, 'code', '') in (
                         'invalid_parameters', 'invalid_target', 'configuration_incomplete', 'invalid_output'
                     ) or isinstance(error, WizardCreateError) and error.review is not None

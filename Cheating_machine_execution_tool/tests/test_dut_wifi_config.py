@@ -176,10 +176,124 @@ class _TransientRadioListClient(_FakeWifiClient):
         return super().bbfdm_get(session, path, optional)
 
 
+class _WidthSensitiveWifiClient(_FakeWifiClient):
+    """Check each RF write against the settings in effect before that field is processed."""
+
+    def call(self, session, service, method, payload):
+        for item in payload["paths"]:
+            radio = self.radios.get(item["addr"], {})
+            table = radio.get("X_SDMC_ChanBWMap")
+            if table is None:
+                continue
+            channel = radio["X_SDMC_ChannelEnabled"]
+            width = radio["OperatingChannelBandwidth"]
+            for key, value in item["obj_path"].items():
+                if key == "X_SDMC_ChannelEnabled":
+                    channel = value
+                elif key == "OperatingChannelBandwidth":
+                    width = value
+                if channel not in tuple(map(str, table.get(width, ()))):
+                    self.calls.append(("call", session, service, method, payload))
+                    return [0, {"results": []}]
+        return super().call(session, service, method, payload)
+
+
 class DutWifiConfigTests(unittest.TestCase):
     @staticmethod
     def _writes(client):
         return [item for c in client.calls if c[0] == "call" for item in c[4]["paths"]]
+
+    def test_combined_width_and_channel_on_all_bands_wait_for_width_before_channel(self):
+        fields = frozenset({"channel", "channel_bandwidth"})
+        cases = (
+            ("2.4G", "31", "20/40MHz", "20MHz", "1", "11"),
+            ("5G", "32", "160MHz", "80MHz", "36", "153"),
+            ("6G", "33", "160MHz", "80MHz", "5", "53"),
+        )
+        for band, radio_id, old_width, width, common_channel, channel in cases:
+            with self.subTest(band=band):
+                client = _WidthSensitiveWifiClient()
+                path = f"Device.WiFi.Radio.{radio_id}."
+                client.radios[path].update(
+                    X_SDMC_ChannelsSupported=f"auto,{common_channel},{channel}",
+                    X_SDMC_ChanBWMap={old_width: ["auto", common_channel], width: ["auto", common_channel, channel]},
+                )
+                settings = DutWifiSettings(band=band, channel=channel, channel_bandwidth=width)
+                delays = []
+                actual = configure_wifi(client, "session", settings, write_fields=fields, sleep_fn=delays.append)
+                self.assertEqual(self._writes(client), [
+                    {"addr": path, "obj_path": {"OperatingChannelBandwidth": width}},
+                    {"addr": path, "obj_path": {"X_SDMC_ChannelEnabled": channel}},
+                ])
+                first, second = [index for index, call in enumerate(client.calls) if call[0] == "call"]
+                self.assertTrue(any(call[0] == "get" and call[2] == path for call in client.calls[first + 1:second]))
+                self.assertEqual((actual.channel, actual.channel_bandwidth), (channel, width))
+                self.assertEqual(delays, [WIFI_APPLY_SETTLE_SECONDS])
+
+    def test_reverse_width_change_uses_compatible_channel_first_and_blocks_when_neither_order_works(self):
+        fields = frozenset({"channel", "channel_bandwidth"})
+        for target_channel in ("36", "48"):
+            with self.subTest(target_channel=target_channel):
+                client = _WidthSensitiveWifiClient()
+                path = "Device.WiFi.Radio.32."
+                client.radios[path].update(
+                    X_SDMC_ChannelEnabled="153", OperatingChannelBandwidth="80MHz",
+                    X_SDMC_ChannelsSupported="auto,36,48,153",
+                    X_SDMC_ChanBWMap={"80MHz": ["auto", 36, 153], "160MHz": ["auto", 36, 48]},
+                )
+                settings = DutWifiSettings(band="5G", channel=target_channel, channel_bandwidth="160MHz")
+                if target_channel == "36":
+                    actual = configure_wifi(client, "session", settings, write_fields=fields, sleep_fn=lambda _: None)
+                    self.assertEqual((actual.channel, actual.channel_bandwidth), ("36", "160MHz"))
+                    self.assertEqual(self._writes(client), [
+                        {"addr": path, "obj_path": {"X_SDMC_ChannelEnabled": "36"}},
+                        {"addr": path, "obj_path": {"OperatingChannelBandwidth": "160MHz"}},
+                    ])
+                else:
+                    with self.assertRaisesRegex(UbusError, "本台未下发配置.*过渡信道"):
+                        apply_wifi_config(client, "session", settings, write_fields=fields)
+                    self.assertFalse(self._writes(client))
+
+    def test_channel_waits_for_reported_width_and_keeps_unsent_fields_on_timeout_or_stop(self):
+        class PendingBandwidth(_FakeWifiClient):
+            def call(self, session, service, method, payload):
+                radio = self.radios["Device.WiFi.Radio.32."]
+                previous_width = radio["OperatingChannelBandwidth"]
+                response = super().call(session, service, method, payload)
+                radio["OperatingChannelBandwidth"] = previous_width
+                return response
+
+        fields = frozenset({"channel", "channel_bandwidth", "ssid"})
+        settings = DutWifiSettings(band="5G", channel="40", channel_bandwidth="80MHz", ssid="Pending")
+        for outcome in ("success", "timeout", "stop"):
+            with self.subTest(outcome=outcome):
+                client = PendingBandwidth()
+                delays = []
+                logs = []
+
+                def sleep(seconds):
+                    delays.append(seconds)
+                    if outcome == "success" and seconds == 1:
+                        client.radios["Device.WiFi.Radio.32."]["OperatingChannelBandwidth"] = "80MHz"
+
+                def configure():
+                    return configure_wifi(
+                        client, "session", settings, write_fields=fields, sleep_fn=sleep, on_log=logs.append,
+                        stop_requested=lambda: outcome == "stop" and bool(delays),
+                    )
+
+                if outcome == "success":
+                    self.assertEqual(configure().channel, "40")
+                    self.assertEqual(delays, [1, WIFI_APPLY_SETTLE_SECONDS])
+                    self.assertTrue(any("第一阶段回读确认" in log for log in logs))
+                else:
+                    error = InterruptedError if outcome == "stop" else UbusError
+                    with self.assertRaisesRegex(error, "可能已部分变更，第二阶段未下发"):
+                        configure()
+                    self.assertEqual(len(self._writes(client)), 1)
+                    self.assertEqual(client.ssids["Device.WiFi.SSID.12."]["SSID"], "Old_5G")
+                    self.assertGreaterEqual(len(delays), 1)
+                    self.assertLessEqual(sum(delays), 60)
 
     def test_unknown_switches_and_masked_keys_do_not_become_editor_values(self):
         for band, suffix in (("2.4G", 1), ("5G", 2), ("6G", 3)):
@@ -518,13 +632,17 @@ class DutWifiConfigTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertEqual(client.dual, "1,0")
         writes = [c for c in client.calls if c[0] == "call"]
-        self.assertEqual(len(writes), 1)
-        self.assertEqual([item["addr"] for item in writes[0][4]["paths"]], [
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(writes[0][4]["paths"], [{
+            "addr": "Device.WiFi.Radio.33.",
+            "obj_path": {"X_SDMC_OperatingStandards": "ax,be", "OperatingChannelBandwidth": "320MHz"},
+        }])
+        self.assertEqual([item["addr"] for item in writes[1][4]["paths"]], [
             "Device.WiFi.SSID.13.", "Device.WiFi.AccessPoint.23.",
             "Device.WiFi.AccessPoint.23.Security.", "Device.WiFi.Radio.33.",
         ])
         reads = [c[2] for c in client.calls if c[0] == "get"]
-        self.assertEqual(reads.count("Device.WiFi.X_SDMC_Mapping_6G"), 2)
+        self.assertEqual(reads.count("Device.WiFi.X_SDMC_Mapping_6G"), 3)
         self.assertFalse(any("DualBand" in path or "Mapping_2G" in path or "Mapping_5G" in path
                              for path in reads))
 
@@ -940,10 +1058,16 @@ class DutWifiConfigTests(unittest.TestCase):
         self.assertEqual(actual.peer_radio.channel, "44")
         self.assertEqual(delays, [WIFI_APPLY_SETTLE_SECONDS])
         self.assertFalse(any(call[2].endswith("Mapping_6G") for call in client.calls))
-        set_payload = next(call[4] for call in client.calls if call[0] == "call")
+        by_radio = {item["addr"]: item["obj_path"] for item in next(
+            call[4]["paths"] for call in client.calls if call[0] == "call"
+        )}
+        self.assertEqual(by_radio, {
+            "Device.WiFi.Radio.31.": {"X_SDMC_OperatingStandards": "b,g,n,ax", "OperatingChannelBandwidth": "40MHz"},
+            "Device.WiFi.Radio.32.": {"X_SDMC_OperatingStandards": "a,n,ac,ax", "OperatingChannelBandwidth": "80MHz"},
+        })
         self.assertIn(
             "Device.WiFi.AccessPoint.22.Security.",
-            [item["addr"] for item in set_payload["paths"]],
+            [item["addr"] for item in self._writes(client)],
         )
 
     def test_apply_and_verify_can_share_one_batch_settle_wait(self) -> None:
@@ -998,9 +1122,8 @@ class DutWifiConfigTests(unittest.TestCase):
 
         configure_wifi(client, "session", settings, sleep_fn=lambda _seconds: None)
 
-        set_payload = next(call[4] for call in client.calls if call[0] == "call")
         security_items = [
-            item for item in set_payload["paths"] if item["addr"].endswith("Security.")
+            item for item in self._writes(client) if item["addr"].endswith("Security.")
         ]
         self.assertEqual(security_items[0]["obj_path"], {"ModeEnabled": "None"})
 

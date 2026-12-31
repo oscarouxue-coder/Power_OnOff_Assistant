@@ -1,4 +1,5 @@
 """Direct platform project ownership for the Qt workspace."""
+from contextlib import ExitStack
 import os
 
 from src.services.dingtalk_remote_service import DingTalkRemoteService
@@ -169,6 +170,21 @@ class QtDirectPlatforms:
                     except (RuntimeError, ValueError) as error:
                         runtime.status('未连接：' + type(error).__name__)
                         self.workspace.emit('[' + kind + '接入] 直连启动失败，凭据省略')
+
+    def prepare_project_recycle(self, project_id):
+        runtimes = [runtime for (key, _), (_, runtime) in self.active.items()
+                    if key == project_id and not runtime.stop_event.is_set()]
+        with ExitStack() as stack:
+            for runtime in runtimes:
+                stack.enter_context(runtime.lock)
+            for runtime in runtimes:
+                if (runtime.mailbox.has_pending() or runtime.outbox.unfinished_tasks
+                        or (getattr(runtime, 'reaction_outbox', None) and runtime.reaction_outbox.unfinished_tasks)
+                        or runtime.tokens):
+                    return False
+            for runtime in runtimes:
+                runtime.begin_close()
+        return True
 
     def close_project(self, project_id=None):
         pending = False

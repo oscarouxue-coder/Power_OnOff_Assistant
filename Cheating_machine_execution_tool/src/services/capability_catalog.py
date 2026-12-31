@@ -175,6 +175,8 @@ def business_catalog():
         if identifier in ('dut.wifi6_query', 'dut.wifi6_config'):
             result[-1].update(gui_file='src/ui/qt/dut_configuration_dialog.py',
                               tests=['test_capability_devices.py', 'test_qt_dut_wifi.py', 'qt_workbench_probe.py'])
+        if identifier in ('dut.wifi2_config', 'dut.wifi5_config'):
+            result[-1]['tests'].extend(('test_qt_dut_wifi.py', 'qt_workbench_probe.py'))
         if identifier == 'updates.activate':
             result[-1].update(gui_file='src/ui/qt/app_update_dialog.py', tests=['test_portable_update.py', 'qt_workbench_probe.py'],
                               reason='切换正在使用的程序并重启工作台，须由本机操作员在空闲时明确发起')
@@ -352,4 +354,14 @@ def business_catalog():
         resources=['project', 'configuration'], risk='read', capability_id='project.configuration.read',
         status='connected', reason='按项目 ID、类型及版本读取已保存配置、磁盘草稿或运行快照，直连读取受远程项目范围限制。',
         tests=['test_qt_workspace_adapter.py']))
+    result.append(dict(feature_id='projects.layout_migration', name='整理已关闭的旧项目目录',
+        gui_file='src/ui/qt/workspace_controller.py', gui_entry='migrate_project_layout', service='migrate_project_layout',
+        resources=['project', 'configuration', 'run'], risk='manual', capability_id='local_confirmation',
+        status='manual_control', reason='本机选择项目清单并确认后取得独占保护，整理或恢复项目内的目录。模型和远程入口不移动原始项目数据。',
+        tests=['test_project_layout_migration.py', 'test_qt_workspace_adapter.py', 'qt_workbench_probe.py']))
+    result.append(dict(feature_id='projects.recycle', name='将当前项目移入回收站',
+        gui_file='src/ui/qt/workspace_controller.py', gui_entry='delete_project', service='ProjectRecycle / QtWorkspaceAdapter',
+        resources=['project', 'configuration', 'run'], risk='manual', capability_id='local_confirmation',
+        status='manual_control', reason='本机操作员在项目菜单核对项目和完整路径并确认后，才可移动整个项目目录。',
+        tests=['test_qt_workspace_adapter.py', 'qt_workbench_probe.py']))
     return result

@@ -13,6 +13,8 @@ class ManagementClient(_FakeClient):
         super().__init__()
         self.harness = harness
         self.management_values = dict(harness.reported_fields)
+        self.voice_values = {'Enable': '1', 'RegisterURI': '1002', 'AuthUserName': 'fixture-voice',
+                             'X_SDMC_AuthPassword': 'fixture-quoted-voice"\\secret'}
         self.closed = False
 
     def login(self, *_):
@@ -23,6 +25,12 @@ class ManagementClient(_FakeClient):
 
     def close(self):
         self.closed = True
+
+    def bbfdm_set(self, session, path, values, optional=None):
+        result = super().bbfdm_set(session, path, values, optional)
+        if '.SIP.Client.' in path:
+            self.voice_values.update(values)
+        return result
 
     def bbfdm_get(self, session, path, optional=None):
         if path == MANAGEMENT_SERVER_PATH:
@@ -43,8 +51,10 @@ class ManagementClient(_FakeClient):
         if path.endswith('Capabilities.Codecs.'):
             return [0, {'Codecs': [{'Codec': 'G.729'}]}]
         if '.SIP.Client.' in path and '.X_SDMC_Codec.' not in path:
-            return [0, {'Enable': '1', 'RegisterURI': '1002', 'AuthUserName': 'fixture-voice',
-                        'X_SDMC_AuthPassword': 'fixture-quoted-voice"\\secret'}]
+            values = dict(self.voice_values)
+            if values['AuthUserName'] in self.harness.voice_mismatches:
+                values['AuthUserName'] = 'different-readback'
+            return [0, values]
         if '.X_SDMC_Codec.' in path:
             return [0, {'Codec': 'G.729'}]
         return [0, {}]
@@ -54,6 +64,7 @@ class ManagementHarness(DutHarness):
     def __init__(self):
         super().__init__()
         self.clients = []
+        self.voice_mismatches = set()
         self.reported_fields = {'URL': 'http://acs.example.test/acs', 'Password': 'fixture-acs-query-private',
                                 'ConnectionRequestPassword': 'fixture-request-query-private'}
         self.release_inform = threading.Event()

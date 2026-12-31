@@ -85,6 +85,38 @@ enable = 0
     return tuple(AdapterIdentity(c.adapter_alias, 'fixture-guid-' + c.section, 'Up') for c in channels)
 
 
+def configure_property_pretest(workspace, context, *, captured=(1,), templates=('lan_mac',)):
+    from src.models.property_consistency import FILE_NAME, defaults, template_item
+    from src.services.project_profile_store import write_project_profile
+    from src.services.project_store import atomic_json
+    from src.services.property_consistency_history import PropertyHistory, timestamp
+    from src.services.property_consistency_run import baseline_scope, pretest_pairs
+
+    channels = [channel for channel in ChannelConfigStore(context.config_dir / 'network_card_ip.ini').load()
+                if channel.enabled]
+    write_project_profile(context.config_dir, dict(test_type='power_cycle', type_config={'target_cycles': 100},
+        duts=[dict(label=f"DUT{int(channel.section.rsplit('_', 1)[1]):02d}",
+                   channel=int(channel.section.rsplit('_', 1)[1])) for channel in channels]))
+    settings = defaults(include_templates=False)
+    settings.update(enabled=True, ubus_credentials={'username': 'saved-user', 'password': 'saved-secret'},
+        items=[dict(template_item(template), enabled=True, baseline_source='pretest_capture', history_run='saved-batch')
+               for template in templates])
+    atomic_json(context.config_dir / FILE_NAME, settings)
+    workspace.projects.save(context)
+    history = PropertyHistory(context.identity.project_id, context.history)
+    rows = []
+    fixture_values = {'lan_mac': '02:01:02:03:04:05', 'software_version': '1.2.3'}
+    for target, item, channel in pretest_pairs(context.config_dir, captured, current_rules=True)[1]:
+        scope = baseline_scope(context.identity.project_id, target, item, channel)
+        protected = history._protected(fixture_values[item['template']], item, scope)
+        rows.append(dict(dut_id=target['dut_id'], dut=target['label'], item_id=item['id'], label=item['label'],
+                         scope=scope, protected=protected, actual=protected['display'], state='BASELINE_CAPTURED',
+                         reason='', finished_at=timestamp(1700000000), comparison=item['comparison']))
+    if rows:
+        history.save_capture('saved-batch', rows)
+    return settings, history
+
+
 @contextmanager
 def mock_power_interfaces(*projects):
     from unittest.mock import patch
@@ -101,8 +133,15 @@ def mock_power_interfaces(*projects):
                 interfaces.append(dict(name=alias, guid=guid, up=True, index=len(interfaces) + 1,
                                        addresses=[(channel.network_card_ip, 24)]))
     with patch('src.core.network_adapter.read_adapter_identities', return_value=identities), \
-            patch('src.services.physical_resource_guards.adapters_ipv4', return_value=interfaces):
+            patch('src.services.physical_resource_guards.adapters_ipv4', return_value=interfaces), \
+            patch('src.services.line_check_resources.adapters_ipv4', return_value=interfaces):
         yield
+
+
+def fixture_ipv4(identities):
+    return [dict(name=item.alias, guid=item.interface_guid, index=index, up=True,
+                 addresses=[(f'192.0.2.{int(item.alias[4:]) - 100}', 24)])
+            for index, item in enumerate(identities, 1)]
 
 
 def save_push_project_name(workspace, context, name='已保存试发项目'):

@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from src.core.serial_transport import SerialSessionManager
 from src.models.capabilities import CapabilityAuthority, CapabilityError
+from src.models.project import ProjectContext, ProjectIdentity
 from src.models.serial_models import SerialEvent, SerialSettings
 from src.services.ai_debug_service import DiagnosticToolExecutor
 from src.services.ai_serial_client import AiSerialClient
@@ -35,8 +36,7 @@ class QtSerialTerminalTests(unittest.TestCase):
         self.logs = []
         self.service = SimpleNamespace(manager=self.manager, registry=CapabilityRegistry(),
             snapshot=lambda: dict(channels=self.channels), emit=self.logs.append)
-        self.context = SimpleNamespace(root=self.root,
-            identity=SimpleNamespace(project_id='fixture-project-id', name='串口测试项目'))
+        self.context = ProjectContext(self.root, ProjectIdentity('fixture-project-id', '串口测试项目', 'fixture'), self.root)
         self.terminal = QtSerialTerminal(self.service, self.context)
         self.authority = CapabilityAuthority('operator', 'session', 'request', (), source='gui', approved=True)
         self.snapshot = self.call('show', {})

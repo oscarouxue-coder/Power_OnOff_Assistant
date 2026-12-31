@@ -22,7 +22,7 @@ LEGACY_GEOMETRY = re.compile(r'(\d{1,6})x(\d{1,6})([+-]\d{1,6})([+-]\d{1,6})')
 
 
 def _path(context, filename):
-    path = context.root / 'ui' / filename
+    path = context.ui / filename
     if path.resolve() != path:
         raise ValueError('窗口状态文件不能重定向到项目目录之外')
     return path

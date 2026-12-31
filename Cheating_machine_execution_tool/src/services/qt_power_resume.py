@@ -90,7 +90,7 @@ class QtPowerResume:
         execution = self.execution
         if (execution.closing or execution.closed or execution.workspace_close_requested()
                 or execution.editor_open or execution.workspace.maintenance.active
-                or execution.other_power_blocked() or session is None or parent not in execution.jobs
+                or session is None or parent not in execution.jobs
                 or execution.jobs[parent]['binding'] is None or not session.can_resume(number)):
             raise ReviewRequired('resume_unavailable', '所选通道当前不满足原续跑条件，请等待或重新核对',
                                  'project', 'channel', channels=(number,))
@@ -116,6 +116,18 @@ class QtPowerResume:
             binding = self.execution.jobs[parent]['binding']
             if self.execution.workspace.projects.dirty(self.execution.context) or self.execution._binding() != binding:
                 raise ReviewRequired('configuration_changed', '项目配置与原批次不同，请重新发起完整测试', 'project', 'start')
+            if not self.live:
+                from line_check_assistant.config_store import ChannelConfig
+                from src.services.line_check_resources import channel_resource_keys, power_resource_keys
+                execution = self.execution
+                snapshot = execution._snapshot()
+                channels = [ChannelConfig(**row) for row in snapshot['channels']
+                            if row['section'] == f'channel_{number}']
+                keys = (*channel_resource_keys(execution.context, channels),
+                        *power_resource_keys(execution.context, execution.workspace.resources, snapshot, (number,)))
+                if getattr(session.request, 'connect_wifi_enable', False):
+                    keys = (*keys, 'wifi:host')
+                execution.check_peer_resources(keys)
             with session.lock:
                 if not session.can_resume(number):
                     raise ReviewRequired('resume_unavailable', '续跑资格已变化', 'project', 'channel', channels=(number,))
@@ -298,7 +310,7 @@ class QtPowerResume:
                 return project
             waiting = tuple(request.channel for request, _ in self.waiting)
             available = not (execution.closing or execution.workspace_close_requested() or execution.editor_open or project.dirty
-                or execution.other_power_blocked() or execution.workspace.maintenance.active)
+                or execution.workspace.maintenance.active)
             if available and (self.live or execution.jobs_idle or self._own_recovery(parent)):
                 reserved = set(waiting)
                 if self._own_recovery(parent) and not execution.jobs_idle:

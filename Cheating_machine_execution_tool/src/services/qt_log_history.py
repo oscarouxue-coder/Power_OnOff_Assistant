@@ -1,12 +1,13 @@
 """Bounded, read-only access to the selected project's original job database."""
 from contextlib import closing
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from heapq import nlargest
+import json
 import sqlite3
 
 from src.models.qt_log_history import (ChannelHistoryEvent, HistoryEventFilter, HistoryJob, HistoryPage, LegacyRun,
-    job_event_channel, job_event_level, job_event_message, job_event_view)
+    PowerBatch, PowerBatchFilter, job_event_channel, job_event_level, job_event_message, job_event_view)
 from src.services.project_store import ProjectStore
 from src.services.interrupted_task_review import read_task_review
 
@@ -14,6 +15,9 @@ from src.services.interrupted_task_review import read_task_review
 JOBS_PER_PAGE = 50
 EVENTS_PER_PAGE = 60
 MAX_MESSAGE_CHARS = 8192
+POWER_HISTORY_CAPABILITIES = frozenset(('aging.start', 'pipeline.start'))
+ACTIVE_JOB_STATES = frozenset(('queued', 'running', 'stop_requested'))
+POWER_HISTORY_STATES = ACTIVE_JOB_STATES | frozenset(('succeeded', 'failed', 'stopped', 'skipped', 'unknown'))
 
 _LEGACY_STATES = {'succeeded': '成功', 'failed': '失败', 'skipped': '未执行', 'stopped': '已停止',
                   'unchecked': '已执行，未配置结果校验', 'unknown': '结果未知',
@@ -82,6 +86,95 @@ def job_database_path(context):
     if database.resolve() != database:
         raise ValueError('任务历史数据库路径指向项目外或重定向位置')
     return database
+
+
+def power_history_channels(capability, payload):
+    """Return the saved channel selection; None excludes tasks outside power history."""
+    if capability not in POWER_HISTORY_CAPABILITIES:
+        return None
+    try:
+        arguments = json.loads(payload)['arguments']
+        tasks = arguments.get('tasks')
+        channels = arguments.get('channel_ids')
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return () if capability == 'aging.start' else None
+    if capability == 'pipeline.start' and (not isinstance(tasks, list) or 'legacy_power_test' not in tasks):
+        return None
+    if not isinstance(channels, list) or any(type(number) is not int or not 1 <= number <= 16 for number in channels):
+        return ()
+    return tuple(sorted(set(channels)))
+
+
+def read_power_batches(context, status, before, filters, *, active_jobs=(), closing_event=None):
+    """Filter the project job ledger before paging, using original run timestamps when recorded."""
+    if not isinstance(filters, PowerBatchFilter) or filters.state not in POWER_HISTORY_STATES | {''}:
+        raise ValueError('挂测历史状态筛选无效')
+    try:
+        first, last = (date.fromisoformat(value).isoformat() if value else ''
+                       for value in (filters.first_day, filters.last_day))
+        if (first, last) != (filters.first_day, filters.last_day):
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError('日期请使用 YYYY-MM-DD 格式') from None
+    if first and last and first > last:
+        raise ValueError('起始日期不能晚于截止日期')
+    if before is not None and not (isinstance(before, tuple) and len(before) == 2
+                                   and _valid_time(before[0]) and type(before[1]) is int and before[1] > 0):
+        raise ValueError('挂测历史分页位置无效，请重新查询')
+
+    def check_cancelled():
+        if closing_event is not None and closing_event.is_set():
+            raise InterruptedError
+
+    check_cancelled()
+    database = job_database_path(context)
+    if not database.is_file():
+        return HistoryPage((), None)
+    project_id = context.identity.project_id
+    with status.lock:
+        records = {owner: record.copy() for owner, record in status.records.items()
+                   if record.get('project_id') == project_id and record.get('operation') in POWER_HISTORY_CAPABILITIES}
+
+    def matching_rows(rows):
+        for rowid, job, capability, state, created, payload in rows:
+            check_cancelled()
+            if state not in POWER_HISTORY_STATES or (state in ACTIVE_JOB_STATES and job not in active_jobs):
+                state = 'unknown'
+            if filters.state and state != filters.state:
+                continue
+            record = records.get(job, {})
+            if record.get('operation') != capability or record.get('owner') != job:
+                record = {}
+            started = record.get('started_at')
+            started_text = _legacy_time(started)
+            submitted = _legacy_time(created)
+            timestamp = started if started_text != '—' else created if _valid_time(created) else 0
+            key = (timestamp, rowid)
+            day = (started_text if started_text != '—' else submitted)[:10]
+            if ((before is not None and key >= before) or ((first or last) and day == '—')
+                    or (first and day < first) or (last and day > last)):
+                continue
+            channels = power_history_channels(capability, payload)
+            if channels is None:
+                continue
+            if started is None and state in ('queued', 'failed', 'stopped', 'skipped'):
+                started_text = '未启动'
+            yield key, PowerBatch(job, capability, state, started_text,
+                                  _legacy_time(record.get('finished_at')), submitted, channels)
+
+    try:
+        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.25)) as connection:
+            if closing_event is not None:
+                connection.set_progress_handler(closing_event.is_set, 1000)
+            rows = connection.execute("SELECT rowid,id,capability,state,created,payload FROM jobs "
+                                      "WHERE capability IN ('aging.start','pipeline.start')")
+            page = nlargest(JOBS_PER_PAGE + 1, matching_rows(rows), key=lambda item: item[0])
+    except sqlite3.Error as error:
+        check_cancelled()
+        raise ValueError('暂时无法读取挂测历史，请稍后重试') from error
+    check_cancelled()
+    return HistoryPage(tuple(entry for _, entry in page[:JOBS_PER_PAGE]),
+                       page[JOBS_PER_PAGE - 1][0] if len(page) > JOBS_PER_PAGE else None)
 
 
 def read_pretest_overview(context, job_id, state):

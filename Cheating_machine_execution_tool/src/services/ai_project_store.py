@@ -4,13 +4,18 @@ import os
 from pathlib import Path
 import sqlite3
 
+from src.models.project import ProjectContext, project_root_for, read_project_identity
 from src.services.ai_store import DiagnosticStore, default_ai_data_dir
 
 
 def project_directory(app_dir):
     root = Path(app_dir).resolve()
-    if root.name == "draft" and (root.parent / "project.linecheck.json").is_file():
-        return root.parent / "history" / "ai"
+    project_root = project_root_for(root) if root.name == 'draft' else None
+    if project_root is not None:
+        context = ProjectContext(project_root, read_project_identity(project_root), root)
+        if root != context.working_root:
+            raise ValueError('项目草稿目录已变化')
+        return context.history / 'ai'
     identity = os.path.normcase(str(Path(app_dir).resolve()))
     key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
     return default_ai_data_dir().parent / "projects" / key

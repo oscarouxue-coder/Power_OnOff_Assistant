@@ -8,7 +8,7 @@ from line_check_assistant.config_store import ChannelConfigStore
 from line_check_assistant.legacy_ui_defaults_store import LegacyUiDefaultsStore, REQUIRED_OPTIONS
 from line_check_assistant.test_item_config_store import TestItemConfigStore
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
-from src.models.project import PROJECT_FILE, ProjectContext, ProjectIdentity, WIZARD_DIRECTORY_SUFFIXES
+from src.models.project import ProjectContext, WIZARD_DIRECTORY_SUFFIXES, read_project_identity
 from src.services.message_push_config_service import MessagePushConfigService
 from src.services.project_profile_store import PROFILE_FILE, read_project_profile
 from src.utils.ai_redaction import DiagnosticRedactor, scrub_device_credentials
@@ -70,10 +70,8 @@ def checked_file(root, path):
 
 
 def manifest(root, expected):
-    data = json.loads(checked_file(root, root / PROJECT_FILE).read_text(encoding='utf-8'))
-    identity = ProjectIdentity(**{k: data[k] for k in ('project_id', 'name', 'revision', 'format_version')})
-    if (identity.project_id != expected or identity.format_version != 1 or
-            not re.fullmatch('[0-9a-f]{32}', identity.revision)):
+    identity = read_project_identity(root)
+    if identity.project_id != expected:
         raise ValueError('项目身份或版本已变化，请重新打开项目核对。')
     return identity
 
@@ -147,7 +145,7 @@ class ChatProjectConfiguration:
                 run = args.get('run_id', '')
                 if version != 'run' or not re.fullmatch('[0-9a-f]{32}', run):
                     raise ValueError('请提供原任务的运行快照编号。')
-                root = ctx.root / 'runs' / run
+                root = ctx.runs / run
                 info = json.loads(checked_file(ctx.root, root / 'run.json').read_text(encoding='utf-8'))
                 if info.get('project_id') != ctx.identity.project_id or info.get('run_id') != run:
                     raise ValueError('运行快照与项目不匹配。')

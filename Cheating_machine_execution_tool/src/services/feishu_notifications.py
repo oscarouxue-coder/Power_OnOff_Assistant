@@ -12,6 +12,9 @@ import uuid
 from src.models.ai_session_scope import dut_label
 from src.core.feishu_client import FeishuApi, NotificationError, send_notification
 from src.models.capabilities import fingerprint
+from src.services.command_check_service import (
+    WIRELESS_QUERY_INTERFACES, command_failure_cause, wireless_query_interface,
+)
 from src.services.feishu_output import sanitize
 from src.services.message_push_config_service import load_push_project_name
 
@@ -35,6 +38,95 @@ _FAILURE_TEXT = {
     'wifi_cleanup': 'WiFi 临时连接清理失败',
 }
 _WIFI_BANDS = ('2.4G', '5G', '合一网络')
+_COMMAND_CAUSES = {
+    'interface_missing': '返回 Device not found（找不到 {interface} 接口）',
+    'no_reply': '未取得有效回显',
+    'reply_timeout': '等待回显超时',
+    'dispatch_timeout': '等待 SSH 下发确认超时',
+    'connection': '设备连接异常',
+    'command_error': '设备命令返回错误状态',
+    'mismatch': '回显未满足判断条件',
+}
+_COMMAND_RULES = {
+    'link_up': '回显包含 UP BROADCAST',
+    'nonzero_mac': '回显不含全零 MAC',
+    'link_up_nonzero_mac': '回显包含 UP BROADCAST，且不含全零 MAC',
+}
+_LEGACY_WIRELESS_RULES = {
+    'UP BROADCAST': 'link_up',
+    '!00:00:00:00:00:00': 'nonzero_mac',
+    '!00:00:00:00:00:00&&UP BROADCAST': 'link_up_nonzero_mac',
+    'UP BROADCAST&&!00:00:00:00:00:00': 'link_up_nonzero_mac',
+}
+_MODERN_WIRELESS_RULES = {
+    frozenset({('contains', 'UP BROADCAST')}): 'link_up',
+    frozenset({('not_contains', '00:00:00:00:00:00')}): 'nonzero_mac',
+    frozenset({('contains', 'UP BROADCAST'), ('not_contains', '00:00:00:00:00:00')}): 'link_up_nonzero_mac',
+}
+
+
+def checked_command_notice(item, position, total, causes):
+    """只将服务生成的枚举和序号交给飞书通知。"""
+    interface = wireless_query_interface(item['command'])
+    rule = ''
+    if interface:
+        conditions = frozenset((row['rule'], row['expected']) for row in item['conditions'])
+        rule = _MODERN_WIRELESS_RULES.get(conditions, '')
+    last_cause = causes[-1] if causes else ''
+    return dict(command_interface=interface, command_position=position, verification_count=total,
+                command_rule=rule, command_cause=last_cause,
+                command_cause_uniform=len(causes) == total and all(cause == last_cause for cause in causes))
+
+
+@dataclass(frozen=True)
+class _LegacyCommandAttempt:
+    number: int
+    cause: str
+    rule: str
+    uniform: bool
+
+
+class LegacyCommandNoticeEvidence:
+    """记录每通道当前轮各失败指令的验证结果，容许失败后调用 ps。"""
+    def __init__(self):
+        self.channels = {}
+
+    def reset(self, channel):
+        self.channels.pop(channel, None)
+
+    def observe(self, event):
+        command, attempt = event.get('command'), event.get('check')
+        if (not isinstance(command, str) or not 0 < len(command) < 512
+                or type(attempt) is not int or not 1 <= attempt <= 9999
+                or type(event.get('matched')) is not bool):
+            return
+        channel, cycle = event['channel'], event['cycle']
+        stored_cycle, commands = self.channels.get(channel, (cycle, {}))
+        if stored_cycle != cycle:
+            commands = {}
+        self.channels[channel] = (cycle, commands)
+        if event['matched']:
+            commands.pop(command, None)
+            return
+        cause = command_failure_cause(command, event.get('output'))
+        rule = _LEGACY_WIRELESS_RULES.get(event['expected'], '') if (
+            wireless_query_interface(command) and isinstance(event.get('expected'), str)) else ''
+        previous = commands.get(command)
+        uniform = attempt == 1 or (
+            previous is not None and previous.uniform and previous.number + 1 == attempt
+            and previous.cause == cause and previous.rule == rule
+        )
+        commands[command] = _LegacyCommandAttempt(attempt, cause, rule, uniform)
+
+    def take(self, channel, cycle, command, total):
+        stored_cycle, commands = self.channels.pop(channel, (None, {}))
+        interface = wireless_query_interface(command)
+        fields = dict(command_interface=interface, verification_count=total)
+        attempt = commands.get(command) if stored_cycle == cycle else None
+        if attempt is not None and attempt.number == total:
+            fields.update(command_cause=attempt.cause, command_rule=attempt.rule,
+                          command_cause_uniform=attempt.uniform)
+        return fields
 
 
 def _failure_fields(channel, message):
@@ -93,12 +185,41 @@ def _failure_text(event):
     if not text:
         return '未能识别失败项，请查看本地主执行日志'
     count = event.get('verification_count')
-    if reason == 'command' and type(count) is int and 1 < count <= 9999:
-        return f'指令验证 {count} 次均未通过'
+    if reason == 'command' and type(count) is int and 1 <= count <= 9999:
+        return f'指令验证 {count} 次均未通过' if count > 1 else '指令验证 1 次未通过'
     band = event.get('band')
     if reason.startswith('wifi_') and band in _WIFI_BANDS:
         return f'{band} {text}'
     return text
+
+
+def _command_failure_lines(event):
+    interface = event.get('command_interface')
+    public_query = type(interface) is str and interface in WIRELESS_QUERY_INTERFACES
+    position = event.get('command_position')
+    cause = event.get('command_cause')
+    rule = event.get('command_rule')
+    count = event.get('verification_count')
+    lines = []
+    if public_query:
+        lines.append(f'失败项：ifconfig {interface}（查询无线接口）')
+    elif type(position) is int and 1 <= position <= 100:
+        lines.append(f'失败项：本轮第 {position} 项命令检测')
+    if type(cause) is str and cause in _COMMAND_CAUSES and (
+        cause != 'interface_missing' or public_query
+    ):
+        actual = _COMMAND_CAUSES[cause].format(interface=interface)
+        if event.get('command_cause_uniform') is True and type(count) is int and 1 < count <= 9999:
+            lines.append(f'实际结果：{count} 次均{actual}')
+        elif type(count) is int and count == 1:
+            lines.append(f'实际结果：{actual}')
+        else:
+            lines.append(f'末次结果：{actual}')
+    else:
+        lines.append('详情：请按 DUT、轮次和发生时间查看本地命令日志')
+    if public_query and type(rule) is str and rule in _COMMAND_RULES:
+        lines.append('通过条件：' + _COMMAND_RULES[rule])
+    return lines
 
 
 class TestNotificationProxy:
@@ -178,6 +299,8 @@ def _content(event, test, project_path, secret, occurred):
         if type(cycle) is int and 1 <= cycle <= 999999999:
             title += f' · 第 {cycle} 轮'
         text = title + '\n异常原因：' + _failure_text(event)
+        if event.get('reason') == 'command':
+            text += '\n' + '\n'.join(_command_failure_lines(event))
     # Freeze the saved name and sanitised text before handing off to the background worker.
     label = (dut + ' ' + title).strip()
     try:

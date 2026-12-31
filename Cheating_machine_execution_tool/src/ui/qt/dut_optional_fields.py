@@ -22,18 +22,22 @@ class OptionalChoice(QComboBox):
             self.addItem('开启', True)
             self.addItem('关闭', False)
 
-    def set_options(self, choices, value):
+    def set_options(self, choices, value, *, manual=False, allow_empty=False):
         choices = tuple(dict.fromkeys(item for item in choices if item))
         with QSignalBlocker(self):
             if choices != tuple(self.itemText(i) for i in range(1, self.count())):
                 if self.count() > 1:
                     self.model().removeRows(1, self.count() - 1)
                 self.addItems(choices)
-            self.setCurrentIndex(self.findText(value) if value in choices else 0)
-            self.setEnabled(bool(choices))
+            if manual:
+                if self.currentText() != (value or ''):
+                    self.setEditText(value or '')
+            else:
+                self.setCurrentIndex(self.findText(value) if value in choices else 0)
+            self.setEnabled(manual or allow_empty or bool(choices))
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+        if not self.isEditable() and event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             self.setCurrentIndex(0)
             event.accept()
             return

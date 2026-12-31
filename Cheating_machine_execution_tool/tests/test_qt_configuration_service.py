@@ -81,6 +81,33 @@ class QtConfigurationTests(unittest.TestCase):
         self.assertEqual(self.bytes(), before)
         self.assertNotIn('values=', repr(draft))
 
+    def test_current_property_baseline_survives_single_dut_project_reopen(self):
+        from line_check_assistant.config_store import ChannelConfig, ChannelConfigStore
+        from test_property_consistency import property_settings, save_captured_fixture
+
+        directory = self.context.config_dir
+        serial = 'SN-BASELINE-FIXTURE'
+        profile = write_project_profile(directory, dict(test_type='power_cycle',
+            duts=[dict(label='DUT01', channel=1, hardware_id=serial)], type_config=dict(target_cycles=100)))
+        ChannelConfigStore(directory / 'network_card_ip.ini').save_selected_environment(
+            [ChannelConfig('channel_1', enabled=True)], '')
+        save_captured_fixture(self.context, property_settings('serial_number'), serial)
+        self.command('save', self.identifier)
+
+        draft = self.open()
+        row, = draft.property_baselines['rows']
+        self.assertEqual((row['dut_id'], row['value']), (profile['duts'][0]['dut_id'], serial))
+        self.assertTrue(row['available'])
+        self.assertTrue(row['captured_at'])
+        self.assertNotIn(serial, repr(draft))
+        self.command('configuration_close', self.identifier, dict(token=draft.token))
+        self.command('close', self.identifier)
+        self.assertNotIn(self.identifier, self.adapter._executions)
+        self.assertEqual(self.command('open', self.root / 'project').project_id, self.identifier)
+        reopened = self.open()
+        self.assertNotEqual(reopened.token, draft.token)
+        self.assertEqual(reopened.property_baselines, draft.property_baselines)
+
     def test_shared_check_defaults_survive_restart_without_writing_either_project(self):
         directory = self.root / 'workspace'
         before = self.bytes()
@@ -258,7 +285,7 @@ class QtConfigurationTests(unittest.TestCase):
         draft = self.open()
         before = self.bytes()
         project_id = self.identifier
-        legacy = self.context.root / 'ui/editor_recovery.json'
+        legacy = self.context.ui / 'editor_recovery.json'
         legacy.parent.mkdir(exist_ok=True)
         legacy.write_bytes(b'{"legacy_fixture": true}')
         raw = deepcopy(draft.values)
@@ -311,7 +338,7 @@ class QtConfigurationTests(unittest.TestCase):
         raw['telnet'].update(port='23', timeout='10')
         raw['order'] = dict(command_fail_retry_interval_time='60', items=[])
         self.command('configuration_checkpoint', self.identifier, dict(token=draft.token, revision=draft.revision, values=raw))
-        recovery = self.context.root / 'ui/qt_editor_recovery.json'
+        recovery = self.context.ui / 'qt_editor_recovery.json'
         saved = recovery.read_bytes()
         config = self.context.config_dir / 'config.ini'
         config.write_bytes(config.read_bytes() + b'\n# revision changed in fixture\n')

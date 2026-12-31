@@ -10,7 +10,7 @@ from src.ui import project_dialogs as messagebox
 class EditorRecovery:
     def __init__(self, view, dialog, mark_dirty):
         self.view, self.dialog, self.mark_dirty = view, dialog, mark_dirty
-        self.path = view.project_context.root / 'ui' / 'editor_recovery.json'
+        self.path = view.project_context.ui / 'editor_recovery.json'
         self.pending = None
         self.restoring = False
         self.dialog.bind('<Destroy>', self._destroyed, add='+')

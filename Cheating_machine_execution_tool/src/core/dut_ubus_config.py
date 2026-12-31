@@ -630,6 +630,7 @@ def configure_voice(
     on_log: LogCallback | None = None,
     write_fields: frozenset[str] | None = None,
     stop_requested: Callable[[], bool] | None = None,
+    verify_identity: bool = False,
 ) -> dict[str, Any]:
     client_path = f"Device.Services.VoiceService.1.SIP.Client.{int(settings.line_index)}."
     if write_fields is not None and "account_enabled" in write_fields and settings.account_enabled:
@@ -642,9 +643,14 @@ def configure_voice(
         }
         missing = required.keys() - write_fields
         if missing:
-            account = _query_payload(
-                client, session_id, client_path, on_log=on_log, action="VoIP account preflight"
-            )
+            try:
+                account = _query_payload(
+                    client, session_id, client_path, on_log=on_log, action="VoIP account preflight"
+                )
+            except Exception:
+                if verify_identity:
+                    raise UbusError('启用 SIP 账号前无法回读该线路的原有凭据') from None
+                raise
             if any(not _text_parameter(account, *required[key]).strip() for key in missing):
                 raise UbusError("启用 SIP 账号前无法核实显示名称、认证账号和密码，请补充缺失项")
 
@@ -674,7 +680,17 @@ def configure_voice(
             if write_fields is None or field in write_fields
         }
         if values:
-            responses[group] = _set_and_log(client, session_id, path, values, on_log)
+            if verify_identity and group == 'account':
+                # The DUT may echo submitted credentials in its reply.
+                safe = {key: '<已隐藏>' if key.endswith('Password') else value for key, value in values.items()}
+                _emit(on_log, f"TX UBUS bbfdm.set path={path}, obj_path={safe}")
+                try:
+                    _require_rpc_ok(client.bbfdm_set(session_id, path, values, WEB_OPTIONAL), 'VoIP account set')
+                except Exception:
+                    raise UbusError('语音账号写入未确认，请查询该线路后核实') from None
+                responses[group] = True
+            else:
+                responses[group] = _set_and_log(client, session_id, path, values, on_log)
     codec_paths = [
         {"addr": f"{client_path}{VENDOR_PREFIX}Codec.{index}.Codec", "value": codec}
         for index, codec in enumerate(settings.codecs, 1)
@@ -693,12 +709,37 @@ def configure_voice(
         )
     if not responses:
         raise UbusError("未选择有效的语音配置项")
+    if verify_identity:
+        return _verify_voice_identity(client, session_id, client_path, settings, write_fields,
+                                      stop_requested, on_log)
     _emit(on_log, f"TX UBUS bbfdm.get path={VOICE_SIP_PATH}")
     responses["readback"] = _require_rpc_ok(
         client.bbfdm_get(session_id, VOICE_SIP_PATH, WEB_OPTIONAL), "VoIP readback"
     )
     _emit(on_log, "成功：语音配置已下发并完成 SIP 路径回读")
     return responses
+
+
+def _verify_voice_identity(client, session_id, client_path, settings, write_fields, stop_requested, on_log):
+    """Return only public evidence for fields written in this operation."""
+    if stop_requested is not None and stop_requested():
+        return dict(verification='unverified', message='已下发，停止后未回读核实')
+    fields = {key: names for key, names in (
+        ('display_name', ('RegisterURI', 'DisplayName')),
+        ('auth_username', ('AuthUserName', 'AuthUsername')),
+    ) if write_fields is None or key in write_fields}
+    try:
+        payload = _query_payload(client, session_id, client_path if fields else VOICE_SIP_PATH,
+                                 on_log=on_log, action='VoIP readback')
+    except Exception:
+        return dict(verification='unverified', message='已下发，语音回读失败')
+    actual = {key: _text_parameter(payload, *names) for key, names in fields.items()}
+    if any(not value for value in actual.values()):
+        return dict(verification='unverified', message='已下发，回读缺少部分账号字段', actual=actual)
+    if any(value != getattr(settings, key) for key, value in actual.items()):
+        return dict(verification='mismatch', message='已下发，账号回读与预览不一致', actual=actual)
+    message = '已下发，账号字段回读一致' if fields else '已下发，SIP 路径回读成功'
+    return dict(verification='verified', message=message, actual=actual)
 
 
 _MISSING = object()

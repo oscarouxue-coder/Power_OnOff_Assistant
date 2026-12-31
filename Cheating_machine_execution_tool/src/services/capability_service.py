@@ -133,22 +133,26 @@ class CapabilityService:
         self.emit(f"[能力执行] {identifier}；来源={authority.source}；任务={authority.operation_id[:8]}")
         return spec.handler(arguments, authority)
 
-    def _upgrade(self, arguments, authority, *, local_manual_restart=False):
-        # Only the host-owned firmware editor can supply this keyword; it is not in UPGRADE_SCHEMA.
-        manual = {"local_manual_restart": True} if local_manual_restart else {}
-        prepared = self.upgrades.validate(arguments, authority, **manual)
+    def upgrade_resources(self, prepared):
         from src.services.workspace_resources import power_channel_keys, power_registration_enabled
         from src.services.line_check_resources import project_dut_keys
-        prepared['resources'].extend(project_dut_keys(self.jobs.project_context, arguments['channel_ids']))
+        keys = [*prepared['resources'], *project_dut_keys(self.jobs.project_context, prepared['arguments']['channel_ids'])]
         shared_power = bool(self.resources.coordinator is not None and self.resources.coordinator.automatic_recovery
                             and self.project_context is not None and power_registration_enabled(
                                 self.project_context.saved_root / 'Auto_power_on_off_tool/config'))
         if shared_power:
-            prepared['resources'] = [key for key in prepared['resources'] if not key.startswith('power:')]
+            keys = [key for key in keys if not key.startswith('power:')]
             for request in prepared['requests']:
                 port = getattr(request, 'power_serial_port', '')
                 if port:
-                    prepared['resources'].extend(power_channel_keys(port, (request.power_channel,)))
+                    keys.extend(power_channel_keys(port, (request.power_channel,)))
+        return keys, shared_power
+
+    def _upgrade(self, arguments, authority, *, local_manual_restart=False):
+        # Only the host-owned firmware editor can supply this keyword; it is not in UPGRADE_SCHEMA.
+        manual = {"local_manual_restart": True} if local_manual_restart else {}
+        prepared = self.upgrades.validate(arguments, authority, **manual)
+        resources, shared_power = self.upgrade_resources(prepared)
         def recheck():
             current = self.upgrades.validate(arguments, authority, **manual)
             if current["binding"] != prepared["binding"]:
@@ -207,4 +211,4 @@ class CapabilityService:
         recorded = dict(prepared["arguments"], firmware_sha256=prepared["firmware"]["sha256"], target_binding=prepared["binding"])
         if local_manual_restart:
             recorded["manual_restart_confirmed"] = True
-        return self.jobs.start("firmware.upgrade", recorded, authority, prepared["resources"], runner, recheck=recheck)
+        return self.jobs.start("firmware.upgrade", recorded, authority, resources, runner, recheck=recheck)

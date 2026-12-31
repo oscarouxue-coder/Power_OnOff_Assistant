@@ -19,6 +19,7 @@ class ConfigurationDraft:
     property_history: dict = field(default_factory=dict, repr=False)
     project_test_type: str = ''
     inactive_test_dut_ids: frozenset[str] = field(default_factory=frozenset)
+    property_baselines: dict = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)

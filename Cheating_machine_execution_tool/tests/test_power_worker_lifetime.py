@@ -1,5 +1,6 @@
 """Original process lifetime guards, using disposable project identities and no device I/O."""
 from contextlib import ExitStack
+from dataclasses import asdict
 import json
 import multiprocessing
 import os
@@ -9,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from src.models.project import PROJECT_FILE, ProjectContext, ProjectIdentity
+from src.models.project import FORMAT_VERSION, LEGACY_FORMAT_VERSION, PROJECT_FILE, ProjectContext, ProjectIdentity
 from src.services import power_worker_lifetime as lifetime
 
 
@@ -27,17 +28,18 @@ class PowerWorkerLifetimeTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    def project(self):
-        identity = ProjectIdentity(uuid4().hex, '模拟项目', 'r1')
+    def project(self, version=FORMAT_VERSION):
+        identity = ProjectIdentity(uuid4().hex, '模拟项目', uuid4().hex, version)
         root = self.root / identity.project_id
-        tool = root / 'runs' / 'test-run' / 'Auto_power_on_off_tool'
+        context = ProjectContext(root, identity, root)
+        tool = context.runs / 'test-run' / 'Auto_power_on_off_tool'
         tool.mkdir(parents=True)
-        (root / PROJECT_FILE).write_text(json.dumps(dict(project_id=identity.project_id)), encoding='utf-8')
+        (root / PROJECT_FILE).write_text(json.dumps(asdict(identity)), encoding='utf-8')
         (tool.parent / 'run.json').write_text(json.dumps(dict(project_id=identity.project_id, run_id='test-run')), encoding='utf-8')
-        return ProjectContext(root, identity, root), tool
+        return context, tool
 
     def test_two_project_events_release_only_after_last_owner_exits(self):
-        first, a = self.project()
+        first, a = self.project(LEGACY_FORMAT_VERSION)
         second, b = self.project()
         spawn = multiprocessing.get_context('spawn')
 

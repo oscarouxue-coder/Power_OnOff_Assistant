@@ -237,7 +237,8 @@ class ConfigurationDialog(QDialog):
         property_values = values.get('property_consistency')
         page = TestItemsPage(property_values if not self.embedded else None,
             draft.property_duts, draft.property_history, draft.property_error if not self.embedded else '',
-            values.get('command_checks', command_defaults()), project_test_type=draft.project_test_type,
+            values.get('command_checks', command_defaults()), baselines=draft.property_baselines,
+            project_name=draft.project_name, project_test_type=draft.project_test_type,
             inactive_dut_ids=draft.inactive_test_dut_ids, embedded=self.embedded,
             initial_retry_count=(property_values or {}).get('retry_count', PROPERTY_RETRY_COUNT_DEFAULT))
         self.test_items_page = page
@@ -420,7 +421,11 @@ class ConfigurationDialog(QDialog):
         if target.field == 'version_baseline':
             return focus_widget(self.version_fields[0])
         if target.field == 'property_consistency' and self.property_page is not None:
-            return focus_widget(self.property_page.capture_button)
+            page = self.property_page
+            row = next((row for row, (kind, _) in enumerate(page.visible_items) if kind == 'property'), -1)
+            if row >= 0:
+                page.items.setCurrentCell(row, 0)
+            return focus_widget(page.items)
         domain = self.fields.get(target.field)
         if domain:
             return focus_widget(next(iter(domain.values())))
@@ -463,11 +468,19 @@ class ConfigurationDialog(QDialog):
             self.checkpoint_requested.emit(dict(token=self.draft.token, revision=self.draft.revision, values=values))
 
     def capture(self, *, pretest=False):
-        source = {'telnet': self.draft.values['telnet']} if pretest else self.draft.values
-        values = self._capture_fields(deepcopy(source))
-        values['command_checks'] = deepcopy(self.test_items_page.commands)
+        commands = self.test_items_page.commands
         if pretest:
+            source = {'telnet': self.draft.values['telnet']} if any(item['enabled'] for item in commands['items']) else {}
+            values = self._capture_fields(deepcopy(source))
+            values['command_checks'] = deepcopy(commands)
+            properties = self.test_items_page.values()
+            if properties is not None and properties['enabled']:
+                values['property_consistency'] = {
+                    key: properties[key] for key in ('schema_version', 'enabled', 'items')
+                }
             return dict(token=self.draft.token, revision=self.draft.revision, **values)
+        values = self._capture_fields(deepcopy(self.draft.values))
+        values['command_checks'] = deepcopy(commands)
         try:
             interval = self._integer(self.interval.text(), '全局重试间隔')
             if interval < 0:
@@ -566,8 +579,10 @@ class ConfigurationDialog(QDialog):
         except ValueError as error:
             self.feedback.show_required(str(error))
             return
-        message = '\n'.join(filter(None, ('请确认相关 DUT 已正常上电并就绪。', login,
-                                           '将只读采集已保存的启用属性检测项。采集成功后会立即清空本项目属性历史和旧挂测前基准，失败或取消不会清空。是否继续？')))
+        message = '\n'.join(filter(None, (
+            '请确认相关 DUT 已正常上电并就绪。', login,
+            '将只读采集本项目已保存配置中所有启用且适用于参测 DUT 的属性检测项。'
+            '采集成功后会立即清空本项目属性历史和旧挂测前基准，失败或取消不会清空。是否继续？')))
         if QMessageBox.question(self, '获取基准值', message,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
@@ -593,17 +608,21 @@ class ConfigurationDialog(QDialog):
         if view is None or view == self._property_capture_view:
             return
         self._property_capture_view = view
+        if view['confirmed']:
+            # The confirm response binds the batch to the editor. Polling may
+            # still report that job after a save or reload replaces the page.
+            return
         self.set_busy(self.busy)
         if self.property_page is not None:
             self.property_page.set_capture_view(view)
         if view['active']:
             self.feedback.setText('正在获取基准值', state='running')
-        elif view['error']:
-            self.feedback.setText(view['error'], state='error')
-        elif view['confirmed']:
-            self.feedback.setText('已确认基准，保存配置后生效', state='completed')
-        else:
+        elif view['state'] == 'succeeded':
             self.feedback.setText('采集成功，旧属性历史已清空，请核对结果', state='warning')
+        elif view['state'] == 'stopped':
+            self.feedback.setText(view['error'] or '本次基准采集已取消', state='stopped')
+        else:
+            self.feedback.setText(view['error'] or '本次基准采集失败', state='error')
 
     @property
     def _push_trial_active(self):

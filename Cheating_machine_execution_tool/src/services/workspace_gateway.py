@@ -209,11 +209,13 @@ class WorkspaceGatewayBridge:
                 result.update(bridge.export_receipts())
         return result
 
-    def prepare_project_close(self, identifier):
+    def prepare_project_close(self, identifier, *, idle_only=False):
         with self.lock:
+            bridge = self.bridges.get(identifier)
+            if idle_only and (identifier in self.active or (bridge and bridge.inbox.has_pending())):
+                return False
             if self.control_projects is not None:
                 self.control_projects.discard(identifier)
-            bridge = self.bridges.get(identifier)
             if bridge:
                 bridge.set_enabled(False)
             return identifier not in self.active

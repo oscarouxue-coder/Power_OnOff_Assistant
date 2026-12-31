@@ -20,6 +20,8 @@ from src.core.dut_wifi_config import (
     verify_wifi_config,
 )
 from src.core.ubus_http_client import UbusHttpClient
+from src.models.ai_session_scope import dut_label
+from src.models.capabilities import CapabilityError, object_schema
 from src.models.dut_config_models import (
     DUT_WIFI_BANDS,
     DutAdvancedConfigRequest,
@@ -68,6 +70,12 @@ WIFI_MODE_OPTIONS = {
 
 OutputCallback = Callable[[str], None]
 ItemCompleteCallback = Callable[[DutAdvancedConfigResult], None]
+WIFI_CHANNEL_ASSIGNMENTS_SCHEMA = dict(type='array', minItems=1, maxItems=16, items=object_schema({
+    'channel_id': dict(type='integer', minimum=1, maximum=16),
+    'channel': dict(type='string', minLength=1, maxLength=16),
+    'peer_channel': dict(type='string', minLength=1, maxLength=16),
+}, ('channel_id', 'channel')))
+WIFI_CHANNEL_WRITE_FIELDS = frozenset({'channel'})
 
 
 class _DutAdvancedConfigCancelled(RuntimeError):
@@ -536,6 +544,66 @@ def validate_dut_advanced_request(request: DutAdvancedConfigRequest) -> tuple[st
     return tuple(errors)
 
 
+def merge_wifi_channel_assignments(settings, fields, channel_ids, assignments):
+    """Overlay submitted channels by DUT identity on the final WiFi settings."""
+    per_peer = any('peer_channel' in row for row in assignments)
+    if 'channel' in fields or (per_peer and 'peer_channel' in fields):
+        raise CapabilityError('invalid_parameters', '同一频段不能同时使用统一信道和逐台信道')
+    if per_peer and not (settings[0].dual_band_enabled and settings[0].peer_radio):
+        raise CapabilityError('invalid_parameters', '请开启双频合一后再逐台设置另一频段信道')
+
+    def normalize(number, channel):
+        value = channel.strip().lower()
+        if value == 'auto':
+            return value
+        if not re.fullmatch(r'[0-9]{1,16}', value) or int(value) < 1:
+            raise CapabilityError('invalid_parameters', f'{dut_label(number)} 请输入正整数信道或 auto')
+        return str(int(value))
+
+    selected = set(channel_ids)
+    by_id = {}
+    for row in assignments:
+        number = row['channel_id']
+        if number not in selected or number in by_id:
+            raise CapabilityError('invalid_parameters', f'{dut_label(number)} 重复分配信道或未选中')
+        if per_peer and 'peer_channel' not in row:
+            raise CapabilityError('invalid_parameters', f'{dut_label(number)} 请选择另一频段的目标信道')
+        by_id[number] = (normalize(number, row['channel']),
+                         normalize(number, row['peer_channel']) if per_peer else None)
+    sequence = []
+    for number, setting in zip(channel_ids, settings):
+        if number not in by_id:
+            raise CapabilityError('invalid_parameters', f'{dut_label(number)} 请选择目标信道')
+        channel, peer_channel = by_id[number]
+        peer = replace(setting.peer_radio, channel=peer_channel) if per_peer else setting.peer_radio
+        sequence.append(replace(setting, channel=channel, peer_radio=peer))
+    assigned = WIFI_CHANNEL_WRITE_FIELDS | ({'peer_channel'} if per_peer else set())
+    return tuple(sequence), fields | assigned
+
+
+def wifi_channel_result(result):
+    output = {'target_channel': result.request.settings.channel}
+    if 'peer_channel' in result.request.write_fields:
+        peer = result.request.settings.peer_radio
+        output.update(peer_band=peer.band, target_peer_channel=peer.channel)
+    if result.ok and isinstance(result.details, DutWifiSettings):
+        output['readback_channel'] = result.details.channel
+        if 'target_peer_channel' in output and result.details.peer_radio is not None:
+            output['readback_peer_channel'] = result.details.peer_radio.channel
+    return output
+
+
+def wifi_channel_result_message(message, values):
+    parts = [f'目标信道 {values["target_channel"]}', message]
+    if 'target_peer_channel' in values:
+        parts.insert(1, f'{values["peer_band"]} 目标信道 {values["target_peer_channel"]}')
+    if 'readback_channel' in values:
+        parts.append(f'回读信道 {values["readback_channel"]}')
+    if 'readback_peer_channel' in values:
+        parts.append(f'{values["peer_band"]} 回读信道 {values["readback_peer_channel"]}')
+    return ' · '.join(parts)
+
+
 def run_single_dut_advanced_config(
     request: DutAdvancedConfigRequest,
     *,
@@ -652,6 +720,14 @@ def run_single_dut_advanced_config(
             details = wan_fn(client, session_id, request.settings, on_log=emit)
             success_message = "WAN 操作成功"
         elif request.feature == "voice":
+            if request.verify_voice_identity:
+                details = voice_fn(client, session_id, request.settings, on_log=emit, verify_identity=True,
+                                   **partial, **before_write)
+                verified = details['verification'] == 'verified'
+                message = details['message']
+                emit(('成功：' if verified else '待核实：') + message)
+                stage = 'completed' if verified else 'voice_' + details['verification']
+                return DutAdvancedConfigResult(request, verified, stage, message, details)
             details = voice_fn(client, session_id, request.settings, on_log=emit, **partial, **before_write)
             success_message = "语音配置成功"
         elif request.feature == "tr069":
@@ -678,6 +754,10 @@ def run_single_dut_advanced_config(
             success_message = (
                 f"{request.settings.band} WiFi 参数已下发，等待批次统一稳定后回读"
             )
+            # A stop during the set RPC cannot undo a successful write. Return
+            # the applied result so the batch can report it as unverified.
+            emit(success_message)
+            return DutAdvancedConfigResult(request, True, "completed", success_message, details)
         elif wifi_phase == "verify":
             details = wifi_verify_fn(
                 client,
@@ -704,8 +784,10 @@ def run_single_dut_advanced_config(
         ensure_not_stopped()
         emit(f"成功：{success_message}")
         return DutAdvancedConfigResult(request, True, "completed", success_message, details)
-    except (_DutAdvancedConfigCancelled, InterruptedError):
+    except (_DutAdvancedConfigCancelled, InterruptedError) as exc:
         message = "用户已停止，未继续执行本台后续步骤"
+        if request.feature in DUT_WIFI_BANDS and isinstance(exc, InterruptedError) and str(exc):
+            message = str(exc)
         emit(f"跳过：{message}")
         return DutAdvancedConfigResult(request, False, "stopped", message)
     except Exception as exc:  # noqa: BLE001 - 单台错误不能破坏批次
@@ -869,7 +951,7 @@ def run_dut_advanced_config_batch(
         on_output(
             f"[DUT配置][{feature_label}][{last_label}] "
             f"等待 WiFi 参数生效并稳定：{WIFI_APPLY_SETTLE_SECONDS:g} 秒"
-            "（SSID递增批次统一等待，仅最后一台执行）"
+            "（WiFi 批次统一等待）"
         )
     try:
         if sleep_fn is time.sleep:
@@ -904,7 +986,7 @@ def run_dut_advanced_config_batch(
     if on_output is not None:
         on_output(
             f"[DUT配置][{feature_label}][{last_label}] "
-            "SSID递增批次统一等待完成，开始逐台回读校验"
+            "WiFi 批次统一等待完成，开始逐台回读校验"
         )
     verify_results = run_phase(
         applied_indexes,
@@ -912,7 +994,12 @@ def run_dut_advanced_config_batch(
         report_immediately=False,
     )
     final_by_index = dict(apply_results)
-    final_by_index.update(verify_results)
+    for index, result in verify_results.items():
+        if result.stage == 'stopped':
+            result = unverified_result(index, 'WiFi 参数已下发，停止后未完成回读校验')
+        elif not result.ok:
+            result = replace(result, message=f'WiFi 参数已下发，回读未验证：{result.message}')
+        final_by_index[index] = result
     final_results = [final_by_index[index] for index in all_indexes]
     for result in final_results:
         report(result)

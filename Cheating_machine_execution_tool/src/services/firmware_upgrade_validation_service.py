@@ -123,18 +123,25 @@ class FirmwareUpgradeValidation:
                     "缺少可信适配元数据，请明确确认目标型号与本固件适配", firmware=info,
                     channel_ids=args["channel_ids"], confirmation="确认固件适配 " + code,
                     notice="确认目标版本不等于已验证型号适配；只接受本任务真实用户的确认")
-        resources = ["device-business"]  # Keep existing conservative whole-device admission initially.
+        resources = self.request_resources(args, requests)
+        return dict(arguments=args, snapshot=snapshot, requests=requests, firmware=info,
+                    binding=binding, resources=resources)
+
+    @staticmethod
+    def request_resources(args, requests):
+        resources = ["device-business"]
         from src.services.line_check_resources import source_keys
         for number, request in zip(args["channel_ids"], requests):
             resources.extend(source_keys(*(getattr(request, field, '') for field in
                                            ('bind_ip', 'tftp_server_ip', 'web_source_ip'))))
+            if getattr(request, 'tftp_server_ip', ''):
+                resources.append(f'tftp:{request.tftp_server_ip}:69')
             resources.extend(("channel:" + str(number), "adapter:" + getattr(request, "server_interface", getattr(request, "adapter_alias", "")).casefold()))
             if getattr(request, "serial_port", ""):
                 resources.append("serial:" + request.serial_port.upper())
             if getattr(request, "power_serial_port", ""):
                 resources.append("power:" + request.power_serial_port.upper())
-        return dict(arguments=args, snapshot=snapshot, requests=requests, firmware=info,
-                    binding=binding, resources=resources)
+        return resources
 
     def pin(self, validated):
         """Copy to a private content-addressed artifact and verify what the engine will send."""

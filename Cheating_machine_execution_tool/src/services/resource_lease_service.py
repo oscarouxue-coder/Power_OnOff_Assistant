@@ -34,7 +34,8 @@ class ResourceLeaseService:
                 try:
                     if self.coordinator is not None:
                         self.coordinator.acquire(owner, self.project_id, self.project_name, keys)
-                    physical = [physical_key(k) for k in keys if k.startswith(("source-ip:", "serial:", "adapter:", "power:", "power-channel:", "olt:", "pon:", "dut:", "adb:"))]
+                    physical = [physical_key(k) for k in keys if k.startswith(
+                        ("source-ip:", "serial:", "adapter:", "power:", "power-channel:", "olt:", "pon:", "dut:", "adb:", "tftp:"))]
                     if owner in self._host_locks:
                         physical = list(set(physical) | set(self._host_locks[owner].keys))
                     guard = HostResourceLock(physical).acquire()

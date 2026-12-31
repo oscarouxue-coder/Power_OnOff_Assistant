@@ -39,7 +39,8 @@ class PropertyHistory:
             return None
         if self.path.is_symlink():
             raise OSError('属性记录路径不能为链接')
-        db = sqlite3.connect(self.path, timeout=.25)
+        db = (sqlite3.connect(self.path, timeout=.25) if write else
+              sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro', uri=True, timeout=.25))
         try:
             if write and not self._ready:
                 db.executescript("""
@@ -111,26 +112,42 @@ class PropertyHistory:
             db.execute("DELETE FROM baselines WHERE project=? AND source='pretest_capture'", (self.project_id,))
 
     def capture_matches(self, batch, target, item, scope):
+        return self.validated_capture(batch, target, item, scope) is not None
+
+    def validated_capture(self, batch, target, item, scope):
+        """Return the display value and time of a usable saved capture."""
+        capture = self.protected_capture(batch, target, item, scope)
+        return (capture[0]['display'], capture[1]) if capture is not None else None
+
+    def protected_capture(self, batch, target, item, scope):
+        """Read an operator-confirmed baseline without creating a run record."""
         if not batch:
-            return False
+            return None
         db = self._connect()
         if db is None:
-            return False
+            return None
         with closing(db):
             key = (self.project_id, batch, target['dut_id'], item['id'])
             row = self._baseline(db, key)
             if not row or row[0] != scope or row[1] != 'pretest_capture' or not db.execute(
                     'SELECT 1 FROM observations WHERE project=? AND run=? AND dut=? AND item=? '
                     'AND slot=? AND state=?', (*key, 'pretest_capture', 'BASELINE_CAPTURED')).fetchone():
-                return False
+                return None
             try:
                 value = json.loads(row[3])
                 if item['template'] == 'serial_number' or item['value_type'] == 'mac':
-                    return (isinstance(value['display'], str) and isinstance(value['digest'], str) and len(value['digest']) == 64
-                            and all(c in '0123456789abcdef' for c in value['digest']))
-                return normalize(value['value'], item) == value['value']
+                    if (isinstance(value['display'], str) and isinstance(value['digest'], str)
+                            and len(value['digest']) == 64 and all(c in '0123456789abcdef' for c in value['digest'])):
+                        return value, row[2]
+                elif normalize(value['value'], item) == value['value']:
+                    return dict(value, display=value['value']), row[2]
             except (KeyError, TypeError, ValueError):
-                return False
+                return None
+        return None
+
+    @classmethod
+    def compare_capture(cls, expected, raw, item, scope):
+        return cls._matches(expected, cls._protected(normalize(raw, item), item, scope), item)
 
     def record(self, run, target, item, slot, cycle, scope, trigger, elapsed, duration,
                *, raw=None, reference=None, state=None, reason='', attempted=False, reused=False):
@@ -238,7 +255,7 @@ class PropertyHistory:
                    'WHERE project=? AND run=? AND dut=? AND item=? AND incident=?',
                    (when, row['recovered_at'], confirmed, unknown, elapsed, state, alerted, *key, incident))
 
-    def page(self, *, run='', dut='', item='', before=None, limit=100, include_overview=False):
+    def page(self, *, run='', dut='', item='', before=None, limit=100, include_overview=False, checks_only=False):
         """Page matching records and optionally return the project-wide overview."""
         if not 1 <= limit <= 100:
             raise ValueError('记录页大小无效')
@@ -252,6 +269,8 @@ class PropertyHistory:
             if include_overview:
                 db.execute('BEGIN')
             where, args = 'project=?', [self.project_id]
+            if checks_only:
+                where += " AND slot<>'pretest_capture'"
             if run:
                 where += ' AND run=?'
                 args.append(run)

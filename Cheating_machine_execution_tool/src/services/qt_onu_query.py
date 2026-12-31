@@ -9,6 +9,7 @@ from line_check_assistant.onu_registration_store import OnuRegistrationStore
 from src.models.capabilities import CapabilityError, CapabilitySpec, fingerprint, object_schema
 from src.models.project_review import ReviewRequired
 from src.models.onu_registration_models import C300CleanupCandidate, DiscoveredOnu, OLT_FAMILIES, OnuDiscoveryScope, OnuProvisionRequest
+from src.services.line_check_resources import olt_resource_keys
 from src.services.qt_configuration_service import QtConfigurationService
 from src.services.qt_onu_management import QtOnuManagement
 from src.services.qt_onu_registration import BUSINESS, REGISTRATION, REGISTRATION_OPTIONS, QtOnuRegistration
@@ -40,6 +41,7 @@ class OnuQueryConfirmation:
     cleanup_selection: str = ''
     read_scopes: tuple = ()
     lookup_targets: tuple = ()
+    resources: tuple = ()
 
 
 class QtOnuQuery:
@@ -187,9 +189,11 @@ class QtOnuQuery:
         if operation == 'registered' and discovery.is_all_olt:
             raise ReviewRequired('explicit_pon_required', '查询已注册 ONU 需要明确单个 PON', 'onu', 'pon')
         scope = self.service.onu.scope(data, operation)
+        resources = self.preview_resources(operation, (scope,))
         self._check_binding(self.binding)
         token = uuid.uuid4().hex
-        self.pending = OnuQueryConfirmation(token, time.monotonic(), self.binding, operation, data, scope)
+        self.pending = OnuQueryConfirmation(token, time.monotonic(), self.binding, operation, data, scope,
+                                            resources=resources)
         target = '整台 OLT' if scope['target'] == 'OLT' else scope['target']
         details = [self.execution.context.identity.name, title, f"OLT {scope['family']} · {scope['host']}",
                    f"源 IP {scope['source_ip']}", f'结果范围：{target}']
@@ -197,6 +201,10 @@ class QtOnuQuery:
             details.append('C300 先执行整机发现，再按目标 PON 筛选结果。')
         details.append('确认本次连接与查询？')
         return dict(confirmation=token, summary='\n'.join(details))
+
+    def preview_resources(self, operation, scopes):
+        keys, _ = self.execution._plan_job_resources('onu.' + operation, {}, olt_resource_keys(scopes))
+        return tuple(sorted(keys))
 
     @staticmethod
     def _check_cleanup_selection(arguments):
@@ -216,7 +224,8 @@ class QtOnuQuery:
         self._check_binding(self.binding)
         token = uuid.uuid4().hex
         self.pending = OnuQueryConfirmation(token, time.monotonic(), self.binding,
-            'cleanup_query', data, scope, request, fingerprint(self.registration.selection_data(arguments)))
+            'cleanup_query', data, scope, request, fingerprint(self.registration.selection_data(arguments)),
+            resources=self.preview_resources('cleanup_query', (scope,)))
         details = (self.execution.context.identity.name, CLEANUP_TITLE,
                    f"OLT C300 · {scope['host']} · 源 IP {scope['source_ip']}",
                    f"结果范围：{scope['target']} · 注册目标 SN {request.onu.serial_number}",
@@ -270,7 +279,8 @@ class QtOnuQuery:
     def prepare_id_lookup(self, data, scopes, targets):
         token = uuid.uuid4().hex
         self.pending = OnuQueryConfirmation(token, time.monotonic(), self.binding, 'preview_ids',
-            deepcopy(data), scopes[0], read_scopes=scopes, lookup_targets=targets)
+            deepcopy(data), scopes[0], read_scopes=scopes, lookup_targets=targets,
+            resources=self.preview_resources('preview', scopes))
         details = [self.execution.context.identity.name, '查询注册目标的可用 ONU ID',
                    f"OLT {data['family']} · {scopes[0]['host']} · 源 IP {scopes[0]['source_ip']}",
                    *(scope['target'] for scope in scopes), '确认连接以上 PON 并只读核对编号？']
@@ -290,6 +300,8 @@ class QtOnuQuery:
             scopes = pending.read_scopes or (self.service.onu.scope(pending.arguments, pending.operation),)
             if scopes[0] != pending.scope or any(scope['access'] != 'read' for scope in scopes):
                 raise ReviewRequired('olt_configuration_changed', 'OLT 或 PON 已变化，未连接设备', 'onu', 'pon')
+            if self.preview_resources(pending.operation, scopes) != pending.resources:
+                raise ReviewRequired('olt_configuration_changed', 'OLT 查询出口已变化，请重新确认', 'onu', 'pon')
             granted = []
             try:
                 for scope in scopes:

@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from qt_execution_fakes import configure_project
+from qt_execution_fakes import configure_project, fixture_ipv4
 from qt_dut_fakes import DutHarness
 from src.models.capabilities import CapabilityAuthority, CapabilityError
 from src.services.qt_execution_adapter import QtExecutionAdapter
@@ -36,6 +36,7 @@ class QtDutConfigurationTests(unittest.TestCase):
             ('src.services.qt_dut_configuration.run_dut_telnet_enable_batch', self.fake.enable_batch),
             ('src.services.qt_dut_configuration.run_dut_status_query_batch', self.fake.query_batch),
             ('src.core.network_adapter.read_adapter_identities', lambda: self.identities),
+            ('src.services.line_check_resources.adapters_ipv4', lambda: fixture_ipv4(self.identities)),
             ('serial.Serial', AssertionError('physical serial forbidden')),
             ('socket.create_connection', AssertionError('physical network forbidden')),
         ):

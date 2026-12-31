@@ -12,7 +12,7 @@ from src.ui.qt.showcase_components import ConnectionHeader, ElidedCaption, Modul
 from src.ui.qt.theme import BACKGROUND, V13_PALETTE, assert_gui_thread, button, card, label
 
 
-_INCREMENT_REQUIRED = 'WiFi 名称包含多个数字段，请选择递增位置。'
+_INCREMENT_REQUIRED = '请在本页「递增位置」下拉框中选择第二台样机的 WiFi 名称。'
 _CONFIG_REQUIRED = '请至少填写一项需要下发的配置'
 _DUT_TITLES = {'telnet': 'Telnet', 'wan': 'WAN', 'voice': '语音', 'tr069': 'TR069',
                **{feature: band + ' WiFi' for feature, band in DUT_WIFI_BANDS.items()}}
@@ -83,11 +83,13 @@ class DutConfigurationDialog(QDialog):
         self._allow_close = False
         self.targets = {}
         self._binding = None
+        self._edit_scope = 0
         self._result_job = ''
         self._suppressed = False
         self._blocked_jobs = set()
         self._snapshots = {}
         self._last_snapshot = None
+        self._increment_prompt_panel = None
         self._layout_store = layout_store(self)
         self.status_heights = dict(snapshot.get('status_heights', {}))
         self._persist_status_size = False
@@ -162,11 +164,10 @@ class DutConfigurationDialog(QDialog):
             if panel.peer_band:
                 panel.dual_changed.connect(lambda checked,name=feature:self._sync_dual(name,checked))
             panel.conflict_changed.connect(self._sync_controls)
+            panel.channel_batch_requested.connect(lambda: self.preview('channel_batch'))
             panel.query_index_changed.connect(lambda name=feature:self._invalidate_feature(name))
             panel.input_changed.connect(self._clear_config_prompt)
-            panel.inputs['ssid'].textChanged.connect(self._clear_increment_prompt)
-            panel.inputs['ssid_increment'].toggled.connect(self._clear_increment_prompt)
-            panel.inputs['ssid_increment_segment'].currentIndexChanged.connect(self._clear_increment_prompt)
+            panel.increment_position_changed.connect(lambda panel=panel: self._clear_increment_prompt(panel))
         from src.ui.qt.dut_voice_tr069_panel import DutVoiceTr069Panel
         self.voice_tr069_panels = {}
         for feature in ('voice', 'tr069'):
@@ -177,6 +178,7 @@ class DutConfigurationDialog(QDialog):
             panel.hide()
             if feature == 'voice':
                 panel.query_index_changed.connect(lambda: self._invalidate_feature('voice'))
+                panel.voice_batch_requested.connect(self._review_voice_assignment)
         tools = QHBoxLayout()
         self.select_all = button('全选', lambda: self.select_targets(True), 'link')
         self.clear_all = button('清除选择', lambda: self.select_targets(False), 'link')
@@ -342,8 +344,7 @@ class DutConfigurationDialog(QDialog):
         self.enable_button.setText('开启 Telnet' if self.feature == 'telnet' else f'执行 {feature_name} 配置')
         query_names = {'wan': '查询现有 WAN', 'voice': '查询当前语音', 'tr069': '查询当前TR069'}
         self.query_button.setText(query_names.get(self.feature, '查询当前状态'))
-        self.status.setPlaceholderText('请先查询当前状态，加载所选样机的 6G WiFi 参数' if self.feature == 'wifi_6g'
-                                       else f'尚未查询当前 {feature_name} 状态')
+        self.status.setPlaceholderText(f'尚未查询当前 {feature_name} 状态')
         self.page_scroll.verticalScrollBar().setValue(0)
         self._status_layout_timer.start(0)
         for view in self.targets.values(): view['result'].setText('待查询 / 执行', state='waiting')
@@ -357,6 +358,7 @@ class DutConfigurationDialog(QDialog):
         self._sync_controls()
 
     def _invalidate_feature(self,feature):
+        self._edit_scope += 1
         snapshot=self._snapshots.get(feature)
         if snapshot and snapshot['job_id']:self._blocked_jobs.add(snapshot['job_id'])
         panels = self.wifi_panels if feature in self.wifi_panels else self.voice_tr069_panels
@@ -370,6 +372,7 @@ class DutConfigurationDialog(QDialog):
             for view in self.targets.values():view['result'].setText('待查询 / 执行', state='waiting')
 
     def _invalidate_status(self, *_):
+        self._edit_scope += 1
         self._suppressed = True
         self._blocked_jobs.update(s['job_id'] for s in self._snapshots.values() if s['job_id'])
         self.wan.invalidate_query()
@@ -381,18 +384,21 @@ class DutConfigurationDialog(QDialog):
         for view in self.targets.values():
             view['result'].setText('待查询 / 执行', state='waiting')
 
-    def _clear_increment_prompt(self, *_):
+    def _clear_increment_prompt(self, panel=None):
+        pending = self._increment_prompt_panel
+        if pending is None or (panel is not None and panel is not pending):
+            return
+        pending.set_increment_position_required(False)
+        self._increment_prompt_panel = None
         if self.feedback.text() == _INCREMENT_REQUIRED:
             self.feedback.clear()
 
     def _clear_config_prompt(self):
         if self.feedback.text() == _CONFIG_REQUIRED:
             self.feedback.clear()
-        elif self.feedback.text() == _INCREMENT_REQUIRED and self.feature in self.wifi_panels:
-            if not self.wifi_panels[self.feature].inputs['ssid_increment_segment'].count():
-                self.feedback.clear()
 
     def preview(self, action):
+        channel_batch = action == 'channel_batch'
         self._clear_config_prompt()
         self._clear_increment_prompt()
         if self.feature == 'wan': action = 'wan_query' if action == 'query' else 'wan_configure'
@@ -405,30 +411,106 @@ class DutConfigurationDialog(QDialog):
         elif self.feature in self.wifi_panels:
             panel=self.wifi_panels[self.feature]
             arguments['ssid_index']=panel.text('ssid_index')
-            if action.endswith('_configure'):
+            if channel_batch:
+                assignments = self._review_channel_assignment(panel, arguments)
+                if assignments is not None:
+                    panel.set_channel_assignments(assignments)
+                return
+            elif action.endswith('_configure'):
                 if not panel.ready:
                     return
                 segment = panel.inputs['ssid_increment_segment']
                 if segment.count():
                     if segment.currentIndex() < 0:
+                        self._increment_prompt_panel = panel
+                        panel.set_increment_position_required(True)
                         self.feedback.show_required(_INCREMENT_REQUIRED)
                         focus_widget(segment)
                         return
                     arguments['ssid_increment_segment'] = segment.currentData()
                 arguments.update(settings=panel.settings(),query_id=panel.query_id,
                     increment_ssid=panel.inputs['ssid_increment'].isChecked())
+                if panel.channel_assignments:
+                    arguments['channel_assignments'] = list(panel.channel_assignments)
         elif self.feature in self.voice_tr069_panels:
             panel = self.voice_tr069_panels[self.feature]
             if self.feature == 'voice':
                 arguments['line_index'] = panel.line_index
             if action.endswith('_configure'):
                 arguments.update(settings=panel.settings(), query_id=panel.query_id)
-        if action.endswith('_configure') and self.feature != 'wan':
+                if self.feature == 'voice' and panel.voice_batch is not None:
+                    arguments['voice_batch'] = panel.voice_batch
+        if (action.endswith('_configure') and self.feature != 'wan'
+                and not {'channel_assignments', 'voice_batch'} & arguments.keys()):
             if not arguments['settings'].keys() - {'band', 'ssid_index', 'line_index', 'manual_inform'}:
                 self.feedback.show_required(_CONFIG_REQUIRED)
                 return
         self.set_busy(True)
         self.command_requested.emit('preview', arguments)
+
+    def _review_voice_assignment(self):
+        if self.feature != 'voice' or self.busy or self.active or self.detaching or not self.can_execute:
+            return
+        panel = self.voice_tr069_panels['voice']
+        selected = [number for number, view in self.targets.items() if view['selected'].isChecked()]
+        if not selected:
+            self.feedback.show_required('请在 DUT 目标列表勾选样机')
+            return
+        if panel.line_index not in tuple(str(number) for number in range(1, 9)):
+            self.feedback.show_required('语音线路索引必须为 1–8')
+            focus_widget(panel.inputs['line_index'])
+            return
+        targets = [row for row in self._last_snapshot['targets'] if row['number'] in selected]
+        if len(targets) != len(selected):
+            self.feedback.show_required('DUT 目标已变化，请重新选择')
+            return
+        identity = self._edit_scope, panel.query_id, panel.settings()
+        from src.ui.qt.dut_voice_batch_dialog import DutVoiceBatchDialog
+        dialog = DutVoiceBatchDialog(targets, panel.line_index, identity[2], panel.voice_batch, self)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            if (self.feature != 'voice' or self.busy or self.active or self.detaching or not self.can_execute
+                    or identity != (self._edit_scope, panel.query_id, panel.settings())):
+                self.feedback.show_required('DUT 目标或语音配置已变化，请重新核对')
+                return
+            panel.set_voice_batch(dialog.batch)
+        finally:
+            dialog.deleteLater()
+
+    def _review_channel_assignment(self, panel, arguments):
+        if self.busy or self.active or self.detaching or not self.can_execute:
+            return None
+        ids = arguments['channel_ids']
+        if not ids:
+            self.feedback.show_required('请在 DUT 目标列表勾选样机')
+            return None
+        snapshot = self._last_snapshot
+        targets = [target for target in snapshot['targets'] if target['number'] in ids]
+        if len(targets) != len(ids):
+            self.feedback.show_required('DUT 目标已变化，请重新选择')
+            return None
+        feature, scope, query_id = self.feature, self._edit_scope, panel.query_id
+        query = snapshot.get('wifi_queries', {}).get(feature, {})
+        options = query.get('target_channels', {}) if query_id and query.get('query_id') == query_id else {}
+        from src.ui.qt.dut_wifi_panel import DutWifiChannelDialog
+        settings = panel.settings()
+        peer_band = panel.peer_band if settings.get('dual_band_enabled') else ''
+        dialog = DutWifiChannelDialog(panel.band, peer_band, arguments['ssid_index'], targets, options,
+                                      settings, panel.channel_assignments, self)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return None
+            selected = [n for n, view in self.targets.items() if view['selected'].isChecked()]
+            if (self.busy or self.active or self.detaching or not self.can_execute or selected != ids
+                    or scope != self._edit_scope or feature != self.feature or query_id != panel.query_id
+                    or arguments['ssid_index'] != panel.text('ssid_index') or arguments['username'] != self.username.text()
+                    or arguments['password'] != self.password.text()):
+                self.feedback.show_required('DUT 目标或配置已变化，请重新核对信道')
+                return None
+            return dialog.assignments()
+        finally:
+            dialog.deleteLater()
 
     def command(self, action):
         self.set_busy(True)
@@ -451,7 +533,7 @@ class DutConfigurationDialog(QDialog):
         panel = self.wifi_panels.get(self.feature)
         ready = panel is None or panel.ready
         self.enable_button.setEnabled(allowed and self.can_execute and ready)
-        self.enable_button.setToolTip('' if ready else panel.feedback.text() or '请先查询全部所选样机的 6G WiFi 当前状态')
+        self.enable_button.setToolTip('' if ready else panel.feedback.text())
         self.stop_button.setEnabled(self.active and not self.busy and not self.detaching)
         self.close_button.setEnabled(not self.busy and not self.detaching)
         self.login_editability_changed.emit()
@@ -554,6 +636,7 @@ class DutConfigurationDialog(QDialog):
         for row in (() if self._suppressed or display is None else display['rows']):
             stage = {'queued': '等待执行', 'completed': '已完成', 'stopped': '已停止',
                 'network': '网络准备', 'exception': '执行异常', 'preflight': '预检失败',
+                'voice_unverified': '已下发，待核实', 'voice_mismatch': '回读不一致',
                 'query': '查询失败', 'ubus': 'UBUS', 'probe': '端口验证'}.get(row['stage'], row['stage'])
             text = stage + ' · ' + row['message']
             target = next((t for t in snapshot['targets'] if t['number'] == row['number']), None)
@@ -586,6 +669,14 @@ class DutConfigurationDialog(QDialog):
                 interval = settings['periodic_inform_interval']
                 detail += (f"\nACS：{settings['acs_url'] or '未报告'} · 周期 Inform：{periodic}"
                            + (f' · 间隔 {interval} 秒' if interval else ' · 间隔未报告'))
+            if account := row.get('voice_account'):
+                detail += (f"\n线路 {account['line_index']} · 显示名称 {account['display_name'] or '保留原值'}"
+                           f" · 认证账号 {account['auth_username'] or '保留原值'} · {account['password_action']}")
+                readback = row.get('voice_readback', {})
+                if readback:
+                    fields = {'display_name': '显示名称', 'auth_username': '认证账号'}
+                    detail += '\n回读 ' + ' · '.join(f'{fields[key]} {value or "未报告"}'
+                                                     for key, value in readback.items())
             for connection in row.get('connections', ()):
                 detail += (f"\n{connection['name']} · VLAN {connection['vlan_id']} · {connection['mode']} · "
                     f"{connection['service_type']} · {connection['access_type']}")

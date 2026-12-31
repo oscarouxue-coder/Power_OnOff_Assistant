@@ -1,5 +1,184 @@
 # 开发记录
 
+## 2026-12-31 - 细化飞书挂测指令异常
+
+- **类型**　优化
+- **背景**　飞书收到 DUT03 第 85 轮「指令验证 5 次均未通过」。本机逐条结果显示 `ifconfig wl2` 的五次回显均为 `Device not found`。
+- **完成内容**　普通挂测指令异常显示预定义的无线接口查询或本轮检测序号、实际尝试次数、失败分类和可公开的固定判据。按本次运行、通道、轮次与续跑代次关联证据，保留失败指令的验证结果供旁路通知使用。仅在证据齐全、各次分类一致时汇总为「N 次均…」。其他情况显示已确认的末次结果或提示查本机命令日志。项目共用重试次数覆盖单项次数时，失败回执也使用实际次数。设备执行及通知投递沿用原流程。
+- **修改文件**　主源码目录下的 `src/services/command_check_service.py`、`src/services/legacy_power_test_service.py`、`src/services/feishu_notifications.py`、`tests/test_command_checks.py`、`tests/test_legacy_power_test_service.py`、`tests/test_feishu_remote.py`、`tests/test_feishu_notification_network.py`、`line_check_assistant_README.md`，以及 `PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 和本记录。
+- **验证方法及结果**　`python scripts/run_tests.py test_command_checks test_legacy_power_test_service test_feishu_remote.NotificationTests test_feishu_remote.IntegrationTests test_feishu_notification_network test_power_test_resume test_power_test_wifi_history test_power_test_channel_status test_feishu_notification_api` 共 135 项通过，离屏守卫违规为 0。局部编译和差异检查通过。读取 DUT03 原运行结果和判据，提取五次已确认的错误行，离线通过原通知代理、运行消息处理与飞书正文生成核对第 85 轮摘要。过程 PNG 生成及清理均为 0 张。
+- **后续待办**　真实飞书群收信及挂测联动待按 §2.16、§3 复验。本轮未运行完整基线。
+
+## 2026-12-31 - 修复 WiFi 信道和带宽同时下发
+
+- **类型**　BUG 修复
+- **背景**　DUT06 从 `auto / 160MHz` 一次下发 `153 / 80MHz` 后回读仍是原值。分两次先写 80MHz 再写 153 能成功。此前三个频段共用的 UBUS 请求把信道排在带宽前，模拟按当前带宽校验信道的固件复现了该现象。
+- **完成内容**　2.4G、5G、6G 同时下发两项时按每台实际能力确定先后，并确认第一阶段回读后再下发剩余参数。两种顺序都无法校验时在写入前提示兼容过渡信道。第一阶段失败、超时或停止时，结果注明设备可能已部分变更及第二阶段未下发。保留一次确认、双频写前复核、单项下发及最终稳定等待和回读。
+- **修改文件**　主源码目录下的 `src/core/dut_wifi_config.py`、`src/services/dut_advanced_config_service.py`、`tests/test_dut_wifi_config.py`、`tests/test_qt_dut_wifi.py`、`tests/qt_workbench_probe.py`、`line_check_assistant_README.md`，以及 `ACCEPTANCE_BASELINE.md` 和本记录。
+- **验证方法及结果**　用 `scripts/run_tests.py` 运行 WiFi 核心、DUT 批量、Qt WiFi、受控设备能力、Qt DUT 编辑器、能力覆盖及主日志七个模块，255 项通过。用锁定 Qt Python 和 Windows 私有桌面运行 5G 直发、双频逐台信道、6G 逐台信道专项，100%、125%、150% 各 3 项通过，窗口隔离违规为 0。5 个 Python 文件局部编译、能力覆盖和差异检查通过。过程 PNG 生成及清理均为 0 张。
+- **后续待办**　DUT06 和 2.4G、6G 实机下发与回读待按 §2.13、§3 复验。本轮未运行完整基线。
+
+## 2026-12-30 - 批量分配 DUT 语音账号
+
+- **类型**　功能
+- **背景**　语音页已有多台共用配置。负责人要求显示名称和认证账号分别递增，允许逐台覆盖名称、账号和密码，并支持 `07550112`、`07550122`、`07550132` 这类号码。
+- **完成内容**　语音页右键增加「批量配置语音账号」。起始值对应 DUT01，可独立选择数字段及步长，保留前导零和 DUT 编号空档。逐台可继承、覆盖或保留原值。一次确认逐台显示线路、连接和账号，标出重复账号。执行沿用原任务准入和安全停止，对已写入的账号字段逐台回读，回读缺失或不一致时报告待核实。确认、日志和任务参数均隐藏密码。
+- **修改文件**　主源码目录下的 `src/models/dut_config_models.py`、`src/core/dut_ubus_config.py`、`src/services/dut_voice_batch.py`、`src/services/dut_advanced_config_service.py`、`src/services/qt_dut_voice_tr069.py`、`src/services/qt_dut_configuration.py`，以及 `src/ui/qt/dut_voice_batch_dialog.py`、`src/ui/qt/dut_voice_tr069_panel.py`、`src/ui/qt/dut_configuration_dialog.py` 和 `src/ui/qt/workspace_controller.py`。
+- **验证及文档文件**　`tests/test_qt_dut_voice_tr069.py`、`tests/qt_voice_tr069_fakes.py`、`tests/qt_workbench_probe.py`，以及 `scripts/verify_baseline.py`、`scripts/verify_qt_migration.py`、`scripts/verify_capability_coverage.py` 和 `scripts/capability_gui_actions.json`。同步操作员说明、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md`、`CAPABILITY_COVERAGE.md` 和本记录。
+- **验证方法及结果**　通过 `scripts/run_tests.py` 执行语音、UBUS、DUT 批量、Qt DUT 编辑器、WiFi 及受控设备能力回归，160 项通过。最终复跑语音、UBUS、DUT 批量、能力覆盖及 Qt 迁移契约专项，70 项通过。Windows 私有桌面 100%、125%、150% 缩放各 2 项通过，窗口隔离违规 0。旧语音窄窗目标列表滚动断言在当前及独立的改动前暂存快照均复现。能力覆盖、16 个 Python 文件编译及差异格式检查通过。本轮过程 PNG 生成和清理均为 0。
+- **后续待办**　真实多台设备下发、指定线路回读及 SIP 注册待负责人按 §2.13、§3 复验。完整基线留到 Git 提交阶段。
+
+## 2026-12-30 - 合并逐台信道和 WiFi 配置
+
+- **类型**　功能
+- **背景**　负责人需要先填各台 DUT 的信道，再使用底部执行入口与名称、密码等选项一起下发。双频合一时需要在同一弹窗填写两侧信道。
+- **完成内容**　逐台信道弹窗改为应用到本页草稿。主界面显示分配台数，支持重新编辑或清除。执行时按 DUT 编号合并本次保留项、SSID 递增结果和单频或双频信道，再按最终协议、带宽和实际设备能力复核。一次确认可提交全部目标，多台统一等待 60 秒后回读。取消确认保留草稿，改变目标范围会清除对应的分配。
+- **修改文件**　主源码目录的 `src/ui/qt/dut_wifi_panel.py`、`dut_configuration_dialog.py`，`src/models/dut_wifi_form.py`，以及 `src/services/qt_dut_wifi.py`、`qt_dut_configuration.py`、`dut_advanced_config_service.py` 和 `capability_device_services.py`。
+- **验证及文档文件**　`tests/test_qt_dut_wifi.py`、`test_capability_devices.py`、`qt_workbench_probe.py`，`scripts/verify_qt_migration.py`、`verify_capability_coverage.py` 和 `capability_gui_actions.json`。同步操作员说明、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 和 `CAPABILITY_COVERAGE.md`。
+- **验证方法**　用锁定 Qt Python 运行 `scripts/run_tests.py test_qt_dut_wifi test_dut_wifi_config test_dut_advanced_config_service test_capability_devices test_qt_dut_configuration test_qt_dut_wan test_qt_dut_voice_tr069 test_capability_coverage test_qt_migration_contract`。以 Windows 私有桌面运行三档 Qt 缩放专项。另运行能力覆盖更新、局部编译和 Git 差异检查。
+- **验证结果**　专项 204 项通过，覆盖同批双频不同信道、信道与名称及密钥合并、以新带宽校验、另一频段统一信道，以及 6G 直接提交。Windows 私有桌面 100%、125%、150% 各 5 项通过，包含一次确认、取消保留草稿和目标变化失效，窗口隔离违规为 0。能力覆盖、局部编译和差异检查通过。本批过程 PNG 生成及清理均为 0 张。
+- **后续待办**　现场下发与回读按 `ACCEPTANCE_BASELINE.md` §2.13、§3 验收。完整基线留到 Git 提交阶段。
+
+## 2026-12-30 - 高亮 WiFi 递增位置
+
+- **类型**　优化
+- **背景**　WiFi 名称包含多段可递增数字时，执行拦截虽会定位到下拉框，但控件外观与普通状态相同，操作员容易错过。
+- **完成内容**　2.4G、5G、6G 的「递增位置」在执行拦截时自动滚动定位并显示浅红底和红色边框。选定位置、改名、查询回填、关闭递增或切换频段后清除提示。选项显示段号和第二台的完整名称，底部提示明确指出下拉框及操作。
+- **修改文件**　主源码目录下的 `src/ui/qt/dut_configuration_dialog.py`、`src/ui/qt/dut_wifi_panel.py`、`tests/qt_workbench_probe.py` 和 `line_check_assistant_README.md`，以及本记录。核对了同一工作区的 GUI 动作快照。
+- **验证方法**　使用锁定 Qt Python 运行 `scripts/run_tests.py test_qt_dut_wifi test_dut_advanced_config_service test_qt_dut_configuration`，并通过 `run_gui_child(..., framework='qt', native_render=True)` 在 100%、125%、150% 缩放下执行 `qt_workbench_probe.QtProjectWorkspaceTests.test_qt_wifi_ssid_increment_segment_selection_and_readback`。执行能力覆盖检查、局部编译和 `git diff --check`。
+- **验证结果**　99 项专项回归通过。Windows 私有桌面三档缩放各 1 项通过，覆盖三频段拦截、窄窗滚动、实际渲染颜色、失焦后保留、清除状态及重复 `01` 选项预览，窗口隔离违规为 0。能力覆盖、局部编译和差异检查通过。本批过程 PNG 生成及清理均为 0 张。
+- **后续待办**　完整基线留到 Git 提交阶段。
+
+## 2026-12-30 - 按 DUT 批量配置 WiFi 信道
+
+- **类型**　功能
+- **背景**　负责人要求同一批次可给不同 DUT 分配不同信道，覆盖 2.4G、5G 和 6G，并移除普通及批量 6G 配置的手动查询前置。
+- **完成内容**　WiFi 信道右键菜单新增逐台分配，按 DUT 编号绑定目标，确认框逐台显示 VLAN、原值和下发信道。普通及批量 6G 可手填提交，程序写入前自动校验实际映射及能力。批量仅写指定频段的信道，多台统一等待 60 秒后逐台回读。日志和回执记录目标、回读值及已下发但未验证等状态。受控配置能力共用 `channel_assignments` 及原审批和资源准入。
+- **修改文件**　主源码目录的 `src/ui/qt/dut_wifi_panel.py`、`dut_configuration_dialog.py` 和 `dut_optional_fields.py`，以及 `src/services/qt_dut_wifi.py`、`qt_dut_configuration.py`、`dut_advanced_config_service.py`、`capability_device_services.py` 和 `capability_catalog.py`。
+- **验证及文档文件**　`tests/test_qt_dut_wifi.py`、`test_dut_advanced_config_service.py`、`test_capability_devices.py`、`qt_workbench_probe.py`，`scripts/verify_qt_migration.py`、`verify_capability_coverage.py` 和 `capability_gui_actions.json`。同步操作员说明、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md`、`CAPABILITY_COVERAGE.md` 和本记录。
+- **验证方法**　用锁定 Qt Python 运行 `scripts/run_tests.py test_qt_dut_wifi test_dut_wifi_config test_dut_advanced_config_service test_capability_devices test_qt_dut_configuration test_qt_dut_wan test_qt_dut_voice_tr069 test_capability_coverage test_qt_migration_contract`。通过 `run_gui_child(..., framework='qt', native_render=True)` 检查三档缩放的 Qt 操作。运行 `scripts/verify_capability_coverage.py --update`、局部 `py_compile` 及 `git diff --check`。
+- **验证结果**　专项 202 项通过，覆盖三频段、按编号对应、6G 免手动查询、单台失配、取消、停止及回读失败。Windows 私有桌面 100%、125%、150% 各 4 项通过，窗口隔离违规为 0。能力覆盖、编译和差异检查通过。额外的 6G 窄窗滚动断言在改动前暂存副本同样失败。本批过程 PNG 生成及清理均为 0 张。
+- **后续待办**　现场多台下发与回读由负责人按 §2.13、§3 验收。完整基线留到 Git 提交阶段。
+
+## 2026-12-30 - 准备 DUTPilot V1.3.8 安装版
+
+- **完成内容**　统一 Qt 应用版本、Windows 版本资源及包内说明为 V1.3.8。本次交付纳入 DUT 检测配置、项目目录整理和回收站、属性一致性预备测试、跨项目资源准入及任务日志改动。
+- **修改文件**　主源码目录的 [Qt 入口](Cheating_machine_execution_tool/src/ui/qt/application.py)、[Windows 版本资源](Cheating_machine_execution_tool/line_check_assistant/packaging_assets/QT_PE_VERSION.txt)、[包内版本说明](Cheating_machine_execution_tool/line_check_assistant/packaging_assets/QT_VERSION_INFO.txt)和本记录。
+- **验证方法**　提交阶段执行完整八类门禁。正式构建、静态验包、GitHub 附件与更新清单按实际结果另记。异机安装和真实设备验收沿用现有范围。
+
+## 2026-12-30 - 精简开关机运行监控统计
+
+- **类型**　优化
+- **背景**　负责人要求压缩进度区统计，移除「累计成功」卡片及「记录与交接」中的「累计成功详情…」选项。
+- **完成内容**　运行时长右侧显示可点击的「历史失败」和「当前异常」，空间不足时按顺序换行。有当前异常时数值用红色强调。两项沿用原批次回执、未知值和详情交互，总览保留累计成功统计。
+- **修改文件**　主源码目录下的 `src/ui/qt/project_detail.py`、`src/ui/qt/theme.py`、`tests/qt_visual_preview_probe.py`、`tests/qt_workbench_probe.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json`、`line_check_assistant_README.md`，以及根目录的 `CAPABILITY_COVERAGE.md` 和本记录。
+- **验证方法**　通过 `run_gui_child(..., framework='qt', native_render=True)` 在 100%、125%、150% 缩放下运行 `scripts/run_tests.py` 的项目进度、详情、阶段和总览用例。另运行 `scripts/run_tests.py test_capability_coverage test_workbench_status test_qt_migration_contract`、局部 `py_compile`、`scripts/verify_capability_coverage.py --update` 及 `git diff --check`。
+- **验证结果**　Qt 三档各 12 项通过，窗口隔离违规为 0。覆盖窄窗、三档字号、长计数、未知值、零值、鼠标及键盘操作、跨项目和批次切换，以及「记录与交接」菜单。其余专项共 18 项通过，局部编译、能力覆盖和差异检查通过。本批过程 PNG 生成及清理均为 0 张。
+- **后续待办**　本轮未运行完整基线，留到 Git 提交阶段。
+
+## 2026-12-30 - 按实际资源放行跨项目操作
+
+- **类型**　BUG 修复
+- **背景**　其他项目挂测时，空闲项目的「查询当前样机版本」在核对目标前被拦截。相同的项目级检查也影响了 DUT、OLT、写参、升级和全流程。负责人确认设备写入和全流程也按实际资源准入。
+- **完成内容**　Qt 工作台统一核对本次目标、接口和任务租约，确认后取得资源并在下发前复核。版本查询保留当前 Telnet 草稿和单台只读回显。覆盖工厂模式源 IP、TFTP 监听、OLT/PON、无线接口、程控电源物理通道和全流程提前打开的串口。挂测准备、续跑、Qt 独立工具及受控助手业务使用相应业务的租约和确认。资源不全与实际冲突记录具体原因，停止按原任务归属执行。
+- **修改文件**　主源码目录下，资源和任务为 `src/core/wireless_ip.py`、`src/services/line_check_resources.py`、`workspace_resources.py`、`resource_lease_service.py`、`capability_jobs.py`、`capability_device_services.py`、`capability_service.py` 和 `firmware_upgrade_validation_service.py`。Qt 业务为 `qt_execution_adapter.py`、`qt_workspace_adapter.py`、`qt_version_query.py`、`qt_pretest.py`、`qt_property_capture.py`、`qt_single_power.py`、`qt_power_resume.py`、`qt_power_setup.py`、`qt_dut_configuration.py`、`qt_parameter_writer.py`、`qt_firmware_upgrade.py`、`qt_onu_query.py`、`qt_onu_registration.py`、`qt_onu_management.py`、`qt_onu_save.py`、`qt_adapter_rename.py`、`qt_ai_chat.py`、`qt_device_diagnostics.py`、`project_diagnostic_transport.py` 和 `workbench_guidance.py`。界面为 `src/models/workbench_presentation.py`、`src/ui/qt/workspace_controller.py` 和 `src/ui/qt/project_detail.py`。
+- **测试及文档文件**　`tests/qt_execution_fakes.py`、`qt_workbench_probe.py`、`test_qt_dut_configuration.py`、`test_qt_execution_adapter.py`、`test_qt_global_project_access.py`、`test_qt_onu_query.py`、`test_qt_power_setup.py`、`test_qt_workspace_adapter.py` 和 `test_workspace_resource_details.py`。更新 `scripts/capability_gui_actions.json`、操作员说明及根目录的 `CAPABILITY_COVERAGE.md`、`ACCEPTANCE_BASELINE.md`、`PROJECT_STATUS.md` 和本记录。
+- **验证方法**　用锁定 Qt Python 运行跨项目、设备工具、挂测与续跑专项，以及助手、资源保护、原升级服务和能力覆盖回归。用 `run_gui_child(..., framework='qt', native_render=True)` 在 100%、125%、150% 复验 7 项业务窗口交互。另从 Git `HEAD` 的临时副本复现 DUT 窄窗口滚动用例。执行 40 个 Python 文件的局部编译、能力覆盖及差异检查。
+- **验证结果**　设备工具和跨项目执行专项 128 项、助手及共享业务回归 172 项通过。双项目模拟验证独立资源可并行，确认后抢占、绑定变化和共享资源冲突时零下发。三档原生业务用例各 7 项通过，窗口隔离违规为 0。额外的 DUT 窄窗口滚动断言在工作区和原提交 `8bc206ae` 均失败。局部编译、能力覆盖及差异检查通过。本批过程 PNG 生成及清理均为 0 张。
+- **后续待办**　真实 DUT、OLT、电源和长期挂测按 `ACCEPTANCE_BASELINE.md` §2.18、§3 复验。本轮未运行完整基线，留到 Git 提交阶段。
+
+## 2026-12-29 - 增加项目回收站删除
+
+- **类型**　功能
+- **背景**　负责人要求在 Qt 项目菜单增加删除选项，并选择使用 Windows 回收站。
+- **完成内容**　「删除当前项目…」确认框展示项目名称和完整目录，默认取消。后台核对项目身份、目录和占用状态，等待本项目空闲服务关闭并持续持有独占锁，再请求 Windows 将整个项目目录移入回收站。成功后更新项目树、最近列表和会话恢复记录。拦截和失败原因写入主执行日志。能力覆盖将动作登记为本机人工确认。
+- **修改文件**　主源码目录下的 `src/ui/qt/workspace_controller.py`、`src/services/project_recycle.py`、`src/services/qt_workspace_adapter.py`、`src/services/workspace_service.py`、`src/services/workspace_gateway.py`、`src/services/qt_direct_platforms.py`、`src/services/remote_instance_service.py`、`src/services/dingtalk_remote_store.py`、`src/services/feishu_remote_store.py` 和 `src/services/capability_catalog.py`。
+- **测试及文档文件**　`tests/test_qt_workspace_adapter.py`、`tests/qt_workbench_probe.py`、`scripts/verify_baseline.py`、`scripts/verify_qt_migration.py`、`scripts/capability_gui_actions.json`、`line_check_assistant_README.md`，以及根目录 `CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 和本记录。
+- **验证方法**　用锁定 Qt Python，通过 `scripts/run_tests.py` 运行项目、目录整理、能力覆盖及远程接入相关测试。通过 `run_gui_child(..., framework='qt', native_render=True)` 在 100%、125%、150% 验证删除、最近项目和目录整理菜单。另用独立临时工作区实际移入 Windows 回收站，按原始位置及目录名称找到该条目，还原后核对原项目标识与文件内容。
+- **验证结果**　项目等相关回归 46 项、远程接入回归 153 项通过。Qt 三档各 3 项通过，窗口隔离违规为 0。Windows 临时项目回收、还原、重开通过。局部编译、能力覆盖和差异检查通过。本批过程 PNG 生成及清理均为 0 张。
+- **后续待办**　负责人可在目标 Windows 源码版按 `ACCEPTANCE_BASELINE.md` §2.18 和 §3 核对。完整基线留到 Git 提交阶段。
+
+## 2026-12-29 - 简化项目顶层目录
+
+- **类型**　功能
+- **背景**　项目根目录分散存放草稿、保存版本、运行快照、历史、日志和界面状态。负责人选择实际整理目录，并由本机操作员按需转换旧项目。
+- **完成内容**　新建、另存为和导入采用新版项目格式。`data/` 收纳 `draft`、`revisions`、`runs`、`history`、`ui`，项目清单、日志和输入仍在原层级。由 `ProjectContext` 统一解析新旧格式，项目身份、保存版本、运行批次及历史文件保持关联。Qt 菜单确认后，后台锁定已关闭项目并检查遗留挂测进程，使用同盘改名和持久记录移动目录。中断可从原入口恢复，路径冲突保留现场。仅本机人工可确认转换。
+- **修改文件**　主源码目录下 `src/models/project.py`，`src/services/project_layout_migration.py`、`project_store.py`、`project_status_service.py`、`project_preparation_jobs.py`、`project_power_plan.py`、`power_worker_lifetime.py`、`power_run_overview.py`、`standalone_power_project.py`、`aging_observation_source.py`、`ai_project_store.py`、`chat_project_configuration.py`、`workspace_service.py`、`workspace_chat_deletion.py`、`workspace_chat_files.py`、`capability_catalog.py`、`qt_archived_logs.py`、`qt_channel_evidence.py`、`qt_configuration_service.py`、`qt_editor_recovery.py`、`qt_power_logs.py`、`qt_serial_terminal.py`、`qt_window_state.py`、`qt_workspace_adapter.py`。界面为 `src/ui/qt/workspace_controller.py`、`src/ui/project_editor_recovery.py`、`src/ui/project_workspace.py`、`src/ui/serial_terminal.py`。
+- **测试及文档文件**　`tests/test_project_layout_migration.py`、`test_project_management.py`、`test_power_worker_lifetime.py`、`test_standalone_power_project.py`、`test_qt_workspace_adapter.py`、`test_qt_configuration_service.py`、`test_qt_execution_adapter.py`、`test_qt_serial_terminal.py`、`test_service_aging.py`、`project_validation_fixtures.py`、`qt_project_wizard_probe.py`、`qt_workbench_probe.py`。`scripts/verify_baseline.py`、`scripts/verify_qt_migration.py`、`scripts/capability_gui_actions.json`、`line_check_assistant_README.md`，以及仓库根目录的 `AGENTS.md`、`CAPABILITY_COVERAGE.md`、`ACCEPTANCE_BASELINE.md`、`PROJECT_STATUS.md` 和本记录。
+- **验证方法**　用锁定 Qt Python 从 `scripts/run_tests.py` 运行项目与迁移、挂测续跑、历史、串口、工作区及能力覆盖相关测试。通过 `run_gui_child(..., framework='qt', native_render=True)` 在 100%、125%、150% 运行 Qt 项目菜单、旧运行历史及创建向导专项。运行能力动作清单更新及复核、局部 `py_compile` 和 `git diff --check`。
+- **验证结果**　108 项项目、恢复和能力覆盖专项，279 项执行、续跑和历史专项，47 项保留串口入口专项，以及 191 项工作台与会话回归全部通过。Qt 三档各通过 4 项，隔离违规 0 次。42 个 Python 文件局部编译、能力清单复核及差异检查通过。本批过程 PNG 生成及清理均为 0 张。
+- **后续待办**　截图项目当时被占用，独占检查拦截了副本取样，原项目未移动。实际项目副本与真实设备复验见 `ACCEPTANCE_BASELINE.md` §2.18、§3。完整基线留到 Git 提交阶段。
+
+## 2026-12-29 - 合并任务与日志入口
+
+- **类型**　优化
+- **背景**　项目详情的「任务历史…」和「原始日志…」共用历史窗口，需要合并菜单入口并保留原任务直达能力。
+- **完成内容**　「记录与交接」通过「任务与日志…」打开现有历史窗口，首次打开优先定位项目详情对应的任务，无关联任务时显示最近记录。定位失败时可查看提示并点「最新任务」继续浏览。同一项目已有窗口时保留来源、任务、筛选和滚动位置。挂测历史、异常定位和交接摘要仍走原路径。同步菜单路径提示、能力覆盖和验收记录。
+- **修改文件**　主源码目录下 `src/ui/qt/project_detail.py`、`src/ui/qt/workspace_controller.py`、`src/ui/qt/log_history_dialog.py`、`src/services/chat_business_catalog.py`、`tests/qt_project_stages_probe.py`、`tests/qt_workbench_probe.py`、`scripts/verify_qt_migration.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json` 和 `line_check_assistant_README.md`。根目录下 `GUI_DESIGN_GUIDELINES.md`、`CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 和本记录。
+- **验证方法**　锁定 Qt Python 执行 `scripts/run_tests.py test_qt_log_history test_capability_coverage -v` 和 `scripts/run_tests.py test_qt_native_business -k natural_ambiguity_cancel_consult_and_catalogue -v`。用 `run_gui_child(..., framework='qt', native_render=True)` 在 100%、125%、150% 的 Windows 非输入私有桌面分别运行项目阶段和 6 个历史相关用例。执行能力覆盖更新与核对、局部编译和差异检查。
+- **验证结果**　28 项专项通过，三档 Qt 原生用例各通过 10 项，隔离违规 0 项。覆盖原任务直达、缺失任务恢复、窗口复用、多项目隔离、挂测及旧记录、安全停止和交接摘要。更新旧菜单断言和历史数据库测试夹具路径后复验通过。能力覆盖、局部编译和差异检查通过。本批生成和清理的过程 PNG 均为 0 张。
+- **后续待办**　现场复验见 `ACCEPTANCE_BASELINE.md` §2.19、§3。完整基线留到 Git 提交阶段。
+
+## 2026-12-29 - 增加开关机挂测历史筛选
+
+- **类型**　功能
+- **背景**　项目的 `runs` 同时保存挂测、预测试和其他业务执行快照。操作员需要按日期和状态定位原开关机批次及续跑文件。
+- **完成内容**　在「记录与交接」新增「挂测历史…」。后台先筛日期和状态，再按原开始时间分页。未启动任务使用受理日期。选中批次后可查看原任务日志、原通道结果或打开结果目录。打开前核对项目、任务、原运行快照和路径，原结果文件及配置快照继续使用现有布局。
+- **修改文件**　主源码目录下 `src/models/qt_log_history.py`、`src/services/qt_log_history.py`、`src/services/qt_power_logs.py`、`src/services/qt_workspace_adapter.py`、`src/ui/qt/log_history_dialog.py`、`src/ui/qt/project_detail.py`、`src/ui/qt/workspace_controller.py`、`tests/test_qt_log_history.py`、`tests/qt_workbench_probe.py`、`tests/qt_project_stages_probe.py`、`scripts/verify_qt_migration.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json` 和 `line_check_assistant_README.md`。根目录下 `GUI_DESIGN_GUIDELINES.md`、`CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 和本记录。
+- **验证方法**　用锁定 Qt Python 运行 `scripts/run_tests.py test_qt_log_history -v`、`scripts/run_tests.py test_qt_workspace_adapter -k history -k archive -v`、`scripts/run_tests.py test_capability_coverage -v`。通过 `run_gui_child(..., framework='qt', native_render=True)` 在 Windows 非输入私有桌面运行 `qt_workbench_probe` 的挂测历史、批次结果、旧运行记录、任务历史、留存资料用例，以及 `qt_project_stages_probe` 的项目阶段用例。使用用户提供的项目只读核对目标批次。执行局部编译、能力覆盖和差异检查。
+- **验证结果**　37 项专项通过。100%、125%、150% 的 Windows 原生隔离用例各通过 11 项，隔离违规 0 次。真实项目只读核对找到 12 月 22 日的两条失败记录，目标批次返回 DUT01–DUT08 的 12 份通道日志，其中 4 份为续跑，资源管理器启动请求指向原结果目录。确认使用模拟 Windows 关联程序核对目标路径。局部编译、能力覆盖和差异检查均通过。本批生成和清理的过程 PNG 均为 0 张。
+- **后续待办**　目标机实际文件关联和资源管理器交互按 `ACCEPTANCE_BASELINE.md` §2.19、§3 复验。完整基线留到 Git 提交阶段。
+
+## 2026-12-29 - 按资源放行跨项目基准采集
+
+- **类型**　BUG 修复
+- **背景**　其他项目挂测时，空闲项目的「获取基准值」仅因存在活动任务就报资源繁忙，独立 DUT 无法采集。
+- **完成内容**　按已保存的适用 DUT 申请样机、网卡、本机源 IP 和串口租约，锁定后复核配置和网络地址，设备查询前复核实际接口绑定。占用冲突或资源无法核实均在查询前拦截。独立网卡使用相同管理 IP 时可并行。确认、保存及停止沿用原采集任务，停止采集只影响当前项目。
+- **修改文件**　主源码目录下 `src/services/qt_property_capture.py`、`src/services/qt_execution_adapter.py`、`src/services/qt_workspace_adapter.py`、`src/services/property_consistency_run.py`、`tests/test_qt_execution_adapter.py`、`tests/test_qt_workspace_adapter.py` 和 `line_check_assistant_README.md`。根目录下 `ACCEPTANCE_BASELINE.md`、`PROJECT_STATUS.md` 和本记录。
+- **验证方法**　锁定 Qt Python 运行 `scripts/run_tests.py test_qt_workspace_adapter test_qt_execution_adapter -k property -k pretest -k line_check -k environment_check -v` 和 `scripts/run_tests.py test_property_consistency test_service_aging test_property_login_config test_property_telnet test_workspace_resource_details -q`。在 Windows 非输入私有桌面用 `run_gui_child(..., framework='qt', native_render=True)` 按 100%、125%、150% 运行 `scripts/run_tests.py qt_workbench_probe -k property_capture_preview_confirmation_and_stop_controls -v`。检查 `scripts/verify_capability_coverage.py`、6 个 Python 文件的局部编译和 `git diff --check`。
+- **验证结果**　96 项业务专项通过，三档 Qt 原生界面用例各通过 1 项，隔离违规 0 次。模拟覆盖独立资源并行、相同管理 IP、未参与采集的 DUT 不阻塞、四类资源冲突、活动任务资源未核实、准入或查询前绑定变化，以及取消采集时原挂测继续。能力覆盖、编译和差异检查通过。本批生成和清理的过程 PNG 均为 0 张。
+- **后续待办**　真实 DUT 和目标 Windows 现场复验见 `ACCEPTANCE_BASELINE.md` §2.20、§3。完整基线留到 Git 提交阶段。
+
+## 2026-12-29 - 记录开关机属性检测明细
+
+- **类型**　优化
+- **背景**　开关机通道日志只显示「属性一致性检测成功」等整轮结果，负责人要求同一份日志记录实际检查过程和结果。
+- **完成内容**　Telnet 和 SSH 的正式开关机及续跑通过当前通道文件记录属性检查明细。每次尝试写入待查项目、只读查询、比较判据、基准值、实际值和逐项判定，记录重试、失败、跳过和停止，原整轮汇总在明细后写入。登录凭据、原始登录回显和完整设备响应从明细中排除。明细写入失败时在主执行日志提示，属性判定继续采用已有检查结果。
+- **修改文件**　主源码目录下 `src/services/property_consistency_run.py`、`src/services/legacy_power_test_service.py`、`Auto_power_on_off_tool/test_case/powe_on_off_telnet.py`、`Auto_power_on_off_tool/test_case/power_on_off_ssh.py`、`tests/test_property_consistency.py`、`tests/test_legacy_power_initialization.py`、`tests/test_power_test_resume.py`、`line_check_assistant_README.md`。根目录下 `ACCEPTANCE_BASELINE.md` 和本记录。
+- **验证方法**　使用锁定 Qt Python 执行 `scripts/run_tests.py test_property_consistency test_property_login_config test_property_telnet test_legacy_power_initialization test_legacy_power_test_service test_power_test_resume -q`，对 7 个 Python 修改文件运行 `py_compile`，执行 `git diff --check`。
+- **验证结果**　131 项专项、局部编译和差异检查通过。模拟覆盖首轮比较、重试恢复、缺字段和超时失败、取消、无适用项、明细写入故障，以及 Telnet 和 SSH 的通道日志时间戳、写入顺序和续跑隔离。本批生成和清理的过程 PNG 均为 0 张。
+- **后续待办**　真实 DUT 和目标 Windows 现场核对见 `ACCEPTANCE_BASELINE.md` §2.20、§3。完整基线留到 Git 提交阶段。
+
+## 2026-12-29 - 移动属性基准采集入口
+
+- **类型**　优化
+- **背景**　测试项页常驻显示「获取基准值」，负责人要求移到属性一致性检测项的右键菜单。
+- **完成内容**　移除表格上方的采集按钮，在属性一致性检测项右键菜单的「查看属性记录…」上方提供「获取基准值」。确认弹窗明确项目级采集范围，继续使用原采集、停止和确认流程。挂测前发现基准问题时，定位到测试项表格并选中首个可见的属性项。
+- **修改文件**　主源码目录下 `src/ui/qt/property_consistency_page.py`、`src/ui/qt/configuration_dialog.py`、`tests/qt_workbench_probe.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json` 和 `line_check_assistant_README.md`。根目录下 `CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 和本记录。
+- **验证方法**　使用锁定 Qt Python 执行 `scripts/verify_capability_coverage.py --update`、`scripts/verify_capability_coverage.py` 和 `scripts/run_tests.py test_capability_coverage test_property_consistency test_qt_configuration_service -q`。通过 `run_gui_child(..., framework='qt', native_render=True)` 调用 `scripts/run_tests.py`，在 100%、125%、150% 分别运行 `QtProjectWorkspaceTests` 中的基准采集、属性记录、默认检查项菜单和配置按钮首次显示用例。运行局部 `py_compile` 和 `git diff --check`。
+- **验证结果**　59 项专项通过，三档缩放各通过 4 项，GUI 隔离违规 0 次。能力覆盖、局部编译和差异检查通过。本批生成和清理的过程 PNG 均为 0 张。
+- **后续待办**　目标 Windows 交互桌面及真实 DUT 的现场复验见验收基线 §2.20、§3。完整基线留到 Git 提交阶段。
+
+## 2026-12-29 - 将属性比较纳入预备测试
+
+- **类型**　功能
+- **背景**　测试项列表中的 LAN MAC 等属性原先只参与基准采集和正式挂测，单次预备测试只能执行命令。
+- **完成内容**　Qt 预备测试使用当前检测项草稿和已保存的属性登录设置，按所选 DUT 复核已保存的确认基准。任一适用项缺少有效基准时整批拦截。通过原任务和资源租约先做单次只读属性比较，再执行命令。配置窗口和执行日志分别汇总两类结果，属性比较仅保存到本次预备测试回执和日志。
+- **修改文件**　主源码目录下 `src/models/test_item_pretest_models.py`、`src/services/property_pretest.py`、`src/services/property_consistency_history.py`、`src/services/property_consistency_query.py`、`src/services/qt_pretest.py`、`src/services/test_item_pretest_service.py`、`src/services/qt_execution_adapter.py`、`src/ui/qt/configuration_dialog.py`、`src/ui/qt/pretest_review.py`、`tests/qt_execution_fakes.py`、`tests/test_qt_execution_adapter.py`、`tests/qt_workbench_probe.py`、`scripts/verify_baseline.py`、`scripts/verify_qt_migration.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json`、`line_check_assistant_README.md`。根目录下 `CAPABILITY_COVERAGE.md`、`ACCEPTANCE_BASELINE.md`、`PROJECT_STATUS.md` 和本记录。
+- **验证方法**　锁定 Qt Python 运行 `scripts/run_tests.py test_test_item_pretest test_property_consistency test_property_login_config test_property_telnet test_qt_execution_adapter test_qt_configuration_service -q` 和 `scripts/run_tests.py test_capability_coverage -q`。通过 `run_gui_child(..., framework='qt', native_render=True)` 在三档缩放运行 `scripts/run_tests.py qt_workbench_probe -k pretest -v`。更新能力覆盖，执行局部编译及差异检查。
+- **验证结果**　177 项业务专项和 3 项能力覆盖通过。Windows 非输入私有桌面 100%、125%、150% 各通过 3 项，隔离违规 0 次。修正首轮专项发现的旧确认摘要调用兼容问题和新增租约断言字段，复跑通过。15 个 Python 文件局部编译及差异检查通过。本批生成和清理的过程 PNG 均为 0 张。
+- **后续待办**　目标 Windows 交互操作与真实 DUT 按验收基线 §2.14、§3 现场复验。完整基线留到 Git 提交阶段。
+
+## 2026-12-29 - 合并属性记录查看入口
+
+- **类型**　优化
+- **背景**　测试项右键同时提供单项结果、基准采集预览和项目属性历史，操作员需要辨别三个查看入口。
+- **完成内容**　统一为「查看属性记录…」，「当前基准」和「检测记录」共用检测项及 DUT 筛选。采集成功直达核对，明确待确认、待保存和已生效。已保存版本按原基准指纹核对显示值，挂测记录在数据库筛选后分页和计数，项目 CSV 沿用原范围。成功采集仍按原规则清理旧历史和旧采集批次。
+- **修改文件**　主源码目录下 `src/models/qt_configuration.py`、`src/services/property_consistency_history.py`、`src/services/qt_configuration_service.py`、`src/ui/qt/configuration_dialog.py`、`src/ui/qt/property_consistency_page.py`、`tests/test_property_consistency.py`、`tests/test_qt_configuration_service.py`、`tests/test_qt_execution_adapter.py`、`tests/qt_workbench_probe.py`、`scripts/verify_capability_coverage.py`、`scripts/capability_gui_actions.json`、`line_check_assistant_README.md`。根目录下 `CAPABILITY_COVERAGE.md`、`PROJECT_STATUS.md`、`ACCEPTANCE_BASELINE.md` 和本记录。
+- **验证方法**　以锁定 Qt Python 执行 `scripts/run_tests.py test_property_consistency test_property_login_config test_property_telnet test_qt_configuration_service test_qt_execution_adapter -q`，补跑单 DUT 项目关闭重开用例。以 `run_gui_child(..., framework='qt', native_render=True)` 在三档缩放执行基准采集核对、属性配置与明文记录、默认检查项菜单、配置按钮首次显示用例。执行能力覆盖更新、`scripts/run_tests.py test_capability_coverage -q`、局部 `py_compile` 及 `git diff --check`。
+- **验证结果**　146 项业务专项、补跑的 1 项单 DUT 项目重开及 3 项能力覆盖通过。Windows 非输入私有桌面 100%、125%、150% 各通过 4 项，隔离违规 0 次。首轮原生专项的 DUT 标识改用项目生成的 UUID，并更新默认检查项菜单断言，复跑通过。10 个 Python 文件局部编译及差异检查通过。本批生成和清理的过程 PNG 均为 0 张。
+- **后续待办**　目标 Windows 交互桌面与真实样机按验收基线 §2.20、§3 复验。完整基线留到 Git 提交阶段。
+
 ## 2026-12-27 - 修复开关机续跑测试替身
 
 - **类型**　测试

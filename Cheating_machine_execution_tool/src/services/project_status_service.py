@@ -77,7 +77,7 @@ class ProjectStatusService:
                 self.observed_at.pop(key, None)
             self.contexts[key] = context
             interrupted = ('prepared', 'queued', 'running', 'stopping') if self.archive_interrupted else ('running', 'stopping')
-            for path in (context.root / 'runs').glob('*/run.json'):
+            for path in context.runs.glob('*/run.json'):
                 try:
                     value = json.loads(path.read_text(encoding='utf-8'))
                     if value.get('project_id') != key or not value.get('owner'):

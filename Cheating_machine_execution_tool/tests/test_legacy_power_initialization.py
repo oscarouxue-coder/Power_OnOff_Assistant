@@ -1,4 +1,5 @@
 """正式测试初始化隔离验证；仅使用模拟串口和业务类，不连接设备。"""
+from io import BytesIO
 import queue
 import sys
 import tempfile
@@ -9,7 +10,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from test_legacy_power_test_service import _write_config_tree
 from src.services import legacy_power_test_service as legacy
@@ -32,7 +33,7 @@ class SelectedPowerInitializationTests(unittest.TestCase):
     def run_worker(self, numbers, communication="telnet", *, initialize_power=True,
                    stop_after=None, fail_at=None, initially_stopped=False, wifi_cancel=False, shared_power=False,
                    serial_port="COM105", cycle_power=False, power_bindings=(), property_runner=None,
-                   property_interval_seconds=None):
+                   property_interval_seconds=None, property_log=None):
         event = ImmediateEvent()
         if initially_stopped:
             event.set()
@@ -81,7 +82,7 @@ class SelectedPowerInitializationTests(unittest.TestCase):
                     self.serial.write(legacy.channel_power_frame(channel, True))
                     property_check = getattr(self, 'property_check', None)
                     if property_check:
-                        property_check(channel, 1)
+                        property_check(channel, 1, property_log)
                     self.serial.write(legacy.channel_power_frame(channel, False))
                 if wifi_cancel:
                     assert isinstance(self.wifi_scheduler, legacy.PowerTestWifiScheduler)
@@ -138,18 +139,24 @@ class SelectedPowerInitializationTests(unittest.TestCase):
             with self.subTest(communication=communication):
                 collector = Mock()
                 collector.settings = property_defaults()
-                collector.check_cycle.return_value = True
+                def check_cycle(_channel, _cycle, *, retry_times, retry_interval, write_detail):
+                    write_detail('[属性一致性] 通道5 第1轮 · LAN MAC · 结果=一致 (PASS)')
+                    return True
+                collector.check_cycle.side_effect = check_cycle
                 self.assertEqual(collector.settings['retry_count'], 5)
                 basic_frames, basic_timeline, basic_output, basic_event = self.run_worker((5,), communication,
                                                                                           cycle_power=True)
-                frames, timeline, output, event = self.run_worker((5,), communication, cycle_power=True,
-                    property_runner=collector, property_interval_seconds=17)
+                with BytesIO() as property_log:
+                    frames, timeline, output, event = self.run_worker((5,), communication, cycle_power=True,
+                        property_runner=collector, property_interval_seconds=17, property_log=property_log)
+                    self.assertEqual(property_log.getvalue().decode('utf-8'),
+                                     '[属性一致性] 通道5 第1轮 · LAN MAC · 结果=一致 (PASS)\n')
                 lifecycle = [row['active'] for row in output if row['type'] == 'property_lifecycle']
                 output = [row for row in output if row['type'] != 'property_lifecycle']
                 self.assertEqual((frames, timeline, output, event.waits),
                                  (basic_frames, basic_timeline, basic_output, basic_event.waits))
                 self.assertEqual(lifecycle, [True, False], output)
-                collector.check_cycle.assert_called_once_with(5, 1, retry_times=5, retry_interval=17)
+                collector.check_cycle.assert_called_once_with(5, 1, retry_times=5, retry_interval=17, write_detail=ANY)
                 collector.cancel.assert_called_once()
                 collector.close.assert_called_once()
 

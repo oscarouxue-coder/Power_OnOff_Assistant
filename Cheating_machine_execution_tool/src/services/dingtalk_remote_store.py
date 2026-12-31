@@ -133,6 +133,10 @@ class RemoteMailbox:
                 self.db.execute("UPDATE inbox SET state='processing' WHERE id=?", (row[0],))
             return json.loads(row[1]) if row else None
 
+    def has_pending(self):
+        with self.lock:
+            return self.db.execute("SELECT 1 FROM inbox WHERE state IN ('pending','processing') LIMIT 1").fetchone() is not None
+
     def finish(self, identifier, state="done"):
         with self.lock, self.db:
             # 已处理消息只保留去重ID，不长期重复保存聊天正文。

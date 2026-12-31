@@ -62,6 +62,7 @@ class RegistrationPreview:
     plans: tuple
     save_policy: str
     save_scope: dict
+    resources: tuple
     cleanup_candidate: Optional[C300CleanupCandidate] = None
 
 
@@ -224,8 +225,9 @@ class QtOnuRegistration:
         save_scope = self.service.onu.scope(dict(family=family, shelf=0, slot=0, pon=0), 'save') if save_policy else {}
         self.query._check_binding(self.query.binding)
         token = uuid.uuid4().hex
+        resources = self.query.preview_resources('register', scopes)
         self.preview = RegistrationPreview(token, self.query.binding, arguments['discovery'],
-            fingerprint(self._data(arguments)), family, scopes, plans, save_policy, save_scope, cleanup)
+            fingerprint(self._data(arguments)), family, scopes, plans, save_policy, save_scope, resources, cleanup)
 
         summary = [self.execution.context.identity.name, f"OLT {family} · {scopes[0]['host']}",
                    f"源 IP {scopes[0]['source_ip']}"]
@@ -263,6 +265,8 @@ class QtOnuRegistration:
         operator = replace(authority, principal=authority.principal + ':onu:' + pending.token,
                            operation_id=pending.token)
         scopes = pending.scopes
+        if self.query.preview_resources('register', scopes) != pending.resources:
+            raise CapabilityError('olt_configuration_changed', 'OLT 注册出口已变化，请重新确认')
         resources = ['device-business', 'olt:' + scopes[0]['host'],
                      *('pon:' + scope['host'] + ':' + scope['target'] for scope in scopes)]
 

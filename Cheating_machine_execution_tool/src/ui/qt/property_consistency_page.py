@@ -8,7 +8,7 @@ from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QHBoxLayout, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu,
-    QPlainTextEdit, QScrollArea, QSpinBox, QSplitter,
+    QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from src.ui.qt.blocker_review import FeedbackText
@@ -102,7 +102,7 @@ class TestItemsPage(QWidget):
     capture_requested = Signal()
     confirm_capture_requested = Signal()
 
-    def __init__(self, value, duts, history, error, commands, parent=None, *, project_test_type='',
+    def __init__(self, value, duts, history, error, commands, parent=None, *, baselines=None, project_name='', project_test_type='',
                  inactive_dut_ids=frozenset(), embedded=False, initial_retry_count=PROPERTY_RETRY_COUNT_DEFAULT):
         super().__init__(parent)
         self.value = simplify_rules(value) if value is not None else None
@@ -119,8 +119,7 @@ class TestItemsPage(QWidget):
         self.latest_by_item_dut = {}
         self.captures_by_batch_item_dut = {}
         self.overview_error = history.get('error', '')
-        self.capture_preview = False
-        self.history_item = ''
+        self.saved_baselines = baselines or {}
         self.visible_items = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -142,12 +141,9 @@ class TestItemsPage(QWidget):
         actions = QHBoxLayout()
         self.add_item_button = button('添加检测项', lambda: self.edit_item())
         actions.addWidget(self.add_item_button)
-        self.capture_button = button('获取基准值', self.capture_requested.emit)
-        actions.addWidget(self.capture_button)
         actions.addStretch()
         self.actions = actions
         layout.addLayout(actions)
-        self.capture_button.setVisible(value is not None and not embedded)
         self.items_splitter = splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.setChildrenCollapsible(False)
         splitter.setHandleWidth(12)
@@ -175,16 +171,42 @@ class TestItemsPage(QWidget):
         self.items.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.items.customContextMenuRequested.connect(self._context_menu)
         self.records = QDialog(self)
+        self.records.setWindowTitle(f'属性记录 · {project_name}' if project_name else '属性记录')
         available = self.screen().availableGeometry()
         self.records.resize(min(1050, available.width()), min(555, available.height()))
-        history_layout = QVBoxLayout(self.records)
-        self.summary = FeedbackText()
+        records_layout = QVBoxLayout(self.records)
+        filters = QHBoxLayout()
+        self.history_item = _choice({'': '全部检测项'}, '')
+        self.history_item.setAccessibleName('检测项')
+        filters.addWidget(self.history_item)
+        self.history_dut = _choice(dict([('', '全部 DUT'), *duts]), '')
+        self.history_dut.setAccessibleName('DUT')
+        filters.addWidget(self.history_dut)
+        filters.addStretch()
+        records_layout.addLayout(filters)
+        self.record_tabs = QTabWidget()
+        records_layout.addWidget(self.record_tabs, 1)
+
+        baseline_page = QWidget()
+        baseline_layout = QVBoxLayout(baseline_page)
+        self.baseline_feedback = FeedbackText()
         capture_actions = QHBoxLayout()
-        capture_actions.addWidget(self.summary, 1)
+        capture_actions.addWidget(self.baseline_feedback, 1)
         self.confirm_capture_button = button('确认基准', self.confirm_capture_requested.emit, 'primary')
         self.confirm_capture_button.hide()
         capture_actions.addWidget(self.confirm_capture_button)
-        history_layout.addLayout(capture_actions)
+        baseline_layout.addLayout(capture_actions)
+        self.baseline_table = _table(('DUT', '检测项', '基准值', '采集时间', '状态', '原因'))
+        resizable_columns(self.baseline_table, 'test-items/baselines',
+                          ('dut', 'item', 'value', 'captured-at', 'status', 'reason'),
+                          widths=(82, 138, 175, 135, 150, 0), stretch=(5,), sortable=False)
+        baseline_layout.addWidget(self.baseline_table)
+        self.record_tabs.addTab(baseline_page, '当前基准')
+
+        self.history_page = QWidget()
+        history_layout = QVBoxLayout(self.history_page)
+        self.summary = FeedbackText()
+        history_layout.addWidget(self.summary)
         self.history = _table(('DUT', '检测项', '结果', '期望', '实际', '基准来源', '基准时间', '完成时间', '原因', '批次'))
         resizable_columns(self.history, 'test-items/history',
                           ('dut', 'item', 'result', 'expected', 'actual', 'source', 'baseline-time', 'finish-time',
@@ -192,21 +214,23 @@ class TestItemsPage(QWidget):
                           widths=(66, 114, 88, 160, 160, 126, 112, 112, 136, 0), stretch=(9,), sortable=False)
         history_layout.addWidget(self.history)
         history_actions = QHBoxLayout()
-        self.history_dut = _choice(dict([('', '全部 DUT'), *duts]), '')
-        self.history_dut.currentIndexChanged.connect(lambda _: self.request_history())
-        history_actions.addWidget(self.history_dut)
         self.latest_history = button('最新记录', lambda: self.request_history())
         history_actions.addWidget(self.latest_history)
         self.next_page = button('更早记录', self._next_history)
         history_actions.addWidget(self.next_page)
-        self.export_history = button('导出属性记录', self._choose_export)
+        self.export_history = button('导出项目属性记录', self._choose_export)
         history_actions.addWidget(self.export_history)
         history_actions.addStretch()
         close_records = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close_records.button(QDialogButtonBox.StandardButton.Close).setText('关闭')
         close_records.rejected.connect(self.records.reject)
-        history_actions.addWidget(close_records)
         history_layout.addLayout(history_actions)
+        self.record_tabs.addTab(self.history_page, '检测记录')
+        records_layout.addWidget(close_records)
+        self.record_tabs.setCurrentWidget(self.history_page)
+        self.record_tabs.currentChanged.connect(self._record_selection_changed)
+        self.history_item.currentIndexChanged.connect(self._record_selection_changed)
+        self.history_dut.currentIndexChanged.connect(self._record_selection_changed)
         self.set_history(history)
         if 'overview' not in history:
             self._show_items()
@@ -216,6 +240,7 @@ class TestItemsPage(QWidget):
         if row < 0 and self.embedded:
             return
         menu = QMenu(self)
+        item_id = ''
         if row >= 0:
             kind, index = self.visible_items[row]
             self.items.selectRow(row)
@@ -229,24 +254,26 @@ class TestItemsPage(QWidget):
                 if row + 1 < len(self.visible_items) and self.visible_items[row + 1][0] == 'command':
                     menu.addAction('下移命令', lambda: self._move_command(row, 1))
             else:
-                item = self.value['items'][index]
-                menu.addAction('查看基准与结果…', lambda: self.show_records(item['id'], item['label']))
+                item_id = self.value['items'][index]['id']
         else:
             self._add_default_actions(menu)
-            if self.value is not None:
-                menu.addSeparator()
-        if self.value is not None:
-            if self.capture_view and not self.capture_view['active'] and self.capture_view['rows']:
-                menu.addAction('查看本次基准采集…', self.show_capture_preview)
-            menu.addAction('查看项目属性历史…', lambda: self.show_records())
+        self._add_property_actions(menu, item_id)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.items.viewport().mapToGlobal(point))
 
     def _blank_context_menu(self, point):
         menu = QMenu(self)
         self._add_default_actions(menu)
+        self._add_property_actions(menu)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.items_blank.mapToGlobal(point))
+
+    def _add_property_actions(self, menu, item_id=''):
+        if self.value is not None and not self.embedded:
+            menu.addSeparator()
+            if item_id:
+                menu.addAction('获取基准值', self.capture_requested.emit)
+            menu.addAction('查看属性记录…', lambda: self.show_records(item_id))
 
     def _add_default_actions(self, menu):
         load = menu.addAction('加载默认检查项', self.defaults_load_requested.emit)
@@ -260,8 +287,6 @@ class TestItemsPage(QWidget):
         self.value['enabled'] = bool(items['property_items'])
         self.capture_view = None
         self.capture_values.clear()
-        self.capture_preview = False
-        self._record_actions()
         self.items.setCurrentCell(-1, -1)
         self._show_items()
         self.edited.emit()
@@ -448,31 +473,44 @@ class TestItemsPage(QWidget):
         if self.history_before:
             self.request_history(self.history_before)
 
-    def show_records(self, item_id='', title=''):
-        self.capture_preview = False
-        self.history_item = item_id
-        self.records.setWindowTitle(f'基准与结果 · {title}' if title else '项目属性历史')
-        with QSignalBlocker(self.history_dut):
+    def show_records(self, item_id='', *, baseline=False):
+        items = {'': '全部检测项'}
+        for rows in (self.latest_by_item_dut.values(), self.saved_baselines.get('rows', ()),
+                     (self.capture_view or {}).get('rows', ())):
+            items.update((row['item_id'], row['label']) for row in rows)
+        if self.value is not None:
+            items.update((item['id'], item['label']) for item in self.value['items'])
+        with QSignalBlocker(self.history_item), QSignalBlocker(self.history_dut), QSignalBlocker(self.record_tabs):
+            self.history_item.clear()
+            for key, name in items.items():
+                self.history_item.addItem(name, key)
+            self.history_item.setCurrentIndex(max(0, self.history_item.findData(item_id)))
             self.history_dut.setCurrentIndex(0)
-        self.history.setRowCount(0)
-        self.history_before = None
-        self._record_actions()
-        self.summary.setText('正在读取属性记录', state='running')
-        self.records.open()
-        self.request_history()
+            self.record_tabs.setCurrentIndex(0 if baseline else 1)
+        self._record_selection_changed()
+        if not self.records.isVisible():
+            self.records.open()
+
+    def _record_selection_changed(self):
+        if self.record_tabs.currentWidget() is self.history_page:
+            self.request_history()
+        else:
+            self._render_baselines()
 
     def request_history(self, before=None):
-        if self.capture_preview:
-            return
-        values = dict(dut=self.history_dut.currentData(), item=self.history_item)
+        values = dict(dut=self.history_dut.currentData(), item=self.history_item.currentData(), checks_only=True)
         if before is not None:
             values['before'] = before
         else:
+            self.history.setRowCount(0)
             values['include_overview'] = True
+        self.history_before = None
+        self.next_page.setEnabled(False)
+        self.summary.setText('正在读取属性记录', state='running')
         self.history_requested.emit(values)
 
     def _choose_export(self):
-        path, _ = QFileDialog.getSaveFileName(self.records, '导出属性记录', '属性一致性检测.csv',
+        path, _ = QFileDialog.getSaveFileName(self.records, '导出项目属性记录', '属性一致性检测.csv',
             'CSV (*.csv)', options=QFileDialog.Option.DontUseNativeDialog)
         if path:
             self.export_requested.emit(path)
@@ -489,22 +527,23 @@ class TestItemsPage(QWidget):
                 else:
                     self.latest_by_item_dut[key] = row
             self._show_items()
-        selection = (self.history_item, self.history_dut.currentData())
-        if self.capture_preview or tuple(payload.get('selection', selection)) != selection:
+        selection = (self.history_item.currentData(), self.history_dut.currentData())
+        if self.record_tabs.currentWidget() is not self.history_page or tuple(payload.get('selection', selection)) != selection:
             return
         self.history_before = payload.get('before')
-        self._record_actions()
+        self.next_page.setEnabled(bool(self.history_before))
         counts = payload.get('counts', {})
         passed, mismatched = counts.get('PASS', 0), counts.get('MISMATCH', 0)
         compared = passed + mismatched
         attempted = payload.get('attempted', 0)
         def rate(numerator, denominator):
             return f'{numerator / denominator:.1%}' if denominator else 'N/A'
-        self.summary.setText(payload.get('error') or ' · '.join((
-            '比较成功 ' + rate(compared, attempted), '一致率 ' + rate(passed, compared),
-            *(f'{text} {counts[state]}' for state, text in STATE_NAMES.items() if state in counts))),
-                             state='error' if payload.get('error') else 'warning' if mismatched else 'info')
         rows = payload.get('rows', ())
+        statistics = ' · '.join((
+            '比较成功 ' + rate(compared, attempted), '一致率 ' + rate(passed, compared),
+            *(f'{text} {counts[state]}' for state, text in STATE_NAMES.items() if state in counts)))
+        self.summary.setText(payload.get('error') or (statistics if rows else '暂无检测记录'),
+                             state='error' if payload.get('error') else 'warning' if mismatched else 'info')
         self.history.setRowCount(len(rows))
         for index, row in enumerate(rows):
             reason = row['reason']
@@ -525,6 +564,7 @@ class TestItemsPage(QWidget):
             return
         self.capture_view = view
         if view['active']:
+            self._render_baselines()
             return
         self.capture_values = {(row['item_id'], row['dut_id']): row['actual']
                                for row in view['rows'] if row['state'] == 'BASELINE_CAPTURED'}
@@ -532,45 +572,61 @@ class TestItemsPage(QWidget):
             self.overview_error = ''
             self.latest_by_item_dut.clear()
             self.captures_by_batch_item_dut.clear()
-            self.show_capture_preview()
-        elif self.capture_preview:
-            self._render_capture()
+            self.saved_baselines = {
+                'rows': [dict(row, value=None, captured_at=None, available=False)
+                         for row in self.saved_baselines.get('rows', ())]
+            }
+            self.show_records(baseline=True)
+        else:
+            self._render_baselines()
         self._show_items()
 
     def _awaiting_confirmation(self):
         view = self.capture_view
         return bool(view and not view['active'] and view['state'] == 'succeeded' and not view['confirmed'])
 
-    def _record_actions(self):
-        self.confirm_capture_button.setVisible(self.capture_preview and self._awaiting_confirmation())
-        for control in (self.history_dut, self.latest_history, self.export_history):
-            control.setEnabled(not self.capture_preview)
-        self.next_page.setEnabled(not self.capture_preview and bool(self.history_before))
-
-    def show_capture_preview(self):
-        self.capture_preview = True
-        self.records.setWindowTitle('核对基准采集')
-        self._render_capture()
-        if not self.records.isVisible():
-            self.records.open()
-
-    def _render_capture(self):
+    def _render_baselines(self):
         view = self.capture_view
-        self._record_actions()
-        if view['confirmed']:
-            self.summary.setText('基准采集已确认，保存配置后生效', state='completed')
-        elif self._awaiting_confirmation():
-            self.summary.setText('基准采集成功，旧属性历史已清空，请核对后确认', state='warning')
+        awaiting = self._awaiting_confirmation()
+        self.confirm_capture_button.setVisible(awaiting)
+        rows = []
+        if view and not view['active'] and view['state'] == 'succeeded':
+            status = '待确认' if awaiting else '待保存'
+            rows.extend((row, row['actual'], row['finished_at'], status, '', WARNING) for row in view['rows'])
+            message = ('采集成功，旧属性历史已清空，请核对并确认基准' if awaiting
+                       else '基准已确认，保存项目配置后生效')
+            feedback_state = 'warning'
         else:
-            self.summary.setText(view['error'] or '基准采集已结束', state=view['state'])
-        self.history.setRowCount(len(view['rows']))
-        for index, row in enumerate(view['rows']):
-            state = row['state']
-            values = (row['dut'], row['label'], '采集成功' if state == 'BASELINE_CAPTURED' else STATE_NAMES[state],
-                None, row['actual'], SOURCE_NAMES['pretest_capture'], None, _display_time(row['finished_at']),
-                REASONS.get(row['reason'], row['reason']), view['job_id'])
+            message = self.saved_baselines.get('error', '')
+            feedback_state = 'error' if message else 'info'
+            for row in self.saved_baselines.get('rows', ()):
+                status = '已生效' if row['available'] else '缺失或已失效'
+                rows.append((row, row['value'], row['captured_at'], status, '', SUCCESS if row['available'] else WARNING))
+            if view:
+                if view['active']:
+                    message, feedback_state = '正在获取基准值', 'running'
+                else:
+                    cancelled = view['state'] == 'stopped'
+                    message = view['error'] or ('本次采集已取消' if cancelled else '本次采集失败')
+                    feedback_state = 'stopped' if cancelled else 'error'
+                    for row in view['rows']:
+                        state, reason = row['state'], row['reason']
+                        status = '采集成功' if state == 'BASELINE_CAPTURED' else STATE_NAMES[state]
+                        rows.append((row, row['actual'], row['finished_at'], f'本次采集 · {status}',
+                                     REASONS.get(reason, reason), STATE_COLORS.get(state, WARNING)))
+        item_id, dut_id = self.history_item.currentData(), self.history_dut.currentData()
+        visible = [(row, value, when, status, reason, color) for row, value, when, status, reason, color in rows
+                   if (not item_id or row['item_id'] == item_id) and (not dut_id or row['dut_id'] == dut_id)]
+        self.baseline_feedback.setText(message or ('' if visible else '暂无基准值'), state=feedback_state)
+        self.baseline_table.setRowCount(len(visible))
+        for index, (row, value, when, status, reason, color) in enumerate(visible):
+            values = (row['dut'], row['label'], value, _display_time(when), status, reason or None)
             for column, value in enumerate(values):
-                _cell(self.history, index, column, value)
+                cell = _cell(self.baseline_table, index, column, value)
+                if column == 3 and when:
+                    cell.setToolTip(when)
+                elif column == 4:
+                    cell.setForeground(QColor(color))
 
     def select_capture(self, batch, item_ids):
         for item in self.value['items']:
@@ -579,9 +635,8 @@ class TestItemsPage(QWidget):
         if self.capture_view is not None and batch == self.capture_view['job_id']:
             self.captures_by_batch_item_dut.update({(batch, *key): value for key, value in self.capture_values.items()})
             self.capture_view = dict(self.capture_view, confirmed=True)
-            if self.capture_preview:
-                self._render_capture()
-                self.records.accept()
+            self._render_baselines()
+            self.records.accept()
         self._show_items()
         self.edited.emit()
 

@@ -393,7 +393,7 @@ class ProjectWorkspace(tk.Tk):
         editor = vars(view).get('_project_editor_save')
         dirty = vars(view).get('_project_editor_dirty')
         window = vars(view).get('test_item_config_window')
-        if (view.project_context.root / 'ui' / 'editor_recovery.json').exists() and (window is None or not window.winfo_exists()):
+        if (view.project_context.ui / 'editor_recovery.json').exists() and (window is None or not window.winfo_exists()):
             raise ValueError('请先打开测试项配置并恢复页面草稿，再保存项目')
         if editor and window is not None and window.winfo_exists() and dirty and dirty():
             if not editor(confirm=False, quiet=True, commit=False):
@@ -407,7 +407,7 @@ class ProjectWorkspace(tk.Tk):
     def is_dirty(self, view):
         if vars(view).get('onu_save_after_id') is not None or vars(view).get('sample_upgrade_save_after_id') is not None:
             return True
-        if (view.project_context.root / 'ui' / 'editor_recovery.json').exists():
+        if (view.project_context.ui / 'editor_recovery.json').exists():
             return True
         dirty = vars(view).get('_project_editor_dirty')
         window = vars(view).get('test_item_config_window')
@@ -555,7 +555,7 @@ class ProjectWorkspace(tk.Tk):
                 del self.tickets[owner]
         if vars(view).get('_project_discard_on_close'):
             try:
-                (context.root / 'ui' / 'editor_recovery.json').unlink(missing_ok=True)
+                (context.ui / 'editor_recovery.json').unlink(missing_ok=True)
                 self.service.projects.discard(context)
             except Exception:
                 self.events.put('[项目管理] 关闭时未能丢弃草稿；已保存版本未改变，草稿保留供下次核对：' + context.identity.name)

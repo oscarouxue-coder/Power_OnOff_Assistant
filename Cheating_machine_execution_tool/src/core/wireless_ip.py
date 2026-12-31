@@ -42,6 +42,14 @@ AdapterAddress._fields_ = [
 
 
 def adapters_ipv4():
+    return _adapter_addresses(socket.AF_INET)
+
+
+def adapters_ipv6():
+    return _adapter_addresses(socket.AF_INET6)
+
+
+def _adapter_addresses(family):
     if os.name != 'nt':
         raise WifiEnvironmentError('无线地址查询仅支持Windows')
     api = C.WinDLL('iphlpapi.dll').GetAdaptersAddresses
@@ -50,7 +58,7 @@ def adapters_ipv4():
     size = U32(16384)
     for _ in range(3):
         buffer = C.create_string_buffer(size.value)
-        code = api(socket.AF_INET, 0, None, buffer, C.byref(size))
+        code = api(family, 0, None, buffer, C.byref(size))
         if code == 111:
             continue
         if code:
@@ -65,12 +73,18 @@ def adapters_ipv4():
                 entry = current.contents
                 if entry.socket.address and entry.socket.length >= 8 and entry.dad_state == 4:
                     raw = C.string_at(entry.socket.address, entry.socket.length)
-                    if int.from_bytes(raw[:2], 'little') == socket.AF_INET:
+                    address_family = int.from_bytes(raw[:2], 'little')
+                    if family == address_family == socket.AF_INET:
                         address = socket.inet_ntoa(raw[4:8])
+                        addresses.append((address, int(entry.prefix_length)))
+                    elif family == address_family == socket.AF_INET6 and len(raw) >= 28:
+                        address = socket.inet_ntop(socket.AF_INET6, raw[8:24])
                         addresses.append((address, int(entry.prefix_length)))
                 current = entry.next
             results.append({'guid': adapter.name.decode('ascii', 'replace').strip('{}') if adapter.name else '',
-                            'name': adapter.friendly or adapter.description or '', 'index': adapter.index,
+                            'name': adapter.friendly or adapter.description or '',
+                            'description': adapter.description or '',
+                            'index': adapter.index if family == socket.AF_INET else adapter.ipv6_index,
                             'up': adapter.status == 1, 'addresses': tuple(addresses)})
             pointer = adapter.next
         return results

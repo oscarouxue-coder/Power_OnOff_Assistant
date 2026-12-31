@@ -10,8 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from qt_execution_fakes import (
-    ControlledPipeline, ControlledResumePipeline, configure_project, install_native_fixture_locks,
-    mock_power_interfaces, save_push_project_name,
+    ControlledPipeline, ControlledResumePipeline, configure_project, configure_property_pretest, install_native_fixture_locks,
+    fixture_ipv4, mock_power_interfaces, save_push_project_name,
 )
 from test_power_supply import FakeSerial
 from src.core.power_supply import channel_power_frame
@@ -311,7 +311,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertEqual(tasks, frozenset({'legacy_power_test'}))
         self.assertEqual([c.section for c in context.channels], ['channel_1', 'channel_7'])
         self.assertNotEqual(context.legacy_tool_root.parent, self.context.working_root)
-        self.assertTrue(str(context.legacy_tool_root).startswith(str(self.context.root / 'runs')))
+        self.assertTrue(str(context.legacy_tool_root).startswith(str(self.context.runs)))
         self.assertEqual((context.legacy_tool_root / 'config/config.ini').read_bytes(),
                          (self.context.config_dir / 'config.ini').read_bytes())
         self.assertIn(identifier, self.adapter.capabilities.jobs.controls)
@@ -423,7 +423,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
     @patch('src.services.line_check_resources.adapters_ipv4')
     def test_line_check_reserves_existing_address_before_reconfiguring_a_disabled_nic(self, inventory):
         resources = self.workspace.resources
-        inventory.return_value = [dict(name='VLAN107', guid='fixture-guid-channel_7', up=False,
+        inventory.return_value = [dict(name='VLAN107', guid='fixture-guid-channel_7', index=2, up=False,
                                        addresses=[('192.0.2.55', 24)])]
         resources.acquire('peer-job', 'peer', 'OLT 查询', ['source-ip:192.0.2.55'])
         try:
@@ -451,8 +451,8 @@ class QtExecutionAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(CapabilityError, '网卡身份已变化'):
                 self.adapter.confirm(pending.token)
         pending = self.adapter.prepare('network.line_check')
-        inventory.side_effect = [[], [dict(name='VLAN107', guid='fixture-guid-channel_7',
-                                            addresses=[('192.0.2.55', 24)])]]
+        inventory.side_effect = [[], [], [dict(name='VLAN107', guid='fixture-guid-channel_7', index=2,
+                                                up=True, addresses=[('192.0.2.55', 24)])]]
         with self.assertRaisesRegex(CapabilityError, '网卡地址已变化'):
             self.adapter.confirm(pending.token)
         self.assertFalse(self.engine.calls)
@@ -849,17 +849,17 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertEqual(jobs.status(first['job_id'], approved)['state'], 'unknown')
 
     def test_other_project_cannot_acquire_same_physical_resources(self):
-        self.start()
         context = self.workspace.projects.create(self.root / 'other', '另一个模拟项目')
-        with self.assertRaises(CapabilityError):
-            configure_project(self.workspace, context)
         # Separate power supply, but the same DUT serial/network resources.
         configure_project(self.workspace, context, power_port='COM103')
         other = QtExecutionAdapter(self.workspace, context, self.events.append)
         try:
             confirmation = other.prepare('aging.start')
-            with self.assertRaises(CapabilityError):
+            self.start()
+            with self.assertRaisesRegex(CapabilityError, '模拟上下电'):
                 other.confirm(confirmation.token)
+            with self.assertRaisesRegex(CapabilityError, '模拟上下电'):
+                other.prepare('aging.start')
             self.assertTrue(other.idle)
         finally:
             other.close()
@@ -883,16 +883,20 @@ class QtExecutionAdapterTests(unittest.TestCase):
         other = 'fixture-other-wifi'
         self.workspace.resources.acquire(other, 'another-project', '无线项目', ['wifi:host'])
         try:
-            confirmation = self.adapter.prepare('aging.start')
             with self.assertRaisesRegex(CapabilityError, 'wifi:host'):
-                self.adapter.confirm(confirmation.token)
+                self.adapter.prepare('aging.start')
             self.assertEqual(len(self.engine.calls), 0)
             self.assertEqual(set(self.workspace.resources.owners), {other})
             self.assertIn('wifi:host', project_resources(view, '_on_start'))
         finally:
             self.workspace.resources.release(other)
-        job = self.start()
-        self.assertIn('wifi:host', self.workspace.resources.owners[job][1])
+        radio = dict(name='fixture wifi', description='fixture radio', guid='fixture-radio-guid', index=1,
+                     up=True, addresses=[])
+        with patch('src.core.wifi_interfaces.list_wifi_interface_names', return_value=['fixture radio']), \
+                patch('src.services.line_check_resources.adapters_ipv4', return_value=[radio]):
+            job = self.start()
+            self.assertIn('wifi:host', self.workspace.resources.owners[job][1])
+            self.assertIn('adapter:fixture wifi', self.workspace.resources.owners[job][1])
 
     def test_snapshot_enabling_unreserved_wifi_stops_before_original_engine(self):
         from src.services.project_store import ProjectStore
@@ -913,6 +917,28 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertEqual(row['state'], 'failed')
         self.assertIn('无线资源已变化', str(row['result']))
         self.assertFalse(self.engine.calls)
+        self.assertFalse(self.workspace.resources.owners)
+
+    def test_serial_only_pipeline_ignores_peer_network_and_power_leases(self):
+        from src.services.workspace_resources import power_registration_owner
+        resources = self.workspace.resources
+        output = 'power-channel:com102:3'
+        registration = power_registration_owner('peer', output)
+        resources.acquire(registration, 'peer', '其他项目', (output,))
+        resources.acquire('other-network-power', 'peer', '其他项目', ('source-ip:192.0.2.7', output))
+        try:
+            pending = self.adapter.prepare('pipeline.start', ('serial_terminal',))
+            job = self.adapter.confirm(pending.token)
+            self.assertTrue(self.engine.started.wait(3))
+            held = resources.owners[job][1]
+            self.assertIn('serial:com7', held)
+            self.assertFalse(any(key.startswith(('adapter:', 'source-ip:', 'power:', 'power-channel:')) for key in held))
+            self.assertEqual(self.engine.calls[0][1], {'serial_terminal'})
+        finally:
+            self.engine.finish.set()
+            resources.release('other-network-power')
+            resources.release(registration)
+        self.wait_for(lambda: job not in resources.owners)
         self.assertFalse(self.workspace.resources.owners)
 
     def test_disjoint_project_power_jobs_keep_separate_snapshots_stops_and_leases(self):
@@ -962,7 +988,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
                 self.assertNotEqual(first, second)
                 for context, numbers in ((self.context, (1, 7)), (other_context, (3,))):
                     request = requests[numbers[0]]
-                    self.assertIn(context.root / 'runs', request.tool_root.parents)
+                    self.assertIn(context.runs, request.tool_root.parents)
                     self.assertEqual(request.serial_port, 'COM9400')
                     self.assertTrue(request.shared_power)
                     self.assertEqual(tuple(channel.number for channel in request.channels), numbers)
@@ -1074,7 +1100,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
         channel_evidence = self.adapter.ai_evidence.snapshot(diagnostic_run, 16)
         self.assertTrue(any(row['source'] == 'channel_result' for row in channel_evidence))
         self.assertTrue(all(row['channel'] == 16 for row in channel_evidence))
-        self.assertIn(self.context.root / 'runs', request.tool_root.parents)
+        self.assertIn(self.context.runs, request.tool_root.parents)
         self.assertEqual(replace(request, tool_root=expected.tool_root),
                          replace(expected, shared_power=True, use_command_checks=True, command_total_attempts=6))
         view = self.resume_view(numbers)
@@ -1163,11 +1189,6 @@ class QtExecutionAdapterTests(unittest.TestCase):
         statuses = self.adapter.pipeline_status()
         self.assertEqual(set(statuses), set(tasks))
         self.assertFalse(serial.sessions)
-        confirmation = self.adapter.prepare('pipeline.start', tasks)
-        self.assertIn('串口日志 → 环境线路检查 → 执行开关机测试', confirmation.summary)
-        self.assertIn('仅断电已勾选通道', confirmation.summary)
-        self.assertEqual(confirmation.channel_ids, (1, 7))
-        self.assertFalse(serial.sessions)
         entered = []
         original = self.adapter.manager.acquire_monitor
 
@@ -1189,6 +1210,11 @@ class QtExecutionAdapterTests(unittest.TestCase):
         with mock_power_interfaces(self.context), patch.object(self.adapter.manager, 'acquire_monitor', side_effect=monitor), \
                 patch('src.services.pipeline_orchestrator.PipelineOrchestrator._run_env_check', new=environment), \
                 patch('src.services.legacy_power_test_service.run_legacy_power_test', side_effect=aging):
+            confirmation = self.adapter.prepare('pipeline.start', tasks)
+            self.assertIn('串口日志 → 环境线路检查 → 执行开关机测试', confirmation.summary)
+            self.assertIn('仅断电已勾选通道', confirmation.summary)
+            self.assertEqual(confirmation.channel_ids, (1, 7))
+            self.assertFalse(serial.sessions)
             run = self.adapter.confirm(confirmation.token)
             self.wait_for(lambda: not self.adapter.pipeline_serial.requests.empty())
             self.assertEqual(entered, [])
@@ -1266,6 +1292,163 @@ class QtExecutionAdapterTests(unittest.TestCase):
         item['dut_ids'] = ['removed-dut']
         with self.assertRaisesRegex(CapabilityError, '适用 DUT.*映射'):
             self.adapter.configuration_command('pretest_preview', payload)
+
+    def test_property_pretest_blocks_selected_missing_baselines_and_runs_mixed_checks_once(self):
+        from types import SimpleNamespace
+        from src.models.test_item_pretest_models import PretestResult
+        properties, history = configure_property_pretest(self.workspace, self.context)
+        before = history.path.read_bytes()
+        binding = self.adapter._binding()
+        payload = self.pretest_payload()
+        payload['property_consistency'] = properties
+        properties['items'][0]['label'] = '草稿 LAN MAC'
+        properties['ubus_credentials']['password'] = 'unsaved-secret'
+        approval = dict(token=payload['token'])
+        calls = []
+
+        def query(settings, telnet, network, items, deadline, cancelled, emit):
+            self.assertIsNone(telnet)
+            self.assertEqual(settings['ubus_credentials']['password'], 'saved-secret')
+            self.assertEqual(network['source'], '192.0.2.1')
+            self.assertEqual([item['label'] for item in items], ['草稿 LAN MAC'])
+            calls.append('properties')
+            return {'lan_mac': '02-01-02-03-04-05'}, 'field_missing', True
+
+        def command(request, cancel, emit):
+            calls.append('commands')
+            self.assertEqual([channel.section for channel in request.channels], ['channel_1'])
+            return PretestResult(1, 1, passed=1)
+
+        interface = dict(name='VLAN101', guid='fixture-guid-channel_1', up=True, index=1, addresses=[('192.0.2.1', 24)])
+        with patch('src.services.property_pretest.adapters_ipv4', return_value=[interface]), \
+                patch('src.services.property_pretest.prepare_network_for_sample', return_value=SimpleNamespace(ok=True)) as net, \
+                patch('src.services.property_pretest.query_with_login', side_effect=query) as read, \
+                patch('src.services.qt_pretest.run_pretest', side_effect=command) as run, \
+                patch.object(self.adapter, '_verify_nics', wraps=self.adapter._verify_nics) as verify:
+            preview = self.adapter.configuration_command('pretest_preview', payload)
+            self.assertEqual([row['property_count'] for row in preview['targets']], [1, 1])
+            self.assertFalse(preview['targets'][0]['property_blockers'])
+            self.assertIn('草稿 LAN MAC', preview['targets'][1]['property_blockers'][0])
+            with self.assertRaisesRegex(CapabilityError, 'DUT07.*草稿 LAN MAC'):
+                self.adapter.configuration_command('pretest_execute',
+                    dict(approval, confirmation=preview['confirmation'], channel_ids=[1, 7]))
+            self.assertFalse(self.adapter.jobs)
+            for mock in (net, read, run, verify):
+                mock.assert_not_called()
+            preview = self.adapter.configuration_command('pretest_preview', payload)
+            identifier = self.adapter.configuration_command('pretest_execute',
+                dict(approval, confirmation=preview['confirmation'], channel_ids=[1]))
+            self.wait_for(lambda: self.adapter.idle)
+        self.adapter.poll()
+        result = self.adapter.jobs[identifier]['status']['result']
+        self.assertEqual((result['state'], result['result']['passed']), ('succeeded', 1))
+        self.assertEqual(result['property_result'], dict(total=1, passed=1, failed=0))
+        self.assertEqual(calls, ['properties', 'commands'])
+        net.assert_called_once()
+        self.assertEqual(verify.call_args.args[0], (1,))
+        self.assertIn('属性检测 1 项', self.adapter.pretest.snapshot()[3])
+        self.assertEqual((self.adapter._binding(), history.path.read_bytes()), (binding, before))
+        for secret in ('saved-secret', 'unsaved-secret', '02:01:02:03:04:05'):
+            self.assertNotIn(secret, str(self.events))
+            self.assertNotIn(secret, str(result))
+
+    def test_property_pretest_rechecks_saved_batch_and_current_query_definition_before_dispatch(self):
+        from copy import deepcopy
+        properties, history = configure_property_pretest(self.workspace, self.context)
+        payload = self.pretest_payload()
+        payload['property_consistency'] = properties
+        changed = deepcopy(payload)
+        changed['property_consistency']['items'][0]['selector'] = 'br-guest'
+        with patch.object(self.adapter, '_verify_nics') as verify:
+            preview = self.adapter.configuration_command('pretest_preview', changed)
+            self.assertIn('缺少有效基准', preview['targets'][0]['property_blockers'][0])
+            rejected = dict(token=payload['token'], confirmation=preview['confirmation'], channel_ids=[1])
+            with self.assertRaisesRegex(CapabilityError, 'LAN MAC.*缺少有效基准'):
+                self.adapter.configuration_command('pretest_execute', rejected)
+            preview = self.adapter.configuration_command('pretest_preview', payload)
+            self.assertFalse(preview['targets'][0]['property_blockers'])
+            history.clear_for_new_pretest_capture()
+            with self.assertRaisesRegex(CapabilityError, 'LAN MAC.*缺少有效基准'):
+                self.adapter.configuration_command('pretest_execute', dict(rejected, confirmation=preview['confirmation']))
+            verify.assert_not_called()
+        self.assertFalse(self.adapter.jobs)
+
+    def test_property_only_pretest_reports_mismatch_and_query_failure_without_command_login(self):
+        from types import SimpleNamespace
+        properties, history = configure_property_pretest(self.workspace, self.context,
+                                                        templates=('lan_mac', 'software_version'))
+        old_rows = history.page()['rows']
+        payload = self.pretest_payload()
+        del payload['telnet'], payload['order']
+        payload['property_consistency'] = properties
+        preview = self.adapter.configuration_command('pretest_preview', payload)
+        self.assertEqual((preview['command_count'], preview['property_count'], preview['post_login']), (0, 2, ''))
+        interface = dict(name='VLAN101', guid='fixture-guid-channel_1', up=True, index=1, addresses=[('192.0.2.1', 24)])
+        with patch('src.services.property_pretest.adapters_ipv4', return_value=[interface]), \
+                patch('src.services.property_pretest.prepare_network_for_sample', return_value=SimpleNamespace(ok=True)), \
+                patch('src.services.property_pretest.query_with_login', return_value=(
+                    {'lan_mac': '02:01:02:03:04:06'}, 'timeout', True)) as query, \
+                patch('src.services.qt_pretest.run_pretest') as commands:
+            identifier = self.adapter.configuration_command('pretest_execute',
+                dict(token=payload['token'], confirmation=preview['confirmation'], channel_ids=[1]))
+            self.wait_for(lambda: self.adapter.idle)
+        self.adapter.poll()
+        result = self.adapter.jobs[identifier]['status']['result']
+        self.assertEqual(result['state'], 'failed')
+        self.assertEqual(result['property_result'], dict(total=2, passed=0, failed=2))
+        self.assertEqual(result['result']['total'], 0)
+        self.assertTrue(any('LAN MAC' in entry.message and '不一致' in entry.message for entry in self.events))
+        self.assertTrue(any('查询超时' in entry.message for entry in self.events))
+        self.assertEqual(history.page()['rows'], old_rows)
+        query.assert_called_once()
+        commands.assert_not_called()
+
+    def test_property_pretest_checks_leases_and_stop_blocks_remaining_devices_and_commands(self):
+        from types import SimpleNamespace
+        properties, _ = configure_property_pretest(self.workspace, self.context, captured=(1, 7))
+        payload = self.pretest_payload()
+        payload['property_consistency'] = properties
+        selected = dict(token=payload['token'], channel_ids=[1, 7])
+        reading = Event()
+        interfaces = [dict(name=f'VLAN{100+number}', guid=f'fixture-guid-channel_{number}', up=True,
+                           index=number, addresses=[(f'192.0.2.{number}', 24)]) for number in (1, 7)]
+
+        def query(settings, telnet, binding, items, deadline, cancelled, emit):
+            reading.set()
+            self.wait_for(cancelled)
+            return {}, 'stop_requested', True
+
+        with patch('src.services.property_pretest.adapters_ipv4', return_value=interfaces), \
+                patch('src.services.property_pretest.prepare_network_for_sample', return_value=SimpleNamespace(ok=True)) as net, \
+                patch('src.services.property_pretest.query_with_login', side_effect=query) as read, \
+                patch('src.services.qt_pretest.run_pretest') as command:
+            self.workspace.resources.acquire('peer', 'other-project', '占用项目', ['source-ip:192.0.2.7'])
+            try:
+                preview = self.adapter.configuration_command('pretest_preview', payload)
+                with self.assertRaisesRegex(CapabilityError, '占用'):
+                    self.adapter.configuration_command('pretest_execute',
+                        dict(selected, confirmation=preview['confirmation']))
+                net.assert_not_called()
+                read.assert_not_called()
+                command.assert_not_called()
+            finally:
+                self.workspace.resources.release('peer')
+            preview = self.adapter.configuration_command('pretest_preview', payload)
+            identifier = self.adapter.configuration_command('pretest_execute',
+                dict(selected, confirmation=preview['confirmation']))
+            self.assertTrue(reading.wait(3))
+            self.adapter.configuration_command('pretest_stop', dict(token=payload['token']))
+            self.wait_for(lambda: self.adapter.idle)
+        self.adapter.poll()
+        result = self.adapter.jobs[identifier]['status']['result']
+        self.assertEqual(result['state'], 'stopped')
+        self.assertEqual(result['property_result'], dict(total=2, passed=0, failed=0))
+        self.assertEqual(result['result']['executed'], 0)
+        self.assertIn('未完成 2', self.adapter.pretest.snapshot()[3])
+        self.assertFalse(any(entry.owner_id == identifier for entry in self.workspace.resources.lease_entries()))
+        net.assert_called_once()
+        read.assert_called_once()
+        command.assert_not_called()
 
     def resume_pipeline(self, *, acknowledge_live=False, numbers=(1, 7)):
         if numbers != (1, 7):
@@ -1693,6 +1876,9 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertFalse(self.workspace.resources.unknown_for(self.context.identity.project_id))
 
     def version_payload(self, channel=7, prompt='>'):
+        scan = patch('src.services.line_check_resources.adapters_ipv4', return_value=fixture_ipv4(self.identities))
+        scan.start()
+        self.addCleanup(scan.stop)
         draft = self.adapter.configuration_command('open', {})
         telnet = dict(draft.values['telnet'], login_success_flag=prompt,
             login_after_input_str='fixture shell', password='version-private-fixture', port=2323)
@@ -1797,6 +1983,8 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertFalse(self.engine.calls)
         draft = self.adapter.configuration_command('open', {})
         store = PropertyHistory(self.context.identity.project_id, self.context.history)
+        self.assertEqual(len(draft.property_baselines['rows']), 2)
+        self.assertFalse(any(row['available'] for row in draft.property_baselines['rows']))
         old_target, old_item, old_channel = pretest_pairs(self.context.config_dir, (1, 7))[1][0]
         old_scope = baseline_scope(self.context.identity.project_id, old_target, old_item, old_channel)
         old_protected = store._protected('02:01:02:03:04:05', old_item, old_scope)
@@ -1807,7 +1995,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
             finished_at=timestamp(time.time()), comparison=old_item['comparison'])])
         self.assertEqual(len(store.page()['rows']), 1)
 
-        def fake_capture(project, directory, numbers, stop, emit, *, current_rules=False):
+        def fake_capture(project, directory, numbers, stop, emit, *, current_rules=False, expected_adapters=None):
             rows = []
             for target, item, channel in pretest_pairs(directory, numbers, current_rules=current_rules)[1]:
                 scope = baseline_scope(project, target, item, channel)
@@ -1823,6 +2011,8 @@ class QtExecutionAdapterTests(unittest.TestCase):
             self.adapter.poll()
             capture.assert_called_once()
             self.assertTrue(capture.call_args.kwargs['current_rules'])
+            self.assertEqual(capture.call_args.kwargs['expected_adapters'],
+                             {item.alias.casefold(): item.interface_guid for item in self.identities})
         self.assertEqual(self.adapter.property_capture.snapshot()['state'], 'succeeded')
         self.assertEqual(len(self.adapter.property_capture.snapshot()['rows']), 2)
         self.assertEqual([row['actual'] for row in self.adapter.property_capture.snapshot()['rows']],
@@ -1833,13 +2023,21 @@ class QtExecutionAdapterTests(unittest.TestCase):
         self.assertEqual(confirmed['batch'], view['job_id'])
         self.assertEqual(store.page()['attempted'], 0)
         self.assertEqual([row['actual'] for row in store.page()['rows']], ['02:01:02:03:04:05'] * 2)
+        checks = self.adapter.configuration_command('property_history', dict(token=draft.token, checks_only=True))
+        self.assertEqual(checks['rows'], [])
+        self.assertEqual(checks['counts'], {})
         with self.assertRaisesRegex(ValueError, '缺失'):
             check_pretest_baselines(self.context.identity.project_id, self.context.history, self.context.config_dir, [1, 7])
         draft.values['property_consistency']['items'][0]['history_run'] = confirmed['batch']
         saved = self.adapter.configuration_command('save', dict(token=draft.token, revision=draft.revision, values=draft.values))
+        self.assertEqual(len(saved.property_baselines['rows']), 2)
+        for row in saved.property_baselines['rows']:
+            self.assertTrue(row['available'])
+            self.assertEqual(row['value'], '02:01:02:03:04:05')
+            self.assertTrue(row['captured_at'])
         check_pretest_baselines(self.context.identity.project_id, self.context.history, self.context.config_dir, [1, 7])
         entered = Event()
-        def cancelled_capture(project, directory, numbers, stop, emit, *, current_rules=False):
+        def cancelled_capture(project, directory, numbers, stop, emit, *, current_rules=False, expected_adapters=None):
             entered.set()
             if not stop.event.wait(3):
                 raise AssertionError('fixture cancellation not received')
@@ -1857,6 +2055,8 @@ class QtExecutionAdapterTests(unittest.TestCase):
         check_pretest_baselines(self.context.identity.project_id, self.context.history, self.context.config_dir, [1, 7])
         self.adapter.configuration_command('close', dict(token=draft.token))
         self.assertEqual(self.adapter.prepare('aging.start').channel_ids, (1, 7))
+        reopened = self.adapter.configuration_command('open', {})
+        self.assertEqual(reopened.property_baselines, saved.property_baselines)
 
     def test_version_uses_original_query_on_one_frozen_draft_target(self):
         from test_device_project_info_service import _FakeTelnetSession
@@ -2055,7 +2255,7 @@ class QtExecutionAdapterTests(unittest.TestCase):
                 confirmation=draft['confirmation'], channel_ids=[8, 1, 5]))
             self.wait_for(lambda: self.adapter.idle)
         self.adapter.poll()
-        self.assertEqual([call.args[0] for call in verify.call_args_list], [(1, 5, 8), (1, 5, 8)])
+        self.assertEqual([call.args[0] for call in verify.call_args_list], [(1, 5, 8)] * 3)
         self.assertFalse(verify.call_args.kwargs['register'])
         runner.assert_called_once()
         self.assertEqual([row.section for row in runner.call_args.args[0].channels],

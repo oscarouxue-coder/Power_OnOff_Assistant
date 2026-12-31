@@ -738,9 +738,6 @@ class QtPowerSetup:
                 raise ValueError('已有启动回执或启动结果待核实')
             if self._require_configuration(execution, binding) is False:
                 return
-            if not self.host._parallel_test_allowed(execution.context, 'pipeline.start',
-                    self.host._other_active(self.state['project'])):
-                raise ValueError('其它项目有设备任务正在执行，请等待收尾')
             confirmation, summary = run_preview(execution, self.state['notice'])
             self._review(stage, summary, binding=binding, execution_token=confirmation.token)
         else:
@@ -926,9 +923,6 @@ class QtPowerSetup:
             self._save()
             self._log(STEPS[row['kind']] + '已受理，任务 ' + row['job'])
         elif kind == 'start':
-            if not self.host._parallel_test_allowed(execution.context, 'pipeline.start',
-                    self.host._other_active(self.state['project'])):
-                raise ValueError('其它项目有设备任务正在执行，请等待收尾')
             self.state['start_pending'] = True
             self.state['start_request'] = review['execution_token']
             self.state['start_channels'] = self._targets()

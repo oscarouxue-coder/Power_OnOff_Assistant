@@ -64,6 +64,11 @@ def query_properties(config_dir, binding, items, deadline, cancelled, emit, clie
         return {}, reason, False
     if not settings['enabled']:
         return {}, 'credentials_unconfigured', False
+    return query_with_login(settings, telnet, binding, items, deadline, cancelled, emit, client_factory)
+
+
+def query_with_login(settings, telnet, binding, items, deadline, cancelled, emit, client_factory=UbusHttpClient):
+    """Use login settings validated for an admitted property query."""
     values = {}
     with QueryBudget(deadline, cancelled) as budget:
         client = None

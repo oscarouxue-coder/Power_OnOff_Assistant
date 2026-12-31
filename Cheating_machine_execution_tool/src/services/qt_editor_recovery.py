@@ -10,7 +10,7 @@ class QtEditorRecovery:
     MAX_BYTES = 4 * 1024 * 1024
 
     def __init__(self, context):
-        self.path = context.root / 'ui' / 'qt_editor_recovery.json'
+        self.path = context.ui / 'qt_editor_recovery.json'
         self.legacy_path = self.path.with_name('editor_recovery.json')
         self.project_id = context.identity.project_id
         self.binding = 'DUTPilot/configuration-recovery/' + self.project_id

@@ -114,7 +114,7 @@ def _business(kind, index, context, manager, control, emit):
         from test_legacy_power_test_service import _write_config_tree, _FakeProcessContext
         from src.services.legacy_power_test_service import (LegacyPowerChannel,
             prepare_legacy_power_test_request, run_legacy_power_test)
-        fixture_root = context.root / 'history' / 'validation-aging' / uuid.uuid4().hex
+        fixture_root = context.history / 'validation-aging' / uuid.uuid4().hex
         fixture_root.mkdir(parents=True, exist_ok=True)
         request = prepare_legacy_power_test_request(_write_config_tree(fixture_root, serial_port=port),
                     (LegacyPowerChannel(1, '192.168.1.101'),))

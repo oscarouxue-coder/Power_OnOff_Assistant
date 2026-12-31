@@ -21,10 +21,7 @@ from src.models.qt_log_history import (ArchivedLogFile, HistoryMaterialBatchSumm
 from src.services.capability_registry import CapabilityRegistry
 from src.services.power_test_log_service import latest_power_test_result_log
 from src.services.project_store import ProjectStore, atomic_json
-from src.services.qt_log_history import job_database_path
-
-
-POWER_HISTORY_CAPABILITIES = frozenset(('aging.start', 'pipeline.start'))
+from src.services.qt_log_history import POWER_HISTORY_CAPABILITIES, job_database_path, power_history_channels
 
 
 def _launch(path):
@@ -41,7 +38,7 @@ def open_channel_log(context, number, kind, *, run_root=None, session=None):
     if type(number) is not int or not 1 <= number <= 16 or kind not in ('power', 'wifi'):
         raise InputRequired('请选择有效的日志类型及通道')
     ProjectStore._validate_paths(context)
-    if run_root is not None and (run_root.parent != context.root / 'runs' or run_root.resolve() != run_root):
+    if run_root is not None and (run_root.parent != context.runs or run_root.resolve() != run_root):
         raise ValueError('运行日志目录不属于本项目')
     tool_root = (run_root or context.working_root) / 'Auto_power_on_off_tool'
     directory = tool_root / 'test_results' / f'device_{number}'
@@ -78,7 +75,7 @@ def check_summary_database(database):
             raise ValueError('任务历史库采用 WAL 格式，未打开数据库')
 
 
-def _history_directories(context, job_id, record, *, summary=False):
+def _history_result_root(context, job_id, record, *, summary=False):
     """Bind the job's original channels to its project-owned run snapshot."""
     database = job_database_path(context)
     if not database.is_file():
@@ -92,22 +89,15 @@ def _history_directories(context, job_id, record, *, summary=False):
         raise ValueError('暂时无法读取任务记录，请稍后重试') from error
     if row is None or row[0] not in POWER_HISTORY_CAPABILITIES:
         raise ValueError('此任务不属于当前项目的开关机批次')
-    try:
-        arguments = json.loads(row[1])['arguments']
-        channels = tuple(arguments['channel_ids'])
-        tasks = arguments.get('tasks', ())
-        if not channels or any(type(n) is not int or not 1 <= n <= 16 for n in channels):
-            raise ValueError('通道记录无效')
-        if row[0] == 'pipeline.start' and ('legacy_power_test' not in tasks or not isinstance(tasks, list)):
-            raise ValueError('全流程未包含开关机测试')
-    except (KeyError, TypeError, AttributeError, ValueError) as error:
-        raise ValueError('该任务没有有效的开关机子任务或通道记录') from error
+    channels = power_history_channels(*row)
+    if not channels:
+        raise ValueError('该任务没有有效的开关机子任务或通道记录')
 
     run_id = (record or {}).get('run_id')
     if (not isinstance(run_id, str) or not re.fullmatch(r'[0-9a-f]{32}', run_id)
             or record.get('project_id') != context.identity.project_id or record.get('operation') != row[0]):
-        raise ValueError('该任务缺少本项目的运行快照')
-    run = context.root / 'runs' / run_id
+        raise ValueError('该任务缺少本项目的运行快照，可能尚未启动')
+    run = context.runs / run_id
     manifest = run / 'run.json'
     if record.get('_path') != manifest or manifest.resolve() != manifest:
         raise ValueError('运行快照路径已变化或重定向')
@@ -130,12 +120,40 @@ def _history_directories(context, job_id, record, *, summary=False):
     root = run / 'Auto_power_on_off_tool/test_results'
     if root.resolve() != root:
         raise ValueError('批次结果目录已重定向')
-    return {root / f'device_{n}': n for n in sorted(set(channels))}
+    return root, channels
+
+
+def _history_directories(context, job_id, record, *, summary=False):
+    root, channels = _history_result_root(context, job_id, record, summary=summary)
+    return {root / f'device_{number}': number for number in channels}
+
+
+def open_history_result_directory(context, job_id, record):
+    root, _ = _history_result_root(context, job_id, record)
+    if not root.is_dir():
+        raise ValueError('批次结果目录不存在，可能尚未生成或已移动')
+    try:
+        os.startfile(str(root), 'explore')
+    except OSError as error:
+        raise ValueError('Windows 无法打开批次结果目录，请核对文件夹位置与访问权限') from error
+    return root
 
 
 def _history_file_type(name, number):
     match = re.fullmatch(fr'device_{number}_(command_results|wifi)_[^\\/:\r\n]+\.log', name)
     return match[1] if match else None
+
+
+def _history_file_caption(name, kind):
+    title = '开关机结果' if kind == 'command_results' else 'WiFi 记录'
+    stamp = re.fullmatch(r'device_\d+_(?:command_results|wifi)_(\d{14})(?:\d{6})?(_resume_\w+)?\.log', name)
+    if stamp:
+        try:
+            time_text = datetime.strptime(stamp[1], '%Y%m%d%H%M%S').strftime('%Y-%m-%d %H:%M:%S')
+            return f'{title} · {"续跑" if stamp[2] else "首次运行"} · {time_text} · {name}'
+        except ValueError:
+            pass
+    return f'{title} · {name}'
 
 
 def history_result_files(context, job_id, record):
@@ -149,8 +167,8 @@ def history_result_files(context, job_id, record):
             for item in sorted(entries, key=lambda entry: entry.name, reverse=True):
                 kind = _history_file_type(item.name, number)
                 if kind and item.is_file(follow_symlinks=False):
-                    title = '开关机结果' if kind == 'command_results' else 'WiFi 记录'
-                    files.append(ArchivedLogFile(directory / item.name, f'{dut_label(number)} · {title} · {item.name}',
+                    caption = _history_file_caption(item.name, kind)
+                    files.append(ArchivedLogFile(directory / item.name, f'{dut_label(number)} · {caption}',
                                                  number, record['run_id'], kind))
     return tuple(files)
 

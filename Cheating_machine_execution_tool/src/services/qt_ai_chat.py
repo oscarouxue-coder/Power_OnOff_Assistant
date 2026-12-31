@@ -501,9 +501,8 @@ class QtLocalConversation(AiConversationService):
                     and session['run_id'] == self.context.run_id and not self.shutdown.is_set()
                     and self.project_business_authorized(session['source'], session)):
                 state = dict(state, enabled=True, reason='已绑定本次项目对等业务请求')
-            if (self.execution.workspace_close_requested() or self.execution.closing or self.execution.editor_open
-                    or self.execution.other_jobs_active()):
-                state = dict(state, enabled=False, reason='项目正在收尾、编辑配置或其他项目正在使用设备')
+            if self.execution.workspace_close_requested() or self.execution.closing or self.execution.editor_open:
+                state = dict(state, enabled=False, reason='项目正在收尾或编辑配置')
             return dict(state, project_peer=True)
         parent = session.get('batch_parent')
         source = session.get('source') or {}

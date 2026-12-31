@@ -5,8 +5,9 @@ import sqlite3
 import uuid
 
 from src.models.capabilities import CapabilityError, CapabilitySpec, object_schema
-from src.services.property_consistency_config import load_property_login
 from src.services.capability_jobs import TERMINAL
+from src.services.line_check_resources import verify_network_resources
+from src.services.property_consistency_config import load_property_login
 from src.services.property_consistency_history import PropertyHistory
 from src.services.property_consistency_run import capture_baseline_rows, pretest_pairs
 
@@ -41,8 +42,7 @@ class QtPropertyCapture:
         token, revision = arguments['token'], arguments['revision']
         self._check_editor(token)
         self.execution._prepare_guard(own_configuration=token)
-        if self.execution.other_jobs_active():
-            raise CapabilityError('resource_busy', '其它项目正在执行设备任务，请等待收尾')
+        binding = self.execution._binding()
         if revision != self.execution.configuration._revision():
             raise CapabilityError('configuration_changed', '请重新加载并保存检测项配置')
         try:
@@ -52,22 +52,38 @@ class QtPropertyCapture:
             raise CapabilityError('configuration_incomplete', str(error)) from None
         if not pairs:
             raise CapabilityError('configuration_incomplete', '请先启用并保存适用于参测 DUT 的属性检测项')
-        numbers = tuple(sorted({target['channel'] for target, _, _ in pairs}))
-        binding = self.execution._binding()
-        self.execution._verify_nics(numbers, binding)
-        operator = replace(authority, channels=numbers, operation_id=uuid.uuid4().hex)
+        channels_by_number = {target['channel']: channel for target, _, channel in pairs}
+        numbers = tuple(sorted(channels_by_number))
+        channels = tuple(channels_by_number[number] for number in numbers)
         project = self.execution.context
+        coordinator = self.execution.workspace.resources
+        operation = '属性基准采集'
+
+        def check_peers():
+            if self.execution.workspace_close_requested():
+                raise CapabilityError('closing', '工作区正在退出，未启动属性基准采集')
+
+        check_peers()
+        aliases = self.execution._verify_nics(numbers, binding, network_operation=operation)
+        network_keys = verify_network_resources(project, channels, coordinator, aliases, operation)
+        resources = (*network_keys, *(f'channel:{number}' for number in numbers))
+        operator = replace(authority, channels=numbers, operation_id=uuid.uuid4().hex)
 
         def recheck():
             self._check_editor(token)
+            check_peers()
             if revision != self.execution.configuration._revision():
                 raise CapabilityError('configuration_changed', '基准采集前配置已变化')
+            self.execution._verify_nics(numbers, binding, expected=aliases, network_operation=operation, register=False)
+            if set(verify_network_resources(project, channels, coordinator, aliases, operation)) != set(network_keys):
+                raise CapabilityError('configuration_changed', '属性基准采集网卡地址在准入时变化，请重新获取')
+            self.execution._log('[属性一致性] 已锁定并复核本次基准采集的样机和网卡资源')
 
         def run(context, snapshot, channels):
             context.stop.checkpoint()
             directory = Path(context.configuration_root) / 'Auto_power_on_off_tool/config'
             rows = capture_baseline_rows(project.identity.project_id, directory, numbers, context.stop,
-                lambda line: context.event('property', line, dispatched=True), current_rules=True)
+                lambda line: context.event('property', line, dispatched=True), current_rules=True, expected_adapters=aliases)
             ok = bool(rows) and all(row['state'] == 'BASELINE_CAPTURED' for row in rows) and not context.stop.is_set()
             error = ''
             if ok:
@@ -85,7 +101,7 @@ class QtPropertyCapture:
         self.execution._admission_binding = binding
         try:
             started = self.capabilities.devices._job('property.editor.capture', {'channel_ids': list(numbers)},
-                operator, run, precheck=recheck)
+                operator, run, precheck=recheck, verified_resources=resources)
         finally:
             self.execution._admission_binding = None
         identifier = started['job_id']

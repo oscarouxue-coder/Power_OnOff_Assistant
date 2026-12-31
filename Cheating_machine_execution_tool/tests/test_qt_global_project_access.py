@@ -364,8 +364,9 @@ class GlobalProjectAccessTests(unittest.TestCase):
         execution = self.service.execution
         execution.closed = execution.editor_open = False
         execution.idle, execution.manager = True, None
-        execution.context = SimpleNamespace(identity=SimpleNamespace(project_id='project-b'))
+        execution.context = SimpleNamespace(identity=SimpleNamespace(project_id='project-b'), saved_root=self.store.directory)
         execution.other_jobs_active = lambda: True
+        execution.check_peer_resources = Mock()
         resources = execution.workspace.resources = Mock()
         service.store, service.chat, service.execution = self.store, self.native, execution
         access = self.service.global_access

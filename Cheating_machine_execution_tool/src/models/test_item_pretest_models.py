@@ -11,7 +11,7 @@ from src.models.command_checks import checks_for_channel
 class PretestRequest:
     channels: tuple[ChannelConfig, ...]
     order: OrderConfig
-    telnet: TelnetSettings
+    telnet: Optional[TelnetSettings]
     command_checks: Optional[tuple[dict, ...]] = None
     dut_channels: dict = field(default_factory=dict)
 

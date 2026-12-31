@@ -39,10 +39,17 @@ class QtDutWifiTests(unittest.TestCase):
         self.addCleanup(self.wifi.release.set)
         self.addCleanup(self.wifi.release_settle.set)
 
-    def preview(self,feature='wifi_2g',query=False,settings=None,increment=False,ids=None,index='1',query_id='',segment=None):
+    def preview(self,feature='wifi_2g',query=False,settings=None,increment=False,ids=None,index='1',query_id='',segment=None,
+                assignments=None):
         args=dict(token=self.token,action=feature+('_query' if query else '_configure'),channel_ids=ids or [1,7],
             username='fixture-user',password='fixture-private-password',parallel_count=2,ssid_index=index)
-        if not query:args.update(settings=parameters(settings if settings is not None else wifi_editor_defaults(feature)),increment_ssid=increment,query_id=query_id)
+        if assignments is not None:
+            args.update(channel_assignments=assignments, query_id=query_id)
+            if settings is not None or increment:
+                args.update(settings=parameters(settings or {}), increment_ssid=increment)
+        elif not query:
+            args.update(settings=parameters(settings if settings is not None else wifi_editor_defaults(feature)),
+                        increment_ssid=increment, query_id=query_id)
         if segment is not None:
             args['ssid_increment_segment'] = segment
         return self.execution.dut_command('preview',args)
@@ -184,9 +191,9 @@ class QtDutWifiTests(unittest.TestCase):
             self.assertTrue(result['configuration_changed'])
             self.assertEqual(result['wifi_queries'], {})
 
-    def test_6g_requires_fresh_complete_query_and_independent_compatible_radio(self):
+    def test_6g_rejects_stale_query_and_incompatible_radio_settings(self):
         with self.assertRaises(CapabilityError):
-            self.preview('wifi_6g')
+            self.preview('wifi_6g', settings={})
         self.assertFalse(self.wifi.calls)
         query = self.query('wifi_6g')['wifi_queries']['wifi_6g']
         actual = DutWifiSettings(**query['settings'])
@@ -196,7 +203,7 @@ class QtDutWifiTests(unittest.TestCase):
                        dict(channel='36'), dict(security_mode='WPA2-Personal')):
             with self.subTest(change=change), self.assertRaises(CapabilityError):
                 self.preview('wifi_6g', settings=replace(actual, **change), query_id=query['query_id'])
-        for change in (dict(query_id=''), dict(query_id=query['query_id'], ids=[1]),
+        for change in (dict(query_id=query['query_id'], ids=[1]),
                        dict(query_id=query['query_id'], index='2')):
             with self.subTest(change=change), self.assertRaises(CapabilityError):
                 self.preview('wifi_6g', settings=replace(actual, ssid_index=change.get('index','1')), **change)
@@ -208,6 +215,155 @@ class QtDutWifiTests(unittest.TestCase):
             with self.assertRaises(CapabilityError):
                 self.preview('wifi_6g', settings=actual, query_id=ticket['query_id'])
         self.assertFalse(self.wifi.events)
+
+    def test_channel_batch_binds_by_dut_in_all_bands_and_only_writes_radio(self):
+        self.identities = configure_project(self.workspace, self.context, numbers=[1, 2, 3])
+        for feature, radio, channels in (('wifi_2g', 31, ('1', '6', '11')),
+                                          ('wifi_5g', 32, ('36', '40', '44')),
+                                          ('wifi_6g', 33, ('5', '21', '37'))):
+            with self.subTest(feature=feature):
+                self.wifi.events.clear()
+                for state in self.wifi.states.values():
+                    state.calls.clear()
+                assigned = dict(enumerate(channels, 1))
+                confirmation = self.preview(feature, ids=[2, 3, 1], assignments=[
+                    dict(channel_id=n, channel=assigned[n]) for n in (3, 1, 2)])
+                for number, channel in assigned.items():
+                    self.assertRegex(confirmation['summary'], rf'DUT0{number} / [^\n]+信道 原值未知 → {channel}\b')
+                self.assertFalse(self.wifi.events)
+                self.execute(confirmation)
+                receipt = self.finish()
+                self.assertEqual(receipt['state'], 'succeeded', receipt['rows'])
+                self.assertEqual(self.wifi.events.count(('wait', 'batch', 60)), 1)
+                for row in receipt['rows']:
+                    number = row['number']
+                    self.assertEqual(row['target_channel'], assigned[number])
+                    self.assertEqual(row['readback_channel'], assigned[number])
+                    calls = self.wifi.state(f'通道 {number}').calls
+                    writes = [c[4]['paths'] for c in calls if c[0] == 'call']
+                    self.assertEqual(len(writes), 1)
+                    self.assertEqual([p['addr'] for p in writes[0]], [f'Device.WiFi.Radio.{radio}.'])
+                    self.assertEqual(writes[0][0]['obj_path'], {'X_SDMC_ChannelEnabled': assigned[number]})
+
+    def test_channel_batch_uses_disjoint_live_options_and_rejects_invalid_assignment(self):
+        for number, channel in ((1, '21'), (7, '53')):
+            radio = self.wifi.state(f'通道 {number}').radios['Device.WiFi.Radio.33.']
+            radio['X_SDMC_ChannelsSupported'] = radio['X_SDMC_ChannelEnabled'] = channel
+        query = self.query('wifi_6g')['wifi_queries']['wifi_6g']
+        ticket = query['query_id']
+        self.assertEqual(query['target_channels']['1']['choices'], ('21',))
+        self.assertEqual(query['target_channels']['7']['choices'], ('53',))
+        self.assertFalse(query['choices']['channel'])
+        a = dict(channel_id=1, channel='21')
+        b = dict(channel_id=7, channel='53')
+        for assignments in ([a], [a, a], [a, dict(b, channel_id=2)], [a, dict(b, channel='21')]):
+            with self.assertRaises(CapabilityError):
+                self.preview('wifi_6g', assignments=assignments, query_id=ticket)
+        confirmation = self.preview('wifi_6g', assignments=[b, a], query_id=ticket)
+        self.execution.dut_command('cancel', dict(token=self.token))
+        with self.assertRaises(CapabilityError):
+            self.execute(confirmation)
+        self.assertFalse(self.wifi.events)
+        self.execute(self.preview('wifi_6g', assignments=[b, a], query_id=ticket))
+        self.assertEqual(self.finish()['state'], 'succeeded')
+
+    def test_dual_channel_batch_combines_increment_password_and_pending_bandwidth(self):
+        self.identities = configure_project(self.workspace, self.context, numbers=[1, 2, 3])
+        self.execution.dut._next_binding_check = 0
+        self.execution.dut_command('poll', dict(token=self.token))
+        channels = {1: ('1', '149'), 2: ('6', '153'), 3: ('11', '157')}
+        for number in channels:
+            fixture = self.wifi.dual_fixture(f'通道 {number}')
+            fixture.radios['Device.WiFi.Radio.32.'].update(OperatingChannelBandwidth='160MHz',
+                X_SDMC_ChannelEnabled='36')
+        ids = [3, 1, 2]
+        ticket = self.query(ids=ids)['wifi_queries']['wifi_2g']['query_id']
+        assignments = [dict(channel_id=n, channel=primary, peer_channel=peer) for n, (primary, peer) in channels.items()]
+        settings = dict(ssid='Lab01_WiFi', password='fixture-wifi-batch-password', dual_band_enabled=True,
+                        peer_radio=dict(band='5G', channel_bandwidth='80MHz'))
+
+        with self.assertRaisesRegex(CapabilityError, 'DUT03.*5G'):
+            self.preview(ids=ids, assignments=assignments, query_id=ticket,
+                         settings=dict(settings, peer_radio=dict(band='5G', channel_bandwidth='160MHz')))
+        incomplete = [dict(row) for row in assignments]
+        incomplete[-1].pop('peer_channel')
+        with self.assertRaisesRegex(CapabilityError, 'DUT03'):
+            self.preview(ids=ids, assignments=incomplete, settings=settings, query_id=ticket)
+        self.assertFalse(self.wifi.events)
+
+        confirmation = self.preview(ids=ids, settings=settings, assignments=assignments, increment=True, query_id=ticket)
+        self.assertNotIn(settings['password'], confirmation['summary'])
+        self.assertIn('WiFi 密码已填写', confirmation['summary'])
+        for position, number in enumerate(ids, 1):
+            primary, peer = channels[number]
+            self.assertRegex(confirmation['summary'], rf'DUT0{number} .*SSID=Lab0{position}_WiFi .*→ {primary} / 5G 信道 36 → {peer}')
+        self.execute(confirmation)
+        receipt = self.finish()
+        self.assertEqual(receipt['state'], 'succeeded', receipt['rows'])
+        self.assertEqual(self.wifi.events.count(('wait', 'batch', 60)), 1)
+        for row in receipt['rows']:
+            number = row['number']
+            primary, peer = channels[number]
+            self.assertEqual((row['readback_channel'], row['readback_peer_channel']), (primary, peer))
+            writes = [c[4]['paths'] for c in self.wifi.state(f'通道 {number}').calls if c[0] == 'call']
+            self.assertEqual(len(writes), 2)
+            self.assertEqual(writes[0], [
+                {'addr': 'Device.WiFi.Radio.32.', 'obj_path': {'OperatingChannelBandwidth': '80MHz'}},
+            ])
+            by_path = {entry['addr']: entry['obj_path'] for entry in writes[1]}
+            self.assertEqual(by_path['Device.WiFi.Radio.31.'], {'X_SDMC_ChannelEnabled': primary})
+            self.assertEqual(by_path['Device.WiFi.Radio.32.'], {'X_SDMC_ChannelEnabled': peer})
+            for ssid, ap in ((11, 21), (12, 22)):
+                self.assertEqual(by_path[f'Device.WiFi.SSID.{ssid}.']['SSID'], f'Lab0{ids.index(number)+1}_WiFi')
+                self.assertEqual(by_path[f'Device.WiFi.AccessPoint.{ap}.Security.']['X_SDMC_Key'], settings['password'])
+
+    def test_5g_first_stage_failure_leaves_other_dut_eligible_for_batch_readback(self):
+        first, second = (self.wifi.state(f'通道 {number}') for number in (1, 7))
+        for state in (first, second):
+            state.radios['Device.WiFi.Radio.32.'].update(
+                X_SDMC_ChannelsSupported='auto,36,153',
+                X_SDMC_ChanBWMap={'160MHz': ['auto', 36], '80MHz': ['auto', 36, 153]},
+            )
+        with patch.object(first, 'call', return_value=[9]) as reject:
+            self.execute(self.preview('wifi_5g', settings=dict(channel_bandwidth='80MHz'),
+                                      assignments=[dict(channel_id=n, channel='153') for n in (1, 7)]))
+            rows = {row['number']: row for row in self.finish()['rows']}
+
+        reject.assert_called_once()
+        self.assertEqual(reject.call_args.args[3]['paths'], [
+            {'addr': 'Device.WiFi.Radio.32.', 'obj_path': {'OperatingChannelBandwidth': '80MHz'}},
+        ])
+        self.assertFalse(rows[1]['ok'])
+        self.assertIn('第二阶段未下发', rows[1]['message'])
+        self.assertEqual(first.radios['Device.WiFi.Radio.32.']['X_SDMC_ChannelEnabled'], 'auto')
+        self.assertTrue(rows[7]['ok'])
+        self.assertEqual(rows[7]['readback_channel'], '153')
+        self.assertEqual(self.wifi.events.count(('wait', 'batch', 60)), 1)
+        self.assertFalse(any(event[:2] == ('verify', '通道 1') for event in self.wifi.events))
+
+    def test_6g_manual_and_batch_skip_invalid_mapping_and_keep_unverified_on_stop(self):
+        missing = self.wifi.state('通道 7')
+        missing.mapping_6g = ''
+        self.execute(self.preview('wifi_6g', settings={'channel': '21'}))
+        rows = {row['number']: row for row in self.finish()['rows']}
+        self.assertTrue(rows[1]['ok'])
+        self.assertFalse(rows[7]['ok'])
+        self.assertFalse(any(c[0] == 'call' for c in missing.calls))
+
+        self.wifi.events.clear()
+        self.wifi.settle_entered.clear()
+        self.wifi.release_settle.clear()
+        self.execute(self.preview('wifi_6g', assignments=[dict(channel_id=1, channel='37'),
+                                                          dict(channel_id=7, channel='53')]))
+        self.assertTrue(self.wifi.settle_entered.wait(4))
+        self.execution.dut_command('stop', dict(token=self.token))
+        self.wifi.release_settle.set()
+        receipt = self.finish()
+        rows = {row['number']: row for row in receipt['rows']}
+        self.assertEqual(receipt['state'], 'stopped')
+        self.assertIn('未完成回读', rows[1]['message'])
+        self.assertNotIn('readback_channel', rows[1])
+        self.assertFalse(any(c[0] == 'call' for c in missing.calls))
 
     def test_6g_different_devices_use_intersection_and_one_wait_for_increment(self):
         second = self.wifi.state('通道 7')
@@ -669,6 +825,26 @@ class QtDutWifiTests(unittest.TestCase):
         self.assertEqual(status['state'],'stopped')
         self.assertFalse(any(r.get('ok') for r in status['rows']))
         self.assertFalse(any(e[0]=='verify' for e in self.wifi.events))
+
+    def test_channel_batch_readback_mismatch_reports_applied_but_unverified(self):
+        original_pause = self.wifi.pause
+
+        def change_radio_after_write(seconds, stop, channel):
+            original_pause(seconds, stop, channel)
+            if channel == 'batch' and seconds == 60:
+                radio = self.wifi.state('通道 7').radios['Device.WiFi.Radio.33.']
+                radio['X_SDMC_ChannelEnabled'] = '21'
+
+        with patch.object(self.wifi, 'pause', side_effect=change_radio_after_write):
+            self.execute(self.preview('wifi_6g', assignments=[dict(channel_id=1, channel='21'),
+                                                              dict(channel_id=7, channel='37')]))
+            receipt = self.finish()
+        self.assertEqual(receipt['state'], 'unknown')
+        rows = {row['number']: row for row in receipt['rows']}
+        self.assertEqual(rows[1]['readback_channel'], '21')
+        self.assertFalse(rows[7]['ok'])
+        self.assertIn('回读未验证', rows[7]['message'])
+        self.assertNotIn('readback_channel', rows[7])
 
     def test_readback_mismatch_is_an_unknown_write_outcome_not_success(self):
         self.wifi.mismatch=True

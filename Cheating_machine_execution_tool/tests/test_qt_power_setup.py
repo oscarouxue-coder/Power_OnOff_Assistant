@@ -23,6 +23,12 @@ class QtPowerSetupTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.engine = ControlledPipeline()
+        self.identities = (AdapterIdentity('vlan101', 'fixture-guid-1', 'Up'),
+                           AdapterIdentity('vlan102', 'fixture-guid-2', 'Up'))
+        for handle in (patch('src.core.network_adapter.read_adapter_identities', return_value=self.identities),
+                       patch('src.services.line_check_resources.adapters_ipv4', return_value=[])):
+            handle.start()
+            self.addCleanup(handle.stop)
         self.adapter = QtWorkspaceAdapter(SOURCE, directory=self.root / 'workspace')
         self.results = {}
         self.addCleanup(self.cleanup_worker)
@@ -84,7 +90,8 @@ class QtPowerSetupTests(unittest.TestCase):
         return self.adapter._service.projects.opened[self.view['project']]
 
     def approve_settings(self):
-        self.send(reviewed=list(DOMAINS), notice=dict(retry=False))
+        self.send(reviewed=list(DOMAINS), notice=dict(retry=False),
+                  values={'connect_wifi': {'enable': 0, 'wireless_ping_enable': 0}})
         before = self.view['draft']
         self.action('send', '{"values":[]}', error=True)
         self.action('poll')
@@ -123,10 +130,7 @@ class QtPowerSetupTests(unittest.TestCase):
         self.assertIn('重试通知 关闭', self.view['review']['summary'])
         execution = self.adapter._executions[self.view['project']]
         execution.capabilities.devices.pipeline_factory = self.engine.factory
-        identities = (AdapterIdentity('vlan101', 'fixture-guid-1', 'Up'),
-                      AdapterIdentity('vlan102', 'fixture-guid-2', 'Up'))
-        with patch('src.core.network_adapter.read_adapter_identities', return_value=identities), \
-                patch('serial.Serial', side_effect=AssertionError('no physical serial access')):
+        with patch('serial.Serial', side_effect=AssertionError('no physical serial access')):
             self.action('confirm', self.view['review']['token'])
             self.assertTrue(self.engine.started.wait(3))
             job = self.view['job']
@@ -156,7 +160,8 @@ class QtPowerSetupTests(unittest.TestCase):
                          serial_port='COM11', power_com='COM101', power_channel='CH1')])))
         self.assertIn('COM101/CH1', view.setup_view['review']['summary'])
         view = send('确认本步', view)
-        view = send(json.dumps(dict(reviewed=list(DOMAINS), notice=dict(retry=False, failure=False))))
+        view = send(json.dumps(dict(reviewed=list(DOMAINS), notice=dict(retry=False, failure=False),
+                                    values={'connect_wifi': {'enable': 0, 'wireless_ping_enable': 0}})))
         view = send('确认本步', view)
         view = send(json.dumps(dict(steps=[dict(kind=kind, channels=[1], state='skip') for kind in STEPS])))
         view = send('确认本步', view)
@@ -164,9 +169,7 @@ class QtPowerSetupTests(unittest.TestCase):
         self.assertIn('线路检查', view.setup_view['review']['summary'])
         execution = self.adapter._executions[view.setup_view['project']]
         execution.capabilities.devices.pipeline_factory = self.engine.factory
-        identities = (AdapterIdentity('vlan101', 'fixture-guid', 'Up'),)
-        with patch('src.core.network_adapter.read_adapter_identities', return_value=identities), \
-                patch('serial.Serial', side_effect=AssertionError('no physical serial access')):
+        with patch('serial.Serial', side_effect=AssertionError('no physical serial access')):
             running = send('确认本步', view)
             self.assertTrue(self.engine.started.wait(3))
             job = running.setup_view['job']

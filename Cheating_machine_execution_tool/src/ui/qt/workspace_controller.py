@@ -68,6 +68,7 @@ class WorkspaceController(QObject):
         self._inventory_request = None
         self.device_inventory_dialog = None
         self._recent_projects = ()
+        self._project_recycle_request = None
         self._imported_connection_request = None
         self._imported_connection_dialog = None
         self.remote_scope_dialog = None
@@ -175,6 +176,7 @@ class WorkspaceController(QObject):
         self.recent_menu.setToolTipsVisible(True)
         self.recent_menu.aboutToShow.connect(self._populate_recent_menu)
         self.import_action = menu.addAction('导入旧配置目录…', self.import_legacy_project)
+        self.layout_action = menu.addAction('整理旧项目目录…', self.migrate_project_layout)
         self.imported_connection_action = menu.addAction('选择导入的接入配置…', self.open_imported_connections)
         self.remote_scope_action = menu.addAction('远程可访问项目…', self.open_remote_scope)
         settings.addAction(self.remote_scope_action)
@@ -197,6 +199,8 @@ class WorkspaceController(QObject):
         window.history_button.setMenu(history_menu)
         self.close_action = menu.addAction('关闭当前项目', self.close_project)
         self.forget_recent_action = menu.addAction('从最近列表移除', self.forget_recent_project)
+        menu.addSeparator()
+        self.delete_project_action = menu.addAction('删除当前项目…', self.delete_project)
         menu.setTitle('项目')
         toolbar = window.findChild(QToolBar, 'GlobalHeader')
         toolbar.insertAction(window.resource_group, menu.menuAction())
@@ -317,6 +321,7 @@ class WorkspaceController(QObject):
         self.open_action.setEnabled(allowed)
         self.recent_menu.setEnabled(allowed)
         self.import_action.setEnabled(allowed)
+        self.layout_action.setEnabled(allowed)
         self.imported_connection_action.setEnabled(allowed and self._imported_connection_request is None)
         self.remote_scope_action.setEnabled(allowed)
         self.window.resource_refresh_action.setEnabled(allowed and self._inventory_request is None)
@@ -335,6 +340,8 @@ class WorkspaceController(QObject):
         for action in (self.save_action, self.rename_action, self.duplicate_action, self.close_action, self.forget_recent_action):
             action.setEnabled(allowed and self._current() is not None)
         project = self._current()
+        self.delete_project_action.setEnabled(bool(allowed and project and project.directory
+                                                  and self._project_recycle_request is None))
         self.platform_settings_menu.setEnabled(allowed)
         self.extensions_action.setEnabled(bool(allowed and project))
         self.setup_action.setEnabled(bool(allowed and project))
@@ -361,7 +368,7 @@ class WorkspaceController(QObject):
         power = detail.tool_actions[1]
         choosing_power = bool(project and project.project_id in self._power_options.values())
         power.setEnabled(bool(ready_to_start and project.can_use_single_power and not choosing_power))
-        detail.start_button.setEnabled(bool(ready_to_start and (project.can_start or project.parallel_power_available)))
+        detail.start_button.setEnabled(bool(ready_to_start and project.can_start))
         detail.results.setEnabled(bool(allowed and project))
         detail.tools.setEnabled(bool(allowed and project))
         if project:
@@ -409,6 +416,12 @@ class WorkspaceController(QObject):
             return
         if action == 'history':
             self.log_history.open()
+            return
+        if action == 'project_history':
+            self.log_history.open_project_history(project)
+            return
+        if action == 'power_history':
+            self.log_history.open_power(project)
             return
         if action == 'aging':
             self.blocker_review.open(key, ReviewTarget('wizard', 'hours'))
@@ -669,8 +682,12 @@ class WorkspaceController(QObject):
             return
         if suffix == 'preview':
             preview = result.payload
-            accepted = QMessageBox.question(dialog, '确认DUT目标与操作', preview['summary'],
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+            if 'voice_rows' in preview:
+                from src.ui.qt.dut_voice_batch_dialog import confirm_voice_batch
+                accepted = confirm_voice_batch(dialog, preview)
+            else:
+                accepted = QMessageBox.question(dialog, '确认DUT目标与操作', preview['summary'],
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
             if not self.closing and self.dut_windows.get(identifier) is dialog:
                 self._dut_submit(identifier, 'execute' if accepted else 'cancel', dict(token=dialog.token,
                     **({'confirmation': preview['confirmation']} if accepted else {})))
@@ -1212,7 +1229,7 @@ class WorkspaceController(QObject):
         elif operation == SINGLE_POWER:
             if not project.can_use_single_power or project.project_id in self._configuration_pending:
                 return
-        elif not (inspect_blockers or project.can_start or (operation in ('aging.start', 'service_aging.start') and project.parallel_power_available)):
+        elif not (inspect_blockers or project.can_start):
             return
         request = self.submit('prepare_execution', project.project_id, operation, tasks)
         if request is not None:
@@ -1481,6 +1498,23 @@ class WorkspaceController(QObject):
         if destination:
             return self.submit('import_legacy', source, destination, name.strip())
 
+    def migrate_project_layout(self):
+        if not self.ready or self.closing:
+            return
+        path, _ = QFileDialog.getOpenFileName(self.window, '选择已关闭的项目', '',
+                                             'DUTPilot 项目 (project.linecheck.json)')
+        if not path or self.closing:
+            return
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        summary = (f'{path}\n\n'
+                   '整理会把草稿、已保存版本、运行快照、历史和界面状态移到 data 文件夹。'
+                   '顶层日志和输入文件保留。完成后需用支持新目录的 DUTPilot 打开。\n\n'
+                   '请先停止该项目的挂测、串口记录和其他任务，并关闭项目。'
+                   '若上次整理中断，本次会先恢复。')
+        if QMessageBox.question(self.window, '确认整理旧项目目录', summary, yes | no, no) == yes and not self.closing:
+            if self.submit('migrate_project_layout', path) is not None:
+                self.window.statusBar().showMessage('已提交目录整理', state='running')
+
     def open_imported_connections(self):
         if not self.ready or self.closing or self._imported_connection_request is not None:
             return
@@ -1594,6 +1628,38 @@ class WorkspaceController(QObject):
                 self._remember_tool_windows(project.project_id)
                 self.submit(operation, project.project_id, choice)
 
+    def delete_project(self):
+        project = self._current()
+        if project is None or not project.directory or self.closing or self._project_recycle_request is not None:
+            return
+        wizard = self.project_wizard.dialog
+        if (project.editor_open or project.project_id in self.configuration_editors
+                or (wizard is not None and wizard.project_id == project.project_id)):
+            self.window.statusBar().showMessage('请先关闭本项目配置编辑器，再删除项目', 7000, state='warning')
+            return
+        if not self.ai_chat.can_close_case(project.project_id):
+            return
+        buttons = QMessageBox.StandardButton
+        box = QMessageBox(QMessageBox.Icon.Warning, '删除当前项目', '', buttons.Yes | buttons.Cancel, self.window)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f'项目：{project.name}\n目录：{project.directory}\n\n'
+                    '整个项目文件夹将移入 Windows 回收站，包括配置草稿、任务记录、日志和手动存放的文件。')
+        box.button(buttons.Yes).setText('移到回收站')
+        box.button(buttons.Cancel).setText('取消')
+        box.setDefaultButton(buttons.Cancel)
+        box.setEscapeButton(buttons.Cancel)
+        try:
+            if box.exec() != buttons.Yes or self.closing:
+                return
+        finally:
+            box.deleteLater()
+        self._remember_tool_windows(project.project_id)
+        self._project_recycle_request = self.submit('delete_project', project.project_id, project.directory,
+                                                    project.name, project.saved_revision)
+        if self._project_recycle_request is not None:
+            self.window.statusBar().showMessage('正在核对项目状态和回收站操作…', 7000, state='running')
+            self._sync_actions()
+
     def project_menu(self, point):
         index = self.window.navigation.indexAt(point)
         identifier = index.data(Qt.ItemDataRole.UserRole)
@@ -1686,9 +1752,20 @@ class WorkspaceController(QObject):
             if (self.aging_history.handle_result(result) or self.log_history.handle_result(result) or self.archived_logs.handle_result(result)
                     or self.channel_history.handle_result(result)):
                 continue
-            if result.operation in ('open_power_log', 'open_project_directory'):
+            if result.operation in ('open_power_log', 'open_project_directory', 'migrate_project_layout'):
                 self.window.statusBar().showMessage(result.error or result.payload, 7000,
                                                     state='error' if result.error else 'completed')
+                continue
+            if result.operation == 'delete_project':
+                self._project_recycle_request = None
+                if result.error:
+                    self.window.statusBar().showMessage(result.error, 10000, state='error')
+                else:
+                    self._recent_projects, warning = result.payload
+                    message = '项目已移入回收站。可在 Windows 中还原，再通过「打开项目…」打开。'
+                    if warning:
+                        message += ' ' + warning + '。'
+                    self.window.statusBar().showMessage(message, 10000, state='warning' if warning else 'completed')
                 continue
             if result.operation == 'export_logs':
                 self._log_export_pending = False

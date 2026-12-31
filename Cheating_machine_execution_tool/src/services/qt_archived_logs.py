@@ -54,12 +54,12 @@ def _serial_roots(context):
     if default.resolve() != default:
         raise ValueError('项目串口归档目录已重定向，请核对项目路径')
     roots = [(default, '项目目录')]
-    state = context.root / 'ui/serial.json'
+    state = context.ui / 'serial.json'
     if state.resolve() != state or state.is_symlink():
         raise ValueError('串口目录状态文件已重定向，请核对项目路径')
     try:
         value = json.loads(state.read_text(encoding='utf-8'))
-        path = Path(value['log_dir'])
+        path = context.relocated_path(Path(value['log_dir']))
         if path.is_absolute() and path.name == context.identity.project_id and path.resolve() == path and path.is_dir():
             roots.append((path, '已选目录'))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError):

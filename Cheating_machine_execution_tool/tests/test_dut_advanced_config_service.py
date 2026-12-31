@@ -653,6 +653,28 @@ class DutAdvancedConfigServiceTests(unittest.TestCase):
         self.assertEqual([result.stage for result in results], ["stopped", "stopped"])
         self.assertTrue(all("已下发" in result.message for result in results))
 
+    def test_stop_during_channel_write_preserves_applied_but_unverified_result(self) -> None:
+        stop_event = threading.Event()
+        first = replace(_request('wifi_6g', DutWifiSettings(band='6G', channel='21')),
+                        write_fields=frozenset({'channel'}))
+        second = replace(first, channel='通道 13', vlan='vlan113')
+        phases = []
+
+        def runner(request, *, wifi_phase, **kwargs):
+            phases.append((request.channel, wifi_phase))
+            return run_single_dut_advanced_config(request, wifi_phase=wifi_phase, **kwargs,
+                network_prepare_fn=lambda *a, **k: CommandResult(True, 'ok'),
+                bind_waiter=lambda *_: True, client_factory=lambda *a, **k: _FakeClient(),
+                wifi_apply_fn=lambda *a, **k: stop_event.set())
+
+        applied, skipped = run_dut_advanced_config_batch((first, second), max_workers=1, stop_event=stop_event,
+            single_runner=runner, shared_wifi_settle=True)
+        self.assertEqual(phases, [(first.channel, 'apply')])
+        self.assertFalse(applied.ok)
+        self.assertIn('已下发', applied.message)
+        self.assertEqual(applied.stage, 'stopped')
+        self.assertIn('未启动', skipped.message)
+
     def test_batch_stop_skips_not_started_devices(self) -> None:
         stop_event = threading.Event()
         requests = [

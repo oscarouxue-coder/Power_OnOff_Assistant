@@ -19,6 +19,24 @@ from src.services.property_consistency_history import PropertyHistory, fingerpri
 from src.services.property_consistency_query import query_properties
 
 
+def _cycle_item_detail(item, row):
+    def display(value):
+        return '未取得' if value is None else json.dumps(value, ensure_ascii=False)
+
+    if row is None:
+        state, reason, expected, actual = 'UNKNOWN', 'history_write_failed', None, None
+    else:
+        state, reason, expected, actual = row['state'], row['reason'], row['expected'], row['actual']
+    selector = f" · 查询对象={item['selector']}" if item['selector'] else ''
+    comparison = item['comparison']
+    if comparison == 'tolerance':
+        comparison += f"（容差={item['tolerance']}）"
+    result = {'PASS': '一致', 'MISMATCH': '不一致', 'BASELINE_CAPTURED': '已建立基准',
+              'PENDING_BASELINE': '待基准', 'UNKNOWN': '未知', 'CANCELLED': '已取消'}.get(state, state)
+    return (f"{item['label']}{selector} · 判据={comparison} · 基准值={display(expected)} · 实际值={display(actual)}"
+            f' · 结果={result} ({state})' + (f' · 原因={reason}' if reason else ''))
+
+
 def baseline_scope(project_id, target, item, channel, reference=None):
     identity = [target.get('hardware_id'), target.get('target_firmware'), target['channel']]
     if channel:
@@ -165,7 +183,7 @@ def _historical_baseline_matches(store, batch, target, item, scope):
 
 
 def capture_baseline_rows(project_id, config_dir, channel_ids, stop, emit, *, current_rules=False,
-                          query=query_properties, inventory=adapters_ipv4):
+                          query=query_properties, inventory=adapters_ipv4, expected_adapters=None):
     """One bounded capture with the same property adapters as the running checker."""
     from src.services.service_aging import _interface_binding
     from src.services.property_consistency_history import timestamp
@@ -173,6 +191,18 @@ def capture_baseline_rows(project_id, config_dir, channel_ids, stop, emit, *, cu
     groups = {}
     for target, item, channel in pairs:
         groups.setdefault(target['dut_id'], (target, channel, []))[2].append(item)
+    admitted = {}
+    if expected_adapters is not None and not stop.is_set():
+        interfaces = inventory()
+        for dut_id, (target, channel, _) in groups.items():
+            try:
+                binding = _interface_binding(target, channel, interfaces)
+                guid = expected_adapters.get(binding['name'].casefold(), '').strip('{}').casefold()
+                if binding['guid'] != guid:
+                    raise ValueError('网卡身份与已锁定资源不一致')
+            except ValueError as error:
+                raise ValueError(f"{target['label']}：{error}，未下发属性查询") from None
+            admitted[dut_id] = binding
     rows = []
     for target, channel, items in groups.values():
         values, reason = {}, 'stop_requested'
@@ -181,12 +211,15 @@ def capture_baseline_rows(project_id, config_dir, channel_ids, stop, emit, *, cu
         if not stop.is_set() and supported:
             try:
                 binding = _interface_binding(target, channel, inventory())
-                emit(f"{target['label']} · 开始基准采集")
-                values, reason, _ = query(config_dir, binding, supported,
-                    started + settings['timeout_seconds'], stop.is_set,
-                    lambda message: emit(f"{target['label']} · {message}"))
-                if _interface_binding(target, channel, inventory()) != binding:
-                    values, reason = {}, 'binding_changed'
+                if admitted and admitted[target['dut_id']] != binding:
+                    reason = 'binding_changed'
+                else:
+                    emit(f"{target['label']} · 开始基准采集")
+                    values, reason, _ = query(config_dir, binding, supported,
+                        started + settings['timeout_seconds'], stop.is_set,
+                        lambda message: emit(f"{target['label']} · {message}"))
+                    if _interface_binding(target, channel, inventory()) != binding:
+                        values, reason = {}, 'binding_changed'
             except (OSError, RuntimeError, ValueError):
                 values, reason = {}, 'binding_unverified'
         for item in items:
@@ -400,29 +433,59 @@ class PropertyRun:
         except Exception:
             self._log(f'CH{channel:02d} · cycle:{cycle} · 属性结果通知未能交付')
 
-    def check_cycle(self, channel, cycle, retry_times=None, retry_interval=0):
-        """Synchronously gate one DUT cycle, retrying only properties not yet passing."""
+    def check_cycle(self, channel, cycle, retry_times=None, retry_interval=0, *, write_detail=None):
+        """Gate one DUT cycle and optionally stream its details to the caller's log."""
         attempts = 1 if retry_times is None else retry_times
         if type(attempts) is not int or attempts < 1:
             raise ValueError('属性检测总尝试次数须为正整数')
         if (isinstance(retry_interval, bool) or not isinstance(retry_interval, (int, float))
                 or not 0 <= retry_interval < float('inf')):
             raise ValueError('属性检测重试间隔须为非负有限数')
+
+        prefix = f'通道{channel} 第{cycle}轮'
+        attempt = None
+
+        def trace(message):
+            nonlocal write_detail
+            if write_detail is None:
+                return
+            counter = f' · 第{attempt}/{attempts}次尝试' if attempt is not None else ''
+            line = f'[属性一致性] {prefix}{counter} · {message}'
+            try:
+                write_detail(line.replace('\r', r'\r').replace('\n', r'\n'))
+            except (OSError, ValueError):
+                write_detail = None
+                self._log(f'通道{channel} 第{cycle}轮 · 属性一致性明细写入失败')
+
+        def stopped():
+            if self.stop.is_set() or self.done.is_set():
+                trace('属性检测已停止')
+                return True
+            return False
+
         targets = [target for target in self.targets.values() if target['channel'] == channel]
         if len(targets) != 1:
             reason = 'dut_mapping_missing' if not targets else 'dut_mapping_ambiguous'
+            trace(f'无法确定 DUT · 原因={reason}')
             self._log(f'CH{channel:02d} · cycle:{cycle} · UNKNOWN · {reason}')
             self._cycle_notice(channel, cycle, 'failed', reason)
             return False
         target = targets[0]
+        prefix += f" · DUT {target['label']}"
         pending = [item for item in self.items if not item['dut_ids'] or target['dut_id'] in item['dut_ids']]
         if not pending:
+            trace('跳过属性检测 · 无适用检测项')
             self._log(f"{target['label']} · cycle:{cycle} · 属性检测无适用项目")
             return True
 
+        def query_log(message):
+            self._log(f"{target['label']} · {slot} · {message}")
+            trace(message)
+
         for attempt in range(1, attempts + 1):
-            if self.stop.is_set() or self.done.is_set():
+            if stopped():
                 return None
+            trace('待检查项目：' + '、'.join(item['label'] for item in pending))
             started = self.monotonic()
             trigger = self.clock()
             slot = f'cycle:{cycle}:gate:{attempt}'
@@ -431,24 +494,25 @@ class PropertyRun:
             query_started = False
             try:
                 binding = self._target_binding(target)
-                if self.stop.is_set() or self.done.is_set():
+                if stopped():
                     return None
                 if self.monotonic() >= deadline:
                     reason = 'timeout'
                 else:
                     self._log(f"{target['label']} · {slot} · 开始只读采集")
+                    method = 'Telnet' if self.settings.get('login_method') == 'telnet' else 'UBUS'
+                    trace(f"开始只读采集 · 登录方式={method} · 源 IP={binding['source']} · DUT 地址={binding['target']}")
                     query_started = True
                     values, reason, attempted = self.query(self.config_dir, binding, pending, deadline,
-                        lambda: self.stop.is_set() or self.done.is_set(),
-                        lambda line: self._log(f"{target['label']} · {slot} · {line}"))
+                        lambda: self.stop.is_set() or self.done.is_set(), query_log)
             except Exception as error:
-                if self.stop.is_set() or self.done.is_set():
+                if stopped():
                     return None
                 message = str(error)
                 reason = message if message in ('binding_missing', 'lease_missing', 'binding_changed') else (
                     'query_failed' if query_started else 'binding_unverified')
                 attempted = query_started
-            if self.stop.is_set() or self.done.is_set():
+            if stopped():
                 return None
             if query_started and self.monotonic() >= deadline:
                 values, reason = {}, 'timeout'
@@ -457,13 +521,15 @@ class PropertyRun:
             failed = []
             next_pending = []
             for item in pending:
-                if self.stop.is_set() or self.done.is_set():
+                if stopped():
                     return None
                 values_for_item = values if item['id'] in values else {}
                 item_state = None if item['id'] in values else 'UNKNOWN'
                 item_reason = '' if item['id'] in values else (reason or 'field_missing')
                 row = self._save(target, item, request, started, item_state, item_reason,
                                  values_for_item, attempted, False)
+                if write_detail is not None:
+                    trace(_cycle_item_detail(item, row))
                 if row is not None and row['state'] in ('PASS', 'BASELINE_CAPTURED'):
                     continue
                 next_pending.append(item)
@@ -472,6 +538,7 @@ class PropertyRun:
                 failed.append(f"{item['label']} · {state}" + (f' · {detail}' if detail else ''))
 
             if not next_pending:
+                trace('全部适用属性检查通过')
                 self._log(f"{target['label']} · cycle:{cycle} · 属性一致性门禁通过")
                 if attempt > 1:
                     self._cycle_notice(channel, cycle, 'success', '重试后全部适用属性通过')
@@ -479,6 +546,10 @@ class PropertyRun:
 
             status = 'retry' if attempt < attempts else 'failed'
             detail = '；'.join(failed)
+            if status == 'retry':
+                trace(f'本次检查未通过，等待 {retry_interval} 秒后重试未通过项')
+            else:
+                trace('已达到尝试次数，属性检查未通过')
             self._cycle_notice(channel, cycle, status, detail)
             self._log(f"{target['label']} · cycle:{cycle} · 属性一致性门禁 {status} · {detail}")
             if attempt >= attempts:
@@ -487,6 +558,7 @@ class PropertyRun:
             wait_until = self.monotonic() + retry_interval
             while retry_interval and self.monotonic() < wait_until:
                 if self.stop.wait(min(.05, wait_until - self.monotonic())) or self.done.is_set():
+                    trace('属性检测已停止')
                     return None
         return False
 

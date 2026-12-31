@@ -7,10 +7,12 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from src.models.capabilities import CapabilityError
+from src.models.ai_session_scope import dut_label
 from src.models.dut_config_models import DutAdvancedConfigRequest, DutTr069Settings, DutVoiceSettings
 from src.models.dut_voice_tr069_form import voice_choice_options
 from src.services.dut_advanced_config_service import validate_dut_advanced_request
 from src.services.dut_management_patch import TR069_FIELDS, VOICE_FIELDS, has_value, masked_password
+from src.services.dut_voice_batch import ACCOUNT_FIELDS, SEQUENCE_FIELDS, voice_batch_settings
 
 
 MODELS = {'voice': DutVoiceSettings, 'tr069': DutTr069Settings}
@@ -153,6 +155,22 @@ class QtDutVoiceTr069:
         if raw.keys() - EDITOR_FIELDS[feature]:
             raise CapabilityError('invalid_parameters', '参数包含不属于此页的字段')
         raw = {key: value for key, value in raw.items() if key == 'codecs' or has_value(value)}
+        if 'voice_batch' in arguments:
+            choices = observed.choices if observed else voice_choice_options(DutVoiceSettings())
+            numbers = arguments['channel_ids']
+            drafts = voice_batch_settings(raw, arguments['voice_batch'], numbers)
+            advanced = []
+            for number, request, draft in zip(numbers, requests, drafts):
+                settings, write_fields = _voice_patch(draft, line_index, choices)
+                item = DutAdvancedConfigRequest(**asdict(request), feature='voice', settings=settings,
+                                                write_fields=write_fields, verify_voice_identity=True)
+                errors = validate_dut_advanced_request(item)
+                if errors:
+                    raise CapabilityError('invalid_parameters', f'{dut_label(number)} · ' + '；'.join(errors))
+                advanced.append(item)
+            return dict(options, settings=advanced[0].settings, advanced=tuple(advanced),
+                        source_query_id=source_id, write_fields=advanced[0].write_fields - set(ACCOUNT_FIELDS),
+                        voice_batch=True, voice_rows=self._voice_rows(numbers, advanced))
         if feature == 'voice':
             choices = observed.choices if observed else voice_choice_options(DutVoiceSettings())
             settings, write_fields = _voice_patch(raw, line_index, choices)
@@ -168,6 +186,14 @@ class QtDutVoiceTr069:
                 message = message.replace(settings.acs_url, redact_acs_url(settings.acs_url))
             raise CapabilityError('invalid_parameters', message)
         return dict(options, settings=settings, advanced=advanced, source_query_id=source_id, write_fields=write_fields)
+
+    @staticmethod
+    def _voice_rows(numbers, advanced):
+        return tuple(dict(number=number, line_index=target.settings.line_index,
+            **{key: getattr(target.settings, key) if key in target.write_fields else ''
+               for key in SEQUENCE_FIELDS},
+            password_action='下发密码' if 'auth_password' in target.write_fields else '保留原值')
+            for number, target in zip(numbers, advanced))
 
     def recheck(self, options, ids, requests):
         if options['settings'] is None:
@@ -230,6 +256,8 @@ class QtDutVoiceTr069:
             if feature == 'voice':
                 data['settings'].update({f'codec_{i}': value for i, value in enumerate(settings.codecs, 1)
                                          if f'codec_{i}' in selected})
+                if options.get('voice_batch'):
+                    data['assignments'] = options['voice_rows']
             else:
                 data['manual_inform'] = settings.manual_inform
         return {feature: data}
@@ -257,7 +285,8 @@ class QtDutVoiceTr069:
                 if isinstance(value, bool):
                     value = '启用' if value else '关闭'
             items.append(f'{title}={value}')
-        text += '\n本次下发：' + '，'.join(items)
+        if items:
+            text += '\n本次下发：' + '，'.join(items)
         if feature == 'tr069':
             text += '\n配置后手动 Inform：' + ('启用' if settings.manual_inform else '关闭')
         return text

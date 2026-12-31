@@ -17,7 +17,7 @@ from dataclasses import replace
 from src.models.workbench_presentation import LogView
 from src.ui.qt.dashboard import WorkbenchCardDelegate
 from src.ui.qt.main_window import MainWindow
-from src.ui.qt.theme import apply_theme
+from src.ui.qt.theme import V13_PALETTE, apply_theme
 from src.ui.qt.visual_preview import VisualPreview
 from src.ui.qt.visual_preview_data import AGING, POWER, preview_snapshots
 
@@ -229,29 +229,19 @@ class ProjectOverviewTests(unittest.TestCase):
     def test_power_metric_details_open_by_mouse_and_keyboard(self):
         self.window.select_project(self.power.project_id)
         detail = self.window.detail
-        elapsed, success, failure, attention = detail.cycle_metrics.cards
+        metrics = detail.cycle_metrics
+        elapsed, failure, attention = metrics.elapsed, metrics.failure, metrics.attention
         QTest.mouseClick(elapsed, Qt.MouseButton.LeftButton)
         self.assertIsNone(detail._metric_dialog)
 
-        position = success.value_label.mapTo(success, success.value_label.rect().center())
-        self.assertTrue(success.rect().contains(position))
-        self.assertIsNone(success.childAt(position))
-        QTest.mouseClick(success, Qt.MouseButton.LeftButton, pos=position)
+        position = failure.value_label.mapTo(failure, failure.value_label.rect().center())
+        self.assertTrue(failure.rect().contains(position))
+        self.assertIsNone(failure.childAt(position))
+        QTest.mouseClick(failure, Qt.MouseButton.LeftButton, pos=position)
         dialog = detail._metric_dialog
         self.assertTrue(dialog.isVisible())
         self.assertFalse(dialog.isModal())
-        self.assertIn('成功详情', dialog.windowTitle())
-        self.assertLessEqual(dialog.width(), dialog.screen().availableGeometry().width())
-        self.assertEqual(dialog.table.rowCount(), 8)
-        self.assertEqual(dialog.table.item(0, 1).text(), 'DUT01')
-        self.assertEqual(dialog.table.item(0, 2).text(), '324')
-        self.assertEqual(dialog.record_text.toPlainText(), '等待启动完成')
-        QTest.keyClick(dialog, Qt.Key.Key_Escape)
-        self.assertIsNone(detail._metric_dialog)
-
-        QTest.keyClick(failure, Qt.Key.Key_Return)
-        dialog = detail._metric_dialog
-        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.batch, (self.power.project_id, self.power.run_id))
         self.assertIn('失败详情', dialog.windowTitle())
         self.assertEqual(dialog.table.rowCount(), 1)
         self.assertEqual([dialog.table.item(0, col).text() for col in range(1, 4)], ['DUT03', '1', '321'])
@@ -259,6 +249,10 @@ class ProjectOverviewTests(unittest.TestCase):
         close = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Close)
         QTest.mouseClick(close, Qt.MouseButton.LeftButton)
         self.assertIsNone(detail._metric_dialog)
+
+        QTest.keyClick(failure, Qt.Key.Key_Return)
+        self.assertIn('历史失败详情', detail._metric_dialog.windowTitle())
+        QTest.keyClick(detail._metric_dialog, Qt.Key.Key_Escape)
 
         QTest.keyClick(attention, Qt.Key.Key_Space)
         dialog = detail._metric_dialog
@@ -278,13 +272,12 @@ class ProjectOverviewTests(unittest.TestCase):
     def test_power_metric_details_use_current_run_and_report_empty_or_unknown(self):
         self.window.select_project(self.power.project_id)
         detail = self.window.detail
-        _, success, failure, attention = detail.cycle_metrics.cards
+        failure, attention = detail.cycle_metrics.failure, detail.cycle_metrics.attention
         recovered = replace(self.power, attention_count=0, success_count=None, failure_count=None,
                             channels=tuple(replace(c, state='success') for c in self.power.channels))
         self.window.set_projects((self.idle, recovered, self.aging))
-        self.assertEqual(success.value_label.text(), '—')
-        QTest.mouseClick(success, Qt.MouseButton.LeftButton)
-        self.assertEqual(detail._metric_dialog.table.rowCount(), 8)
+        self.assertEqual(failure.value_label.text(), '—')
+        self.assertEqual(attention.value_label.text(), '—')
         QTest.mouseClick(failure, Qt.MouseButton.LeftButton)
         self.assertEqual(detail._metric_dialog.table.item(0, 1).text(), 'DUT03')
         self.assertEqual(detail._metric_dialog.record_text.toPlainText(), 'PON 注册超时')
@@ -297,6 +290,7 @@ class ProjectOverviewTests(unittest.TestCase):
         self.window.set_projects((self.idle, unknown, self.aging))
         self.assertIsNone(detail._metric_dialog)
         QTest.mouseClick(failure, Qt.MouseButton.LeftButton)
+        self.assertEqual(detail._metric_dialog.batch, (unknown.project_id, unknown.run_id))
         self.assertEqual(detail._metric_dialog.table.rowCount(), 0)
         self.assertIn('暂无可显示的记录', self.window.logs.entries[-1].message)
         QTest.mouseClick(attention, Qt.MouseButton.LeftButton)
@@ -310,8 +304,49 @@ class ProjectOverviewTests(unittest.TestCase):
         QTest.mouseClick(attention, Qt.MouseButton.LeftButton)
         self.assertIsNot(detail._metric_dialog, dialog)
         self.assertIn('未保存具体失败原因', detail._metric_dialog.record_text.toPlainText())
+
+        another = replace(self.power, project_id=self.idle.project_id, name=self.idle.name,
+                          run_id='ANOTHER-POWER-RUN', success_count=0, failure_count=0, test_overview=None)
+        self.window.set_projects((another, without_reason, self.aging))
+        self.window.select_project(another.project_id)
+        self.assertIsNone(detail._metric_dialog)
+        QTest.mouseClick(failure, Qt.MouseButton.LeftButton)
+        self.assertEqual(detail._metric_dialog.batch, (another.project_id, another.run_id))
+        self.assertIn('历史失败 0 轮', detail._metric_dialog.summary.text())
+        self.assertEqual(detail._metric_dialog.table.rowCount(), 0)
+
         self.window.show_dashboard()
         self.assertIsNone(detail._metric_dialog)
+
+    def test_cycle_metrics_reflow_without_clipping(self):
+        detail = self.window.detail
+        metrics = detail.cycle_metrics
+        self.window.select_project(self.power.project_id)
+        self.assertIn(V13_PALETTE.error.text, metrics.attention.value_label.styleSheet())
+        recovered = replace(self.power, failure_count=1234567890, attention_count=0, attention_recovered=True)
+        self.window.set_projects((self.idle, recovered, self.aging))
+        self.assertEqual(metrics.failure.value_label.text(), '1234567890 轮')
+        self.assertEqual(metrics.attention.value_label.text(), '0')
+        self.assertNotIn(V13_PALETTE.error.text, metrics.attention.value_label.styleSheet())
+        self.addCleanup(apply_theme, self.scope.app, 9)
+        for points in (9, 10, 12):
+            apply_theme(self.scope.app, points)
+            elapsed, failure, attention = metrics.elapsed, metrics.failure, metrics.attention
+            pair_width = failure.sizeHint().width() + attention.sizeHint().width() + 12
+            single_width = max(elapsed.minimumWidth(), failure.sizeHint().width(), attention.sizeHint().width()) + 2
+            for width, expected_rows in ((pair_width + single_width + 24, 1), (pair_width, 2), (single_width, 3)):
+                with self.subTest(points=points, rows=expected_rows):
+                    metrics.setFixedWidth(width)
+                    QTest.qWait(25)
+                    for first, second in combinations((elapsed, failure, attention), 2):
+                        self.assertFalse(first.geometry().intersects(second.geometry()))
+                    self.assertEqual(len({frame.geometry().center().y() for frame in (elapsed, failure, attention)}),
+                                     expected_rows)
+                    self.assertEqual(metrics.divider.isVisible(), expected_rows < 3)
+                    for frame in (elapsed, failure, attention):
+                        self.assertTrue(metrics.rect().contains(frame.geometry()))
+                        value = frame.value_label
+                        self.assertGreaterEqual(value.width(), value.fontMetrics().horizontalAdvance(value.text()))
 
     def test_project_overview_task_links_and_analysis_preserve_operator_input(self):
         from src.models.qt_ai_chat import ChatSessionView, ChatWorkspaceView
@@ -364,7 +399,7 @@ class ProjectOverviewTests(unittest.TestCase):
         power = replace(self.power, attention_count=2, attention_records=(entry, channel))
         self.window.set_projects((self.idle, power, self.aging))
         self.window.select_project(power.project_id)
-        QTest.mouseClick(self.window.detail.cycle_metrics.cards[-1], Qt.MouseButton.LeftButton)
+        QTest.mouseClick(self.window.detail.cycle_metrics.attention, Qt.MouseButton.LeftButton)
         dialog = self.window.detail._metric_dialog
         self.assertEqual(dialog.table.rowCount(), 2)
         self.assertEqual(dialog.table.item(0, 2).text(), entry.time)
@@ -389,6 +424,8 @@ class ProjectOverviewTests(unittest.TestCase):
     def test_running_overview_distinguishes_power_and_continuous_aging(self):
         detail = self.window.detail
         panel = detail.test_type_panel
+        cycle = detail.cycle_metrics
+        cycle_frames = (cycle.elapsed, cycle.failure, cycle.attention)
         evidence = {}
         for name, project in (('idle', self.idle), ('power-running', self.power), ('aging-running', self.aging)):
             with self.subTest(scene=name):
@@ -409,12 +446,12 @@ class ProjectOverviewTests(unittest.TestCase):
                     self.assertTrue(detail.execution_layout.itemAt(detail.execution_layout.indexOf(panel)).isEmpty())
                     self.assertTrue(detail.channel_card.isVisible())
                 if name == 'idle':
-                    self.assertEqual(self._values(detail.cycle_metrics), ('—', '—', '—', '—'))
+                    self.assertEqual(tuple(frame.value_label.text() for frame in cycle_frames), ('—', '—', '—'))
                     self.assertIsNone(detail.test_type_panel.ring.value)
                     self.assertTrue(detail.progress.isHidden())
                     self.assertIn('VLAN116 / COM16', detail.channels.tiles[0].text())
                 elif name == 'power-running':
-                    self.assertEqual(self._values(detail.cycle_metrics), ('06:21:38', self.power.success_text, '1 轮', '1'))
+                    self.assertEqual(tuple(frame.value_label.text() for frame in cycle_frames), ('06:21:38', '1 轮', '1'))
                     self.assertEqual(detail.progress.value(), detail.test_type_panel.ring.value)
                     caption = detail.progress_text
                     self.assertEqual(QTextDocumentFragment.fromHtml(caption.text()).toPlainText(), self.power.progress_text)
@@ -449,9 +486,10 @@ class ProjectOverviewTests(unittest.TestCase):
                     self.assertTrue(detail.channel_title.text().startswith('通道配置'))
                 else:
                     self.assertTrue(metrics.isVisible())
-                    for first, second in combinations(metrics.cards, 2):
+                    frames = metrics.cards if name == 'aging-running' else cycle_frames
+                    for first, second in combinations(frames, 2):
                         self.assertFalse(first.geometry().intersects(second.geometry()))
-                    self.assertTrue(all(metrics.rect().contains(frame.geometry()) for frame in metrics.cards))
+                    self.assertTrue(all(metrics.rect().contains(frame.geometry()) for frame in frames))
                 self._capture_overview(name, evidence)
                 viewport = detail.execution_scroll.viewport()
                 if name == 'power-running':

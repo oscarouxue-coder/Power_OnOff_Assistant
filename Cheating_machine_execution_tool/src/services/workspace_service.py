@@ -5,7 +5,6 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from src.models.project import PROJECT_FILE, ProjectContext, ProjectIdentity
 from src.services.project_store import ProjectStore, atomic_json
 from src.services.workspace_resources import WorkspaceResources, host_resource_directory
 
@@ -202,12 +201,7 @@ class WorkspaceService:
                     root = Path(item['path']).resolve(strict=True)
                 except OSError:
                     continue
-                descriptor = json.loads((root / PROJECT_FILE).read_text(encoding='utf-8'))
-                if descriptor['project_id'] != identifier:
-                    raise ValueError('项目身份已变化')
-                identity = ProjectIdentity(**{key: descriptor[key] for key in
-                    ('project_id', 'name', 'revision', 'format_version')})
-                return ProjectContext(root, identity, self.source_root), False
+                return self.projects.read_saved_context(root, expected_project_id=identifier), False
             except (OSError, ValueError, KeyError, TypeError) as error:
                 if require_valid_manifest:
                     raise ValueError('关联项目清单或身份无法核实') from error
@@ -427,8 +421,10 @@ class WorkspaceService:
                 self.peer_runtime.bridge.attach(controller, self.projects.opened[key])
         self.emit('[项目管理] 已由本机操作员更新远程项目范围；已准入业务任务继续运行')
 
-    def prepare_project_close(self, context):
+    def prepare_project_close(self, context, *, idle_only=False):
         if self.peer_runtime:
+            if idle_only:
+                return self.peer_runtime.bridge.prepare_project_close(context.identity.project_id, idle_only=True)
             return self.peer_runtime.bridge.prepare_project_close(context.identity.project_id)
         return True
 

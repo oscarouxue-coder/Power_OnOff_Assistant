@@ -1,11 +1,14 @@
 """Real project store round trips in temporary directories; no GUI or hardware."""
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
+from src.models.project import FORMAT_VERSION
 from src.models.workbench_presentation import LogView, matches_project_filter
 from src.services.qt_host_inventory import HostInventoryReading
 from src.services.qt_workspace_adapter import QtWorkspaceAdapter
@@ -19,6 +22,9 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         from qt_execution_fakes import block_live_model_transport, install_native_fixture_locks
         block_live_model_transport(self)
         install_native_fixture_locks(self)
+        inventory = patch('src.services.line_check_resources.adapters_ipv4', return_value=[])
+        inventory.start()
+        self.addCleanup(inventory.stop)
         self.temporary = tempfile.TemporaryDirectory(prefix='qt-project-')
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -71,6 +77,148 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         self.wait_for(lambda: (0, 'ready') in self.results)
         return self.results[0, 'ready'].project_id
 
+    def test_layout_migration_requires_closed_project_then_reopens_same_identity(self):
+        from test_project_layout_migration import make_legacy_project
+        manifest = make_legacy_project(self.root / '待整理')
+        project = self.command('open', manifest).project_id
+        blocked = self.command('migrate_project_layout', manifest, expected_error=True)
+        self.assertIn('关闭该项目', blocked.error)
+        self.assertEqual(self.projects[0].project_id, project)
+        self.command('close', project)
+        result = self.command('migrate_project_layout', manifest)
+        self.assertIn('已整理', result.payload)
+        self.assertFalse(self.projects)
+        self.assertEqual(self.command('open', manifest).project_id, project)
+        self.assertTrue((manifest.parent / 'data/draft').is_dir())
+        self.assertFalse((manifest.parent / 'draft').exists())
+
+    def recycle_project(self, project_id, *, expected_error=False, revision=None):
+        project = next(project for project in self.projects if project.project_id == project_id)
+        return self.command('delete_project', project_id, project.directory, project.name,
+                            project.saved_revision if revision is None else revision, expected_error=expected_error)
+
+    def test_recycle_moves_exact_directory_with_continuous_lock_and_clears_saved_session(self):
+        from src.core.host_resource_lock import HostResourceLock
+        from src.services.project_store import ProjectStore
+        from test_project_layout_migration import make_legacy_project
+
+        other = self.root / '另一个同名项目'
+        other_id = self.command('create', other, '同名项目').project_id
+        workspace = self.adapter._service
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                root = self.root / ('旧项目' if legacy else '新项目')
+                project = (self.command('open', make_legacy_project(root)) if legacy else
+                           self.command('create', root, '同名项目')).project_id
+                context = workspace.projects.opened[project]
+                file = context.config_dir / 'config.ini'
+                original = file.read_bytes() + b'\n; unsaved project draft\n'
+                file.write_bytes(original)
+                manual = root / '交接记录.txt'
+                manual.write_text('项目文件', encoding='utf-8')
+                workspace.write_session(workspace.session_snapshot(project))
+                destination = self.root / ('回收旧项目' if legacy else '回收新项目')
+                namespace = workspace.projects.leases[project].namespace
+
+                def move(folder):
+                    self.assertNotIn(project, workspace.projects.opened)
+                    self.assertEqual(folder, root)
+                    child = subprocess.run([sys.executable, '-c', '''
+import sys
+from src.core.host_resource_lock import HostResourceBusy, HostResourceLock
+try:
+    with HostResourceLock([sys.argv[1]], namespace=sys.argv[2], reentrant=False):
+        raise SystemExit(2)
+except HostResourceBusy as error:
+    raise SystemExit(0 if error.external_key == sys.argv[1] else 3)
+''', 'project:' + project, namespace], cwd=SOURCE, capture_output=True, timeout=5)
+                    self.assertEqual(child.returncode, 0, child.stderr)
+                    folder.rename(destination)
+
+                with patch('src.services.qt_workspace_adapter.move_to_recycle_bin', side_effect=move) as recycle:
+                    result = self.recycle_project(project)
+                recycle.assert_called_once_with(root)
+                self.assertEqual(result.payload, ((('同名项目', str(other)),), ''))
+                self.assertEqual([p.project_id for p in self.projects], [other_id])
+                self.assertEqual(workspace.read_session(), ([dict(project_id=other_id, path=str(other))], ''))
+                self.assertEqual((destination / file.relative_to(root)).read_bytes(), original)
+                self.assertEqual((destination / manual.name).read_text(encoding='utf-8'), '项目文件')
+                with HostResourceLock(['project:' + project], reentrant=False):
+                    self.assertFalse(root.exists())
+                destination.rename(root)
+                reopened = ProjectStore(SOURCE).read_saved_context(root, expected_project_id=project)
+                self.assertEqual(reopened.identity.project_id, project)
+
+    def test_recycle_blocks_changed_nested_busy_and_unverified_projects_before_close(self):
+        workspace = self.adapter._service
+        root = self.root / '待核实'
+        project_id = self.command('create', root, '待核实').project_id
+        with patch('src.services.qt_workspace_adapter.move_to_recycle_bin') as recycle:
+            changed = self.recycle_project(project_id, expected_error=True, revision='stale')
+            self.assertIn('已变化', changed.error)
+            nested = self.command('create', root / 'nested', '独立项目').project_id
+            self.command('close', nested)
+            blocked = self.recycle_project(project_id, expected_error=True)
+            self.assertIn('目录内还有独立项目', blocked.error)
+            (root / 'nested').rename(self.root / 'safe')
+            with patch.object(workspace.status, 'snapshot', wraps=workspace.status.snapshot) as snapshots:
+                from src.models.project_status import ProjectStatus
+                snapshots.return_value = ProjectStatus('running', active_task_count=1)
+                self.assertIn('仍有任务', self.recycle_project(project_id, expected_error=True).error)
+                snapshots.return_value = ProjectStatus('unknown', unknown_task_count=1)
+                self.assertIn('待核实', self.recycle_project(project_id, expected_error=True).error)
+            self.command('configuration_open', project_id)
+            self.assertIn('配置编辑器', self.recycle_project(project_id, expected_error=True).error)
+            recycle.assert_not_called()
+        self.assertEqual([p.project_id for p in self.projects], [project_id])
+        self.assertTrue((root / 'project.linecheck.json').is_file())
+
+    def test_recycle_failure_keeps_directory_recent_and_unsaved_draft(self):
+        root = self.root / '回收失败'
+        project_id = self.command('create', root, '回收失败').project_id
+        workspace = self.adapter._service
+        workspace.write_session(workspace.session_snapshot(project_id))
+        config = workspace.projects.opened[project_id].config_dir / 'config.ini'
+        draft = config.read_bytes() + b'\n; unsaved project draft\n'
+        config.write_bytes(draft)
+        with patch('src.services.qt_workspace_adapter.move_to_recycle_bin', side_effect=OSError('fixture')):
+            failure = self.recycle_project(project_id, expected_error=True)
+        self.assertIn('项目已关闭', failure.error)
+        self.assertFalse(self.projects)
+        self.assertEqual([item['path'] for item in workspace.recent], [str(root)])
+        self.assertEqual(workspace.read_session()[1], project_id)
+        self.assertEqual(config.read_bytes(), draft)
+        self.assertEqual(self.command('open', root).project_id, project_id)
+
+    def test_recycle_waits_for_idle_service_shutdown_before_moving_files(self):
+        from src.services.ai_case_store import open_shared_cases
+
+        root = self.root / '等待项目关闭'
+        project_id = self.command('create', root, '等待项目关闭').project_id
+        with patch('src.services.ai_case_store.open_shared_cases',
+                   side_effect=lambda emit: open_shared_cases(emit, root=self.root / 'case-fixture')):
+            self.command('ai_chat_open', project_id)
+        chat = self.adapter._ai_chats[project_id]
+        project = self.projects[0]
+        release = threading.Event()
+        original_close = chat.begin_close
+        destination = self.root / '回收站项目'
+        with patch.object(chat, 'begin_close', side_effect=lambda: release.is_set() and original_close()), \
+                patch('src.services.qt_workspace_adapter.move_to_recycle_bin', side_effect=lambda path: path.rename(destination)) as recycle:
+            request = self.adapter.submit('delete_project', project_id, project.directory, project.name, project.saved_revision)
+            try:
+                self.wait_for(lambda: project_id in self.adapter._recycle_receipts)
+                self.assertNotIn((request, 'delete_project'), self.results)
+                self.assertIn('收尾', self.command('save', project_id, expected_error=True).error)
+                self.assertTrue(root.is_dir())
+                recycle.assert_not_called()
+            finally:
+                release.set()
+            self.wait_for(lambda: (request, 'delete_project') in self.results)
+            self.assertFalse(self.results[request, 'delete_project'].error)
+            recycle.assert_called_once_with(root)
+        self.assertEqual(self.projects, ())
+
     def test_independent_load_is_read_only_and_protected(self):
         from line_check_assistant.config_store import ChannelConfigStore, ChannelConfig
         from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettingsStore, SampleUpgradeSettings
@@ -122,22 +270,24 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         data = self.command('tool_read', key).payload
         data['rows'] = [dict(number=4, power_com='COM901', power_channel='3')]
         self.command('tool_apply', key, data, False)
-        def prepare():
+        def prepare(*, expected_error=False):
             choice = self.command('single_power_options', key).payload
             target = SinglePowerTarget(choice.configured_port, 'down', choice.binding)
-            return self.command('prepare_execution', key, CAPABILITY, target).payload.token
+            return self.command('prepare_execution', key, CAPABILITY, target, expected_error=expected_error)
         resources = self.adapter._service.resources
         physical = 'power-channel:com901:3'
         held = power_registration_owner('peer', physical)
+        pending = prepare().payload.token
         resources.acquire(held, 'peer', '占用项目', (physical,))
         with patch('src.services.qt_single_power.set_mapped_channels_power',
                    return_value=CommandResult(True, '模拟成功')) as device:
             try:
-                self.command('confirm_execution', key, prepare(), expected_error=True)
+                self.command('confirm_execution', key, pending, expected_error=True)
+                self.assertIn('占用项目', prepare(expected_error=True).error)
                 device.assert_not_called()
             finally:
                 resources.release(held)
-            self.command('confirm_execution', key, prepare())
+            self.command('confirm_execution', key, prepare().payload.token)
             execution = self.adapter._executions[key]
             self.wait_for(lambda: execution.idle)
             self.command('refresh')
@@ -147,7 +297,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.assertEqual(execution.jobs[execution.latest]['status']['state'], 'succeeded')
             self.assertFalse(resources.registrations)
             self.assertFalse(resources.owners)
-            self.assertTrue(list(execution.context.root.glob('runs/*/run.json')))
+            self.assertTrue(list(execution.context.runs.glob('*/run.json')))
 
     def test_independent_original_jobs_use_isolated_targets(self):
         from qt_dut_fakes import DutHarness
@@ -2067,8 +2217,8 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         project = self.command('create', self.root / 'window-state', '布局项目').project_id
         other = self.command('create', self.root / 'window-state-other', '独立布局项目').project_id
         workspace = self.adapter._service
-        serial = workspace.projects.opened[project].root / 'ui/serial.json'
-        dut = workspace.projects.opened[project].root / 'ui/dut.json'
+        serial = workspace.projects.opened[project].ui / 'serial.json'
+        dut = workspace.projects.opened[project].ui / 'dut.json'
         serial.parent.mkdir(exist_ok=True)
         raw_serial = dict(geometry='1050x680+80+90', log_dir=str(self.root), unrelated='fixture')
         raw_dut = dict(window_size=dict(width=920, height=630),
@@ -2114,7 +2264,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         project = self.command('create', directory, '原项目').project_id
         other = self.command('create', self.root / 'other-window-size', '其它项目').project_id
         self.command('close', project)
-        state = directory / 'ui/module_windows.json'
+        state = directory / 'data/ui/module_windows.json'
         state.parent.mkdir(exist_ok=True)
         state.write_text(json.dumps({'window_sizes': {'future': {'width': 400, 'height': 300},
             'test_item_config': {'width': 875, 'height': 610, 'screen_width': 0, 'screen_height': 1080},
@@ -2143,7 +2293,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
                          dict(width=905, height=616, screen_width=1920, screen_height=1040))
         self.assertEqual(payload['window_sizes']['future'], {'width': 400, 'height': 300})
         self.assertTrue(payload['reserved'])
-        self.assertFalse((self.root / 'other-window-size/ui/module_windows.json').exists())
+        self.assertFalse((self.root / 'other-window-size/data/ui/module_windows.json').exists())
         self.assertEqual(load_module_window_size(state, 'power_test_channel_history',
             screen_width=1920, screen_height=1080, **options), (801, 501))
         self.command('open', directory)
@@ -3746,11 +3896,11 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         identifier = self.command('create', path, '工程A').project_id
         manifest = path / 'project.linecheck.json'
         before = json.loads(manifest.read_text(encoding='utf-8'))
-        config = path / 'draft/Auto_power_on_off_tool/config/test_project_config.ini'
+        config = path / 'data/draft/Auto_power_on_off_tool/config/test_project_config.ini'
         saved = config.read_bytes()
         self.command('save', identifier)
         after = json.loads(manifest.read_text(encoding='utf-8'))
-        self.assertEqual(after['format_version'], 1)
+        self.assertEqual(after['format_version'], FORMAT_VERSION)
         self.assertEqual(after['project_id'], identifier)
         self.assertNotEqual(before['revision'], after['revision'])
         self.assertEqual(config.read_bytes(), saved)
@@ -3809,7 +3959,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         identifier = self.command('create', path, '原批次').project_id
         self.command('close', identifier)
         run_id = 'ad' * 16
-        directory = path / 'runs' / run_id / 'Auto_power_on_off_tool/config'
+        directory = path / 'data/runs' / run_id / 'Auto_power_on_off_tool/config'
         directory.mkdir(parents=True)
         store = ChannelConfigStore(directory / 'network_card_ip.ini')
         store.save_power_mapping([ChannelConfig('channel_1', enabled=True, serial_port='COM3',
@@ -4362,7 +4512,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         identifier = self.command('create', path, 'history').project_id
         self.command('close', identifier)
         for index, state in enumerate(('running', 'queued')):
-            run = path / 'runs' / ('run' + str(index)) / 'run.json'
+            run = path / 'data/runs' / ('run' + str(index)) / 'run.json'
             run.parent.mkdir(parents=True)
             run.write_text(json.dumps(dict(project_id=identifier, owner='old' + str(index),
                 run_id='old' + str(index), state=state, operation='aging.start', updated_at=time.time())), encoding='utf-8')
@@ -4375,7 +4525,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.assertFalse(matches_project_filter(project, 'queued'))
             self.assertEqual(project.test_type, '开关机挂测')
             self.assertIsNone(project.progress)
-        self.assertEqual(json.loads((path / 'runs/run0/run.json').read_text())['state'], 'unknown')
+        self.assertEqual(json.loads((path / 'data/runs/run0/run.json').read_text())['state'], 'unknown')
 
     def test_start_time_follows_project_ledger_after_reopen(self):
         from datetime import datetime
@@ -4386,7 +4536,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             path = self.root / f'archived-{index}'
             project_id = self.command('create', path, path.name).project_id
             self.command('close', project_id)
-            run = path / 'runs' / f'batch-{index}' / 'run.json'
+            run = path / 'data/runs' / f'batch-{index}' / 'run.json'
             run.parent.mkdir(parents=True)
             record = dict(project_id=project_id, owner=f'job-{index}', run_id=run.parent.name,
                           state='succeeded', operation='aging.start', updated_at=stamp + 90)
@@ -4408,12 +4558,12 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.command('close', identifier)
             run_id = f'{index + 1:032x}'
             job_id = f'job-{index}'
-            run = path / 'runs' / run_id / 'run.json'
+            run = path / 'data/runs' / run_id / 'run.json'
             run.parent.mkdir(parents=True)
             run.write_text(json.dumps(dict(project_id=identifier, run_id=run_id, owner=job_id,
                 state='failed', operation='aging.start', created_at=1, started_at=2,
                 finished_at=3, updated_at=3)), encoding='utf-8')
-            database = path / 'history/ai/business/capability_jobs.sqlite3'
+            database = path / 'data/history/ai/business/capability_jobs.sqlite3'
             database.parent.mkdir(parents=True, exist_ok=True)
             from contextlib import closing
             with closing(sqlite3.connect(database)) as db, db:
@@ -4446,12 +4596,12 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         project_id = self.command('create', path, path.name).project_id
         self.command('close', project_id)
         for owner, state, created, updated in (('older', 'succeeded', 1, 5), ('latest', 'skipped', 2, 3)):
-            run = path / 'runs' / owner / 'run.json'
+            run = path / 'data/runs' / owner / 'run.json'
             run.parent.mkdir(parents=True)
             run.write_text(json.dumps(dict(project_id=project_id, run_id=owner, owner=owner, state=state,
                 operation='pretest.start' if state == 'skipped' else 'aging.start',
                 started_at=created, created_at=created, updated_at=updated)), encoding='utf-8')
-        database = path / 'history/ai/business/capability_jobs.sqlite3'
+        database = path / 'data/history/ai/business/capability_jobs.sqlite3'
         database.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(database)
         self.addCleanup(connection.close)
@@ -4479,7 +4629,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         # Earlier service variants returned a successful job plus the original
         # command counters. A positive unchecked count still prevents completion.
         self.command('close', project_id)
-        record_path = path / 'runs/latest/run.json'
+        record_path = path / 'data/runs/latest/run.json'
         record = json.loads(record_path.read_text(encoding='utf-8'))
         record_path.write_text(json.dumps(dict(record, state='succeeded')), encoding='utf-8')
         with connection:
@@ -4664,7 +4814,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
     def test_unconfirmed_dirty_close_keeps_worker_and_data_until_explicit_choice(self):
         path = self.root / 'dirty'
         identifier = self.command('create', path, 'dirty').project_id
-        config = path / 'draft/Auto_power_on_off_tool/config/network_card_ip.ini'
+        config = path / 'data/draft/Auto_power_on_off_tool/config/network_card_ip.ini'
         original = config.read_bytes()
         config.write_bytes(original + b'\n# unsaved test draft\n')
         self.command('refresh')
@@ -4843,7 +4993,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
         path = self.root / 'bad-config'
         identifier = self.command('create', path, 'bad-config').project_id
         self.command('close', identifier)
-        config = path / 'draft/Auto_power_on_off_tool/config/network_card_ip.ini'
+        config = path / 'data/draft/Auto_power_on_off_tool/config/network_card_ip.ini'
         original = config.read_bytes()
         config.write_text('not an ini section\n', encoding='utf-8')
         self.command('open', path, expected_error=True)
@@ -4872,11 +5022,10 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
                 pending = self.command('prepare_execution', first, 'pipeline.start', ('env_check', 'legacy_power_test')).payload
                 self.command('confirm_execution', first, pending.token)
                 self.assertTrue(pipeline.started.wait(3))
-                self.command('prepare_execution', second, 'pipeline.start', ('env_check',), expected_error=True)
-                pending = self.command('prepare_execution', second, 'network.line_check').payload
+                pending = self.command('prepare_execution', second, 'pipeline.start', ('env_check',)).payload
                 project = next(p for p in self.projects if p.project_id == second)
-                self.assertFalse(project.parallel_power_available)
-                self.assertFalse(project.can_use_single_power)
+                self.assertTrue(project.can_start)
+                self.assertTrue(project.can_use_single_power)
                 job = self.command('confirm_execution', second, pending.token).payload
                 self.assertTrue(line.started.wait(3))
                 self.command('stop_execution', second, job)
@@ -4890,6 +5039,186 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             for engine in (pipeline, line):
                 engine.finish.set()
                 engine.release_stop.set()
+
+    def test_version_query_uses_only_confirmed_dut_during_peer_pipeline(self):
+        from qt_execution_fakes import ControlledPipeline, configure_project, fixture_ipv4
+        from src.services.device_project_info_service import DeviceProjectInfo
+
+        first = self.command('create', self.root / 'aging-version', '后台挂测').project_id
+        second = self.command('create', self.root / 'query-version', '版本项目').project_id
+        workspace = self.adapter._service
+        identities = configure_project(workspace, workspace.projects.opened[first], (1,))
+        identities += configure_project(workspace, workspace.projects.opened[second], (7, 8), 'COM103')
+        engine = ControlledPipeline()
+        self.addCleanup(engine.finish.set)
+        self.addCleanup(engine.release_stop.set)
+        interfaces = fixture_ipv4(identities)
+        with patch('src.core.network_adapter.read_adapter_identities', return_value=identities), \
+                patch('src.services.line_check_resources.adapters_ipv4', return_value=interfaces) as read_ips, \
+                patch('src.services.capability_device_services.PipelineOrchestrator', engine.factory), \
+                patch('src.services.qt_version_query.query_device_project_info',
+                      return_value=DeviceProjectInfo('版本 07', '内部版本 07', '编译时间')) as query:
+            pending = self.command('prepare_execution', first, 'pipeline.start', ('env_check', 'legacy_power_test')).payload
+            running = self.command('confirm_execution', first, pending.token).payload
+            self.assertTrue(engine.started.wait(3))
+            editor = self.command('configuration_open', second).payload
+            values = dict(token=editor.token, revision=editor.revision, channel=7,
+                          telnet=dict(editor.values['telnet'], login_success_flag='>'))
+
+            def preview():
+                return self.command('configuration_version_preview', second, values).payload
+
+            def execute(prompt, *, blocked=False):
+                return self.command('configuration_version_execute', second,
+                    dict(token=editor.token, confirmation=prompt['confirmation']), expected_error=blocked)
+
+            for resource in ('adapter:' + identities[1].interface_guid, 'source-ip:192.0.2.7', 'serial:COM7'):
+                with self.subTest(resource=resource):
+                    prompt = preview()
+                    workspace.resources.acquire('late-conflict', first, '后台挂测', (resource,))
+                    try:
+                        self.assertIn('后台挂测', execute(prompt, blocked=True).error)
+                        query.assert_not_called()
+                    finally:
+                        workspace.resources.release('late-conflict')
+            prompt = preview()
+            moved = [dict(row, index=row['index'] + 50) if row['name'] == 'VLAN107' else row for row in interfaces]
+            read_ips.return_value = moved
+            self.assertIn('已变化', execute(prompt, blocked=True).error)
+            read_ips.return_value = interfaces
+            query.assert_not_called()
+            workspace.resources.acquire('unselected', first, '占用未选 DUT', ('serial:COM8',))
+            try:
+                view = execute(preview()).payload
+                version = self.adapter._executions[second].version_query
+                self.wait_for(lambda: view.job_id not in workspace.resources.owners)
+                self.command('refresh')
+                result = version.snapshot()
+                self.assertEqual(result.state, 'succeeded', result.error)
+                self.assertEqual((result.job_id, result.channel, result.values[0]), (view.job_id, 7, '版本 07'))
+                query.assert_called_once()
+                self.assertEqual((query.call_args.args[0].bind_ip, query.call_args.args[0].device_host),
+                                 ('192.0.2.7', '192.0.2.200'))
+                self.assertIn(running, workspace.resources.owners)
+                self.assertFalse(engine.stop_observed.is_set())
+            finally:
+                workspace.resources.release('unselected')
+
+    def test_property_capture_checks_resources_and_stops_independently_during_peer_aging(self):
+        from functools import partial
+        from qt_execution_fakes import ControlledPipeline, configure_project, configure_property_pretest
+        from src.models.property_consistency import FILE_NAME
+        from src.services.project_profile_store import read_project_profile, write_project_profile
+        from src.services.project_store import atomic_json
+        from src.services.property_consistency_run import capture_baseline_rows
+
+        first = self.command('create', self.root / 'aging', '挂测项目').project_id
+        second = self.command('create', self.root / 'capture', '采集项目').project_id
+        workspace = self.adapter._service
+        aging, capture = (workspace.projects.opened[key] for key in (first, second))
+        identities = configure_project(workspace, aging, (1,))
+        identities += configure_project(workspace, capture, (8, 9, 10), 'COM103')
+        settings, history = configure_property_pretest(workspace, capture, captured=(8, 9))
+        profile = read_project_profile(capture.config_dir)
+        targets = profile['duts'][:2]
+        targets[0]['hardware_id'] = 'LAB-8'
+        write_project_profile(capture.config_dir, profile)
+        settings['items'][0]['dut_ids'] = [target['dut_id'] for target in targets]
+        atomic_json(capture.config_dir / FILE_NAME, settings)
+        workspace.projects.save(capture)
+
+        interfaces = [dict(name=item.alias, guid=item.interface_guid, up=True, index=index,
+                           addresses=[(f'192.0.2.{int(item.alias[4:]) - 100}', 24)])
+                      for index, item in enumerate(identities, 1)]
+        runtime_inventory = Mock(return_value=interfaces)
+        collected = ({settings['items'][0]['id']: '02:01:02:03:04:05'}, '', 1)
+        query = Mock(return_value=collected)
+        engine = ControlledPipeline()
+        self.addCleanup(engine.finish.set)
+        self.addCleanup(engine.release_stop.set)
+
+        with patch('src.core.network_adapter.read_adapter_identities', return_value=identities), \
+                patch('src.services.line_check_resources.adapters_ipv4', return_value=interfaces) as read_ips, \
+                patch('src.services.capability_device_services.PipelineOrchestrator', engine.factory), \
+                patch('src.services.qt_property_capture.capture_baseline_rows',
+                      partial(capture_baseline_rows, query=query, inventory=runtime_inventory)):
+            pending = self.command('prepare_execution', first, 'aging.start').payload
+            aging_job = self.command('confirm_execution', first, pending.token).payload
+            self.assertTrue(engine.started.wait(3))
+            editor = self.command('configuration_open', second).payload
+            args = dict(token=editor.token, revision=editor.revision)
+            execution = self.adapter._executions[second]
+
+            def submit(expected_error=False):
+                return self.command('configuration_property_capture', second, args, expected_error=expected_error)
+
+            def result(view, state):
+                job_id = view['job_id']
+                self.wait_for(lambda: job_id not in workspace.resources.owners)
+                status = execution.capabilities.jobs.status(job_id, execution.jobs[job_id]['authority'])
+                self.assertEqual(status['state'], state, status['result'])
+                self.command('refresh')
+                row = next(row for row in self.projects if row.project_id == second)
+                self.assertEqual(row.property_capture['state'], state)
+                return status['result']
+
+            for key in ('adapter:' + identities[1].interface_guid, 'source-ip:192.0.2.9', 'serial:COM9',
+                        'dut:hardware:lab-8'):
+                with self.subTest(resource=key):
+                    workspace.resources.acquire('capture-conflict', first, '挂测项目', (key,))
+                    try:
+                        self.assertIn('挂测项目', submit(expected_error=True).error)
+                    finally:
+                        workspace.resources.release('capture-conflict')
+            with patch.dict(workspace.resources.owners, {aging_job: (first, ('power:com102',))}):
+                self.assertIn('任务资源待核实', submit(expected_error=True).error)
+
+            changed = [dict(row, addresses=[*row['addresses'], ('192.0.2.81', 24)])
+                       if row['name'] == 'VLAN108' else row for row in interfaces]
+            read_ips.side_effect = [interfaces, changed]
+            self.assertIn('准入时变化', submit(expected_error=True).error)
+            read_ips.side_effect = None
+            self.assertEqual(set(workspace.resources.owners), {aging_job})
+            query.assert_not_called()
+
+            runtime_inventory.return_value = [dict(row, guid='changed-guid') if row['name'] == 'VLAN109' else row
+                                              for row in interfaces]
+            self.assertIn('未下发属性查询', result(submit().payload, 'failed')['error'])
+            query.assert_not_called()
+            self.assertEqual(len(history.page()['rows']), 2)
+            runtime_inventory.return_value = interfaces
+
+            workspace.resources.acquire('unselected-dut', first, '挂测项目', ('source-ip:192.0.2.10',))
+            try:
+                finished = submit().payload
+                self.assertEqual(len(result(finished, 'succeeded')['result']), 2)
+            finally:
+                workspace.resources.release('unselected-dut')
+            self.assertEqual([call.args[1]['source'] for call in query.call_args_list], ['192.0.2.8', '192.0.2.9'])
+            self.assertEqual({call.args[1]['target'] for call in query.call_args_list}, {'192.0.2.200'})
+            confirmed = self.command('configuration_property_confirm', second, dict(token=editor.token)).payload
+            self.assertEqual(confirmed['batch'], finished['job_id'])
+
+            entered = threading.Event()
+            finish_read = threading.Event()
+            self.addCleanup(finish_read.set)
+
+            def wait_for_cancel(directory, binding, items, deadline, cancelled, emit):
+                entered.set()
+                if not finish_read.wait(5) or not cancelled():
+                    raise AssertionError('采集未收到停止请求')
+                return {}, 'stop_requested', 1
+
+            query.side_effect = wait_for_cancel
+            stopped = submit().payload
+            self.assertTrue(entered.wait(3))
+            self.assertIn('source-ip:192.0.2.8', workspace.resources.owners[stopped['job_id']][1])
+            self.command('configuration_property_stop', second, dict(token=editor.token))
+            finish_read.set()
+            result(stopped, 'stopped')
+            self.assertEqual(set(workspace.resources.owners), {aging_job})
+            self.assertFalse(engine.stop_observed.is_set())
+            self.assertEqual(len(history.page()['rows']), 2)
 
     def test_pretest_during_peer_aging_checks_only_confirmed_resources_and_stops_independently(self):
         from src.models.test_item_pretest_models import PretestResult
@@ -5007,10 +5336,11 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.wait_for(lambda: monitor.snapshot().get('state') == 'stopped')
 
     def test_project_local_tool_settings_save_during_peer_pipeline(self):
+        from line_check_assistant.network_ops import factory_bind_ip_for
         from line_check_assistant.onu_registration_store import OnuRegistrationStore
         from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettingsStore
         from qt_execution_fakes import ControlledPipeline, configure_project
-        from test_qt_parameter_writer import make_table
+        from test_qt_parameter_writer import ParameterHarness, make_table
 
         first = self.command('create', self.root / 'pipeline', '正在运行').project_id
         second = self.command('create', self.root / 'settings', '本地设置').project_id
@@ -5038,7 +5368,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.assertTrue(checked['ok'])
             parameter = self.command('parameter_show', second, {}).payload
             self.command('parameter_save', second, dict(token=parameter['token'],
-                settings=dict(parameter['settings'], initial_username='fixture-operator')))
+                settings=dict(parameter['settings'], initial_username='fixture-operator', initial_password='fixture-password')))
             upgrade = self.command('upgrade_show', second, {}).payload
             self.command('upgrade_save', second, dict(token=upgrade['token'],
                 settings=dict(upgrade['defaults'], username='fixture-upgrader', password='fixture-upgrade-password')))
@@ -5056,11 +5386,109 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
             self.assertEqual({path.name: path.read_bytes() for path in active.config_dir.glob('*.ini')}, original)
             self.assertEqual(set(workspace.resources.owners), {job})
             self.assertFalse(engine.stop_observed.is_set())
-            blocked = self.command('parameter_preview', second, dict(token=parameter['token'], selection=selection),
-                                   expected_error=True)
-            self.assertIn('其它项目仍在执行', blocked.error)
-            blocked = self.command('configuration_pretest_preview', second, self.open_pretest(second), expected_error=True)
-            self.assertIn('不可与预备测试并行', blocked.error)
+            harness = ParameterHarness()
+            worker = self.adapter._executions[second]
+            parameter = self.command('parameter_show', second, {}).payload
+            with patch.object(worker.capabilities.parameters, 'runner', harness.run):
+                prompt = self.command('parameter_preview', second, dict(token=parameter['token'], selection=selection)).payload
+                factory = factory_bind_ip_for('192.0.2.7')
+                workspace.resources.acquire('factory-source', first, '正在运行', ('source-ip:' + factory,))
+                try:
+                    result = self.command('parameter_execute', second, dict(token=parameter['token'],
+                        confirmation=prompt['confirmation']), expected_error=True)
+                    self.assertIn('正在运行', result.error)
+                    self.assertFalse(harness.calls)
+                finally:
+                    workspace.resources.release('factory-source')
+                prompt = self.command('parameter_preview', second, dict(token=parameter['token'], selection=selection)).payload
+                result = self.command('parameter_execute', second, dict(token=parameter['token'],
+                    confirmation=prompt['confirmation'])).payload
+                self.assertTrue(harness.entered.wait(3))
+                self.wait_for(lambda: worker.idle)
+                report = self.command('parameter_poll', second, dict(token=parameter['token'])).payload
+                self.assertEqual(report['state'], 'succeeded')
+                self.assertEqual(result['job'], report['job'])
+            self.command('configuration_pretest_preview', second, self.open_pretest(second))
+            self.assertFalse(engine.stop_observed.is_set())
+
+    def test_dut_upgrade_and_olt_follow_their_resources_during_peer_pipeline(self):
+        from dataclasses import replace
+        from line_check_assistant.sample_upgrade_settings_store import SampleUpgradeSettingsStore
+        from qt_dut_fakes import DutHarness
+        from qt_execution_fakes import ControlledPipeline, configure_project, fixture_ipv4
+        from test_qt_firmware_upgrade import UpgradeHarness
+        from test_qt_onu_query import OnuHarness, configure_onu
+
+        first = self.command('create', self.root / 'tool-peer', '挂测项目').project_id
+        second = self.command('create', self.root / 'tools-project', '独立资源项目').project_id
+        workspace = self.adapter._service
+        project = workspace.projects.opened[second]
+        identities = configure_project(workspace, workspace.projects.opened[first], (1,))
+        identities += configure_project(workspace, project, (8,), 'COM103')
+        configure_onu(workspace, project)
+        upgrade_store = SampleUpgradeSettingsStore(project.config_dir / 'sample_upgrade_settings.ini')
+        upgrade_store.save(replace(upgrade_store.load(), username='test-user', password='test-password'))
+        workspace.projects.save(project)
+        firmware = self.root / 'fixture.bin'
+        firmware.write_bytes(b'fixture firmware')
+        network = fixture_ipv4(identities) + [dict(name='OLT fixture', guid='olt-fixture-guid', index=30, up=True,
+                                                   addresses=[('192.0.2.30', 24)])]
+        engine, dut, upgrade, olt = ControlledPipeline(), DutHarness(), UpgradeHarness(), OnuHarness()
+        self.addCleanup(engine.finish.set)
+        self.addCleanup(engine.release_stop.set)
+        self.addCleanup(dut.release.set)
+        with patch('src.core.network_adapter.read_adapter_identities', return_value=identities), \
+                patch('src.services.line_check_resources.adapters_ipv4', return_value=network), \
+                patch('src.services.capability_device_services.PipelineOrchestrator', engine.factory), \
+                patch('src.services.qt_dut_configuration.run_dut_status_query_batch', dut.query_batch), \
+                patch('src.services.qt_firmware_upgrade.inspect_upgrade_network', return_value=[]):
+            pending = self.command('prepare_execution', first, 'pipeline.start', ('env_check', 'legacy_power_test')).payload
+            job = self.command('confirm_execution', first, pending.token).payload
+            self.assertTrue(engine.started.wait(3))
+
+            window = self.command('dut_show', second, {}).payload
+            token = window['token']
+            prompt = self.command('dut_preview', second, dict(token=token, action='query', channel_ids=[8],
+                                  username='test-user', password='test-password', parallel_count=1)).payload
+            self.command('dut_execute', second, dict(token=token, confirmation=prompt['confirmation']))
+            worker = self.adapter._executions[second]
+            self.wait_for(lambda: worker.idle)
+            self.assertEqual(len(dut.calls), 1)
+
+            window = self.command('upgrade_show', second, {}).payload
+            worker.upgrade.observation.engine = upgrade.dispatch
+            options = dict(token=window['token'], upgrade=dict(channel_ids=[8], firmware_path=str(firmware),
+                           upgrade_type='全包升级', transfer_method='Tftp Put'))
+            prompt = self.command('upgrade_preview', second, options).payload
+            workspace.resources.acquire('tftp-conflict', first, '挂测项目', ('tftp:192.168.1.108:69',))
+            try:
+                blocked = self.command('upgrade_execute', second,
+                    dict(token=window['token'], confirmation=prompt['confirmation']), expected_error=True)
+                self.assertIn('tftp:192.168.1.108:69', blocked.error)
+                self.assertFalse(upgrade.calls)
+            finally:
+                workspace.resources.release('tftp-conflict')
+            prompt = self.command('upgrade_preview', second, options).payload
+            self.command('upgrade_execute', second, dict(token=window['token'], confirmation=prompt['confirmation']))
+            self.assertTrue(upgrade.entered.wait(3))
+            self.wait_for(lambda: worker.idle)
+
+            window = self.command('onu_show', second, {}).payload
+            worker.capabilities.onu.registration_factory = olt.factory
+            options = dict(token=window['token'], action='connection', family='C300')
+            workspace.resources.acquire('olt-conflict', first, '挂测项目', ('olt:192.0.2.153',))
+            try:
+                self.assertIn('挂测项目', self.command('onu_preview', second, options, expected_error=True).error)
+                self.assertFalse(olt.calls)
+            finally:
+                workspace.resources.release('olt-conflict')
+            prompt = self.command('onu_preview', second, options).payload
+            self.command('onu_execute', second, dict(token=window['token'], confirmation=prompt['confirmation']))
+            self.assertTrue(olt.entered.wait(3))
+            self.wait_for(lambda: worker.idle)
+            self.assertEqual(olt.calls[0][2].source_ip, '192.0.2.30')
+            self.assertIn(job, workspace.resources.owners)
+            self.assertFalse(engine.stop_observed.is_set())
 
     def test_qt_serial_admission_and_project_close_wait_for_safe_stop(self):
         from qt_execution_fakes import ControlledPipeline, configure_project
@@ -5099,8 +5527,7 @@ class QtWorkspaceAdapterTests(unittest.TestCase):
                     self.wait_for(lambda: self.adapter._executions[second].idle)
                     second_engine = ControlledPipeline()
                     self.command('refresh')
-                self.assertFalse(next(p for p in self.projects if p.project_id == second).can_start)
-                self.assertTrue(next(p for p in self.projects if p.project_id == second).parallel_power_available)
+                self.assertTrue(next(p for p in self.projects if p.project_id == second).can_start)
                 confirmation = self.command('prepare_execution', second, 'aging.start').payload
                 self.command('confirm_execution', second, confirmation.token)
                 self.assertTrue(second_engine.started.wait(3))

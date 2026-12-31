@@ -164,7 +164,7 @@ class ProjectWizardTests(unittest.TestCase):
             self.assertEqual(window.detail.test_type_panel.table.rowCount(), 0)
             click(a)
             assert_context(a)
-            with closing(sqlite3.connect(str(b.root / 'history/service_aging.sqlite3'))) as db:
+            with closing(sqlite3.connect(str(b.root / 'data/history/service_aging.sqlite3'))) as db:
                 db.executescript(_SCHEMA)
                 db.execute("INSERT INTO runs(job,project,state,started,ended,elapsed,freshness) "
                            "VALUES('archived',?,'stopped',100,200,100,60)", (b.identity.project_id,))
@@ -333,7 +333,7 @@ class ProjectWizardTests(unittest.TestCase):
                 project = next(p for p in self.window.projects if p.project_id == self.window.selected_project)
                 self.assertEqual((project.name, project.project_type, project.active_task_count), (name, kind, 0))
                 self.assertTrue((destination / PROJECT_FILE).is_file())
-                config = destination / 'revisions' / project.saved_revision / 'Auto_power_on_off_tool/config'
+                config = destination / 'data/revisions' / project.saved_revision / 'Auto_power_on_off_tool/config'
                 self.assertEqual(read_project_profile(config)['test_type'], kind)
                 self.assertFalse((parent / PROJECT_FILE).exists())
         for name in ('已有 开关机', '已有 老化'):
@@ -556,7 +556,7 @@ class ProjectWizardTests(unittest.TestCase):
             self.assertIn('持续供电业务老化', confirm.call_args.args[2])
             warning.assert_not_called()
         self.assertEqual(self.window.projects[0].active_task_count, 0)
-        self.assertFalse((destination / 'history/preparation.sqlite3').exists())
+        self.assertFalse((destination / 'data/history/preparation.sqlite3').exists())
         legacy = self.root / 'old-project'
         workspace.submit('create', legacy, '同名项目')
         self.wait_for(lambda: len(self.window.projects) == 2 and self.window.selected_project != project.project_id)
@@ -797,7 +797,7 @@ class ProjectWizardTests(unittest.TestCase):
         self.assertEqual(load_property_settings(saved)['retry_count'], 8)
         dut = read_project_profile(saved)['duts'][0]
         self.assertEqual((dut['channel'], dut['label']), (1, '台架 A'))
-        self.assertEqual(len(list((project.root / 'revisions').iterdir())), 1)
+        self.assertEqual(len(list((project.root / 'data/revisions').iterdir())), 1)
         row = channel_environment(saved)['channels'][0]
         self.assertEqual((row['vlan_name'], row['serial_port'], row['power_com'], row['power_channel']),
                          ('VLAN116', 'COM16', 'COM101', '2'))

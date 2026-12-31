@@ -2,7 +2,7 @@
 
 本表由 scripts/verify_capability_coverage.py 生成；登记、自动化验证和现场验收分别判断。
 
-业务清单 136 项；已有接口 83 项；部分接入 16 项；待接入 5 项；人工控制面 32 项。
+业务清单 138 项；已有接口 83 项；部分接入 16 项；待接入 5 项；人工控制面 34 项。
 现有诊断/交互接口不代表该组所有管理动作已开放；部分接入见限制列，不将分组数字称为最终覆盖率。
 
 | 功能ID | GUI业务 | 真实入口 | 业务实现 | AI接口 | 状态/限制 | 资源/风险 | 自动化测试入口 |
@@ -63,9 +63,9 @@
 | dut.wan_modify | 修改WAN | _start_dut_wan_config | run_dut_advanced_config_batch | dut.wan.configure | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | dut.wan_delete | 删除WAN | _start_dut_wan_config | run_dut_advanced_config_batch | dut.wan.configure | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
 | dut.wifi2_query | 查询2.4G WiFi | _query_dut_wifi_2g_status | run_dut_status_query_batch | dut.wifi_2g.query | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/modify | test_capability_devices.py；Windows/真实模型及设备待验收 |
-| dut.wifi2_config | 配置2.4G WiFi | _start_dut_wifi_2g_config | run_dut_advanced_config_batch | dut.wifi_2g.configure | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
+| dut.wifi2_config | 配置2.4G WiFi | _start_dut_wifi_2g_config | run_dut_advanced_config_batch | dut.wifi_2g.configure | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/dangerous | test_capability_devices.py, test_qt_dut_wifi.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | dut.wifi5_query | 查询5G WiFi | _query_dut_wifi_5g_status | run_dut_status_query_batch | dut.wifi_5g.query | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/modify | test_capability_devices.py；Windows/真实模型及设备待验收 |
-| dut.wifi5_config | 配置5G WiFi | _start_dut_wifi_5g_config | run_dut_advanced_config_batch | dut.wifi_5g.configure | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/dangerous | test_capability_devices.py；Windows/真实模型及设备待验收 |
+| dut.wifi5_config | 配置5G WiFi | _start_dut_wifi_5g_config | run_dut_advanced_config_batch | dut.wifi_5g.configure | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/dangerous | test_capability_devices.py, test_qt_dut_wifi.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | dut.wifi6_query | 查询6G WiFi | preview | run_dut_status_query_batch | dut.wifi_6g.query | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/modify | test_capability_devices.py, test_qt_dut_wifi.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | dut.wifi6_config | 配置6G WiFi | preview | run_dut_advanced_config_batch | dut.wifi_6g.configure | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/dangerous | test_capability_devices.py, test_qt_dut_wifi.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | dut.voice_query | 查询语音 | _query_dut_voice_status | run_dut_status_query_batch | dut.voice.query | connected：已有受控接口，真实Windows/模型/DUT验收另列 | adapter/device/modify | test_capability_devices.py；Windows/真实模型及设备待验收 |
@@ -143,10 +143,12 @@
 | history.material_reports | 查看选定历史批次已保存报告 | _request_saved_reports | read_material_reports / qt_power_logs | history.material_reports | manual_control：仅本机 GUI 在所选项目任务及原运行范围中查看保存的历史报告，不读取原资料或执行任务 | project/run/manual | test_qt_log_history.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | independent_tools.configure | 选择独立工具目标和加载已保存项目配置 | apply | ToolContext / ToolPreferences / QtExecutionAdapter | local_confirmation | manual_control：本机操作员选择物理目标、项目来源及凭据留存。六项设备操作复用原业务服务和确认流程，独立配置不向模型或远端开放。 | configuration/serial/adapter/power/olt/manual | test_qt_workspace_adapter.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 | projects.configuration | 查询当前或指定项目的环境与测试配置 | open_channels | ChatProjectConfiguration | project.configuration.read | connected：按项目 ID、类型及版本读取已保存配置、磁盘草稿或运行快照，直连读取受远程项目范围限制。 | project/configuration/read | test_qt_workspace_adapter.py；Windows/真实模型及设备待验收 |
+| projects.layout_migration | 整理已关闭的旧项目目录 | migrate_project_layout | migrate_project_layout | local_confirmation | manual_control：本机选择项目清单并确认后取得独占保护，整理或恢复项目内的目录。模型和远程入口不移动原始项目数据。 | project/configuration/run/manual | test_project_layout_migration.py, test_qt_workspace_adapter.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
+| projects.recycle | 将当前项目移入回收站 | delete_project | ProjectRecycle / QtWorkspaceAdapter | local_confirmation | manual_control：本机操作员在项目菜单核对项目和完整路径并确认后，才可移动整个项目目录。 | project/configuration/run/manual | test_qt_workspace_adapter.py, qt_workbench_probe.py；Windows/真实模型及设备待验收 |
 
 ## GUI动作审查
 
-当前审查快照包含 1017 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
+当前审查快照包含 1051 个按钮/菜单/绑定/变量回调。新增或改变入口会使门禁失败。
 界面辅助动作（窗口显隐/最小化/置顶/滚动/复制/显密/清屏等）不计业务覆盖；动态控件须结合运行测试复核。
 Qt 拦截提示的「前往确认」是本机定位动作，使用原请求项目与结构化目标打开配置、对象或任务视图。保存、执行和人工批准继续使用原业务入口及权限检查。
 Qt 原生助手的遮挡输入由本机操作员填写，只补当前请求缺失的登录资料。版本续查复用原项目的 device.version 能力与逐次准入。诊断补充消息只更新当前任务，不授予取证或操作权限。
@@ -160,7 +162,7 @@ Qt 原生助手的遮挡输入由本机操作员填写，只补当前请求缺�
 
 独立工具和项目工具共用六项原业务入口。独立模式的目标选择、已保存版本读取、密码留存和更换配置由本机操作员确认，不新增远程能力或授权。
 工作台统计筛选、模板索引、交接摘要复制和新文件导出属于本机人工操作，依赖当前窗口选择和本地剪贴板或文件对话框。型号模板复用原项目向导与 ProjectModelPresets，项目复制仍用原独立项目服务。
-Qt 项目阶段切换、异常定位、日志跟随和任务状态提示属于本机阅读操作。准备页工具及「记录与交接」菜单的任务历史、原始日志和交接摘要复用已有动作。逐台启动核对、草稿选择、安全停止和资源刷新保持原业务准入及人工确认。
+Qt 项目阶段切换、异常定位、日志跟随和任务状态提示属于本机阅读操作。「记录与交接」菜单的「任务与日志」使用当前项目的任务库，复用原任务定位和日志查询。运行监控区的「历史失败」和「当前异常」详情读取当前项目及批次的回执。准备页工具和交接摘要复用已有动作。逐台启动核对、草稿选择、安全停止和资源刷新保持原业务准入及人工确认。
 紧凑卡片、日志收起预览、任务详细信息和向导返回修改属于本机展示及草稿导航。异常详情快捷操作复用下述原项目入口，不直接执行设备操作。
 通道及异常快捷入口只定位原窗口、历史库或准备未发送的问题。任务回执按原项目和任务查询，不改变配置、审批、任务停止和资源准入。AI 业务继续使用原受控能力。
 界面字号属于本机显示偏好，由操作员从全局设置选择。两处菜单共享选择，只更新 Qt 排版与本机偏好。
@@ -196,9 +198,9 @@ Qt 检查与下载共用 updates.check / updates.download 的更新服务。普�
 Qt 设备管理复用 resources.refresh 的只读主机枚举，并显示已有通道和资源保护记录。逐 DUT 的 ADB 标识由本机向导声明，租约使用冻结的配置。
 Qt 网卡改名从通道选择触发，channels.editor.rename_* 只供本机 GUI。确认绑定网卡 GUID、项目通道草稿及新名称，复用原单次 Windows 改名和回读，复核后同步所有打开项目。确认未知时保留原资源保护。本机 AI 和远程的 network.rename 权限未扩大。
 Qt失败轮次续跑以原PowerTestResumeSession判定通道资格。aging.qt_resume.confirm仅限本机逐条确认。运行中复用原批次，结束后按确认顺序逐条复核并由aging.resume任务取得原通道资源。安全停止或关闭时取消等待项，等待项不自动恢复。沿用原提交、版本预检、控制队列和停止服务。保留原批次结论及其他通道进度。
-Qt 新项目的「测试项」列表为空，添加按钮打开统一表单，按查询类型选择模板，默认使用 LAN MAC。手填命令选择「自定义命令」，添加或复制经表单确认后直接启用，保存后写入项目。configuration.editor.*仅供本机界面保存、恢复和校验草稿，新命令检测随项目版本和运行快照保存，旧命令仅用于兼容入口与旧批次。确认后的开关机任务在 Ping 和登录成功后按已保存的适用 DUT 执行命令检测。pretest.editor.*冻结命令和 Telnet 草稿、已保存 DUT 通道映射及本次选择，每条适用命令执行一次。正式挂测和预备测试使用同一范围和判断规则，关闭先停并等待收尾。与其他项目正式挂测并行时，预备测试按本次有适用命令的通道核对并锁定样机、网卡、串口和本机源 IP，执行前复核。新增、编辑、排序及属性设置使用本机界面。自定义命令可按 DUT 填写不同期望值，同一判断服务在两种执行入口按快照解析。Excel 粘贴仅更新本机编辑草稿，预备确认可查看所选 DUT 的期望值。AI 准备挂测仅核对启用项数量，不把旧命令改写为新规则。version.editor.* 及 notifications.editor.* 沿用相同的草稿、范围及确认。
+Qt 新项目的「测试项」列表为空，添加按钮打开统一表单，按查询类型选择模板，默认使用 LAN MAC。手填命令选择「自定义命令」，添加或复制经表单确认后直接启用，保存后写入项目。configuration.editor.*仅供本机界面保存、恢复和校验草稿，新命令检测随项目版本和运行快照保存，旧命令仅用于兼容入口与旧批次。确认后的开关机任务在 Ping 和登录成功后按已保存的适用 DUT 执行命令检测。pretest.editor.*冻结命令和 Telnet 草稿、属性项草稿、已保存 DUT 通道映射及本次选择，每个适用检测项执行一次。命令判断复用原服务，关闭先停并等待收尾。属性项复用只读查询和固定判据，按本次所选 DUT 核对已确认并保存的基准，任一适用项缺少有效基准时整批拦截。属性结果仅写入预备测试任务回执和执行日志。pretest.editor.* 仍是本机确认入口，通用 pretest.start 保留已保存命令的入口。与其他项目正式挂测并行时，预备测试按本次有适用检测项的通道核对并锁定样机、网卡、串口和本机源 IP，执行前复核。新增、编辑、排序及属性设置使用本机界面。自定义命令可按 DUT 填写不同期望值，同一判断服务在两种执行入口按快照解析。Excel 粘贴仅更新本机编辑草稿，预备确认可查看所选 DUT 的期望值。AI 准备挂测仅核对启用项数量，不把旧命令改写为新规则。version.editor.* 及 notifications.editor.* 沿用相同的草稿、范围及确认。
 测试项空白区域的「加载默认检查项」和「保存为默认检查项」通过 configuration.editor.check_defaults_load / check_defaults_save 访问本机用户共用模板，仅本机 GUI 可操作。保存模板采纳当前列表定义，加载只替换项目草稿。逐 DUT 模板保留命令与判据，补齐 DUT 和期望值后才可保存项目或执行预备测试。其他项初始适用于全部 DUT，属性项使用新的标识及基准。专项验证见 test_qt_configuration_service.py 和 qt_workbench_probe.py。
-属性一致性使用 configuration.editor.* 和两类已准入任务。属性登录方式和总尝试次数常驻于添加和编辑表单，启用按检测项设置。UBUS 使用独立凭据，Telnet 使用项目快照并限于只读属性查询。保存、采集和启动均校验所选方式。新任务、基准采集与预检共用模板固定判据和已确认的挂测前采集基准，未知结果沿用记录处置。主表默认显示已启用项，按检测项和 DUT 展示最近属性记录摘要。右键详情通过 configuration.editor.property_history 筛选、分页，property_export 导出项目记录，两者仅供本机操作。property.editor.capture/stop/confirm 仅供本机操作员确认，复用原 Job、通道和网卡租约。
+属性一致性配置使用 configuration.editor.*，在两类正式挂测和本机预备测试中按各自任务执行。属性登录方式和总尝试次数常驻于添加和编辑表单，启用按检测项设置。UBUS 使用独立凭据，Telnet 使用项目快照并限于只读属性查询。保存、采集和启动均校验所选方式。新任务、基准采集与预检共用模板固定判据和已确认的挂测前采集基准，未知结果沿用记录处置。主表默认显示已启用项，按检测项和 DUT 展示最近属性记录摘要。右键「查看属性记录」共用检测项和 DUT 筛选。当前基准从已保存项目版本读取，核对项目、DUT、检测项和基准批次。检测记录通过 configuration.editor.property_history 筛选、分页，property_export 导出项目记录，两者仅供本机操作。属性一致性检测项右键「获取基准值」发起项目级挂测前采集。property.editor.capture/stop/confirm 仅供本机操作员确认，复用原 Job、通道和网卡租约。
 Qt测试配置页面恢复草稿由本机configuration.editor.checkpoint保存，按项目和版本加密。恢复或清除需本机选择。恢复只回填窗口，沿用现有保存校验和准入。
 Qt通道编辑通过channels.editor.*仅gui来源预览/确认，数据投影复用原ChannelCapabilities.prepare/commit及ChannelConfigStore，仍只写已选通道。添加DUT及点击编号切换勾选均为本机窗口内的草稿编辑，保存时补齐原16槽位，沿用同一预览与确认。主工具栏和通道编辑器共用本机只读串口/网卡枚举，串行读取独立于项目控制队列，保留选择和失败来源的上次清单。工作区空闲时核对身份登记，活动租约由原任务和准入服务维护。常规保存只提交授权范围内的配置；矩阵/列表共用实际快照。
 主界面环境配置中的旧 DUT 绑定、移出本批和通道 DUT 信息编辑仅供本机操作员使用。它们随 channels.editor.preview/save 核对并同版提交，保留原历史和资源范围。
@@ -213,6 +215,7 @@ Qt 通道详情和右键菜单允许本机分页查看当前开关机批次的�
 Qt 运行概览卡片展示当前项目与任务快照。重新读取任务回执复用工作台只读刷新；现场核对仅由本机操作员确认，独立留存审阅记录，原回执与资源保护继续生效。
 总览关注项按项目及批次定位原异常和观测。定位、工具页切换、查看运行配置与日志范围属于本机阅读操作。AI 任务详情展示当前会话的请求及已有执行回执，审批入口关联原确认对象。通道配置复核窗口提交原预览令牌，沿用 channels.editor.* 权限和保存校验。
 Qt 任务历史的批次结果文件仅供本机操作员。使用原任务库、项目运行快照和原通道范围定位，浏览不读取正文，打开交给 Windows 文件关联。历史 WiFi 文件保持所选批次归属，不登记为当前尝试或扩大 AI / 远程权限。
+Qt 挂测历史的日期和状态筛选、原任务定位与结果目录打开属于本机操作员查阅动作。复用原任务和运行快照校验。Windows 文件夹打开保持人工控制，目录浏览可能包含项目原始日志及敏感数据。
 Qt任务历史通过本机只读窗口预筛当前页，并可按通道、级别、关键词查询选定项目的完整任务事件。按匹配记录分页，导出只写用户选定的新TXT。
 Qt 项目和设置菜单共用 projects.remote_scope 本机人工控制面。按完整项目 ID 显示新增和撤销，以默认取消确认；后台复核已打开项目身份及原范围后调用 WorkspaceService.set_remote_projects。AI 和平台没有授权编辑入口。
 Qt归档日志是本机人工阅读入口。工作区原文、当前项目串口、主执行日志和资源监测文件按页只读。筛选导出沿用现有本机保存方式，不授予 AI 或远程访问。
@@ -221,8 +224,10 @@ Qt DUT 配置与 ONU 注册的「连接配置」仅控制本机表单显示。�
 工作台的全局统计和日志按项目 ID 筛选。侧栏项目、历史和设置复用原有操作及权限。测试模板仅导航到已打开的源项目，设备侧栏读取缓存，显式刷新沿用原资源枚举。
 Qt DUT 配置通过 dut.editor.* 仅向本机 GUI 提供查询、预览和执行。保留确认、版本、网卡、查询绑定和安全停止。私有字段只供本机回填，任务结果和日志隐藏密码。SSID 递增位置由共享服务识别，多个候选由本机操作员选择，dut.editor.preview 校验并冻结逐台名称。WiFi双频/60秒等待、语音线路/编码顺序、TR069能力过滤和手动Inform均沿用原服务。真实设备验收另列。
 Qt 2.4G、5G WiFi 按实际 SSID 索引、协议、带宽和信道联动，双频合一分别校验两个频段，共同认证和功率必须两边都支持。保留手填直发。dut.editor.preview 与 dut.wifi_2g.configure、dut.wifi_5g.configure 共用按项配置规则，写入前逐台复核，冲突设备不下发。运行值与能力表仅供查询。
-Qt 6G WiFi 按已核实的共同 SSID 索引显示类型和开关，使用查询得到的协议、带宽及信道能力联动。冲突保留原选择并禁止执行。dut.editor.preview 与 dut.wifi_6g.configure 共用逐台组合校验，写入前重新核实。运行状态和能力表仅供查询，不作为配置输入。
-Qt 三个 WiFi 页、语音和 TR069 经 dut.editor.preview 冻结本次非空字段，原配置服务按项校验、下发与回读。多台查询仅回填一致项，6G 仍须先查能力。「清空本页配置」只清除本机编辑值，保留本页查询和索引，不向设备发命令。
+Qt 6G WiFi 可手填直接提交。可选查询按已核实的共同 SSID 索引显示类型和开关，联动协议、带宽及信道。dut.editor.preview 与 dut.wifi_6g.configure 共用逐台组合校验，写入前自动核实。
+Qt 三个 WiFi 页的「按 DUT 配置信道」先将双频或单频分配应用到页面草稿，底部执行由 dut.editor.preview 合并逐台信道和表单参数。三个频段的 dut.wifi_*.configure 共用 channel_assignments 及受控审批，按最终组合逐台校验。多台统一等待后逐台回读。
+Qt 三个 WiFi 页、语音和 TR069 经 dut.editor.preview 冻结本次非空字段，原配置服务按项校验、下发与回读。多台查询仅回填一致项。「清空本页配置」保留本页查询和索引，只清除本机编辑值。
+Qt「批量配置语音账号」按 DUT 编号展开独立递增规则和逐台覆盖。dut.editor.preview 校验并冻结逐台字段，dut.editor.execute 复用语音批量服务与确认、资源准入和安全停止。逐台密码由本机操作员填写，确认、日志和回执只显示密码处理方式。该编辑入口为本机人工控制，通用 dut.voice.configure 继续接收共用参数。
 Qt样机升级通过firmware.editor.*本机界面控制，任务和执行仍使用firmware.upgrade和原四套引擎。项目升级选项沿用原配置文件和项目版本，编辑凭据仅在本机GUI回填。固件哈希、网卡、安全停止及只读串口观察使用原任务链。缺少程控电源时由Qt本机确认已手动重启；通用能力参数和原远程准入保持。
 Qt写样机参数通过parameters.editor.*本机入口，沿用原参数表预检、生成、受控parameters.write任务及停止。表格、目标及项目版本绑定于本机确认；本机选定路径另存和项目凭据保持本地，外部来源的文件输出与写参范围不扩大。DUT 和写参共用当前项目的本机登录草稿，凭据走原写参显式保存，仅本机显示。串口路径沿原回调，使用和升级共用的只读观察逻辑。Telnet仍使用任务文本日志。
 Qt ONU 通过onu.editor.*本机入口接入双型号配置、查询、注册、当前PON精确删除及独立保存OLT启动配置。「配置业务 → 模板查询」通过 onu.templates（kind=both）在同一只读会话查询 ONU 类型和 DBA，保留原单类接口。Qt 与 onu.preview 共用 C300/C600 只读查号，按 PON 从起始值避开占用和手填编号，注册复核预览中的编号。C300单台注册的可选离线清理先只读查询，临时确认绑定本次候选接口和SN，执行由原服务复核仍离线及身份后仅重试一次。保存按原双型号策略，权限绑定原操作和整台OLT，任务结果可独立核对。
@@ -272,8 +277,8 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | aging.stop | cancel_job | cancel_job | cancel_job | cancel_job | 项目详情 → 开关机测试 |
 | aging.resume | aging.resume | aging.resume | aging.resume | aging.resume | 项目详情 → 开关机测试 |
 | aging.status | get_job_status | get_job_status | get_job_status | get_job_status | 项目详情 → 开关机测试 |
-| logs.power | logs.power | logs.power | logs.power | logs.power | 项目详情 → 任务历史 |
-| logs.wifi | logs.wifi | logs.wifi | logs.wifi | logs.wifi | 项目详情 → 任务历史 |
+| logs.power | logs.power | logs.power | logs.power | logs.power | 项目详情 → 记录与交接 → 任务与日志 |
+| logs.wifi | logs.wifi | logs.wifi | logs.wifi | logs.wifi | 项目详情 → 记录与交接 → 任务与日志 |
 | config.telnet | configuration.telnet.patch | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 测试项配置 |
 | config.commands | configuration.order.patch | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 测试项配置 |
 | config.defaults | configuration.defaults.prepare | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 测试项配置 |
@@ -371,7 +376,7 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | remote.platform_direct | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 远程接入设置 |
 | remote.feishu_notification_network | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 远程接入设置 |
 | remote.feishu_automatic_notifications | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 远程接入设置 |
-| jobs.local_safe_stop | /停止任务 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
+| jobs.local_safe_stop | /停止任务 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 记录与交接 → 任务与日志 |
 | extensions.review | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 受控扩展 |
 | remote.platform_credentials | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 远程接入设置 |
 | remote.peer_configuration | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 远程接入设置 |
@@ -389,9 +394,11 @@ AI及其余未迁移控制面仍待实施；本表connected表示既有共享后
 | ai.chat_targets | ai.sessions.targets | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
 | ai.chat_operator | /业务目录 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → Ai助手 |
 | ai.native_business | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | device.version / firmware.upgrade / power.on / power.off / aging.start / pipeline.start / pretest.start / parameters.write | 工作台 → Ai助手 |
-| history.power_rounds | power.rounds.read | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
-| history.material_summary | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
-| history.material_report_save | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
-| history.material_reports | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 任务历史 |
+| history.power_rounds | power.rounds.read | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 记录与交接 → 任务与日志 |
+| history.material_summary | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 记录与交接 → 任务与日志 |
+| history.material_report_save | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 记录与交接 → 任务与日志 |
+| history.material_reports | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 项目详情 → 记录与交接 → 任务与日志 |
 | independent_tools.configure | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 设备工具 |
 | projects.configuration | project.configuration.read | project.configuration.read | project.configuration.read | project.configuration.read | 工作台 → 项目 |
+| projects.layout_migration | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 项目 |
+| projects.recycle | 原入口办理 | 原入口办理 | 原入口办理 | 原入口办理 | 工作台 → 项目 |

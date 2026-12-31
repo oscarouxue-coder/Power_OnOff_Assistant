@@ -310,6 +310,9 @@ QPushButton[overviewMetric="true"] {{ background: {V13_PALETTE.surface};
     border: 1px solid {V13_PALETTE.border}; border-radius: 9px; padding: 0; }}
 QPushButton[overviewMetric="true"]:hover {{ background: {V13_PALETTE.hover_background}; border-color: {V13_PALETTE.brand}; }}
 QPushButton[overviewMetric="true"]:pressed {{ background: {V13_PALETTE.selected_background}; }}
+QPushButton[inlinePowerMetric="true"] {{ background: transparent; border: none; border-radius: 5px; padding: 0; }}
+QPushButton[inlinePowerMetric="true"]:enabled:hover {{ background: {V13_PALETTE.hover_background}; }}
+QPushButton[inlinePowerMetric="true"]:enabled:pressed {{ background: {V13_PALETTE.selected_background}; }}
 QLabel[role="title"] {{ font-size: 22px; font-weight: 700; color: {V13_PALETTE.text}; }}
 QLabel[role="section"] {{ font-size: 14px; color: {V13_PALETTE.text}; }}
 QLabel[role="muted"] {{ color: {V13_PALETTE.muted}; }}

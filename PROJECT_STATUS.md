@@ -1,5 +1,15 @@
 # 项目交接状态
 
+2026-12-30，Qt「DUT 配置 → 语音」支持[批量配置语音账号](Cheating_machine_execution_tool/line_check_assistant_README.md#批量配置语音账号)。名称及账号按 DUT 编号递增，可选择数字段和步长，并为单台覆盖名称、账号或密码。确认后逐台下发并回读。真实样机及 SIP 注册待[验收基线 §2.13、§3](ACCEPTANCE_BASELINE.md)现场复验。
+
+2026-12-30，Qt 跨项目操作按本次实际资源准入。版本查询、DUT 与 OLT 查询、写参、固件升级、ONU 操作、预备测试、挂测、续跑和全流程可在其他项目运行期间按独立资源执行，保留各业务确认和停止边界。真实设备和长期挂测待复验。见[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md#跨项目并行操作)和[验收基线 §2.18、§3](ACCEPTANCE_BASELINE.md)。
+
+2026-12-29，Qt 新项目使用 `data` 收纳草稿、版本、任务快照、历史及界面状态。旧项目可在关闭后从「项目 → 整理旧项目目录…」转换。目录转换支持中断恢复，挂测续跑使用原批次快照。见[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md#整理旧项目目录)与[验收基线 §2.18](ACCEPTANCE_BASELINE.md)。
+
+2026-12-29，Qt「执行预备测试」支持 LAN MAC 等属性项一次性比较。使用当前检测项草稿和已确认并保存的基准，按本次所选 DUT 核对。所选 DUT 缺少有效基准时整批拦截。见[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md#单次预备测试)与[验收基线 §2.14、§3](ACCEPTANCE_BASELINE.md)。
+
+2026-12-29，Qt「测试项」右键的「查看属性记录…」统一查看当前基准和挂测检测记录。两个页签共用检测项和 DUT 筛选，采集成功后可直接逐台核对、确认并保存。基准采集可在其他项目挂测期间按独立资源准入，现场待复验。见[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md#属性一致性检测)及[验收基线 §2.20、§3](ACCEPTANCE_BASELINE.md)。
+
 2026-12-27，Qt 空闲项目可在其他项目挂测期间按资源条件执行[单次预备测试](Cheating_machine_execution_tool/line_check_assistant_README.md#单次预备测试)和单次上/下电，也可独立保存写参、升级和 ONU 本地设置。现场复验见[验收基线 §2.14、§2.18、§3](ACCEPTANCE_BASELINE.md)。
 
 2026-12-24，Qt 工作区警告在业务轮询批次处理完成后依次显示。打开项目时区分已确认的其他进程占用与系统访问失败。配置草稿恢复确认等待编辑器首次绘制，确认前编辑区保持禁用。项目占用提示已在 Windows Qt 原生隔离桌面的 100%、125%、150% 缩放下通过首次绘制和 30 秒静置复验，交互桌面现场复验仍待完成。详见[开发记录](DEVELOPMENT_LOG.md)和[验收基线 §2.18、§3](ACCEPTANCE_BASELINE.md)。
@@ -16,7 +26,7 @@
 
 2026-12-23，Qt 安装版工作台会在每次启动时自动检查，并在持续运行期间每 24 小时检查正式版更新；沿用「全局设置 → 检查更新…」，圆点标记未读版本，下载和重启由操作员决定。源码版保持手动检查。异机复验见[验收基线 §2.15、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-22，Qt「DUT 配置」的三个 WiFi 页、语音和 TR069 支持[按需下发](Cheating_machine_execution_tool/line_check_assistant_README.md#按需下发-dut-配置)。初始留空，全部查询成功后逐项回填共同值，可删除单项或右键清空本页。仅下发保留项，6G 仍先查询。见[开发记录](DEVELOPMENT_LOG.md)和[验收基线 §2.13、§3](ACCEPTANCE_BASELINE.md)。
+2026-12-22，Qt「DUT 配置」的三个 WiFi 页、语音和 TR069 支持[按需下发](Cheating_machine_execution_tool/line_check_assistant_README.md#按需下发-dut-配置)。初始留空，全部查询成功后逐项回填共同值，可删除单项或右键清空本页。见[开发记录](DEVELOPMENT_LOG.md)和[验收基线 §2.13、§3](ACCEPTANCE_BASELINE.md)。
 
 2026-12-23，Qt「ONU 注册 → 配置业务」的「模板查询」一次查询 ONU 类型和 DBA 模板，直接更新两个下拉框，不再单设「模板」页。现场复验见[验收基线 §2.10、§3](ACCEPTANCE_BASELINE.md)。
 
@@ -26,7 +36,11 @@
 
 2026-12-22，Qt「DUT 配置」的[独立 6G WiFi](Cheating_machine_execution_tool/line_check_assistant_README.md#独立配置-6g-wifi)按设备映射列出共同 SSID 索引，区分运行值与设置值，联动协议、带宽和信道，保留冲突选择并拦截执行。确认框区分变更与原值重发，提示同射频影响。已对 NP18X08XGS 单台只读调查并完成模拟专项，真实下发与回读待[验收基线 §2.13、§3](ACCEPTANCE_BASELINE.md)复验。双频合一和开关机连接测试范围不变。
 
+2026-12-30，Qt 三个 WiFi 页支持[逐台信道和其他 WiFi 参数一起下发](Cheating_machine_execution_tool/line_check_assistant_README.md#按-dut-批量配置信道)。双频合一时在同一弹窗逐台填写两侧信道，应用到本页后从底部一次确认。多台统一等待 60 秒再逐台回读。普通及逐台 6G 配置可手填提交，写入前自动核对设备映射与能力。现场待[验收基线 §2.13、§3](ACCEPTANCE_BASELINE.md)复验。
+
 2026-12-22，Qt [飞书应用通知网络与补发](Cheating_machine_execution_tool/line_check_assistant_README.md#飞书应用通知网络与补发)默认自动直连，可指定物理网卡或跟随系统网络。自动通知保留在当前项目内存中，最长补发 55 分钟。停止挂测继续补发，关闭项目取消。源码专项见[开发记录](DEVELOPMENT_LOG.md)，真实收信待[验收基线 §2.19、§3](ACCEPTANCE_BASELINE.md)复验。
+
+2026-12-31，Qt 飞书应用机器人的普通挂测指令异常摘要可显示允许公开的无线接口查询或检测项序号、实际验证次数、已核实的失败原因和固定判据。DUT03 第 85 轮的日志特征已纳入离线回归，群收信待[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)现场复验。
 
 2026-12-27，Qt「测试项配置 → 测试项」支持一条自定义命令为每台适用 DUT 填写不同期望值，可按编号从 Excel 粘贴。预备测试可核对逐台期望值，正式挂测按任务快照逐台判定。默认模板保留命令及判断规则，加载后重新选择 DUT 并填值。现场复验见[验收基线 §2.14、§2.20、§3](ACCEPTANCE_BASELINE.md)，操作见[命令检测](Cheating_machine_execution_tool/line_check_assistant_README.md#命令检测)。
 
@@ -34,7 +48,7 @@
 
 2026-12-22，Qt [单次预备测试](Cheating_machine_execution_tool/line_check_assistant_README.md#单次预备测试)可在确认窗口临时勾选已启用的样机。多台默认不选，单台自动勾选。选择只对本次任务有效，保留原项目配置。源码专项见[开发记录](DEVELOPMENT_LOG.md)，现场复验见[验收基线 §2.14、§3](ACCEPTANCE_BASELINE.md)。
 
-2026-12-24，Qt 项目详情仅保留[测试准备与运行监控](Cheating_machine_execution_tool/line_check_assistant_README.md#测试准备与运行监控)两个页签，任务历史、原始日志和交接摘要统一从「记录与交接」打开。启动核对、异常定位、日志跟随、停止和刷新反馈已更新。Windows 原生三档专项及模拟业务检查见[开发记录](DEVELOPMENT_LOG.md)，待现场复验项目见[验收基线 §2.19、§3](ACCEPTANCE_BASELINE.md)。
+Qt 项目详情仅保留[测试准备与运行监控](Cheating_machine_execution_tool/line_check_assistant_README.md#测试准备与运行监控)两个页签。2026-12-29 起，从「记录与交接 → 任务与日志…」查看任务历史和原始日志，首次打开优先定位详情对应任务，重复打开保留阅读位置。交接摘要仍在同一菜单。启动核对、异常定位、日志跟随、停止和刷新相关专项见[开发记录](DEVELOPMENT_LOG.md)，待现场复验项目见[验收基线 §2.19、§3](ACCEPTANCE_BASELINE.md)。
 
 2026-12-16，Qt 本机原生助手一期已接入批量版本查询、失败子集续查、挂测咨询与执行分流、登录资料补充和自动监控定位。见[操作说明](Cheating_machine_execution_tool/line_check_assistant_README.md#统一-ai-助手)、[真实模型对照与专项结果](docs/native-agent/REPORT.md)和[验收基线 §2.16、§3](ACCEPTANCE_BASELINE.md)。DeepSeek 仅使用合成事件和模拟回执，真实设备、长期挂测及现场定位效果待复验。
 
@@ -126,7 +140,7 @@
 
 2026-12-01，Qt 本机原生 Agent 已接入持续老化掉线区间的授权同批对照、案例复测参考，以及原会话升级或 WAN 修改的回执核对。操作见[操作员手册](Cheating_machine_execution_tool/line_check_assistant_README.md)，真实模型、样机及长时挂测待验收，见验收基线 §2.16 和 §3。
 
-Qt 新项目的测试项主表为空。「添加检测项」按查询类型选择模板或自定义命令，确认后直接启用并显示在列表，保存后写入项目。表格展示属性基准和最新结果摘要，右键可查看逐 DUT 历史。属性检测须在主表上方获取基准，并核对、确认和保存。UBUS 使用专用凭据，Telnet 复用项目设置。自动开关机属性门禁位于 Ping 前，每轮用项目「重试次数」，达到次数仍失败时跳过该通道 Ping 与业务检测。全业务老化继续按周期采集。实际设备、目标 Windows 及长期挂测待现场复验。操作入口见[操作员手册](Cheating_machine_execution_tool/line_check_assistant_README.md#属性一致性检测)，原阶段证据见[阶段报告](Cheating_machine_execution_tool/validation/property_consistency_20261130/REPORT.md)，当前边界见验收基线 §2.20 和 §3。
+Qt 新项目的测试项主表为空。「添加检测项」按查询类型选择模板或自定义命令，确认后直接启用并显示在列表，保存后写入项目。表格展示属性基准和最新结果摘要，右键可查看逐 DUT 历史。挂测前从属性一致性检测项的右键菜单获取项目基准，并核对、确认和保存。UBUS 使用专用凭据，Telnet 复用项目设置。自动开关机属性门禁位于 Ping 前，每轮用项目「重试次数」，达到次数仍失败时跳过该通道 Ping 与业务检测。全业务老化继续按周期采集。实际设备、目标 Windows 及长期挂测待现场复验。操作入口见[操作员手册](Cheating_machine_execution_tool/line_check_assistant_README.md#属性一致性检测)，原阶段证据见[阶段报告](Cheating_machine_execution_tool/validation/property_consistency_20261130/REPORT.md)，当前边界见验收基线 §2.20 和 §3。
 
 已有项目的「测试项」页支持在空白处右键保存或加载本机默认检查项。同一 Windows 用户的项目共用一份模板，加载在草稿里替换检查项，待保存后生效。加载的属性检查需要重新获取基准。操作流程见[操作员手册](Cheating_machine_execution_tool/line_check_assistant_README.md#命令检测)。
 
@@ -236,6 +250,8 @@ Qt 总览默认优先显示运行中与需关注项目，卡片和列表按已�
 
 Qt 源码工作台会恢复上次正常退出时打开的项目和选中位置。现场运行的任务仍按原流程核实。[多项目工作区操作说明](Cheating_machine_execution_tool/line_check_assistant_README.md#单实例多项目工作区2026-11-17源码版待现场复验)
 
+Qt 项目菜单提供「删除当前项目…」。本机确认后将空闲项目的整个目录移入 Windows 回收站，并更新最近项目和会话恢复记录。还原目录后可从原项目清单重新打开。[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md#windows-qt-候选版与源码工作台)
+
 项目向导新增型号模板；工作台设备管理可查看锁定资源、所属项目和待核实的持有者，支持显式声明 ADB 标识。重开已结束的开关机任务时，总览可恢复原批次进度与时长。[工作台入口与复验](Cheating_machine_execution_tool/validation/gui_resources_presets_20261122/REPORT.md)
 
 全业务老化源码已接入逐 DUT 在线心跳、明确离线、启动标识变化及设备实测运行时长。现场适配器可逐项接入；旧项目保留原始订阅设置。[状态来源与复验](Cheating_machine_execution_tool/validation/gui_dut_presence_20261122/REPORT.md)
@@ -315,6 +331,8 @@ Windows Qt 候选 qt-20261121-174731-da5a40fa 已修复网关同槽位重启后�
 2026-11-21 Qt AI 会话已恢复原 Markdown 展示、独立最新状态、流式末尾更新及原输入快捷键。3,211 项完整基线和 246 项三档 Qt 原生用例通过。真实模型、输入法、设备和平台待验收。[Qt 会话排版报告](Cheating_machine_execution_tool/validation/pyside6_migration_20261118/AI_CHAT_PRESENTATION_QT_REPORT.md)
 
 2026-11-20 Qt 实时 AI 日志已复用旧版任务摘要、异常分类及原文归档。181 项专项回归和 243 项三档原生用例通过。真实模型、设备和平台验收继续待办。[AI 实时日志报告](Cheating_machine_execution_tool/validation/pyside6_migration_20261118/AI_LIVE_LOG_QT_REPORT.md)
+
+2026-12-29 Qt 开关机项目可从「记录与交接 → 挂测历史…」按日期和状态查找原批次，并查看原任务日志、通道结果和结果目录。续跑仍从原批次查阅，已有项目直接可用。目标机文件关联待现场核对。[操作员说明](Cheating_machine_execution_tool/line_check_assistant_README.md)
 
 2026-11-20 Qt 任务历史可在工作台重启后打开所选开关机批次的结果与 WiFi 文件。98 项专项回归和 240 项三档原生复验通过。实际目标机关联程序和现场输出待验收。[历史批次结果文件](Cheating_machine_execution_tool/validation/pyside6_migration_20261118/HISTORY_RESULT_FILES_QT_REPORT.md)
 

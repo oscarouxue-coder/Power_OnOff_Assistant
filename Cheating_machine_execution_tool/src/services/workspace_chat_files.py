@@ -125,6 +125,8 @@ def read_result_file(workspace, path):
     roots = [reports]
     for ctx in tuple(workspace.projects.opened.values()):
         roots.extend((ctx.root / 'logs', ctx.history))
+        if ctx.history != ctx.root / 'history' and source.is_relative_to(ctx.root / 'history'):
+            source = ctx.relocated_path(source)
     if source.suffix.lower() not in READ_SUFFIXES or not any(root in source.parents for root in roots):
         raise ValueError('请选择已打开项目的日志、历史文本或当前工作区聊天报告')
     with _parent(source) as parent, _open_file(source, parent) as stream:

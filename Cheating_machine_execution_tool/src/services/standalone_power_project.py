@@ -123,7 +123,7 @@ class StandalonePowerRun:
         binding = self.project
         profile = binding._saved_profile(binding.context)
         descriptor = self.root / 'run.json'
-        if (self.root.parent != binding.root / 'runs' or self.root.resolve() != self.root or
+        if (self.root.parent != binding.context.runs or self.root.resolve() != self.root or
                 ctx.legacy_tool_root != self.root / TOOL or descriptor.resolve() != descriptor):
             raise ValueError('挂测运行目录与已绑定快照不一致')
         record = json.loads(descriptor.read_text('utf-8'))

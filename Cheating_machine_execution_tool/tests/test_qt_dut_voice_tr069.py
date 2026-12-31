@@ -9,6 +9,7 @@ from qt_voice_tr069_fakes import ManagementHarness
 from src.core.dut_ubus_config import MANAGEMENT_SERVER_PATH, MANUAL_INFORM_STAGE_PATH
 from src.models.capabilities import CapabilityError
 from src.models.dut_config_models import DutTr069Settings, DutVoiceSettings
+from src.services.dut_voice_batch import voice_sequence_value
 
 
 class QtDutVoiceTr069Tests(unittest.TestCase):
@@ -27,8 +28,9 @@ class QtDutVoiceTr069Tests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
         self.addCleanup(self.management.release_inform.set)
+        self.addCleanup(self.management.release.set)
 
-    def preview(self, feature, settings=None, index='2', query_id='', channel_ids=(7,)):
+    def preview(self, feature, settings=None, index='2', query_id='', channel_ids=(7,), batch=None):
         action = '_query' if settings is None else '_configure'
         parameters = dict(token=self.token, action=feature+action, channel_ids=list(channel_ids),
                           username='fixture-user', password='fixture-private-password', parallel_count=1)
@@ -40,6 +42,8 @@ class QtDutVoiceTr069Tests(unittest.TestCase):
             if 'codecs' in values:
                 values['codecs'] = list(values['codecs'])
             parameters.update(settings=values, query_id=query_id)
+        if batch is not None:
+            parameters['voice_batch'] = batch
         return self.execution.dut_command('preview', parameters)
 
     def execute(self, confirmation):
@@ -62,6 +66,66 @@ class QtDutVoiceTr069Tests(unittest.TestCase):
                       registrar_server='192.0.2.61', dtmf_method='SIPINFO', sip_mode='IMSSIP', codecs=('G.729',)*5)
         values.update(changes)
         return DutVoiceSettings(**values)
+
+    def test_voice_sequence_uses_numeric_selection_step_and_dut_number(self):
+        number = dict(template='07550112', start=0, length=8, step=10)
+        fixed = dict(template='07550112', start=5, length=2, step=1)
+        self.assertEqual([voice_sequence_value(number, n) for n in (1, 2, 3, 7)],
+                         ['07550112', '07550122', '07550132', '07550172'])
+        self.assertEqual([voice_sequence_value(fixed, n) for n in (3, 7)], ['07550132', '07550172'])
+        carry = dict(template='语音-0099@ims', start=3, length=4, step=1)
+        self.assertEqual(voice_sequence_value(carry, 2), '语音-0100@ims')
+        with self.assertRaisesRegex(ValueError, '位宽'):
+            voice_sequence_value(dict(template='07550192', start=6, length=1, step=1), 2)
+        with self.assertRaisesRegex(ValueError, '连续数字'):
+            voice_sequence_value(dict(template='AB12', start=1, length=2, step=1), 1)
+
+    def test_voice_batch_freezes_by_dut_and_keeps_passwords_private(self):
+        private = 'voice-batch-seven-"\\private'
+        batch = dict(rules=dict(auth_username=dict(template='07550112', start=0, length=8, step=10),
+                                display_name=dict(template='SIP-001', start=4, length=3, step=1)),
+                     assignments=[dict(number=1, auth_password=''), dict(number=7, display_name='临时语音',
+                                                                           auth_password=private)])
+        self.management.voice_mismatches.add('07550172')
+        preview = self.preview('voice', {'auth_password': 'voice-batch-common-secret'}, channel_ids=(7, 1), batch=batch)
+        self.assertNotIn(private, repr(preview))
+        self.assertEqual([(row['number'], row['auth_username'], row['display_name'], row['password_action'])
+                          for row in preview['voice_rows']],
+                         [(7, '07550172', '临时语音', '下发密码'), (1, '07550112', 'SIP-001', '保留原值')])
+        self.assertFalse(self.management.clients)
+        self.execute(preview)
+        result = self.finish()
+        rows = {row['number']: row for row in result['rows']}
+        self.assertEqual(result['state'], 'unknown')
+        self.assertEqual(rows[1]['voice_readback'], dict(display_name='SIP-001', auth_username='07550112'))
+        self.assertEqual(rows[7]['stage'], 'voice_mismatch')
+        self.assertEqual(rows[7]['voice_readback']['auth_username'], 'different-readback')
+        accounts = [call[3] for client in self.management.clients for call in client.calls
+                    if call[0] == 'set' and call[2].endswith('SIP.Client.2.')]
+        self.assertEqual(accounts, [
+            {'AuthUserName': '07550172', 'RegisterURI': '临时语音', 'X_SDMC_AuthPassword': private},
+            {'AuthUserName': '07550112', 'RegisterURI': 'SIP-001'},
+        ])
+        self.assert_private(private, 'voice-batch-common-secret')
+
+    def test_voice_batch_rejects_wrong_targets_and_overflow_then_stops_safely(self):
+        batch = dict(rules=dict(auth_username=dict(template='07550192', start=6, length=1, step=1)),
+                     assignments=[dict(number=1), dict(number=7)])
+        with self.assertRaisesRegex(CapabilityError, '一一对应'):
+            self.preview('voice', {}, batch=batch)
+        with self.assertRaisesRegex(CapabilityError, 'DUT07.*位宽'):
+            self.preview('voice', {}, channel_ids=(1, 7), batch=batch)
+        self.assertFalse(self.management.calls)
+        batch['rules']['auth_username'] = dict(template='07550112', start=0, length=8, step=10)
+        self.management.release.clear()
+        self.execute(self.preview('voice', {}, channel_ids=(1, 7), batch=batch))
+        self.assertTrue(self.management.started.wait(4))
+        self.execution.dut_command('stop', dict(token=self.token))
+        self.assertTrue(self.management.stop_seen.wait(3))
+        self.management.release.set()
+        self.assertEqual(self.finish()['state'], 'stopped')
+        self.assertEqual(len(self.management.calls), 1)
+        self.assertFalse(self.management.clients)
 
     def test_voice_query_uses_line_and_private_caps_block_unsupported_write(self):
         self.execute(self.preview('voice'))

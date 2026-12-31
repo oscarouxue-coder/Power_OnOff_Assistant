@@ -243,20 +243,27 @@ class ChannelViewStack(QStackedWidget):
 class OverviewMetricButton(QPushButton):
     def __init__(self, title, parent):
         super().__init__(parent)
-        self.setProperty('overviewMetric', True)
+        self.setProperty('inlinePowerMetric', True)
+        self.setAccessibleName(title)
         self.setToolTip(f'查看{title}详情')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-        column = QVBoxLayout(self)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(8, 4, 8, 4)
+        row.setSpacing(6)
         caption = label(title, 'muted', self)
         self.value_label = label('—', 'section', self)
         for widget in (caption, self.value_label):
             widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            column.addWidget(widget)
+            row.addWidget(widget)
 
-    def set_value(self, value):
-        self.value_label.setText(str(value))
+    def set_value(self, value, *, highlight=False):
+        self.value_label.setText(value)
+        color = V13_PALETTE.muted if value == '—' else V13_PALETTE.text
+        if highlight:
+            color = V13_PALETTE.error.text
+        set_sized_style(self.value_label, f'font-size: 14px; font-weight: 700; color: {color};')
         self.setAccessibleDescription(f'{value} · 点击查看详情')
 
     def sizeHint(self):
@@ -274,25 +281,80 @@ class OverviewMetricButton(QPushButton):
         super().keyPressEvent(event)
 
 
+class CycleMetrics(QWidget):
+    def __init__(self, open_detail):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Maximum)
+        self.elapsed = MetricCard('运行时长', '—', self)
+        self.elapsed.setAccessibleName('运行时长')
+        self.elapsed.layout().setContentsMargins(10, 6, 10, 7)
+        self.elapsed.layout().setSpacing(2)
+        self.elapsed.value_label.setProperty('role', 'section')
+        self.failure = OverviewMetricButton(POWER_METRIC_LABELS['failure'], self)
+        self.attention = OverviewMetricButton(POWER_METRIC_LABELS['attention'], self)
+        self.failure.clicked.connect(partial(open_detail, 'failure'))
+        self.attention.clicked.connect(partial(open_detail, 'attention'))
+
+        self.divider = QFrame(self)
+        self.divider.setFixedWidth(1)
+        self.divider.setStyleSheet(f'background: {V13_PALETTE.border};')
+        self.details = QHBoxLayout()
+        self.details.setSpacing(4)
+        self.details.addWidget(self.failure, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.details.addWidget(self.divider, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.details.addWidget(self.attention, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.details.addStretch()
+
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.row.setSpacing(12)
+        self.row.addWidget(self.elapsed, alignment=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.row.addLayout(self.details, 1)
+        self.set_values('—', '—', '—')
+        self.refresh_typography()
+
+    def set_values(self, elapsed, failure, attention, *, has_attention=False):
+        self.elapsed.set_value(elapsed)
+        color = V13_PALETTE.muted if elapsed == '—' else V13_PALETTE.text
+        set_sized_style(self.elapsed.value_label, f'font-size: 21px; font-weight: 700; color: {color};')
+        self.failure.set_value(failure)
+        self.attention.set_value(attention, highlight=has_attention)
+        self._reflow()
+
+    def refresh_typography(self):
+        self.elapsed.setMinimumWidth(scaled(128))
+        self.divider.setFixedHeight(scaled(16))
+        self._reflow()
+
+    def _reflow(self):
+        details_width = (self.failure.sizeHint().width() + self.attention.sizeHint().width()
+                         + self.divider.width() + 2 * self.details.spacing())
+        elapsed_width = max(self.elapsed.minimumWidth(), self.elapsed.sizeHint().width())
+        row_width = elapsed_width + self.row.spacing() + details_width
+        horizontal = QBoxLayout.Direction.LeftToRight
+        vertical = QBoxLayout.Direction.TopToBottom
+        row_direction = horizontal if self.width() >= row_width else vertical
+        details_direction = horizontal if self.width() >= details_width else vertical
+        if self.row.direction() != row_direction:
+            self.row.setDirection(row_direction)
+        if self.details.direction() != details_direction:
+            self.details.setDirection(details_direction)
+            self.divider.setVisible(details_direction == horizontal)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._reflow()
+
+
 class OverviewMetrics(QWidget):
     """Arrange the same metric cards in fewer columns when the split pane narrows."""
 
-    def __init__(self, titles, actions=None):
+    def __init__(self, titles):
         super().__init__()
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(8)
-        actions = actions or {}
-        cards = []
-        for index, title in enumerate(titles):
-            action = actions.get(index)
-            if action is None:
-                frame = MetricCard(title, '—', self)
-            else:
-                frame = OverviewMetricButton(title, self)
-                frame.clicked.connect(action)
-            cards.append(frame)
-        self.cards = tuple(cards)
+        self.cards = tuple(MetricCard(title, '—', self) for title in titles)
         self.columns = 0
         for frame, title in zip(self.cards, titles):
             frame.setAccessibleName(title)
@@ -522,9 +584,8 @@ class ProjectDetail(QWidget):
                                   (self.pipeline_button, 'workflow'), (self.environment_button, 'inspect-check')):
                 control.setIcon(semantic_icon(icon))
         self.results.setMenu(QMenu(self.results))
-        self.results.menu().addAction('任务历史…', partial(self._shortcut, 'history'))
-        self.original_logs = self.results.menu().addAction('原始日志…', lambda: self._shortcut('logs'))
-        self.original_logs.setEnabled(False)
+        self.power_history = self.results.menu().addAction('挂测历史…', partial(self._shortcut, 'power_history'))
+        self.results.menu().addAction('任务与日志…', partial(self._shortcut, 'project_history'))
         self.results.menu().addAction('复制交接摘要', partial(self._handover, False))
         self.results.menu().addAction('导出交接摘要…', partial(self._handover, True))
         controls = QHBoxLayout()
@@ -557,9 +618,7 @@ class ProjectDetail(QWidget):
         self.test_type_panel = TestTypePanel(refreshed=refreshed)
         self.test_type_panel.hide()
         if refreshed:
-            metric_actions = {index: partial(self._open_metric_detail, metric)
-                              for index, metric in enumerate(POWER_METRIC_LABELS, start=1)}
-            self.cycle_metrics = OverviewMetrics(('运行时长', *POWER_METRIC_LABELS.values()), metric_actions)
+            self.cycle_metrics = CycleMetrics(self._open_metric_detail)
             self.aging_metrics = OverviewMetrics(('监测时长', '已接入业务项', '健康', '异常', '状态未知', '未接入'))
             self.aging_plan = label('', 'muted')
             self.aging_plan.setWordWrap(True)
@@ -964,8 +1023,7 @@ class ProjectDetail(QWidget):
                 self.phase_tabs.select_snapshot(MONITOR)
                 self.execution_scroll.verticalScrollBar().setValue(0)
         self.project = None
-        self.original_logs.setEnabled(bool(project.history_job))
-        self.original_logs.setToolTip('查看本次任务的原始事件' if project.history_job else '未匹配到原任务，请从任务历史核对')
+        self.power_history.setVisible(project.project_type != 'service_aging')
         self.test_type_panel.set_project(project)
         self.inspection_entry.set_project(project)
         cycles_visible = project.project_type != 'service_aging'
@@ -998,11 +1056,8 @@ class ProjectDetail(QWidget):
                 self.activity.setText(power_activity(project))
                 if setup:
                     self.test_type_panel.ring.hide()
-                accents = {3: V13_PALETTE.error.text} if project.attention_count else {}
-                if project.failure_count:
-                    accents[2] = V13_PALETTE.error.text
-                self.cycle_metrics.set_values((project.elapsed, project.success_text, project.failure_text,
-                                               project.attention_text), accents)
+                self.cycle_metrics.set_values(project.elapsed, project.failure_text, project.attention_text,
+                                              has_attention=bool(project.attention_count))
             else:
                 overview = project.test_overview or {}
                 self._set_aging_metrics(overview)
@@ -1023,7 +1078,7 @@ class ProjectDetail(QWidget):
             self.name.setToolTip(project.caption)
             self.metadata.setToolTip(self.metadata.text())
         self.state.set_project_state(project.state, project.state_text)
-        self.start_button.setEnabled(project.can_start or project.parallel_power_available)
+        self.start_button.setEnabled(project.can_start)
         self.environment_button.setEnabled(project.can_check_environment)
         self.stop_button.setEnabled(project.can_stop)
         for control in (self.start_button, self.environment_button):

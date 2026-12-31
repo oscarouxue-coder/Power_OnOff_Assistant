@@ -277,6 +277,7 @@ class DutAdvancedConfigRequest:
     ubus_port: int = 80
     # None 保留原完整配置调用。Qt 预览按实际输入冻结字段，空集合禁止执行。
     write_fields: frozenset[str] | None = None
+    verify_voice_identity: bool = False
 
 
 @dataclass(frozen=True)

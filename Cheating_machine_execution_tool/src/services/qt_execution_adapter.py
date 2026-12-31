@@ -22,6 +22,9 @@ from src.models.qt_log_history import job_event_view
 from src.models.workbench_presentation import LogView, power_cycle_percentage, power_cycle_totals
 from src.services.ai_evidence_context import AiEvidenceContext
 from src.services.capability_jobs import TERMINAL
+from src.services.line_check_resources import (
+    capture_network_resources, channel_resource_keys, check_resource_conflicts, power_resource_keys,
+)
 from src.services.pipeline_orchestrator import SUBTASK_LABELS
 from src.services.qt_pipeline_serial import PipelineSerialPrestart
 from src.services.qt_job_control import QtJobControl
@@ -63,8 +66,7 @@ class QtExecutionAdapter:
                   'pipeline.start': ('', '全流程执行')}
 
     def __init__(self, workspace, context, record, other_jobs_active=lambda: False, *,
-                 workspace_close_requested=lambda: False, adapter_rename=None, other_power_blocked=None,
-                 pretest_peer_blocker=None):
+                 workspace_close_requested=lambda: False, adapter_rename=None, peer_resource_blocker=None):
         from src.services.independent_tools import ToolContext
         self.independent = isinstance(context, ToolContext)
         self.workspace, self.context, self.record = workspace, context, record
@@ -98,16 +100,97 @@ class QtExecutionAdapter:
         self.closing = False
         self._admission_binding = None
         self.other_jobs_active = other_jobs_active
-        self.other_power_blocked = other_power_blocked or other_jobs_active
-        self.pretest_peer_blocker = pretest_peer_blocker or self._default_pretest_peer_blocker
+        self.peer_resource_blocker = peer_resource_blocker or self._default_peer_resource_blocker
         self.workspace_close_requested = workspace_close_requested
         self.pipeline_serial = PipelineSerialPrestart()
         self.resume = QtPowerResume(self)
         self.single_power = QtSinglePower(self)
         self.job_control = QtJobControl(self)
 
-    def _default_pretest_peer_blocker(self):
-        return '其它项目正在执行设备任务，请等待安全收尾' if self.other_jobs_active() else ''
+    def _default_peer_resource_blocker(self):
+        return '其它项目的设备资源无法核实，请等待安全收尾' if self.other_jobs_active() else ''
+
+    def check_peer_resources(self, keys):
+        resources = self.workspace.resources
+        if not resources.keys(keys):
+            return
+        reason = self.peer_resource_blocker()
+        if reason:
+            raise ReviewRequired('inventory_pending', reason, 'inventory')
+        check_resource_conflicts(self.context, resources, keys)
+
+    def _plan_job_resources(self, operation, arguments, keys):
+        coordinator = self.workspace.resources
+        keys = tuple(dict.fromkeys(keys))
+        self.check_peer_resources(keys)
+        if not coordinator.keys(keys):
+            return keys, None
+        if (operation == 'property.editor.capture'
+                or (operation == 'pretest.start' and arguments.get('source') == 'editor_draft')):
+            # These editors already freeze the applicable subset, including existing
+            # addresses, and recheck those exact addresses under the reservation.
+            return keys, self._check_device_dispatch
+        tasks = arguments.get('tasks', ())
+        configuring = (operation in ('network.line_check', 'pretest.start', 'firmware.upgrade',
+                      'parameters.write', 'dut.editor.execute', 'aging.start', 'aging.resume')
+                      or operation.startswith('dut.')
+                      or (operation == 'pipeline.start' and bool({'env_check', 'legacy_power_test'}.intersection(tasks))))
+        bind_sources = operation in ('device.version', 'diagnostic.telnet', 'diagnostic.ping') or operation.startswith('onu.')
+        required = self.other_jobs_active() or arguments.get('source') == 'editor_draft'
+
+        def read():
+            wireless = self._wireless_resources(arguments) if 'wifi:host' in keys else ()
+            extra, binding = capture_network_resources((*keys, *wireless), coordinator.aliases.copy(),
+                configuring=configuring, bind_sources=bind_sources, required=required)
+            return tuple(sorted(set((*wireless, *extra)))), binding
+
+        network = read()
+        planned = tuple(dict.fromkeys((*keys, *network[0])))
+        self.check_peer_resources(planned)
+
+        def verify():
+            self._check_device_dispatch()
+            if read() != network:
+                raise ReviewRequired('configuration_changed', '设备网卡或源 IP 在准入期间变化，请重新确认', 'inventory')
+
+        return planned, verify
+
+    def _check_device_dispatch(self):
+        if self.closing or self.workspace_close_requested() or self.workspace.maintenance.active:
+            raise CapabilityError('closing', '项目正在关闭或工作区正在维护，未下发')
+
+    def _wireless_resources(self, arguments):
+        from src.core.wifi_interfaces import list_wifi_interface_names
+        from src.services.legacy_power_test_service import LegacyPowerChannel, prepare_legacy_power_test_request
+        from src.services.line_check_resources import adapters_ipv4
+        try:
+            data = self._snapshot()
+            numbers = set(arguments.get('channel_ids', ()))
+            selected = [LegacyPowerChannel(number, row['network_card_ip'])
+                        for row in data['channels'] for number in (int(row['section'].rsplit('_', 1)[1]),)
+                        if number in numbers]
+            request = prepare_legacy_power_test_request(self.context.working_root / 'Auto_power_on_off_tool',
+                                                        selected, allow_independent_power=True)
+            names = list_wifi_interface_names()
+            if request.wifi_choose_wireless_card:
+                names = [name for name in names if name == request.wifi_wireless_card_name]
+            adapters = adapters_ipv4()
+            matched = {name: [row for row in adapters if name.casefold() in
+                              (row['name'].casefold(), row.get('description', '').casefold())] for name in names}
+            if not matched or any(not rows or not all(row['guid'] for row in rows) for rows in matched.values()):
+                raise ValueError('无法核对无线接口名称与 Windows 网卡身份')
+            return tuple(sorted({'adapter:' + row['name'].casefold() for rows in matched.values() for row in rows}))
+        except (OSError, RuntimeError, ValueError, ImportError) as error:
+            raise ReviewRequired('inventory_pending', '无法核实本次挂测的无线网卡：' + str(error), 'inventory') from error
+
+    def preview_channel_resources(self, operation, numbers, binding):
+        adapters = self._verify_nics(numbers, binding, network_operation='设备操作')
+        snapshot = self._snapshot()
+        selected = [ChannelConfig(**row) for row in snapshot['channels']
+                    if int(row['section'].rsplit('_', 1)[1]) in numbers]
+        keys = channel_resource_keys(self.context, selected, factory=operation == 'parameters.write')
+        resources, _ = self._plan_job_resources(operation, {}, keys)
+        return tuple(sorted(resources)), tuple(sorted(adapters.items()))
 
     def _log(self, message, level='INFO', job_id='', channel=None, *, dut_id='', step=''):
         if message.startswith('[能力执行] configuration.editor.checkpoint；'):
@@ -197,7 +280,7 @@ class QtExecutionAdapter:
             onu_editor_open=bool(self.onu and self.onu.token))
 
     def _admissible_job(self, owner, keys):
-        if self.closing or self.workspace.maintenance.active:
+        if self.closing or self.workspace_close_requested() or self.workspace.maintenance.active:
             return False
         self.workspace.guard_project_workers(self.context)
         if any(key.startswith(('power:', 'power-channel:')) for key in keys):
@@ -237,6 +320,7 @@ class QtExecutionAdapter:
             resource_coordinator=coordinator, project_context=self.context,
             status_service=self.workspace.status, require_job_review=False)
         self.capabilities.jobs.event_output = self._log_job_event
+        self.capabilities.jobs.plan_resources = self._plan_job_resources
         self.capabilities.devices.gui_batch_workspace = self.workspace
         self.capabilities.devices.use_command_checks = not self.independent
         self.capabilities.devices.current_property_rules = not self.independent
@@ -471,25 +555,15 @@ class QtExecutionAdapter:
     def jobs_idle(self):
         return self.capabilities is None or self.capabilities.jobs.idle
 
-    def has_only_power_tasks(self, *, include_continuous=False, include_shared_power=False):
+    def has_only_power_tasks(self):
         if self.resume.has_waiting and self.jobs.get(self.power_log_job, {}).get('operation') != 'aging.start':
             return False
         if self.capabilities is None:
             return True
         jobs = self.capabilities.jobs
-        allowed = ('aging.start', 'aging.resume', SERVICE_AGING_START) if include_continuous else ('aging.start', 'aging.resume')
-        if include_shared_power:
-            allowed += (SINGLE_POWER, 'firmware.upgrade')
         with jobs.lock:
-            return all(self.jobs.get(key, {}).get('operation') in allowed
+            return all(self.jobs.get(key, {}).get('operation') in ('aging.start', 'aging.resume')
                        for key, thread in jobs.threads.items() if thread.is_alive())
-
-    def pending_operation(self, token):
-        if self.pending and self.pending[0].token == token:
-            return self.pending[0].operation
-        if self.resume.pending and self.resume.pending.token == token:
-            return 'aging.resume'
-        return None
 
     @property
     def ready_to_close(self):
@@ -511,6 +585,7 @@ class QtExecutionAdapter:
             self.resume.pending = None
             monitor = self.aging_monitor()
             plan = monitor.plan()
+            self.check_peer_resources(plan['resources'])
             parameters = (('目标时长', f"{plan['target_hours']} 小时"), ('DUT 数量', str(len(plan['duts']))))
             labels = []
             for dut in plan['duts']:
@@ -552,7 +627,7 @@ class QtExecutionAdapter:
             raise CapabilityError('unavailable', '当前操作不可用')
         self._prepare_guard()
         self.resume.pending = None
-        preview_binding = self._binding() if operation in ('aging.start', 'network.line_check') else None
+        preview_binding = self._binding()
         data = self._snapshot()
         channels = [c for c in data['channels'] if c['enabled']]
         if not channels:
@@ -572,7 +647,7 @@ class QtExecutionAdapter:
         return self._prepare_pipeline(operation, data, channels, tasks, preview_binding)
 
     def _prepare_guard(self, *, own_configuration=None, resume_handoff=False):
-        if self.closing or self.closed:
+        if self.closing or self.closed or self.workspace_close_requested() or self.workspace.maintenance.active:
             raise CapabilityError('unavailable', '当前操作不可用')
         if not self.jobs_idle or (self.resume.has_waiting and not resume_handoff):
             raise ReviewRequired('resource_busy', '本项目任务仍在执行或收尾，请等待', 'project', 'task')
@@ -722,13 +797,24 @@ class QtExecutionAdapter:
             return '已核对保存的挂测配置。\\n' + '\\n'.join(filter(None, lines))
         risk = '将调用原业务流程，可能改变设备供电或网卡配置。是否执行？'
         line_adapters = ()
-        if operation == 'network.line_check':
+        serial_only = set(codes) == {'serial_terminal'}
+        if 'env_check' in codes:
             from src.services.line_check_resources import verify_line_check
             adapters = self._verify_nics(ids, preview_binding, network_operation='环境检查', register=False)
-            verify_line_check(self.context, config.enabled_channels, self.workspace.resources, adapters)
+            keys = verify_line_check(self.context, config.enabled_channels, self.workspace.resources, adapters)
             line_adapters = tuple(adapters.items())
-            risk = '将按需启用所选网卡、设置本机静态 IP 并 Ping 样机。是否执行？'
             self._log('[环境检查] 已核对网卡、本机源 IP 和样机占用，等待确认')
+            if set(codes) == {'env_check'}:
+                risk = '将按需启用所选网卡、设置本机静态 IP 并 Ping 样机。是否执行？'
+        else:
+            keys = channel_resource_keys(self.context, config.enabled_channels, serial_only=serial_only)
+        if 'legacy_power_test' in codes:
+            keys = (*keys, *power_resource_keys(self.context, self.workspace.resources, data, ids))
+            if request.connect_wifi_enable:
+                # Report an occupied shared radio before looking up a particular interface.
+                self.check_peer_resources(('wifi:host',))
+                keys = (*keys, 'wifi:host', *self._wireless_resources({'channel_ids': ids}))
+        self.check_peer_resources(keys)
         lines.append(risk)
         serial_directory = data['serial_log_dir'] if 'serial_terminal' in codes else ''
         confirmation = ExecutionConfirmation(uuid.uuid4().hex, self.context.identity.project_id, operation,
@@ -764,7 +850,8 @@ class QtExecutionAdapter:
         if confirmation.line_adapters:
             adapters = self._verify_nics(confirmation.channel_ids, binding, network_operation='环境检查',
                                          expected=dict(confirmation.line_adapters))
-        elif confirmation.power_target is None and not confirmation.aging_binding:
+        elif (confirmation.power_target is None and not confirmation.aging_binding
+              and set(confirmation.tasks) != {'serial_terminal'}):
             adapters = self._verify_nics(confirmation.channel_ids, binding)
         self._ensure_runtime()
         if confirmation.serial_directory and str(self.terminal.log_directory()) != confirmation.serial_directory:
@@ -843,7 +930,7 @@ class QtExecutionAdapter:
             raise CapabilityError('configuration_changed', message)
         if register:
             for identity in identities:
-                if not network_operation or identity.alias.casefold() in targets:
+                if identity.alias.casefold() in targets:
                     self.workspace.resources.register_adapter(identity.alias, identity.interface_guid)
             self.workspace.resources.inventory_ready = True
         if self._binding() != binding:
@@ -969,6 +1056,12 @@ class QtExecutionAdapter:
                                                 for key in ('passed', 'failed')):
                 passed, failed = counts['passed'], counts['failed']
                 count_unit = '条命令'
+                properties = result.get('property_result')
+                if isinstance(properties, dict) and properties.get('total') and all(
+                        type(properties.get(key)) is int and properties[key] >= 0 for key in ('passed', 'failed')):
+                    passed += properties['passed']
+                    failed += properties['failed']
+                    count_unit = '项检测' if counts.get('total') else '项属性'
         state_text = texts.get(state, '结果未知')
         display_state = mapped.get(state, 'unknown')
         configuration = project.configuration

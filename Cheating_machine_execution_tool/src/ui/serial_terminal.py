@@ -672,6 +672,9 @@ class SerialTerminalWindow:
         if isinstance(saved, str) and saved:
             try:
                 path = Path(saved)
+                context = vars(self.master).get('project_context')
+                if context is not None:
+                    path = context.relocated_path(path)
                 if path.exists() and path.is_dir():
                     return path
             except (OSError, ValueError):

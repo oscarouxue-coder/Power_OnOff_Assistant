@@ -53,6 +53,7 @@ class CapabilityJobs:
         self.resources, self.emit, self.metrics = resources, emit, metrics
         self.event_output = None
         self.structured_event_output = None
+        self.plan_resources = None
         self.threads, self.controls = {}, {}
         self.closing = False
         self.project_context = project_context
@@ -194,9 +195,14 @@ class CapabilityJobs:
             from src.services.line_check_resources import source_keys
             scopes = arguments.get('scopes') or (arguments.get('resource_scope') or arguments.get('scope') or {},)
             resources = [*resources, *source_keys(*(scope.get('source_ip') for scope in scopes))]
+        verify_resources = None
+        if self.plan_resources is not None:
+            resources, verify_resources = self.plan_resources(capability, arguments, resources)
         self.resources.acquire(identifier, resources)
         try:
             recheck()
+            if verify_resources is not None:
+                verify_resources()
             if self.project_context is not None:
                 from src.services.project_store import ProjectStore
                 from src.models.project_task import project_task_scope
@@ -208,6 +214,13 @@ class CapabilityJobs:
                     context.project_id = project.identity.project_id
                     context.configuration_root = task_root
                     with project_task_scope(project.working_root, task_root):
+                        if verify_resources is not None:
+                            context.stop.checkpoint()
+                            try:
+                                verify_resources()
+                            except CapabilityError as error:
+                                context.event('resource_admission', str(error))
+                                raise
                         return original_runner(context)
             with self.lock:
                 if self.closing:

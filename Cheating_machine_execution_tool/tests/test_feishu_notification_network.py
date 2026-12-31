@@ -82,9 +82,10 @@ class NotificationDeliveryTests(unittest.TestCase):
         self.direct.return_value.adapter = NIC
         for dut in range(5, 9):
             event = dict(id=f'event-{dut}', channel=dut, message='unsafe-original', cycle=dut + 10,
-                         reason='command', verification_count=dut)
+                         reason='command', verification_count=dut, command_interface='wl2',
+                         command_cause='interface_missing', command_cause_uniform=True, command_rule='link_up')
             self.assertTrue(self.worker.enqueue(event))
-            event.update(reason='ping', cycle=100)
+            event.update(reason='ping', cycle=100, command_interface='wl0', command_cause='no_reply')
         self.worker.thread.start()
         self.wait_for(lambda: self.worker.pending_retries == 4)
         self.assertFalse(sent)
@@ -101,6 +102,9 @@ class NotificationDeliveryTests(unittest.TestCase):
             self.assertIn(f'原项目 | DUT{index:02d}', text)
             self.assertIn(f'第 {index + 10} 轮', text)
             self.assertIn(f'异常原因：指令验证 {index} 次均未通过', text)
+            self.assertIn('失败项：ifconfig wl2', text)
+            self.assertIn(f'实际结果：{index} 次均返回 Device not found', text)
+            self.assertIn('通过条件：回显包含 UP BROADCAST', text)
             self.assertIn('发生时间', text)
             self.assertNotIn('unsafe-original', text)
         self.assertEqual(self.worker.pending_retries, 0)

@@ -1,16 +1,127 @@
 """WiFi partial configuration using the currently selected SSID and available choices."""
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QStyledItemDelegate
+from PySide6.QtCore import QRegularExpression, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QRegularExpressionValidator
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLineEdit,
+                               QScrollArea, QStyledItemDelegate, QVBoxLayout, QWidget)
 
+from src.models.ai_session_scope import dut_label
 from src.models.dut_config_models import DUT_WIFI_BANDS
-from src.models.dut_wifi_form import (WIFI_SSID_INDEX_OPTIONS, editor_wifi_choices, editor_wifi_conflict,
+from src.models.dut_wifi_6g import SECURITY_6G
+from src.models.dut_wifi_form import (WIFI_CHANNEL_OPTIONS, WIFI_SSID_INDEX_OPTIONS, editor_wifi_choices, editor_wifi_conflict,
                                       wifi_choice_options, wifi_editor_defaults)
 from src.services.dut_advanced_config_service import wifi_ssid_increment_choices
+from src.ui.qt.blocker_review import FeedbackText, focus_widget
 from src.ui.qt.dut_optional_fields import OptionalChoice, OptionalDutPanel, field_value, load_field
+from src.ui.qt.theme import V13_PALETTE, button, label
 
 
 _SWITCHES = ('enabled', 'hidden', 'wmm_enabled', 'dual_band_enabled')
 _RADIO_FIELDS = ('channel', 'channel_bandwidth', 'operating_mode')
+_MANUAL_6G_FIELDS = (*_RADIO_FIELDS, 'transmit_power')
+_INCREMENT_REQUIRED_STYLE = f'''
+QComboBox {{
+    background-color: {V13_PALETTE.error.background};
+    border-color: {V13_PALETTE.error.symbol};
+}}
+'''
+
+
+class DutWifiChannelDialog(QDialog):
+    def __init__(self, band, peer_band, ssid_index, targets, channel_options, settings, draft, parent):
+        super().__init__(parent)
+        self.setWindowTitle(f'按 DUT 配置信道 · {band} WiFi · SSID {ssid_index}')
+        self.resize(720 if peer_band else 470, min(520, 140 + len(targets) * 37))
+        self.inputs = {}
+        radios = {'channel': band}
+        if peer_band:
+            radios['peer_channel'] = peer_band
+        self.radios = radios
+        previous = {row['channel_id']: row for row in draft}
+        layout = QVBoxLayout(self)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        content = QWidget(scroll)
+        grid = QGridLayout(content)
+        grid.setAlignment(Qt.AlignmentFlag.AlignTop)
+        headings = ['DUT', 'VLAN']
+        for offset, radio_band in enumerate(radios.values()):
+            headings.extend((f'{radio_band} 当前信道', f'{radio_band} 目标信道'))
+            grid.setColumnStretch(3 + 2 * offset, 1)
+        for column, title in enumerate(headings):
+            grid.addWidget(label(title, parent=content), 0, column, Qt.AlignmentFlag.AlignHCenter)
+        for row, target in enumerate(sorted(targets, key=lambda item: item['number']), 1):
+            number = target['number']
+            name = dut_label(number)
+            snapshot = channel_options.get(str(number), {})
+            peer = settings.get('peer_radio', {})
+            options = editor_wifi_choices(snapshot['profile'], bool(peer_band), settings.get('operating_mode', ''),
+                peer.get('operating_mode', ''), six_ghz=band == '6G', width=settings.get('channel_bandwidth', ''),
+                peer_width=peer.get('channel_bandwidth', '')) if snapshot else {}
+            for column, value in enumerate((name, target['vlan'])):
+                grid.addWidget(label(value, parent=content), row, column, Qt.AlignmentFlag.AlignHCenter)
+            self.inputs[number] = {}
+            for offset, (key, radio_band) in enumerate(radios.items()):
+                current_key = 'current' if key == 'channel' else 'peer_current'
+                current = label(snapshot.get(current_key) or '未知', parent=content)
+                grid.addWidget(current, row, 2 + 2 * offset, Qt.AlignmentFlag.AlignHCenter)
+                items = options.get(key) if snapshot else WIFI_CHANNEL_OPTIONS.get(radio_band)
+                editor = self._editor(content, items, previous.get(number, {}).get(key))
+                editor.setAccessibleName(f'{name} {radio_band} 目标信道')
+                self.inputs[number][key] = editor
+                grid.addWidget(editor, row, 3 + 2 * offset)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        self.feedback = FeedbackText()
+        layout.addWidget(self.feedback)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        actions.addWidget(button('应用到本页', self._review, kind='primary', parent=self))
+        actions.addWidget(button('取消', self.reject, parent=self))
+        layout.addLayout(actions)
+
+    @staticmethod
+    def _editor(parent, items, value):
+        if items is None:
+            editor = QLineEdit(value or '', parent)
+            editor.setPlaceholderText('信道编号或 auto')
+            editor.setMaxLength(16)
+            editor.setValidator(QRegularExpressionValidator(QRegularExpression(r'(?i:auto)|0*[1-9][0-9]*'), editor))
+            return editor
+        editor = OptionalChoice()
+        editor.setParent(parent)
+        if value and value not in items:
+            items = (value, *items)
+            editor.setToolTip('保留的信道与当前选项不兼容，请核对协议和带宽')
+        editor.set_options(items, value)
+        if not items:
+            editor.setToolTip('该 DUT 未报告可用信道')
+        return editor
+
+    def assignments(self):
+        rows = []
+        for number, editors in self.inputs.items():
+            row = {'channel_id': number}
+            for key, editor in editors.items():
+                if value := field_value(editor):
+                    channel = value.strip().lower()
+                    row[key] = (channel.lstrip('0') or '0') if channel.isascii() and channel.isdecimal() else channel
+            rows.append(row)
+        return rows
+
+    def _review(self):
+        rows = self.assignments()
+        for row in rows:
+            number = row['channel_id']
+            for key, radio_band in self.radios.items():
+                if key == 'peer_channel' and not any(key in entry for entry in rows):
+                    continue
+                editor = self.inputs[number][key]
+                if key not in row or (isinstance(editor, QLineEdit) and not editor.hasAcceptableInput()):
+                    message = '请输入正整数信道或 auto' if key in row else '请选择目标信道'
+                    self.feedback.show_required(f'{dut_label(number)} · {radio_band} · {message}')
+                    focus_widget(editor)
+                    return
+        self.accept()
 
 
 class _SlotDelegate(QStyledItemDelegate):
@@ -23,11 +134,15 @@ class _SlotDelegate(QStyledItemDelegate):
 class DutWifiPanel(OptionalDutPanel):
     dual_changed = Signal(object)
     conflict_changed = Signal()
+    channel_batch_requested = Signal()
+    increment_position_changed = Signal()
 
     def __init__(self, feature, parent=None):
         super().__init__(feature, parent)
         self.band = DUT_WIFI_BANDS[feature]
         self.peer_band = {'2.4G': '5G', '5G': '2.4G'}.get(self.band, '')
+        self.channel_assignments = ()
+        self._target_channels = {}
         self._shared = {}
         self._conflict = ''
         self._edited = set()
@@ -81,6 +196,7 @@ class DutWifiPanel(OptionalDutPanel):
         self.inputs['ssid_index'].currentTextChanged.connect(self.query_index_changed)
         self.inputs['ssid'].textChanged.connect(self._reset_increment_segment)
         self.inputs['ssid_increment'].toggled.connect(self._reset_increment_segment)
+        self.inputs['ssid_increment_segment'].currentIndexChanged.connect(self.increment_position_changed)
         self._load_values({})
         self.finish_form()
 
@@ -95,9 +211,14 @@ class DutWifiPanel(OptionalDutPanel):
             selector.clear()
             if len(choices) > 1:
                 for position, (digits, next_ssid) in enumerate(choices, 1):
-                    selector.addItem(f'{digits} → {next_ssid}', position)
+                    selector.addItem(f'第 {position} 段 · {digits} → {next_ssid}', position)
             selector.setCurrentIndex(-1)
         self.form.setRowVisible(selector, selector.count() > 0)
+        self.increment_position_changed.emit()
+
+    def set_increment_position_required(self, required):
+        selector = self.inputs['ssid_increment_segment']
+        selector.setStyleSheet(_INCREMENT_REQUIRED_STYLE if required else '')
 
     def _dual_changed(self, *_):
         self.update_rules()
@@ -111,7 +232,33 @@ class DutWifiPanel(OptionalDutPanel):
 
     @property
     def ready(self):
-        return bool((self.peer_band or self.query_id) and not self._conflict)
+        return not self._conflict
+
+    def create_page_menu(self, field=None):
+        menu = super().create_page_menu(field)
+        if field is None or field in (self.inputs['channel'], self.inputs.get('peer_channel')):
+            menu.addAction('按 DUT 配置信道…', self.channel_batch_requested.emit)
+            if self.channel_assignments:
+                menu.addAction('清除逐台信道', self.clear_channel_assignments)
+        return menu
+
+    def set_channel_assignments(self, assignments):
+        self.channel_assignments = tuple(assignments)
+        self.update_rules()
+        self.input_changed.emit()
+
+    def clear_channel_assignments(self):
+        if self.channel_assignments:
+            self.set_channel_assignments(())
+
+    def _assigned_channel_fields(self):
+        if not self.channel_assignments:
+            return ()
+        return ('channel', 'peer_channel') if 'peer_channel' in self.channel_assignments[0] else ('channel',)
+
+    def _show_manual_channel_menu(self, point):
+        widget = self.inputs['channel']
+        self._show_page_menu(widget.lineEdit().mapToGlobal(point), widget)
 
     def _slot_tooltip(self):
         selector = self.inputs['ssid_index']
@@ -139,8 +286,10 @@ class DutWifiPanel(OptionalDutPanel):
         self._slot_tooltip()
 
     def _options(self, values):
-        if not self.query_id and self.peer_band:
-            return self._fallback
+        if not self.query_id:
+            if self.peer_band:
+                return self._fallback
+            return dict.fromkeys(_MANUAL_6G_FIELDS, ()) | {'security_mode': SECURITY_6G}
         return editor_wifi_choices(self._shared, bool(values.get('dual_band_enabled')),
                                    values.get('operating_mode', ''), values.get('peer_operating_mode', ''),
                                    six_ghz=not self.peer_band, width=values.get('channel_bandwidth') or '',
@@ -154,6 +303,10 @@ class DutWifiPanel(OptionalDutPanel):
     def _apply_choices(self, values):
         options = self._options(values)
         dual = values.get('dual_band_enabled') is True
+        if not dual and 'peer_channel' in self._assigned_channel_fields():
+            self.channel_assignments = tuple(dict(channel_id=row['channel_id'], channel=row['channel'])
+                                             for row in self.channel_assignments)
+        assigned = self._assigned_channel_fields()
         slots = self._shared.get('ssid_slots')
         self._set_slots(self._shared.get('dual_ssid_slots', slots) if dual else slots)
         # A protocol change can clear one width. Recompute channels against each
@@ -164,13 +317,34 @@ class DutWifiPanel(OptionalDutPanel):
             options = self._options(dict(values, **cleared))
         unavailable = []
         for key, items in options.items():
+            widget = self.inputs[key]
+            manual = not (self.peer_band or self.query_id) and key in _MANUAL_6G_FIELDS and key not in assigned
+            if widget.isEditable() != manual:
+                with QSignalBlocker(widget):
+                    widget.setEditable(manual)
+                    if manual:
+                        widget.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+                        if key == 'channel':
+                            widget.lineEdit().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                            widget.lineEdit().customContextMenuRequested.connect(self._show_manual_channel_menu)
+            if manual:
+                widget.setPlaceholderText('')
+                widget.set_options(items, values.get(key), manual=True)
+                continue
+            if key in assigned:
+                widget.set_options((), None, allow_empty=True)
+                with QSignalBlocker(widget):
+                    widget.setPlaceholderText(f'已分配 {len(self.channel_assignments)} 台')
+                    widget.setCurrentIndex(-1)
+                continue
+            widget.setPlaceholderText('')
             outside = values.get(key) and values[key] not in items
             if outside and (key in ('channel', 'peer_channel') or not self.query_id):
                 # Keep a now-incompatible selection visible until the operator corrects it.
                 items = (values[key], *items)
                 if not self.query_id and (dual or not key.startswith('peer_')):
                     unavailable.append(values[key])
-            self.inputs[key].set_options(items, values.get(key))
+            widget.set_options(items, values.get(key), allow_empty=key == 'channel')
         # Switching to dual mode can remove the previously selected authentication
         # from the common choices. Never convert its cached key to a password-only write.
         if values.get('security_mode') and not self.text('security_mode'):
@@ -184,10 +358,20 @@ class DutWifiPanel(OptionalDutPanel):
         previous = self._conflict
         actual = {key: self.text(key) for key in options}
         actual.update(band=self.band, ssid_index=self.text('ssid_index'), dual_band_enabled=dual)
-        self._conflict = (editor_wifi_conflict(self._shared, actual, six_ghz=not self.peer_band)
+        self._conflict = (editor_wifi_conflict(self._shared, actual, six_ghz=not self.peer_band, assigned_channels=assigned)
                           if self._shared else '')
         if unavailable:
             self._conflict = f"保留的选项 {'、'.join(unavailable)} 超出手填范围，请改选、清空该项或重新查询"
+        if not self._conflict:
+            for row in self.channel_assignments:
+                number = row['channel_id']
+                profile = self._target_channels.get(str(number), {}).get('profile')
+                if profile:
+                    requested = dict(actual, **{key: row[key] for key in assigned})
+                    issue = editor_wifi_conflict(profile, requested, six_ghz=not self.peer_band)
+                    if issue:
+                        self._conflict = f'{dut_label(number)} · {issue}'
+                        break
         if self._conflict:
             self.feedback.setText(self._conflict, state='error')
         elif previous:
@@ -198,17 +382,22 @@ class DutWifiPanel(OptionalDutPanel):
 
     def settings(self):
         values = dict(band=self.band, ssid_index=self.text('ssid_index'))
+        assigned = self._assigned_channel_fields()
         for key in ('ssid', 'password', 'security_mode', 'transmit_power', 'max_associations',
                     *_SWITCHES, *_RADIO_FIELDS):
-            if key not in self.inputs:
+            if key not in self.inputs or key in assigned:
                 continue
             if key == 'password' and self.text('security_mode') in ('None', 'OWE'):
                 continue
             value = field_value(self.inputs[key])
             if value is not None:
-                values[key] = value.strip() if key == 'max_associations' else value
+                normalize = key == 'max_associations' or (not self.peer_band and key in _MANUAL_6G_FIELDS)
+                values[key] = value.strip() if normalize else value
+                if not self.peer_band and key == 'channel':
+                    values[key] = values[key].lower()
         if values.get('dual_band_enabled'):
-            peer = {key: self.text('peer_' + key) for key in _RADIO_FIELDS if self.text('peer_' + key)}
+            peer = {key: self.text('peer_' + key) for key in _RADIO_FIELDS
+                    if 'peer_' + key not in assigned and self.text('peer_' + key)}
             if 'transmit_power' in values:
                 peer['transmit_power'] = values['transmit_power']
             if peer:
@@ -222,7 +411,7 @@ class DutWifiPanel(OptionalDutPanel):
         for key, widget in self.inputs.items():
             if key in ('ssid_index', 'ssid_increment_segment'):
                 continue
-            widget.setEnabled(bool(self.peer_band or self.query_id))
+            widget.setEnabled(True)
             if key == 'ssid_increment' and keep_action:
                 continue
             if not isinstance(widget, OptionalChoice) or widget.switch:
@@ -232,12 +421,14 @@ class DutWifiPanel(OptionalDutPanel):
         self._reset_increment_segment()
 
     def clear_page(self):
+        self.channel_assignments = ()
         self._load_values({})
         self._edited.clear()
         self.input_changed.emit()
 
     def invalidate_query(self, *, keep_slots=False):
         self.query_id = ''
+        self._target_channels = {}
         self._shared = {key: self._shared[key] for key in ('ssid_slots', 'dual_ssid_slots')
                         if keep_slots and self._shared.get(key)}
         self.clear_page()
@@ -245,6 +436,7 @@ class DutWifiPanel(OptionalDutPanel):
 
     def invalidate_from_peer(self):
         """Drop stale query values while keeping independently typed settings."""
+        self._target_channels = {}
         if not self.query_id:
             self._shared = {}
             self._set_slots(None)
@@ -269,11 +461,12 @@ class DutWifiPanel(OptionalDutPanel):
         self.last_query_id = query['query_id']
         if not query['all_succeeded'] or query['settings'] is None:
             self.invalidate_query()
-            message = '查询未全部成功，已清空本页配置。' + ('可手动填写。' if self.peer_band else '请重新查询。')
+            message = '查询未全部成功，已清空本页配置。可手动填写。'
             self.feedback.setText(message, state='error')
             return
         self.query_id = self.last_query_id
         self._shared = query['choices']
+        self._target_channels = query.get('target_channels', {})
         self._edited.clear()
         self._load_values(query['settings'], keep_action=True)
         if not self._conflict:

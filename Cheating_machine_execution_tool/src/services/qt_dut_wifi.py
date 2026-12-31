@@ -3,14 +3,15 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 import uuid
 
-from src.models.ai_session_scope import dut_labels
+from src.models.ai_session_scope import dut_label, dut_labels
 from src.models.capabilities import CapabilityError
 from src.models.dut_config_models import DUT_WIFI_BANDS, DutWifiSettings, DutWifiRadioSettings, DutAdvancedConfigRequest
 from src.models.dut_wifi_6g import (validate_6g_target, validate_wifi_radio, validate_wifi_security,
                                   validate_wifi_target)
 from src.models.dut_wifi_form import (editor_common_choices, editor_wifi_choices, editor_wifi_conflict,
                                       wifi_choice_options, wifi_editor_defaults)
-from src.services.dut_advanced_config_service import build_dut_wifi_settings_sequence, validate_dut_advanced_request
+from src.services.dut_advanced_config_service import (build_dut_wifi_settings_sequence, merge_wifi_channel_assignments,
+    validate_dut_advanced_request, WIFI_CHANNEL_WRITE_FIELDS)
 
 
 _WIFI_FIELDS = {
@@ -45,7 +46,7 @@ def _shared_form(statuses):
     return values
 
 
-def wifi_editor_settings(raw, band, index, *, allow_hidden_peer=False):
+def wifi_editor_settings(raw, band, index, *, allow_hidden_peer=False, allow_empty=False):
     """Freeze only explicit settings. Older GUI clients also submit the hidden radio."""
     raw = {key: value for key, value in raw.items() if _filled(value)}
     if raw.pop('band', band) != band or raw.pop('ssid_index', index) != index:
@@ -75,9 +76,24 @@ def wifi_editor_settings(raw, band, index, *, allow_hidden_peer=False):
             raise CapabilityError('invalid_parameters', '两个频段必须使用相同的公共发射功率')
         fields.update('peer_' + key for key in other)
         peer = DutWifiRadioSettings(band=peer_band, transmit_power=power, **other)
-    if not fields:
+    if not fields and not allow_empty:
         raise CapabilityError('invalid_parameters', '请至少填写一项需要下发的配置')
     return DutWifiSettings(band=band, ssid_index=index, peer_radio=peer, **raw), frozenset(fields)
+
+
+def wifi_write_sequence(arguments, feature, index, *, allow_hidden_peer=False):
+    assignments = arguments.get('channel_assignments')
+    settings, fields = wifi_editor_settings(arguments.get('settings', {}), DUT_WIFI_BANDS[feature], index,
+        allow_hidden_peer=allow_hidden_peer, allow_empty=assignments is not None)
+    try:
+        sequence = build_dut_wifi_settings_sequence(settings, len(arguments['channel_ids']),
+            increment_enabled=arguments.get('increment_ssid', False),
+            increment_segment=arguments.get('ssid_increment_segment'))
+    except ValueError as error:
+        raise CapabilityError('invalid_parameters', str(error)) from None
+    if assignments is not None:
+        sequence, fields = merge_wifi_channel_assignments(sequence, fields, arguments['channel_ids'], assignments)
+    return settings, sequence, fields
 
 
 def _check_choices(settings, fields, cache):
@@ -181,6 +197,29 @@ def _preview_changes(advanced, ids, statuses):
     return '\n'.join(lines)
 
 
+def _target_channels(cache):
+    """Project only the current and eligible channels, keyed by DUT identity."""
+    targets = {}
+    for number, status in zip(cache['ids'], cache['statuses']):
+        profile = editor_common_choices((status,))
+        peer = status.peer_radio
+        for prefix, radio in (('', status), ('peer_', peer)):
+            if radio is None:
+                continue
+            info = radio.wifi_6g_info if radio.band == '6G' else radio.wifi_info
+            if not radio.supported_channels and not (info and info.bandwidth_channels):
+                profile[prefix + 'channel'] = (radio.channel,) if radio.channel else ()
+        candidates = editor_wifi_choices(profile, False, status.operating_mode, '',
+            six_ghz=status.band == '6G', width=status.channel_bandwidth)['channel']
+        validate = validate_6g_target if status.band == '6G' else validate_wifi_target
+        choices = tuple(channel for channel in candidates if not validate(
+            replace(status, channel=channel, dual_band_enabled=False, peer_radio=None), status,
+            WIFI_CHANNEL_WRITE_FIELDS))
+        targets[number] = dict(current=status.channel, peer_current=peer.channel if peer else '',
+                               choices=choices, profile=profile)
+    return targets
+
+
 class QtDutWifi:
     FEATURES = tuple(DUT_WIFI_BANDS)
     ACTIONS = tuple(f + suffix for f in FEATURES for suffix in ('_query', '_configure'))
@@ -196,42 +235,54 @@ class QtDutWifi:
         if ssid_index not in tuple(str(n) for n in range(1, 9)):
             raise CapabilityError('invalid_parameters', 'SSID索引必须为1–8')
         if action.endswith('_query'):
+            if 'channel_assignments' in arguments:
+                raise CapabilityError('invalid_parameters', '查询不能包含信道分配')
             return dict(settings=None, feature=feature, ssid_index=ssid_index, increment=False, advanced=())
-        if 'settings' not in arguments or 'increment_ssid' not in arguments:
-            raise CapabilityError('invalid_parameters', '必须明确WiFi参数和SSID递增选择')
-        settings, fields = wifi_editor_settings(arguments['settings'], DUT_WIFI_BANDS[feature], ssid_index,
-                                                allow_hidden_peer=True)
         cache = self.queries.get(feature)
         compatible = self._compatible(cache, arguments, requests, ssid_index)
         if arguments.get('query_id') and (not compatible or arguments['query_id'] != cache['query_id']):
             raise CapabilityError('query_expired', 'WiFi查询目标/凭据/索引/版本已变化，请重新查询')
-        if feature == 'wifi_6g' and (not arguments.get('query_id') or not compatible):
-            raise CapabilityError('query_required', '请先查询全部所选样机的 6G WiFi 当前状态')
         # The editor sends an explicit empty ticket after invalidating a selection.
         # Older GUI clients which omit the key still inherit a compatible cache.
         use_query = compatible and cache['all_succeeded'] and arguments.get('query_id') != ''
-        if use_query:
-            options = _check_choices(settings, fields, cache)
-        elif arguments.get('query_id'):
+        if arguments.get('query_id') and not use_query:
             raise CapabilityError('query_required', '不能使用失败的查询结果，请重新查询或清空后手动填写')
-        else:
-            options = wifi_choice_options(wifi_editor_defaults(feature))
-        settings = self._with_choices(settings, options)
-        try:
-            sequence = build_dut_wifi_settings_sequence(
-                settings, len(requests), increment_enabled=arguments['increment_ssid'],
-                increment_segment=arguments.get('ssid_increment_segment'))
-        except ValueError as error:
-            raise CapabilityError('invalid_parameters', str(error)) from None
-        advanced = tuple(DutAdvancedConfigRequest(**asdict(r), feature=feature, settings=s, write_fields=fields)
-                         for r, s in zip(requests, sequence))
-        errors = dict.fromkeys(e for r in advanced for e in validate_dut_advanced_request(r))
-        if errors:
-            raise CapabilityError('invalid_parameters', '；'.join(errors))
+        batch = 'channel_assignments' in arguments
+        if not batch and ('settings' not in arguments or 'increment_ssid' not in arguments):
+            raise CapabilityError('invalid_parameters', '必须明确WiFi参数和SSID递增选择')
+        settings, sequence, fields = wifi_write_sequence(arguments, feature, ssid_index, allow_hidden_peer=True)
+        assigned_peer = batch and 'peer_channel' in arguments['channel_assignments'][0]
+        ids = arguments['channel_ids']
+        statuses = cache['statuses'] if use_query else ()
+        targets = cache['target_channels'] if use_query else {}
+        options = wifi_choice_options(wifi_editor_defaults(feature))
+        if use_query and not batch:
+            options = _check_choices(settings, fields, cache)
+        if batch and not use_query:
+            options['channel'] = ()
+            if assigned_peer:
+                options['peer_channel'] = ()
+        advanced = []
+        for index, (number, request, expected) in enumerate(zip(ids, requests, sequence)):
+            try:
+                choices = (_check_choices(expected, fields, dict(choices=targets[number]['profile'],
+                            statuses=(statuses[index],))) if use_query and batch else options)
+                write = DutAdvancedConfigRequest(**asdict(request), feature=feature,
+                    settings=self._with_choices(expected, choices), write_fields=fields)
+                errors = validate_dut_advanced_request(write)
+                if errors:
+                    raise CapabilityError('invalid_parameters', '；'.join(errors))
+            except CapabilityError as error:
+                if not batch:
+                    raise
+                raise CapabilityError(error.code, f'{dut_label(number)} · {error}') from None
+            advanced.append(write)
+        increment = arguments.get('increment_ssid', False)
         return dict(settings=settings, feature=feature, ssid_index=ssid_index,
-                    increment=arguments['increment_ssid'], advanced=advanced,
-                    changes=_preview_changes(advanced, arguments['channel_ids'], cache['statuses'] if use_query else ()),
-                    source_query_id=cache['query_id'] if compatible else '')
+                    increment=increment, advanced=tuple(advanced), channel_batch=batch, channel_originals=targets,
+                    assigned_peer=assigned_peer,
+                    shared_settle=(batch or increment) and len(advanced) > 1,
+                    changes=_preview_changes(advanced, ids, statuses), source_query_id=cache['query_id'] if compatible else '')
 
     @staticmethod
     def _with_choices(settings, options):
@@ -268,9 +319,11 @@ class QtDutWifi:
         common = _shared_form(statuses) if succeeded else None
         choices = editor_common_choices(statuses) if succeeded else {}
         with self.owner.lock:
-            self.queries[feature] = dict(query_id=uuid.uuid4().hex, ids=ids, binding=binding,
+            cache = dict(query_id=uuid.uuid4().hex, ids=ids, binding=binding,
                 credentials=(requests[0].username, requests[0].password), ssid_index=ssid_index, settings=common,
                 statuses=statuses, all_succeeded=succeeded, choices=choices)
+            cache['target_channels'] = _target_channels(cache)
+            self.queries[feature] = cache
         if not succeeded:
             return 'WiFi 查询未全部成功，未加载表单'
         return 'WiFi 已逐项回填所有目标一致的参数并更新共同选项'
@@ -278,13 +331,14 @@ class QtDutWifi:
     def snapshot(self):
         with self.owner.lock:
             return {feature: dict(query_id=q['query_id'], channel_ids=list(q['ids']), ssid_index=q['ssid_index'],
-                settings=deepcopy(q['settings']), all_succeeded=q['all_succeeded'], choices=dict(q['choices']))
+                settings=deepcopy(q['settings']), all_succeeded=q['all_succeeded'], choices=dict(q['choices']),
+                target_channels={str(number): deepcopy(row) for number, row in q['target_channels'].items()})
                 for feature, q in self.queries.items()}
 
     @staticmethod
     def recorded(options):
         return dict(wifi=dict(feature=options['feature'], ssid_index=options['ssid_index'],
-            increment_ssid=options['increment'], shared_settle=options['increment'] and len(options['advanced']) > 1,
+            increment_ssid=options['increment'], shared_settle=options.get('shared_settle', False),
             targets=[dict(channel=r.channel, settings=_project(r.settings, r.write_fields)) for r in options['advanced']]))
 
     @staticmethod
@@ -299,6 +353,10 @@ class QtDutWifi:
         peer = values.pop('peer_radio', None)
         if options['increment']:
             values.pop('ssid')
+        if options.get('channel_batch'):
+            values.pop('channel')
+            if options.get('assigned_peer'):
+                peer.pop('channel')
         entries = []
         for key, value in values.items():
             if isinstance(value, bool):
@@ -308,11 +366,11 @@ class QtDutWifi:
             entries.append('WiFi 密码已填写')
         if entries:
             text += '\n' + '，'.join(entries)
-        if peer:
+        if peer and len(peer) > 1:
             text += '\n' + peer.pop('band') + ' ' + '，'.join(f'{_WIFI_FIELDS[k]}={v}' for k, v in peer.items())
         if options.get('changes'):
             text += '\n' + options['changes']
-        if options['increment'] and len(options['advanced']) > 1:
+        if options['shared_settle']:
             text += '\n按原流程全部下发后统一稳定等待60秒，再按原批量机制回读校验。'
         else:
             text += '\n按原单台配置/稳定等待60秒/回读流程执行。'

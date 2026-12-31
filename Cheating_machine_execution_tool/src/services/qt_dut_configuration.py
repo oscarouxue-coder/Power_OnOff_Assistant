@@ -21,10 +21,12 @@ from src.services.dut_status_query_service import run_dut_status_query_batch
 from src.services.capability_jobs import TERMINAL
 from src.services.capability_device_services import settings_schema
 from src.services.dut_wan_query_service import run_dut_wan_query_batch, common_wan_connection_names, common_wan_connection_details
-from src.services.dut_advanced_config_service import run_dut_advanced_config_batch, validate_dut_advanced_request
+from src.services.dut_advanced_config_service import (run_dut_advanced_config_batch, validate_dut_advanced_request,
+    wifi_channel_result, wifi_channel_result_message, WIFI_CHANNEL_ASSIGNMENTS_SCHEMA)
 
 
 from src.services.qt_dut_voice_tr069 import ACTION_LABELS, MODELS, QtDutVoiceTr069
+from src.services.dut_voice_batch import VOICE_BATCH_SCHEMA
 
 
 class QtDutConfiguration:
@@ -62,6 +64,8 @@ class QtDutConfiguration:
                 line_index=dict(type='string', maxLength=50),
                 query_id=dict(type='string', maxLength=32), increment_ssid=dict(type='boolean'),
                 ssid_increment_segment=dict(type='integer', minimum=1),
+                channel_assignments=WIFI_CHANNEL_ASSIGNMENTS_SCHEMA,
+                voice_batch=VOICE_BATCH_SCHEMA,
                 ssid_index=dict(type='string', enum=[str(n) for n in range(1,9)])), tuple(preview)), 'read'),
             ('execute', self.execute, object_schema(dict(base, confirmation=token), ('token', 'confirmation')), 'dangerous'),
             ('cancel', self.cancel, object_schema(base, ('token',)), 'read'),
@@ -138,6 +142,10 @@ class QtDutConfiguration:
     def preview(self, arguments, authority):
         self._check(arguments)
         self.pending = None
+        if 'channel_assignments' in arguments and arguments['action'] not in self.wifi.ACTIONS:
+            raise CapabilityError('invalid_parameters', '只有 WiFi 配置支持逐台分配信道')
+        if 'voice_batch' in arguments and arguments['action'] != 'voice_configure':
+            raise CapabilityError('invalid_parameters', '只有语音配置支持逐台分配语音账号')
         self.execution._prepare_guard()
         self.credentials = {key: arguments[key] for key in ('username', 'password', 'parallel_count')}
         targets = {int(c['section'].rsplit('_', 1)[1]): c for c in self._targets()}
@@ -186,9 +194,12 @@ class QtDutConfiguration:
         feature_options = wifi_options or voice_tr069_options
         if feature_options:
             settings = feature_options['settings']
-        self.pending = (confirmation, self.execution._binding(), time.monotonic(),
+        binding = self.execution._binding()
+        resources = self.execution.preview_channel_resources('dut.editor.execute', arguments['channel_ids'], binding)
+        self.pending = (confirmation, binding, time.monotonic(),
             tuple(arguments['channel_ids']), tuple(requests), arguments['action'], arguments['parallel_count'],
-            dict(settings=settings, query_id=arguments.get('query_id', ''), **{k:v for k,v in feature_options.items() if k!='settings'}))
+            dict(settings=settings, query_id=arguments.get('query_id', ''), resources=resources,
+                 **{k:v for k,v in feature_options.items() if k!='settings'}))
         title = self._title(arguments['action'])
         summary = self.execution.context.identity.name + '\n' + title + '；并行数 ' + str(arguments['parallel_count']) + '\n'
         ubus = arguments['action'].startswith(('wan_', 'wifi_', 'voice_', 'tr069_'))
@@ -198,8 +209,17 @@ class QtDutConfiguration:
                     f'{r.bind_ip} → {r.device_host}:{r.ubus_port if ubus else 23}')
             if wifi_options.get('increment'):
                 line += f' / SSID={wifi_options["advanced"][index].settings.ssid}'
+            if wifi_options.get('channel_batch'):
+                write = wifi_options['advanced'][index]
+                original = wifi_options['channel_originals'].get(number, {})
+                line += f' / 信道 {original.get("current") or "原值未知"} → {write.settings.channel}'
+                if 'peer_channel' in write.write_fields:
+                    peer = write.settings.peer_radio
+                    line += f' / {peer.band} 信道 {original.get("peer_current") or "原值未知"} → {peer.channel}'
             target_lines.append(line)
-        summary += '\n'.join(target_lines)
+        voice_rows = voice_tr069_options.get('voice_rows', ())
+        if not voice_rows:
+            summary += '\n'.join(target_lines)
         if isinstance(settings, DutWanSettings):
             operation_name = {'add':'新增', 'modify':'修改', 'delete':'删除'}[settings.operation]
             summary += (f'\nWAN操作={operation_name}，连接={settings.connection_index or "新增"}，'
@@ -214,7 +234,11 @@ class QtDutConfiguration:
         summary += ('\n将按原流程准备本机网卡并修改DUT配置，可能中断业务，是否继续？'
             if arguments['action'] == 'enable' or arguments['action'].endswith('_configure') else '\n仅查询DUT状态；原服务仍会准备本机网卡/IP，是否继续？')
         self.execution._log('[Qt DUT] 已准备本机确认：' + title + '；目标数=' + str(len(requests)))
-        return dict(confirmation=confirmation, summary=summary)
+        preview = dict(confirmation=confirmation, summary=summary)
+        if voice_rows:
+            preview['voice_rows'] = [dict(row, vlan=request.vlan, source=request.bind_ip,
+                host=f'{request.device_host}:{request.ubus_port}') for row, request in zip(voice_rows, requests)]
+        return preview
 
     def execute(self, arguments, authority):
         self._check(arguments)
@@ -225,7 +249,8 @@ class QtDutConfiguration:
         self.execution._prepare_guard()
         if self.execution._binding() != binding:
             raise CapabilityError('configuration_changed', '确认后项目配置发生变化，未执行')
-        self.execution._verify_nics(ids, binding)
+        if self.execution.preview_channel_resources('dut.editor.execute', ids, binding) != options['resources']:
+            raise CapabilityError('configuration_changed', '确认后 DUT 网卡或源 IP 已变化，请重新预检')
         if action == 'wan_configure' and options['settings'].operation in ('modify', 'delete'):
             self._check_wan_query(dict(channel_ids=list(ids), username=requests[0].username,
                 password=requests[0].password, query_id=options['query_id'], settings=asdict(options['settings'])), requests)
@@ -241,7 +266,8 @@ class QtDutConfiguration:
         feature_secret = getattr(options['settings'], 'pppoe_password', '') or getattr(options['settings'], 'password', '')
         secrets = tuple(r.password for r in requests if r.password) + ((feature_secret,) if feature_secret else ())
         if voice_tr069 and options['settings'] is not None:
-            secrets += self.voice_tr069.secrets(options['settings'], options['feature'])
+            secrets += tuple(secret for target in options['advanced']
+                             for secret in self.voice_tr069.secrets(target.settings, options['feature']))
 
         def clean(value):
             if voice_tr069 and options['feature'] == 'tr069':
@@ -258,6 +284,17 @@ class QtDutConfiguration:
                 row = dict(number=index, ok=value.ok, stage=value.stage, message=clean(value.message),
                     state='success' if value.ok else 'stopped' if value.stage == 'stopped' else 'failed',
                     source=value.request.bind_ip, host=value.request.device_host, vlan=value.request.vlan)
+                if options.get('channel_batch'):
+                    row.update(wifi_channel_result(value))
+                    row['message'] = wifi_channel_result_message(row['message'], row)
+                if options.get('voice_batch'):
+                    expected = next(item for item in options['voice_rows'] if item['number'] == index)
+                    row['voice_account'] = {key: clean(text) if isinstance(text, str) else text
+                                            for key, text in expected.items()}
+                    row['voice_readback'] = {key: clean(text)
+                        for key, text in (value.details or {}).get('actual', {}).items()}
+                    if value.stage in ('voice_unverified', 'voice_mismatch'):
+                        row['state'] = 'unknown'
                 settings = getattr(value, 'settings', None)
                 if settings is not None:
                     row['settings'] = (self.voice_tr069.public_settings(settings, options['feature'])
@@ -272,7 +309,8 @@ class QtDutConfiguration:
                     if self.rows.get(index) == row:
                         return
                     self.rows[index] = row
-                context.event('dut_item', clean(value.request.channel + '：' + value.message))
+                context.event('dut_item', f'{dut_label(index)}：{row["message"]}' if options.get('channel_batch')
+                              else clean(value.request.channel + '：' + value.message))
             kwargs = dict(max_workers=parallel, stop_event=context.stop.event,
                 on_output=lambda line: context.event('dut', clean(line)), on_item_complete=completed)
             context.event('dut', '调用原业务服务：' + self._title(action), dispatched=True)
@@ -290,13 +328,26 @@ class QtDutConfiguration:
                             for number, target in zip(ids, options['advanced']):
                                 context.event('dut', clean(f'SSID递增 {dut_label(number)} / {target.vlan} → SSID={target.settings.ssid}'),
                                               channel=number)
+                        if options.get('channel_batch'):
+                            for number, target in zip(ids, options['advanced']):
+                                text = f'{target.settings.band} 信道 {target.settings.channel}'
+                                if 'peer_channel' in target.write_fields:
+                                    peer = target.settings.peer_radio
+                                    text += f' · {peer.band} 信道 {peer.channel}'
+                                context.event('dut', f'信道分配 {dut_label(number)} / {target.vlan} → {text}', channel=number)
                         values = run_dut_advanced_config_batch(options['advanced'],
-                            shared_wifi_settle=options['increment'] and len(requests)>1, **kwargs)
+                            shared_wifi_settle=options['shared_settle'], **kwargs)
                 elif voice_tr069:
                     if action.endswith('_query'):
                         index = {'line_index': options['line_index']} if options['feature'] == 'voice' else {}
                         values = run_dut_status_query_batch(requests, options['feature'], **index, **kwargs)
                     else:
+                        for row in options.get('voice_rows', ()):
+                            name = row['display_name'] or '保留原值'
+                            account = row['auth_username'] or '保留原值'
+                            context.event('dut', clean(f"语音分配 {dut_label(row['number'])} / 线路 {row['line_index']}"
+                                f" · 显示名称 {name} · 认证账号 {account} · {row['password_action']}"),
+                                channel=row['number'])
                         values = run_dut_advanced_config_batch(options['advanced'], **kwargs)
                 else:
                     values = (run_dut_telnet_enable_batch(requests, **kwargs) if action == 'enable' else

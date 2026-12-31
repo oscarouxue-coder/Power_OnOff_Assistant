@@ -4,7 +4,6 @@ import configparser
 import hashlib
 import json
 import os
-import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -13,7 +12,8 @@ import threading
 import uuid
 
 from src.core.host_resource_lock import HostResourceBusy, HostResourceLock
-from src.models.project import FORMAT_VERSION, PROJECT_FILE, ProjectContext, ProjectIdentity, wizard_project_destination
+from src.models.project import (DATA_DIRECTORY, FORMAT_VERSION, MANAGED_DIRECTORIES, PROJECT_FILE,
+                                ProjectContext, ProjectIdentity, read_project_identity, wizard_project_destination)
 from src.models.project_review import ReviewTarget
 
 
@@ -123,7 +123,7 @@ class ProjectStore:
                 raise ValueError("导入项目时不能覆盖其原有档案")
             return self._create_typed(root, name, profile)
         root.mkdir(parents=True, exist_ok=True)
-        context = ProjectContext(root, ProjectIdentity(str(uuid.uuid4()), name, ""), self.source_root)
+        context = ProjectContext(root, ProjectIdentity(str(uuid.uuid4()), name, "", FORMAT_VERSION), self.source_root)
         context.config_dir.mkdir(parents=True)
         try:
             if import_directory is not None:
@@ -190,7 +190,7 @@ class ProjectStore:
                 # The profile validator describes fields and rules without echoing their values.
                 raise WizardCreateError(f'项目档案校验失败：{error}。请返回上一步修改后再创建') from error
             raise
-        identity = ProjectIdentity(str(uuid.uuid4()), name, "")
+        identity = ProjectIdentity(str(uuid.uuid4()), name, "", FORMAT_VERSION)
         if not new_destination:
             root.parent.mkdir(parents=True, exist_ok=True)
         self.emit("[项目管理] 正在创建项目：" + name)
@@ -288,7 +288,7 @@ class ProjectStore:
         # identity last, so open() can see only a complete configuration.
         moved = []
         try:
-            for name in ('draft', 'revisions', 'history', PROJECT_FILE):
+            for name in (DATA_DIRECTORY, PROJECT_FILE):
                 (stage / name).rename(root / name)
                 moved.append(name)
         except BaseException:
@@ -319,13 +319,13 @@ class ProjectStore:
 
     @staticmethod
     def _import_assets(context, source_config):
-        from src.models.project import project_root_for
+        from src.models.project import project_asset_path, project_root_for
         path = context.config_dir / 'sample_upgrade_settings.ini'
         if not path.exists():
             return
-        origin = project_root_for(source_config / 'sample_upgrade_settings.ini')
-        if origin is None:
-            origin = source_config.parent.parent if source_config.parent.name.lower() == 'auto_power_on_off_tool' else source_config.parent
+        source_settings = source_config / 'sample_upgrade_settings.ini'
+        origin = project_root_for(source_settings)
+        fallback = source_config.parent.parent if source_config.parent.name.lower() == 'auto_power_on_off_tool' else source_config.parent
         parser = configparser.RawConfigParser()
         parser.optionxform = str
         parser.read(path, encoding='utf-8-sig')
@@ -335,9 +335,7 @@ class ProjectStore:
                 raw = parser.get(section, field, fallback='').strip()
                 if not raw:
                     continue
-                source = Path(raw)
-                if not source.is_absolute():
-                    source = origin / source
+                source = Path(project_asset_path(source_settings, raw)) if origin is not None else fallback / raw
                 if field == 'parameter_table_path' and source.is_file():
                     digest = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
                     target = context.root / 'inputs' / (digest + '_' + source.name)
@@ -354,7 +352,8 @@ class ProjectStore:
 
     @staticmethod
     def _validate_paths(context):
-        paths = [context.root / name for name in ('draft', 'revisions', 'history', 'runs', 'ui', 'inputs', 'logs', 'backups')]
+        paths = [context.data_root, *(context.data_root / name for name in MANAGED_DIRECTORIES),
+                 *(context.root / name for name in ('inputs', 'logs', 'backups'))]
         paths.extend((context.config_dir, context.saved_root / 'Auto_power_on_off_tool/config'))
         for expected in paths:
             if expected.resolve() != expected:
@@ -368,17 +367,9 @@ class ProjectStore:
         import_state = root / 'import_state.json'
         if import_state.exists() and json.loads(import_state.read_text(encoding='utf-8')).get('state') != 'complete':
             raise ValueError('该目录导入未完成；原始备份保留，请先核对导入失败记录')
-        value = json.loads((root / PROJECT_FILE).read_text(encoding="utf-8"))
-        if type(value.get('format_version')) is not int or value.get("format_version") != FORMAT_VERSION:
-            raise ValueError("项目格式版本不受支持，请使用匹配版本的程序")
-        identity = ProjectIdentity(**{key: value[key] for key in ("project_id", "name", "revision", "format_version")})
-        if not isinstance(identity.name, str) or not identity.name.strip():
-            raise ValueError("项目清单名称须为非空文本")
-        uuid.UUID(identity.project_id)
+        identity = read_project_identity(root)
         if expected_project_id is not None and identity.project_id != expected_project_id:
             raise ValueError("该目录的项目身份已变化")
-        if not re.fullmatch(r'[0-9a-f]{32}', identity.revision):
-            raise ValueError("项目配置版本无效")
         context = ProjectContext(root, identity, self.source_root)
         self._validate_paths(context)
         return context
@@ -393,9 +384,9 @@ class ProjectStore:
                     raise ValueError("该项目身份已从另一目录打开，请使用复制项目创建独立身份")
                 return existing
             lease = HostResourceLock(["project:" + identity.project_id], reentrant=False).acquire()
-            context = ProjectContext(root, identity, self.source_root)
             try:
-                self._validate_paths(context)
+                context = self.read_saved_context(root, expected_project_id=identity.project_id)
+                identity = context.identity
                 if not (context.saved_root / "Auto_power_on_off_tool/config").is_dir():
                     raise ValueError("项目已保存配置缺失，未使用其它项目配置代替")
                 if not context.config_dir.is_dir():
@@ -440,7 +431,7 @@ class ProjectStore:
             if on_disk["project_id"] != context.identity.project_id or on_disk["revision"] != context.identity.revision:
                 raise ValueError("项目已被其它操作修改，请重新打开后核对；当前草稿保留")
         revision = uuid.uuid4().hex
-        target = context.root / "revisions" / revision / "Auto_power_on_off_tool/config"
+        target = context.revisions / revision / "Auto_power_on_off_tool/config"
         self._copy_config(context.config_dir, target)
         identity = replace(context.identity, revision=revision)
         atomic_json(path, asdict(identity))
@@ -482,7 +473,7 @@ class ProjectStore:
         """New task data directory; immutable saved config, isolated legacy output paths."""
         self._validate_paths(context)
         run_id = uuid.uuid4().hex
-        root = context.root / "runs" / run_id
+        root = context.runs / run_id
         self._copy_config(context.saved_root / "Auto_power_on_off_tool/config",
                           root / "Auto_power_on_off_tool/config")
         atomic_json(root / "run.json", dict(project_id=context.identity.project_id, run_id=run_id,

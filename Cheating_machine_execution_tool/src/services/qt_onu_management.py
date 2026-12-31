@@ -18,6 +18,7 @@ class DeleteConfirmation:
     request: 'OnuQueryConfirmation'
     scope: dict
     candidates: tuple[RegisteredOnu, ...]
+    resources: tuple
 
 
 class QtOnuManagement:
@@ -62,7 +63,8 @@ class QtOnuManagement:
         if error:
             raise CapabilityError('invalid_delete_selection', error)
         token = uuid.uuid4().hex
-        self.pending = DeleteConfirmation(token, job, request, scope, tuple(candidates))
+        self.pending = DeleteConfirmation(token, job, request, scope, tuple(candidates),
+                                          self.query.preview_resources('delete', (scope,)))
         summary = f"{self.execution.context.identity.name}\n{family} · {scope['host']} · {scope['target']}\n源 IP {scope['source_ip']}"
         return dict(confirmation=token, summary=summary, targets=[candidate.display_text for candidate in candidates])
 
@@ -78,6 +80,8 @@ class QtOnuManagement:
         operator = replace(authority, principal=authority.principal + ':onu:' + pending.token,
                            operation_id=pending.token)
         scope = pending.scope
+        if self.query.preview_resources('delete', (scope,)) != pending.resources:
+            raise CapabilityError('olt_configuration_changed', 'OLT 删除操作的出口已变化，请重新确认')
         resources = ['device-business', 'olt:' + scope['host'], 'pon:' + scope['host'] + ':' + scope['target']]
 
         def recheck():

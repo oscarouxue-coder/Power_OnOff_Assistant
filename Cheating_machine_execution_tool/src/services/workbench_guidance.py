@@ -42,8 +42,6 @@ def start_reason(project):
         return '正在收尾，请等待资源释放'
     if project.overview_task_count:
         return '当前项目有活动任务，请查看任务历史'
-    if project.other_project_busy:
-        return '其他项目有活动任务，请核对资源占用和并行条件'
     return project.state_text + '，请核对项目配置和任务记录'
 
 

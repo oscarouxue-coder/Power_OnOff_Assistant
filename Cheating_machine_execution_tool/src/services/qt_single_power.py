@@ -10,7 +10,7 @@ from src.models.channel_resource_options import POWER_SERIAL_OPTIONS
 from line_check_assistant.config_store import ChannelConfig
 from src.models.power_channel_mapping import resolve_power_bindings
 from src.services.power_on_service import turn_off_selected_channels, turn_on_selected_channels, set_mapped_channels_power
-from src.services.workspace_resources import power_channel_keys, power_binding_keys, power_registration_enabled
+from src.services.line_check_resources import channel_resource_keys, power_resource_keys
 
 
 CAPABILITY = 'power.qt_single'
@@ -72,12 +72,20 @@ class QtSinglePower:
         targets = '、'.join(f'DUT{number:02d}' for number in selected.numbers)
         summary = f'项目：{self.execution.context.identity.name}\n通道：{targets}\n操作：{action}\n'
         if selected.power_bindings:
+            self.execution.check_peer_resources(self._physical_resources(self.execution._snapshot(), selected.numbers))
             verb = '开启' if target.action == 'up' else '关闭'
             summary += '程控电源：\n' + '\n'.join(f'DUT{b.project_channel:02d} → {b.port}/CH{b.physical_channel}' for b in selected.power_bindings)
             summary += f'\n仅{verb}所列通道，按所列顺序执行，相邻命令间隔 1 秒。'
         else:
             summary += '程控电源：未选择\n请手动重启上述样机。确认后只记录人工操作，无串口指令。'
         return selected, summary
+
+    def _physical_resources(self, snapshot, numbers):
+        execution = self.execution
+        channels = [ChannelConfig(**row) for row in snapshot['channels']
+                    if int(row['section'].rsplit('_', 1)[1]) in numbers]
+        return (*channel_resource_keys(execution.context, channels),
+                *power_resource_keys(execution.context, execution.workspace.resources, snapshot, numbers))
 
     def dispatch(self, confirmation, authority):
         self.approval = (confirmation, authority)
@@ -108,20 +116,12 @@ class QtSinglePower:
                 raise CapabilityError('configuration_changed', '准入前项目已关闭或配置已变化，未执行单次上/下电')
 
         resources = ['device-business', *(f'channel:{number}' for number in numbers)]
-        from src.services.line_check_resources import project_dut_keys
-        resources.extend(project_dut_keys(execution.context, numbers))
         adapters = {}
         if mappings:
             named = tuple(number for number in numbers if aliases.get(number))
             if named:
                 adapters = execution._verify_nics(named, target.binding)
-            resources.extend('adapter:' + aliases[number].casefold() for number in named)
-            configured = normalize_com_port(data['power_serial_port'])
-            if (execution.workspace.projects.power_resources is not None and configured == target.port
-                    and power_registration_enabled(execution.context.saved_root / 'Auto_power_on_off_tool/config')):
-                resources.extend(power_binding_keys(mappings))
-            else:
-                resources.extend('power:' + b.port for b in mappings)
+            resources.extend(self._physical_resources(data, numbers))
 
         def run(context):
             context.stop.checkpoint()

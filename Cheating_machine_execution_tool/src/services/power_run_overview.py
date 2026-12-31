@@ -412,7 +412,7 @@ class PowerRunOverview:
                 run_id = record.get('run_id', '')
                 if not isinstance(run_id, str) or not re.fullmatch(r'[0-9a-f]{32}', run_id):
                     return {}
-                root = context.root / 'runs' / run_id
+                root = context.runs / run_id
                 archive = root / 'Auto_power_on_off_tool/config'
                 if archive.resolve() != archive or record.get('_path') != root / 'run.json':
                     return {}

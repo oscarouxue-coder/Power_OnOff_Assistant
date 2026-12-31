@@ -21,19 +21,23 @@ class PretestCancelled(Exception):
     pass
 
 
-def prepare_pretest_draft(channels, order, telnet, *, command_checks=None, dut_channels=None) -> PretestRequest:
+def prepare_pretest_draft(channels, order, telnet, *, command_checks=None, dut_channels=None,
+                          property_channels=()) -> PretestRequest:
     """冻结候选通道和页面输入，仅校验所有通道共用的命令与登录设置。"""
     request = copy.deepcopy(PretestRequest(tuple(channels), order, telnet, command_checks, dut_channels or {}))
     if not request.channels:
         raise ValueError("请先在主界面勾选要执行预备测试的通道。")
-    if not request.command_count:
-        raise ValueError("当前测试项页没有有效命令。")
-    if not any(request.commands_for(channel) for channel in request.channels):
-        raise ValueError('本次选择没有适用的命令检测项')
+    has_commands = any(request.commands_for(channel) for channel in request.channels)
+    if not has_commands and not any(channel.section in property_channels for channel in request.channels):
+        if not request.command_count and not property_channels:
+            raise ValueError("当前测试项页没有有效命令或属性检测项。")
+        raise ValueError('本次选择没有适用的检测项')
+    if not has_commands:
+        return request
     for index, item in enumerate(request.order.items, 1):
         if not item.command.strip() or "\n" in item.command or "\r" in item.command:
             raise ValueError(f"第 {index} 条命令为空或包含换行，请修正后执行。")
-    if not 1 <= int(telnet.port) <= 65535 or int(telnet.timeout) <= 0:
+    if telnet is None or not 1 <= int(telnet.port) <= 65535 or int(telnet.timeout) <= 0:
         raise ValueError("Telnet 端口或超时无效。")
     if not all(str(value).strip() for value in (
         telnet.input_user_flag, telnet.input_password_flag, telnet.login_success_flag
@@ -42,11 +46,13 @@ def prepare_pretest_draft(channels, order, telnet, *, command_checks=None, dut_c
     return request
 
 
-def prepare_pretest_request(channels, order, telnet, *, command_checks=None, dut_channels=None) -> PretestRequest:
+def prepare_pretest_request(channels, order, telnet, *, command_checks=None, dut_channels=None,
+                            property_channels=()) -> PretestRequest:
     """冻结执行快照，在任何网络操作之前校验本次选中的全部通道。"""
-    request = prepare_pretest_draft(channels, order, telnet, command_checks=command_checks, dut_channels=dut_channels)
+    request = prepare_pretest_draft(channels, order, telnet, command_checks=command_checks, dut_channels=dut_channels,
+                                    property_channels=property_channels)
     for channel in request.channels:
-        if not request.commands_for(channel):
+        if channel.section not in property_channels and not request.commands_for(channel):
             continue
         if not channel.enabled or not channel.adapter_alias.strip():
             raise ValueError(f"{channel.section} 未启用或未配置网卡。")

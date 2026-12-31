@@ -26,6 +26,7 @@ from src.services.project_store import configuration_digest, atomic_json
 from src.services.project_profile_store import active_project_duts, read_project_profile
 from src.services.property_consistency_config import load_property_settings
 from src.services.property_consistency_history import PropertyHistory
+from src.services.property_consistency_run import baseline_scope, pretest_pairs
 from src.services.qt_editor_recovery import QtEditorRecovery
 from src.services.test_item_defaults import load_defaults, save_defaults
 from src.services.wifi_connection_service import validate_wifi_options
@@ -76,7 +77,7 @@ class QtConfigurationService:
             ('property_history', self.property_history, object_schema({'token': token,
                 'before': dict(type='integer', minimum=1), 'run': dict(type='string', maxLength=80),
                 'dut': dict(type='string', maxLength=80), 'item': dict(type='string', maxLength=80),
-                'include_overview': dict(type='boolean')}, ('token',)), 'read'),
+                'include_overview': dict(type='boolean'), 'checks_only': dict(type='boolean')}, ('token',)), 'read'),
             ('property_export', self.property_export, object_schema({'token': token,
                 'destination': dict(type='string', minLength=1, maxLength=1000)}, ('token', 'destination')), 'read'),
             ('save', self.save, object_schema({'token': token, 'revision': editor_revision,
@@ -172,6 +173,7 @@ class QtConfigurationService:
             history = self._property_store().page(include_overview=True)
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             history = dict(error='无法读取属性检测历史')
+        baselines = self._current_property_baselines()
         if before != self._revision():
             raise CapabilityError('configuration_changed', '读取期间配置已变化，请重新加载')
         recovered, warning = self.recovery.read(before) if recover else (None, '')
@@ -194,10 +196,27 @@ class QtConfigurationService:
         return ConfigurationDraft(self.context.identity.project_id, self.context.identity.name,
             self.token, before, values, tuple(name for name in FILES if not (config_dir / name).is_file()),
             recovered, warning, self.recovery.legacy_path.exists(), duts, error, history,
-            project_test_type=profile['test_type'] if profile else '', inactive_test_dut_ids=inactive_dut_ids)
+            project_test_type=profile['test_type'] if profile else '', inactive_test_dut_ids=inactive_dut_ids,
+            property_baselines=baselines)
 
     def _property_store(self):
         return PropertyHistory(self.context.identity.project_id, self.context.history)
+
+    def _current_property_baselines(self):
+        directory = self.context.saved_root / 'Auto_power_on_off_tool/config'
+        store = self._property_store()
+        try:
+            _, pairs = pretest_pairs(directory, current_rules=True)
+            rows = []
+            for target, item, channel in pairs:
+                scope = baseline_scope(store.project_id, target, item, channel)
+                capture = store.validated_capture(item['history_run'], target, item, scope)
+                value, when = capture if capture is not None else (None, None)
+                rows.append(dict(dut_id=target['dut_id'], dut=target['label'], item_id=item['id'],
+                                 label=item['label'], value=value, captured_at=when, available=capture is not None))
+        except (OSError, RuntimeError, ValueError, ConfigParserError, sqlite3.Error):
+            return dict(error='无法读取当前基准，请核对已保存的检测项和 DUT 通道配置')
+        return dict(rows=rows)
 
     def property_history(self, arguments, authority):
         self._guard(arguments['token'])
@@ -205,7 +224,8 @@ class QtConfigurationService:
         try:
             page = self._property_store().page(run=arguments.get('run', ''), dut=dut, item=item,
                 before=arguments.get('before'),
-                include_overview=arguments.get('include_overview', False))
+                include_overview=arguments.get('include_overview', False),
+                checks_only=arguments.get('checks_only', False))
             return dict(page, selection=(item, dut))
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             raise CapabilityError('property_history_unreadable', '无法读取属性检测历史') from None
@@ -215,7 +235,7 @@ class QtConfigurationService:
         selected = Path(arguments['destination'])
         path = selected.resolve()
         if not selected.is_absolute() or selected.is_symlink() or any(path.is_relative_to(root) for root in (
-                self.context.working_root, self.context.root / 'revisions', self.context.root / 'runs',
+                self.context.working_root, self.context.revisions, self.context.runs,
                 self.context.history, self.context.source_root)):
             raise CapabilityError('invalid_parameters', '请选择源码和项目运行资料目录之外的 CSV 文件')
         try:

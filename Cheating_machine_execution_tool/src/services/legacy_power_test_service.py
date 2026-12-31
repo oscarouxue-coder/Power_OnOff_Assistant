@@ -27,6 +27,7 @@ from line_check_assistant.legacy_ui_defaults_store import LegacyUiDefaultsStore
 from src.core.power_supply import channel_power_frame
 from src.models.project_review import ReviewRequired
 from src.models.power_channel_mapping import PowerChannelBinding, index_power_bindings
+from src.services.feishu_notifications import LegacyCommandNoticeEvidence, TestNotificationProxy, checked_command_notice
 from src.services.power_test_wifi_service import PowerTestWifiScheduler
 from src.services.power_test_wifi_history_service import PowerTestWifiHistory
 from src.services.power_test_wifi_log_service import WifiResultLogQueue, WifiResultLogWriter
@@ -596,9 +597,19 @@ def _run_legacy_power_test(
         channel_details: dict[int, str] = {}
         finished_channels: set[int] = set()
         started_by_channel: dict[int, int] = {}
-        failed_verifications: dict[int, int] = {}
+        failed_verifications = {}
+        legacy_command_notices = LegacyCommandNoticeEvidence()
+        checked_command_notices = {}
         property_collecting = False
         wifi_history = PowerTestWifiHistory(completed_by_channel, request.number_of_tests)
+
+        def active_command_cycle(channel):
+            if channel not in completed_by_channel or channel in finished_channels:
+                return None
+            # 旧 SSH 没有逐轮开始信号，结果文件会在进入下一轮前交付已完成轮次。
+            cycle = max(started_by_channel.get(channel, 0), completed_by_channel[channel] + 1)
+            return cycle if cycle <= request.number_of_tests else None
+
         emit(
             "[执行开关机测试] 已启用精简日志：保留每轮开始/正常结论、关键结果、"
             "警告/错误、程控电源指令和最终结论。"
@@ -629,6 +640,16 @@ def _run_legacy_power_test(
                     continue
                 resume_session.observe(message)
             message_type = message.get("type")
+            if message_type == 'command_notice_failure':
+                channel = message['channel']
+                cycle = active_command_cycle(channel)
+                if cycle is not None and message['cycle'] == cycle:
+                    checked_command_notices[channel] = message
+                continue
+            if message_type in ('command_check', 'ra0_check') and not request.use_command_checks:
+                cycle = active_command_cycle(message.get('channel'))
+                if cycle is not None and message.get('cycle') == cycle:
+                    legacy_command_notices.observe(message)
             if message_type == 'test_notification' and not message.get('normal') and not message.get('kind'):
                 # 续跑代次已经过滤。仅补充当前通道的检测证据，不改变通知时机或测试结论。
                 channel = message.get('channel')
@@ -636,7 +657,11 @@ def _run_legacy_power_test(
                 if cycle > completed_by_channel.get(channel, 0) and channel not in finished_channels:
                     message.setdefault('cycle', cycle)
                 if message.get('reason') == 'command' and channel in failed_verifications:
-                    message['verification_count'] = failed_verifications.pop(channel)
+                    failure_cycle, fields = failed_verifications.pop(channel)
+                    if (failure_cycle == active_command_cycle(channel)
+                            and message.get('cycle', failure_cycle) == failure_cycle):
+                        message.update(fields)
+                        message.setdefault('cycle', failure_cycle)
                 if message.get('reason') == 'wifi_test':
                     message['reason'] = wifi_history.failure_code(channel, message.get('cycle'), message.get('band'))
             observe_diagnostic(message)
@@ -668,6 +693,8 @@ def _run_legacy_power_test(
                 channel_number = message["channel"]
                 wifi_history.reset(channel_number)
                 failed_verifications.pop(channel_number, None)
+                legacy_command_notices.reset(channel_number)
+                checked_command_notices.pop(channel_number, None)
                 if message.get("attempt", 0):
                     finished_channels.discard(channel_number)
                     started_by_channel.pop(channel_number, None)
@@ -728,10 +755,26 @@ def _run_legacy_power_test(
                 if channel_status is not None:
                     channel_number, status, detail = channel_status
                     failed_verifications.pop(channel_number, None)
+                    if start_match is not None or normal_match is not None:
+                        legacy_command_notices.reset(channel_number)
+                        checked_command_notices.pop(channel_number, None)
                     if status == 'failed' and source == 'signal':
                         failure = LEGACY_COMMAND_FAILURE_PATTERN.fullmatch(normalized_text)
-                        if failure and len(failure['attempts']) <= 4:
-                            failed_verifications[channel_number] = int(failure['attempts'])
+                        cycle = active_command_cycle(channel_number)
+                        if cycle is not None and failure and len(failure['attempts']) <= 4:
+                            count = int(failure['attempts'])
+                            fields = dict(verification_count=count)
+                            # 行内命令以原文关联，避免折叠空白后误认为允许公开的命令。
+                            original = LEGACY_COMMAND_FAILURE_PATTERN.fullmatch(raw_text.rstrip('\r\n'))
+                            if original:
+                                command = original['command']
+                                if request.use_command_checks:
+                                    checked = checked_command_notices.pop(channel_number, None)
+                                    if checked and checked['cycle'] == cycle and checked['command'] == command:
+                                        fields = checked['fields']
+                                else:
+                                    fields = legacy_command_notices.take(channel_number, cycle, command, count)
+                            failed_verifications[channel_number] = (cycle, fields)
                     if status == "running" or normal_match is not None:
                         channel_details.pop(channel_number, None)
                     else:
@@ -813,6 +856,9 @@ def _run_legacy_power_test(
                 if channel_number not in completed_by_channel:
                     continue
                 finished_channels.add(channel_number)
+                legacy_command_notices.reset(channel_number)
+                checked_command_notices.pop(channel_number, None)
+                failed_verifications.pop(channel_number, None)
                 wifi_failures = wifi_history.finish(
                     channel_number, ok=ok, cancelled=bool(message.get("cancelled")),
                 )
@@ -1424,16 +1470,25 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
                     legacy_worker.dingtalk.webhook_send_message(legacy_worker.device_type,
                         f'通道 {channel} 执行指令：{command} ，在第一次时出现错误')
 
+                def on_failed(item, position, total, causes):
+                    try:
+                        fields = checked_command_notice(item, position, total, causes)
+                    except Exception:
+                        evidence_event(dict(type='log', source='logger', level='warning',
+                            message=f'[飞书通知] 通道{channel}第{cycle}轮指令异常摘要生成失败，请查看本地命令日志'))
+                        return
+                    evidence_event(dict(type='command_notice_failure', channel=channel, cycle=cycle,
+                        command=logger.redact(item['command']), fields=fields))
+
                 return run_command_checks(command_checks, read, output, logger,
                     channel=channel, cycle=cycle, interval=request.property_retry_interval_seconds,
                     stopped=lambda: stop_event.is_set() or stopped(),
                     prompt=client.login_success_flag if telnet else '', redact=logger.redact, observed=observe,
                     first_mismatch=first_mismatch if telnet else None, dut_channels=command_dut_channels,
-                    total_attempts=request.command_total_attempts)
+                    total_attempts=request.command_total_attempts, on_failed=on_failed)
 
             legacy_worker.check_commands = check_commands
         legacy_worker.dingtalk.log = logger.info
-        from src.services.feishu_notifications import TestNotificationProxy
         legacy_worker.dingtalk = TestNotificationProxy(legacy_worker.dingtalk, message_queue.put,
                                                       suppressed=request.suppress_legacy_push)
         if request.communication_method == "telnet":
@@ -1462,9 +1517,10 @@ def _legacy_start_all_worker(request, message_queue, stop_event, control_queue=N
                 })
                 return
             message_queue.put({'type': 'property_lifecycle', 'active': True})
-            legacy_worker.property_check = lambda channel, cycle: property_run.check_cycle(
+            legacy_worker.property_check = lambda channel, cycle, result_file: property_run.check_cycle(
                 channel, cycle, retry_times=property_run.settings['retry_count'],
                 retry_interval=request.property_retry_interval_seconds,
+                write_detail=lambda line: result_file.write((line + '\n').encode('utf-8', errors='backslashreplace')),
             )
 
         if initialize_power:

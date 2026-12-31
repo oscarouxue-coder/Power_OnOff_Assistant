@@ -90,6 +90,8 @@ class QtAdapterRename:
         origin = editor.context.identity.project_id
         section = 'channel_' + str(arguments['number'])
         changes = self._changes(self._stores(), origin, section, target.alias, new)
+        keys = ('adapter:' + target.alias, 'adapter:' + new, 'adapter:' + target.interface_guid)
+        self.guard(editor, (change.project_id for change in changes), keys)
         if editor._revision() != arguments['revision']:
             raise CapabilityError('configuration_changed', '审阅期间通道配置变化，请重新加载')
         token = uuid.uuid4().hex
@@ -120,15 +122,16 @@ class QtAdapterRename:
                 raise CapabilityError('configuration_changed', '受影响的项目通道已变化，未改名')
             for change in changes:
                 self.workspace.guard_project_workers(self.workspace.projects.opened[change.project_id])
-            self.guard(editor)
-            resources.acquire(owner, origin, f'{editor.context.identity.name} · 网卡改名 {old} → {new}',
-                              ('adapter:' + old, 'adapter:' + new, 'adapter:' + guid))
+            affected = tuple(change.project_id for change in changes)
+            keys = ('adapter:' + old, 'adapter:' + new, 'adapter:' + guid)
+            self.guard(editor, affected, keys)
+            resources.acquire(owner, origin, f'{editor.context.identity.name} · 网卡改名 {old} → {new}', keys)
             # An interrupted dispatch must retain the original durable resource
             # fence. Only a definite rejection before/after readback can release it.
             uncertain = False
             confirmed = False
             try:
-                self.guard(editor)
+                self.guard(editor, affected, keys)
                 emit(f'[网卡重命名] 操作员已确认：{old} → {new}；GUID={guid}')
                 uncertain = True
                 result = self.rename_service.rename(old, new, emit, expected_interface_guid=guid)

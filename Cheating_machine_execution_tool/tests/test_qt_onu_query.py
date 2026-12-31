@@ -556,7 +556,7 @@ class QtOnuQueryTests(unittest.TestCase):
             self.command('save_olt', registration_job=result['job'], accepted=True)
         self.assertFalse(self.harness.save_calls)
 
-    def test_c300_save_checks_the_original_binding_and_global_admission(self):
+    def test_c300_save_checks_the_original_binding_and_olt_admission(self):
         data = self.registration_fixture(family='C300', harness=SaveHarness)
         self.register_for_save(data)
         self.wait(lambda: self.execution.idle)
@@ -570,9 +570,13 @@ class QtOnuQueryTests(unittest.TestCase):
         self.register_for_save(data)
         self.wait(lambda: self.execution.idle)
         result = self.command('poll')
-        with patch.object(self.execution, 'other_jobs_active', return_value=True):
+        owner = 'shared-olt'
+        self.workspace.resources.acquire(owner, 'peer', '占用 OLT 的项目', ('olt:192.0.2.153',))
+        try:
             result = self.command('save_olt', registration_job=result['job'], accepted=True)
-        self.assertIn('其他项目', result['save_notice'])
+        finally:
+            self.workspace.resources.release(owner)
+        self.assertIn('占用 OLT 的项目', result['save_notice'])
         self.assertFalse(self.harness.save_calls)
 
     def test_c600_save_option_is_frozen_and_runs_once_after_validated_registration(self):

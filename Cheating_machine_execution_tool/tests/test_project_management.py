@@ -172,7 +172,7 @@ class ProjectManagementTests(unittest.TestCase):
         reopened = self.store.open(moved)
         from src.services.ai_project_store import project_directory
         self.assertEqual(reopened.identity.project_id, identity)
-        self.assertEqual(project_directory(reopened.working_root), moved.resolve() / 'history/ai')
+        self.assertEqual(project_directory(reopened.working_root), moved.resolve() / 'data/history/ai')
 
     def test_duplicate_open_and_second_writer_are_rejected(self):
         context = self.create()

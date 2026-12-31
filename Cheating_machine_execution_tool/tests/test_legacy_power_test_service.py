@@ -216,7 +216,8 @@ class _HistoryProcessContext(_FakeProcessContext):
 
 
 class LegacyPowerTestServiceTests(unittest.TestCase):
-    def _run_status_messages(self, messages, total=5, terminal_failure=None, observer=None):
+    def _run_status_messages(self, messages, total=5, terminal_failure=None, observer=None,
+                             *, channels=(2, 7), use_command_checks=False):
         class StatusProcess(_HistoryCompletedProcess):
             def start(self):
                 for message in messages:
@@ -231,8 +232,8 @@ class LegacyPowerTestServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             request = replace(prepare_legacy_power_test_request(
                 _write_config_tree(Path(temp_dir)),
-                (LegacyPowerChannel(2, "192.168.1.102"), LegacyPowerChannel(7, "192.168.1.107")),
-            ), number_of_tests=total)
+                tuple(LegacyPowerChannel(n, f"192.168.1.{100 + n}") for n in channels),
+            ), number_of_tests=total, use_command_checks=use_command_checks)
         statuses, history, progress, emitted = [], [], [], []
         result = run_legacy_power_test(
             request, emitted.append, _FakeEvent(), process_context=StatusContext(),
@@ -277,6 +278,78 @@ class LegacyPowerTestServiceTests(unittest.TestCase):
             (2, 3, '5G WiFi 测试失败'),
             (2, 4, '有线 Ping 检测未通过'),
         ])
+
+    def test_feishu_legacy_command_notice_uses_failed_command_and_current_round(self):
+        from src.services.feishu_notifications import TestNotificationProxy, _command_failure_lines
+        from unittest.mock import Mock
+
+        messages, events = [], []
+        proxy = TestNotificationProxy(Mock(), messages.append)
+        command, expected = 'ifconfig wl2', '!00:00:00:00:00:00&&UP BROADCAST'
+        missing = 'ifconfig: wl2: error fetching interface information: Device not found'
+
+        def log(message):
+            messages.append(dict(type='log', source='signal', message=message))
+
+        def check(channel, cycle, number, output, actual_command=command):
+            messages.append(dict(type='command_check', channel=channel, cycle=cycle, check=number,
+                                 command=actual_command, expected=expected, matched=False, output=output))
+
+        def terminal(channel, total):
+            log(f'通道 {channel} 尝试执行指令：{command} {total}次进行验证，验证失败\n')
+            proxy.set_channel(channel)
+            proxy.webhook_send_message('ignored', f'通道 {channel} 尝试执行指令：{command} 多次进行验证，验证失败')
+
+        log('*******通道 【3】 开始第 85 次测试*******')
+        log('*******通道 【7】 开始第 84 次测试*******')
+        for n in range(1, 6):
+            check(3, 85, n, f'{command}\r\n{missing}\r\nsecret-reply\r\n#')
+            check(7, 84, n, None if n == 5 else missing)
+        check(3, 85, 1, 'unrelated diagnostic reply', 'ps')
+        terminal(3, 5)
+        terminal(7, 5)
+        messages.append(dict(type='channel_started', channel=3, attempt=1, completed=84))
+        log('*******通道 【3】 开始第 85 次测试*******')
+        check(3, 84, 5, missing)
+        terminal(3, 5)
+
+        self._run_status_messages(messages, total=100, observer=events.append, channels=(3, 7))
+        notices = [event for event in events if event['type'] == 'test_notification']
+        self.assertEqual([(event['channel'], event['cycle']) for event in notices], [(3, 85), (7, 84), (3, 85)])
+        self.assertEqual(_command_failure_lines(notices[0]), [
+            '失败项：ifconfig wl2（查询无线接口）',
+            '实际结果：5 次均返回 Device not found（找不到 wl2 接口）',
+            '通过条件：回显包含 UP BROADCAST，且不含全零 MAC',
+        ])
+        self.assertIn('末次结果：未取得有效回显', _command_failure_lines(notices[1]))
+        self.assertIn('详情：请按 DUT、轮次和发生时间查看本地命令日志', _command_failure_lines(notices[2]))
+        self.assertNotIn('secret-reply', str(notices))
+
+    def test_feishu_project_command_notice_uses_actual_attempts_without_ssh_round_start(self):
+        from src.services.feishu_notifications import TestNotificationProxy, _command_failure_lines, _failure_text
+        from unittest.mock import Mock
+
+        command = 'custom private-command private-token'
+        messages = [
+            dict(type='log', source='result_file', message='2026-12-30 23:37:17: 通道2下挂的设备在第84次测试时正常'),
+            dict(type='command_notice_failure', channel=2, cycle=85, command=command,
+                 fields=dict(command_position=3, verification_count=5, command_cause='reply_timeout',
+                             command_cause_uniform=True)),
+            dict(type='log', source='signal', message=f'通道 2 尝试执行指令：{command} 2次进行验证，验证失败\n'),
+        ]
+        proxy = TestNotificationProxy(Mock(), messages.append)
+        proxy.set_channel(2)
+        proxy.webhook_send_message('ignored', f'通道 2 尝试执行指令：{command} 多次进行验证，验证失败')
+        events = []
+        self._run_status_messages(messages, total=100, observer=events.append, use_command_checks=True)
+        notice, = [event for event in events if event['type'] == 'test_notification']
+        self.assertEqual(notice['cycle'], 85)
+        self.assertEqual(_failure_text(notice), '指令验证 5 次均未通过')
+        self.assertEqual(_command_failure_lines(notice), [
+            '失败项：本轮第 3 项命令检测',
+            '实际结果：5 次均等待回显超时',
+        ])
+        self.assertNotIn('private', str(notice))
 
     def test_cancelled_channel_keeps_eight_completed_rounds_and_other_channel_result(self):
         def message(channel, cycle):

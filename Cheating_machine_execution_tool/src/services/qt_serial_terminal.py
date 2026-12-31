@@ -71,7 +71,7 @@ class QtSerialTerminal:
         self.pending = None
         self.closing = False
         self._new_display()
-        self.state_file = context.root / 'ui/serial.json'
+        self.state_file = context.ui / 'serial.json'
         self.log_dir = context.root / 'logs/serial'
         self._restored = False
         self.diagnostic_receiver = None
@@ -135,8 +135,10 @@ class QtSerialTerminal:
             state = self._load_state()
             try:
                 saved = state.get('log_dir')
-                if isinstance(saved, str) and saved and Path(saved).is_dir():
-                    self.log_dir = Path(saved)
+                if isinstance(saved, str) and saved:
+                    directory = self.context.relocated_path(Path(saved))
+                    if directory.is_dir():
+                        self.log_dir = directory
             except (OSError, ValueError):
                 pass
             self._restored = True

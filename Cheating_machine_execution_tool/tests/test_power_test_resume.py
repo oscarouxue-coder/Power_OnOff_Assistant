@@ -551,6 +551,66 @@ class ResumeTests(unittest.TestCase):
                 self.assertEqual(worker.cmd_ping.cmd_ping_gen7.call_count, total - start + 1)
                 self.assertIn(f'通道5下挂的设备在第{total}次测试时正常', log.read_text(encoding='utf-8'))
 
+    def test_property_details_precede_summary_in_actual_telnet_and_ssh_resume_logs(self):
+        root = Path(self.temp.name) / 'test_results' / 'device_5'
+        root.mkdir(parents=True)
+        class CancelledAtPing(Exception):
+            pass
+
+        for mode, filename in (('telnet', 'powe_on_off_telnet.py'), ('ssh', 'power_on_off_ssh.py')):
+            path = Path(__file__).resolve().parents[1] / 'Auto_power_on_off_tool/test_case' / filename
+            method = next(node for node in ast.walk(ast.parse(path.read_text(encoding='utf-8')))
+                          if isinstance(node, ast.FunctionDef) and node.name == 'run_case')
+            clock = SimpleNamespace(sleep=lambda _: None, strftime=time.strftime, localtime=time.localtime, time=time.time)
+            env = dict(re=re, datetime=datetime, time=clock, TelnetClient=MagicMock(),
+                       PowerCommandCancelled=CancelledAtPing)
+            exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), 'exec'), env)
+            log = root / f'device_5_command_results_{mode}.log'
+            log.write_bytes(b'previous failure\n')
+            for gate_result, property_detail, summary in (
+                    (True, 'LAN MAC · 结果=一致 (PASS)', '属性一致性检测成功'),
+                    (False, 'LAN MAC · 结果=不一致 (MISMATCH)', '属性一致性检测失败，跳过 Ping'),
+                    (None, '属性检测已停止', None)):
+                with self.subTest(mode=mode, gate_result=gate_result):
+                    worker = MagicMock(check_commands=None, property_window=None, flag=True, only_power_off_on=False)
+                    worker.test_number = 4
+                    worker.config_file_path = 'test_project_config.ini'
+                    worker.url = 'http://192.0.2.1'
+                    worker.is_stop_requested.return_value = False
+                    worker.sleep_time.return_value = False
+                    worker.selected_scheme_path.return_value = True
+                    worker.cf.read_config_file.return_value = {}
+                    worker.create_command_exec_result_file.return_value = str(log)
+                    worker.cmd_ping.cmd_ping_gen7.side_effect = CancelledAtPing
+
+                    def check(channel, cycle, file):
+                        file.write(f'[属性一致性] 通道{channel} 第{cycle}轮 · {property_detail}\n'.encode('utf-8'))
+                        return gate_result
+
+                    worker.property_check.side_effect = check
+                    messages = queue.Queue()
+                    restore = legacy._install_legacy_result_log_forwarder(messages, timestamp_lines=True)
+                    try:
+                        flag = threading.Event() if mode == 'telnet' else 1
+                        with patch('builtins.print'):
+                            result = env['run_case'](worker, '192.0.2.2', 5, flag, start_cycle=4,
+                                                     result_suffix=str(gate_result))
+                    finally:
+                        restore()
+                    self.assertIs(result, False if gate_result is False else None)
+                    resume_log = log.with_name(f'{log.stem}_resume_{gate_result}.log')
+                    log_text = resume_log.read_text(encoding='utf-8')
+                    detail = f'[属性一致性] 通道5 第4轮 · {property_detail}'
+                    self.assertRegex(log_text, rf'(?m)^\d{{4}}-\d\d-\d\d-\d\d:\d\d:\d\d {re.escape(detail)}$')
+                    if summary:
+                        self.assertLess(log_text.index(detail), log_text.index(summary))
+                    else:
+                        self.assertNotIn('属性一致性检测成功', log_text)
+                        self.assertNotIn('属性一致性检测失败', log_text)
+                    self.assertEqual(worker.cmd_ping.cmd_ping_gen7.call_count, int(gate_result is True))
+                    self.assertEqual(log.read_bytes(), b'previous failure\n')
+                    self.assertTrue(messages.empty())
+
     def test_real_legacy_entry_starts_at_requested_cycle_and_keeps_old_log(self):
         for filename in ('powe_on_off_telnet.py', 'power_on_off_ssh.py'):
             path = Path(__file__).resolve().parents[1] / 'Auto_power_on_off_tool/test_case' / filename

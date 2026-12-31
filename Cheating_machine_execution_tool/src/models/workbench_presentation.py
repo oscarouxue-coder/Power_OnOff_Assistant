@@ -120,7 +120,6 @@ class ProjectView:
     power_history_job: str = ''
     power_history_events: tuple[tuple[int, int], ...] = ()
     started_text: str = ''
-    parallel_power_available: bool = False
     overview_state: str = ''
     unresolved_tasks: bool = False
     saved_revision: str = ''
@@ -136,24 +135,21 @@ class ProjectView:
     ai_monitor_enabled: bool = False
     directory: str = ''
     display_name: str = ''
-    other_project_busy: bool = False
     history_job: str = ''
     mapped_channels: Optional[Tuple[int, ...]] = None
     finished_text: str = ''
     task_operation: str = ''  # displayed job, independent of the project's configured test type
 
     line_check_blocker: str = ''
-    parallel_line_check_available: bool = False
     ai_monitor_pause_reason: str = ''
-    parallel_single_power_available: bool = False
 
     @property
     def can_use_single_power(self):
-        return self.project_type != 'service_aging' and (self.can_start or self.parallel_single_power_available)
+        return self.project_type != 'service_aging' and self.can_start
 
     @property
     def can_check_environment(self):
-        return not self.line_check_blocker and (self.can_start or self.parallel_line_check_available)
+        return not self.line_check_blocker and self.can_start
 
     @property
     def caption(self):

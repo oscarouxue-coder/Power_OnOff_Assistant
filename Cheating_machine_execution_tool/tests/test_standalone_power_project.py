@@ -99,7 +99,7 @@ class StandaloneProjectTests(unittest.TestCase):
                 root = self.base / label
                 def verify(ctx):
                     run = ctx.standalone_power_run
-                    self.assertEqual(run.root.parent, root / 'runs')
+                    self.assertEqual(run.root.parent, root / 'data/runs')
                     profile = run.verify(ctx, ctx.app.power_serial_port)
                     self.assertEqual(profile['duts'][0]['hardware_id'], self.hardware[label])
                     self.assertEqual(profile, read_project_profile(ctx.legacy_tool_root / 'config'))

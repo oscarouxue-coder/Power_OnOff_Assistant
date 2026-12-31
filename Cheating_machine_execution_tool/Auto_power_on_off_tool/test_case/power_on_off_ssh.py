@@ -258,7 +258,7 @@ class PowerOnOffSsh(QThread):
                         # time.sleep(create_float_num(3))
                         property_check = getattr(self, 'property_check', None)
                         if property_check:
-                            property_result = property_check(power_num, property_cycle)
+                            property_result = property_check(power_num, property_cycle, file)
                             if property_result is None:
                                 return None
                             if not property_result:

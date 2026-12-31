@@ -42,9 +42,9 @@ class WorkspaceResourceDetailsTests(unittest.TestCase):
         access.chat = SimpleNamespace(conversation=SimpleNamespace(global_access=None))
         access.execution = SimpleNamespace(closed=False, closing=False, workspace_close_requested=lambda: False,
             workspace=SimpleNamespace(maintenance=SimpleNamespace(active=False), resources=resources),
-            editor_open=False, other_jobs_active=lambda: False,
-            context=SimpleNamespace(identity=SimpleNamespace(project_id='a')))
-        target = SimpleNamespace(vlan='fixture', port='COM1800')
+            editor_open=False, check_peer_resources=lambda keys: None,
+            context=SimpleNamespace(identity=SimpleNamespace(project_id='a'), saved_root=self.directory))
+        target = SimpleNamespace(vlan='fixture', port='COM1800', channel=1, bind_ip='')
         resources.inventory_ready = False
         self.assertIn('网卡身份', resources.block_reason_for('a', keys))
         self.assertEqual(access.busy_reason(target), resources.block_reason_for('a', keys))

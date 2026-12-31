@@ -35,6 +35,7 @@ class ParameterConfirmation:
     records: tuple
     digest: str
     targets: tuple
+    resources: tuple
 
 
 class QtParameterWriter:
@@ -171,10 +172,10 @@ class QtParameterWriter:
                                      'binding', channels=(number,))
             target_lines.append(f"{dut_label(number)} · {target['vlan']} / {target['port']} / MAC {target['mac']}")
         selection_ids = selection['channel_ids']
-        self.execution._verify_nics(selection_ids, self.binding)
+        resources = self.execution.preview_channel_resources('parameters.write', selection_ids, self.binding)
         confirmation = uuid.uuid4().hex
         self.pending = ParameterConfirmation(confirmation, time.monotonic(), self.binding,
-            selection, records, digest, tuple((t['number'], t['vlan']) for t in result['targets']))
+            selection, records, digest, tuple((t['number'], t['vlan']) for t in result['targets']), resources)
         steps = [
             '1. 进入工厂模式', '2. 重启样机', '3. 等待 100 秒', '4. 工厂模式二次登录',
             '5. 退出老化' + ('：启用' if selection['exit_aging'] else '：跳过'),
@@ -194,7 +195,8 @@ class QtParameterWriter:
             raise ReviewRequired('confirmation_expired', '写参确认已失效，请重新预检', 'parameter', 'preflight_button')
         self.execution._prepare_guard()
         ids = tuple(pending.arguments['channel_ids'])
-        self.execution._verify_nics(ids, pending.binding)
+        if self.execution.preview_channel_resources('parameters.write', ids, pending.binding) != pending.resources:
+            raise CapabilityError('configuration_changed', '确认后写参网卡或源 IP 已变化，请重新预检')
         job_authority = replace(authority, operation_id=pending.token, channels=ids)
         self.execution._admission_binding = pending.binding
         try:

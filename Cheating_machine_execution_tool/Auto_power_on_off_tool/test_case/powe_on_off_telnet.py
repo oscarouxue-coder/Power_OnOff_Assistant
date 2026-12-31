@@ -584,7 +584,7 @@ class PowerOnOffTelnet(QThread):
 
                         property_check = getattr(self, 'property_check', None)
                         if property_check:
-                            property_result = property_check(power_num, property_cycle)
+                            property_result = property_check(power_num, property_cycle, f)
                             if property_result is None:
                                 return None
                             if not property_result:

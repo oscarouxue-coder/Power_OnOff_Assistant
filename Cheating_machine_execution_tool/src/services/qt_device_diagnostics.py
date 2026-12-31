@@ -19,6 +19,7 @@ from src.services.ai_monitor_service import AiMonitorService
 from src.services.ai_permission_service import AiPermissionService
 from src.services.ai_store import current_profile, profile_fingerprint, same_model_connection
 from src.services.project_diagnostic_transport import ProjectDiagnosticTransport
+from src.services.line_check_resources import diagnostic_resource_keys
 
 
 DIAGNOSTIC_TOOLS = frozenset(('ask_user', 'read_test_evidence', 'read_pc_environment',
@@ -215,7 +216,7 @@ class QtDeviceDiagnostics:
         self.run_id = None
         self.tool_factory = partial(QtDiagnosticToolExecutor, transport_factory=partial(
             ProjectDiagnosticTransport, resources=execution.workspace.resources,
-            project_context=execution.context, recovery_store=store))
+            project_context=execution.context, recovery_store=store, plan_resources=execution._plan_job_resources))
 
     def bind(self, chat):
         self.chat = chat
@@ -282,9 +283,11 @@ class QtDeviceDiagnostics:
                 if not turn or target not in turn.targets:
                     return '当前会话权限或本次设备目标已变化'
                 global_target = True
-        if not global_target and e.other_jobs_active():
-            return '其他项目存在活动业务，当前诊断准入保护未放行'
-        keys = ['adapter:' + target.vlan, 'serial:' + target.port]
+        try:
+            keys = diagnostic_resource_keys(e.context, target)
+            e.check_peer_resources(keys)
+        except (CapabilityError, OSError, ValueError) as error:
+            return str(error)
         reason = e.workspace.resources.block_reason_for(e.context.identity.project_id, keys)
         if reason:
             return reason
@@ -327,16 +330,18 @@ class QtDeviceDiagnostics:
         if path == 'wireless':
             keys.append('wifi:host')
         else:
-            from src.services.line_check_resources import source_keys
-            keys.extend(source_keys(target.bind_ip))
+            keys = diagnostic_resource_keys(e.context, target)
         owner = 'qt-diagnostic-ping:' + uuid4().hex
         try:
+            keys, verify = e._plan_job_resources('diagnostic.ping', {}, keys)
             e.workspace.resources.acquire(owner, e.context.identity.project_id, e.context.identity.name, keys)
         except CapabilityError as error:
             if path == 'wireless':
                 raise BatchSharedFailure('共享无线资源不可用：' + str(error)) from error
             raise
         try:
+            if verify:
+                verify()
             return probe_connectivity(target, settings, path, stop, emit, busy)
         finally:
             e.workspace.resources.release(owner)

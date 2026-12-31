@@ -262,6 +262,13 @@ class PropertyHistoryTests(unittest.TestCase):
         self.assertEqual(latest[(self.item['id'], DUT2['dut_id'])]['actual'], MAC_B)
         capture, = (row for row in page['overview'] if row['slot'] == 'pretest_capture')
         self.assertEqual((capture['run_id'], capture['expected']), ('fixture-capture', MAC_A))
+        checks = self.store.page(item=self.item['id'], dut=DUT1['dut_id'], include_overview=True, checks_only=True)
+        self.assertEqual(checks['overview'], page['overview'])
+        self.assertEqual(checks['counts'].get('BASELINE_CAPTURED', 0), page['counts']['BASELINE_CAPTURED'] - 1)
+        self.assertEqual(checks['attempted'], page['attempted'])
+        earlier = self.store.page(item=self.item['id'], dut=DUT1['dut_id'], before=checks['before'], checks_only=True)
+        self.assertEqual(len(checks['rows']) + len(earlier['rows']), 103)
+        self.assertFalse(any(row['slot'] == 'pretest_capture' for row in checks['rows'] + earlier['rows']))
 
     def test_manual_reference_historical_and_changed_identity_are_distinct(self):
         self.item.update(baseline_source='manual', expected={DUT1['dut_id']: MAC_A})
@@ -535,25 +542,60 @@ class PropertyRunTests(unittest.TestCase):
         self.assertEqual([(r['cycle'], r['state'], r['reason']) for r in reversed(run.history.page()['rows'])],
                          [(1, 'CANCELLED', 'window_closed'), (2, 'SKIPPED', 'resource_busy'), (3, 'BASELINE_CAPTURED', '')])
 
+    def test_cycle_gate_logs_selected_values_and_queries_without_credentials(self):
+        from src.services.property_consistency_query import query_properties
+
+        settings = property_settings()
+        settings['items'][0].update(baseline_source='manual', expected={DUT1['dut_id']: MAC_A})
+        atomic_json(self.root / FILE_NAME, settings)
+        web = Mock()
+        web.return_value.login.return_value = 'fixture-session-token'
+        web.return_value.bbfdm_get.return_value = [0, {
+            'Link': [{'Name': 'br-lan', 'MACAddress': MAC_A}], 'Secret': 'raw-output-fixture',
+        }]
+        run = self.make_run(lambda *args: query_properties(*args, client_factory=web), settings=settings)
+        lines = []
+        self.assertTrue(run.check_cycle(1, 1, write_detail=lines.append))
+        prefix = '[属性一致性] 通道1 第1轮 · DUT DUT01 · 第1/1次尝试 · '
+        self.assertEqual(lines, [prefix + line for line in (
+            '待检查项目：LAN MAC',
+            '开始只读采集 · 登录方式=UBUS · 源 IP=192.0.2.2 · DUT 地址=192.0.2.1',
+            '下发 UBUS session.login',
+            '下发只读 UBUS bbfdm.get Device.Ethernet.Link.',
+            f'LAN MAC · 查询对象=br-lan · 判据=equal · 基准值="{MAC_A}" · 实际值="{MAC_A}" · 结果=一致 (PASS)',
+            '全部适用属性检查通过',
+        )])
+        web.return_value.login.assert_called_once_with('fixture-property-user', 'fixture-property-secret')
+        web.return_value.bbfdm_get.assert_called_once()
+        for secret in ('fixture-property-user', 'fixture-property-secret', 'fixture-session-token', 'raw-output-fixture'):
+            self.assertNotIn(secret, '\n'.join(lines))
+
     def test_cycle_gate_retries_only_failed_items_and_accepts_first_valid_baseline(self):
         settings = property_settings()
-        version = dict(template_item('software_version'), enabled=True)
+        version = dict(template_item('software_version'), enabled=True, baseline_source='manual',
+                       expected={DUT1['dut_id']: 'v1'})
         settings['items'].append(version)
-        calls, notices = [], []
+        calls, notices, lines = [], [], []
         def query(_directory, _binding, items, *_args):
             calls.append([item['id'] for item in items])
             if len(calls) == 1:
-                return {'lan_mac': MAC_A}, 'field_missing', True
+                return {'lan_mac': MAC_A, 'software_version': 'v0'}, '', True
             return {'software_version': 'v1'}, '', True
 
         run = self.make_run(query, settings=settings, notify=notices.append)
-        self.assertTrue(run.check_cycle(1, 4, retry_times=2, retry_interval=0))
+        self.assertTrue(run.check_cycle(1, 4, retry_times=2, retry_interval=0, write_detail=lines.append))
         self.assertEqual(calls, [['lan_mac', 'software_version'], ['software_version']])
         rows = run.history.page()['rows']
         by_slot_item = {(row['slot'], row['item_id']): row['state'] for row in rows}
         self.assertEqual(by_slot_item[('cycle:4:gate:1', 'lan_mac')], 'BASELINE_CAPTURED')
-        self.assertEqual(by_slot_item[('cycle:4:gate:1', 'software_version')], 'UNKNOWN')
-        self.assertEqual(by_slot_item[('cycle:4:gate:2', 'software_version')], 'BASELINE_CAPTURED')
+        self.assertEqual(by_slot_item[('cycle:4:gate:1', 'software_version')], 'MISMATCH')
+        self.assertEqual(by_slot_item[('cycle:4:gate:2', 'software_version')], 'PASS')
+        log_text = '\n'.join(lines)
+        self.assertIn('第1/2次尝试 · LAN MAC · 查询对象=br-lan · 判据=equal', log_text)
+        self.assertIn('基准值="v1" · 实际值="v0" · 结果=不一致 (MISMATCH)', log_text)
+        self.assertIn('第2/2次尝试 · 待检查项目：软件版本', log_text)
+        self.assertNotIn('第2/2次尝试 · LAN MAC', log_text)
+        self.assertIn('基准值="v1" · 实际值="v1" · 结果=一致 (PASS)', log_text)
         self.assertEqual([notice['status'] for notice in notices], ['retry', 'success'])
         self.assertTrue(all(notice['type'] == 'property_history' and notice['cycle'] == 4
                             for notice in notices))
@@ -561,17 +603,46 @@ class PropertyRunTests(unittest.TestCase):
     def test_cycle_gate_records_mismatch_then_timeout_and_fails_after_total_attempts(self):
         settings = property_settings()
         settings['items'][0].update(baseline_source='manual', expected={DUT1['dut_id']: MAC_A})
-        notices = []
-        query = Mock(side_effect=[({'lan_mac': MAC_B}, '', True), ({}, 'timeout', True)])
+        notices, lines = [], []
+        query = Mock(side_effect=[({'lan_mac': MAC_B}, '', True), ({}, 'field_missing', True), ({}, 'timeout', True)])
         run = self.make_run(query, settings=settings, notify=notices.append)
-        self.assertFalse(run.check_cycle(1, 5, retry_times=2, retry_interval=0))
-        self.assertEqual(query.call_count, 2)
-        self.assertEqual([notice['status'] for notice in notices], ['retry', 'failed'])
+        self.assertFalse(run.check_cycle(1, 5, retry_times=3, retry_interval=0, write_detail=lines.append))
+        self.assertEqual(query.call_count, 3)
+        self.assertEqual([notice['status'] for notice in notices], ['retry', 'retry', 'failed'])
         rows = list(reversed(run.history.page()['rows']))
         self.assertEqual([(row['slot'], row['state'], row['reason']) for row in rows], [
             ('cycle:5:gate:1', 'MISMATCH', ''),
-            ('cycle:5:gate:2', 'UNKNOWN', 'timeout'),
+            ('cycle:5:gate:2', 'UNKNOWN', 'field_missing'),
+            ('cycle:5:gate:3', 'UNKNOWN', 'timeout'),
         ])
+        self.assertIn(f'基准值="{MAC_A}" · 实际值="{MAC_B}" · 结果=不一致 (MISMATCH)', '\n'.join(lines))
+        self.assertIn('实际值=未取得 · 结果=未知 (UNKNOWN) · 原因=field_missing', '\n'.join(lines))
+        self.assertIn(f'基准值="{MAC_A}" · 实际值=未取得 · 结果=未知 (UNKNOWN) · 原因=timeout', '\n'.join(lines))
+        self.assertTrue(lines[-1].endswith('已达到尝试次数，属性检查未通过'))
+
+    def test_cycle_gate_logs_skip_for_dut_without_applicable_items(self):
+        settings = property_settings()
+        settings['items'][0]['dut_ids'] = [DUT2['dut_id']]
+        query, lines = Mock(), []
+        run = self.make_run(query, settings=settings)
+        self.assertTrue(run.check_cycle(1, 2, write_detail=lines.append))
+        query.assert_not_called()
+        self.assertEqual(lines, ['[属性一致性] 通道1 第2轮 · DUT DUT01 · 跳过属性检测 · 无适用检测项'])
+        self.assertEqual(run.history.page()['rows'], [])
+
+    def test_cycle_gate_keeps_query_and_result_when_log_write_fails(self):
+        def read(_directory, _binding, _items, _deadline, _cancelled, emit):
+            emit('下发只读 UBUS bbfdm.get Device.Ethernet.Link.')
+            return {'lan_mac': MAC_A}, '', True
+
+        query = Mock(side_effect=read)
+        run = self.make_run(query)
+        writer = Mock(side_effect=[None, None, OSError('fixture disk error')])
+        self.assertTrue(run.check_cycle(1, 3, write_detail=writer))
+        query.assert_called_once()
+        self.assertEqual(writer.call_count, 3)
+        self.assertEqual([row['state'] for row in run.history.page()['rows']], ['BASELINE_CAPTURED'])
+        self.assertIn('通道1 第3轮 · 属性一致性明细写入失败', self.logs)
 
     def test_cycle_gate_wait_is_interruptible_and_does_not_write_stop_result(self):
         notified = threading.Event()
@@ -581,9 +652,9 @@ class PropertyRunTests(unittest.TestCase):
             notified.set()
         query = Mock(return_value=({}, 'timeout', True))
         run = self.make_run(query, notify=notice)
-        result = []
+        result, lines = [], []
         worker = threading.Thread(target=lambda: result.append(
-            run.check_cycle(1, 6, retry_times=4, retry_interval=30)))
+            run.check_cycle(1, 6, retry_times=4, retry_interval=30, write_detail=lines.append)))
         worker.start()
         self.assertTrue(notified.wait(1))
         self.stop.set()
@@ -593,6 +664,9 @@ class PropertyRunTests(unittest.TestCase):
         self.assertEqual(query.call_count, 1)
         self.assertEqual([row['state'] for row in run.history.page()['rows']], ['UNKNOWN'])
         self.assertEqual([notice['status'] for notice in notices], ['retry'])
+        self.assertTrue(lines[-2].endswith('本次检查未通过，等待 30 秒后重试未通过项'))
+        self.assertTrue(lines[-1].endswith('属性检测已停止'))
+        self.assertFalse(any('第2/4次尝试' in line for line in lines))
 
     def test_cycle_gate_stop_during_query_writes_no_synthetic_observation(self):
         entered = threading.Event()
@@ -602,8 +676,9 @@ class PropertyRunTests(unittest.TestCase):
                 time.sleep(.005)
             return {'lan_mac': MAC_A}, 'stop_requested', True
         run = self.make_run(blocked_query)
-        result = []
-        worker = threading.Thread(target=lambda: result.append(run.check_cycle(1, 7, retry_times=2)))
+        result, lines = [], []
+        worker = threading.Thread(target=lambda: result.append(
+            run.check_cycle(1, 7, retry_times=2, write_detail=lines.append)))
         worker.start()
         self.assertTrue(entered.wait(1))
         self.stop.set()
@@ -611,6 +686,8 @@ class PropertyRunTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(result, [None])
         self.assertEqual(run.history.page()['rows'], [])
+        self.assertTrue(lines[-1].endswith('属性检测已停止'))
+        self.assertFalse(any('结果=' in line for line in lines))
 
     def test_final_cycle_uses_verified_existing_read_and_never_starts_new_query(self):
         readback = {}

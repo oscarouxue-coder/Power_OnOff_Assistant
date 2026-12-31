@@ -13,6 +13,7 @@ from src.services.capability_jobs import TERMINAL
 from src.services.device_project_info_service import (
     DEVICEINFO_COMMAND, PROC_VERSION_COMMAND, DeviceProjectInfoQueryRequest, query_device_project_info,
 )
+from src.services.line_check_resources import capture_network_resources, channel_resource_keys
 from src.services.telnet_post_login_service import describe_telnet_post_login
 
 
@@ -25,6 +26,8 @@ class VersionQueryRequest:
     channel: int
     created: float
     request: DeviceProjectInfoQueryRequest = field(repr=False)
+    adapters: tuple
+    network: tuple
 
 
 class QtVersionQuery:
@@ -60,8 +63,6 @@ class QtVersionQuery:
     def _ready(self, token):
         self._check_editor(token)
         self.execution._prepare_guard(own_configuration=token)
-        if self.execution.other_jobs_active():
-            raise CapabilityError('resource_busy', '其它项目正在执行设备任务，请等待收尾')
 
     def preview(self, arguments, authority):
         token, revision = arguments['token'], arguments['revision']
@@ -84,11 +85,14 @@ class QtVersionQuery:
         telnet = TelnetSettings(**arguments['telnet'])
         if not all(flag.strip() for flag in (telnet.input_user_flag, telnet.input_password_flag, telnet.login_success_flag)):
             raise CapabilityError('configuration_incomplete', '请补齐 Telnet 用户名、密码和登录成功提示符')
+        adapters = self.execution._verify_nics((number,), binding, network_operation='样机版本查询')
+        network = self._network(channel, adapters)
         if binding != self.execution._binding() or revision != self.execution.configuration._revision():
             raise CapabilityError('configuration_changed', '预检期间项目配置已变化，请重新加载')
         confirmation = uuid.uuid4().hex
         request = DeviceProjectInfoQueryRequest(bind_ip, host, telnet)
-        self.pending = VersionQueryRequest(confirmation, token, binding, revision, number, time.monotonic(), request)
+        self.pending = VersionQueryRequest(confirmation, token, binding, revision, number, time.monotonic(),
+                                           request, tuple(adapters.items()), network)
         self.execution._log(f'[Qt项目信息] 已核对当前草稿和 {dut_label(number)}')
         summary = ''
         if telnet.login_success_flag == '>':
@@ -97,6 +101,14 @@ class QtVersionQuery:
                 describe_telnet_post_login(telnet), f'后续只读命令：{DEVICEINFO_COMMAND}、{PROC_VERSION_COMMAND}',
                 '是否继续查询？'))
         return dict(confirmation=confirmation, summary=summary)
+
+    def _network(self, channel, adapters):
+        execution = self.execution
+        keys = channel_resource_keys(execution.context, (channel,))
+        extra, binding = capture_network_resources(keys, adapters, bind_sources=True, required=True)
+        keys = tuple(sorted(set(keys + extra)))
+        execution.check_peer_resources(keys)
+        return keys, binding
 
     def _take(self, arguments):
         token = arguments['token']
@@ -117,11 +129,15 @@ class QtVersionQuery:
             self._check_editor(pending.editor)
             if pending.revision != self.execution.configuration._revision():
                 raise CapabilityError('configuration_changed', '查询前配置变化，请重新加载')
+            adapters = self.execution._verify_nics(numbers, pending.binding, expected=dict(pending.adapters),
+                                                   network_operation='样机版本查询', register=False)
+            _, (channel,) = self.capabilities.devices.selected({'channel_ids': list(numbers)}, operator)
+            if self._network(channel, adapters) != pending.network:
+                raise CapabilityError('configuration_changed', '查询前源 IP 或网卡身份已变化，请重新查询')
 
         numbers = (pending.channel,)
-        recheck()
-        self.execution._verify_nics(numbers, pending.binding)
         operator = replace(authority, channels=numbers, operation_id=pending.confirmation)
+        recheck()
         request = pending.request
         password = request.telnet.password
 
@@ -143,7 +159,8 @@ class QtVersionQuery:
         self.execution._admission_binding = pending.binding
         try:
             started = self.capabilities.devices._job('device.version', {'channel_ids': list(numbers)}, operator, run,
-                recorded_extra={'source': 'editor_draft'}, precheck=recheck)
+                recorded_extra={'source': 'editor_draft'}, precheck=recheck,
+                verified_resources=(*pending.network[0], f'channel:{pending.channel}'))
         finally:
             self.execution._admission_binding = None
         identifier = started['job_id']

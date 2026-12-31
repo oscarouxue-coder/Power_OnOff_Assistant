@@ -34,7 +34,7 @@ class EvidenceFixture:
         self.record = self.seed_run(self.target)
 
     def seed_run(self, target):
-        manifest = self.context.root / 'runs' / target.run_id / 'run.json'
+        manifest = self.context.runs / target.run_id / 'run.json'
         directory = manifest.parent / 'Auto_power_on_off_tool/config'
         directory.mkdir(parents=True)
         record = dict(owner=target.job_id, project_id=target.project_id, run_id=target.run_id,

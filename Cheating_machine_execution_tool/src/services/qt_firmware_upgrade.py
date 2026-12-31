@@ -25,6 +25,7 @@ class UpgradeConfirmation:
     created: float
     manual_restart: bool
     target_numbers: dict
+    resources: tuple
 
 
 class QtFirmwareUpgrade:
@@ -185,7 +186,7 @@ class QtFirmwareUpgrade:
         token = uuid.uuid4().hex
         job_authority = replace(authority, principal=f'{authority.principal}:{token}',
                                 operation_id=token, channels=tuple(args['channel_ids']), approved=False)
-        self.execution._verify_nics(job_authority.channels, binding)
+        resources = self._preview_resources(args, requests, job_authority.channels, binding)
         try:
             self.capabilities.upgrades.validate(args, job_authority, local_manual_restart=manual_restart)
         except CapabilityError as error:
@@ -202,7 +203,7 @@ class QtFirmwareUpgrade:
             raise CapabilityError('unexpected_confirmation', '未取得本次独立的固件适配确认')
         target_numbers = {request.vlan: number for number, request in zip(args['channel_ids'], requests)}
         self.pending = UpgradeConfirmation(token, binding, args, job_authority, challenge, time.monotonic(),
-                                           manual_restart, target_numbers)
+                                           manual_restart, target_numbers, resources)
         if self.execution._binding() != binding:
             self._discard()
             raise ReviewRequired('configuration_changed', '预检期间配置变化，请重新预检', 'upgrade', 'preview_button')
@@ -219,6 +220,14 @@ class QtFirmwareUpgrade:
         summary.append('请手动重启以上样机，再点击「已重启，继续升级」。' if manual_restart else '是否继续？')
         self.execution._log('[Qt升级] 已完成预检，等待本机确认')
         return dict(confirmation=token, summary='\n'.join(summary), manual_restart=manual_restart)
+
+    def _preview_resources(self, args, requests, channels, binding):
+        aliases = self.execution._verify_nics(channels, binding, network_operation='升级')
+        prepared = dict(arguments=args, requests=requests,
+                        resources=self.capabilities.upgrades.request_resources(args, requests))
+        keys, _ = self.capabilities.upgrade_resources(prepared)
+        resources, _ = self.execution._plan_job_resources('firmware.upgrade', args, keys)
+        return tuple(sorted(resources)), tuple(sorted(aliases.items()))
 
     @staticmethod
     def _target_line(number, request):
@@ -245,7 +254,10 @@ class QtFirmwareUpgrade:
             raise ReviewRequired('manual_restart_confirmation_required', '请按本次预检的电源方式重新确认', 'upgrade', 'preview_button')
         try:
             self.execution._prepare_guard()
-            self.execution._verify_nics(pending.authority.channels, pending.binding)
+            requests = build_upgrade_requests(pending.arguments, self.execution._snapshot())
+            if self._preview_resources(pending.arguments, requests, pending.authority.channels,
+                                       pending.binding) != pending.resources:
+                raise CapabilityError('configuration_changed', '确认后升级网卡或源 IP 已变化，请重新预检')
             self.capabilities.upgrades.confirm(pending.authority.principal, pending.challenge)
             job_authority = replace(pending.authority, approved=True)
             self.execution._admission_binding = pending.binding

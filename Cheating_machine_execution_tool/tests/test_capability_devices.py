@@ -206,6 +206,49 @@ class DeviceCapabilityTests(unittest.TestCase):
                 self.service.execute("dut.wifi_6g.configure", dict(channel_ids=[1], settings=proposed), self.authority)
         self.assertFalse(self.service.jobs.threads)
 
+    def test_wifi_channel_assignments_require_approval_and_run_the_same_partial_writer(self):
+        from src.services.qt_native_business import QtNativeBusinessAdapter
+        wifi = self._wifi_6g()
+        identifier = 'dut.wifi_6g.configure'
+        arguments = dict(channel_ids=[2, 1], settings=dict(ssid_index='2', ssid='Merged_6G'),
+                         channel_assignments=[dict(channel_id=1, channel='21'), dict(channel_id=2, channel='53')])
+        with self.assertRaises(CapabilityError) as pending:
+            self.service.execute(identifier, arguments, replace(self.authority, mode='ask', grant_id=''))
+        self.assertEqual(pending.exception.code, 'approval_required')
+        for invalid in (dict(channel_assignments=arguments['channel_assignments'][:1]),
+                        dict(settings=dict(ssid_index='2', channel='37')),
+                        dict(channel_assignments=[dict(row, peer_channel='1') for row in arguments['channel_assignments']])):
+            with self.assertRaises(CapabilityError):
+                self.service.execute(identifier, dict(arguments, **invalid), self.authority)
+        self.assertFalse(wifi.calls)
+        result = self.result(identifier, **arguments)
+        self.assertEqual(result['state'], 'succeeded', result['result'])
+        self.assertEqual(wifi.events.count(('wait', 'batch', 60)), 1)
+        self.assertEqual({x['channel']: x['readback_channel'] for x in result['result']['items']}, {1: '21', 2: '53'})
+        self.assertIn('DUT02 · 6G WiFi · Merged_6G · 目标信道 53', QtNativeBusinessAdapter.format_receipt(result))
+        for number, value in ((1, '21'), (2, '53')):
+            state = wifi.state(f'通道 {number}')
+            self.assertEqual(state.radios['Device.WiFi.Radio.33.']['X_SDMC_ChannelEnabled'], value)
+            self.assertEqual(state.ssids['Device.WiFi.SSID.13.']['SSID'], 'Merged_6G')
+
+    def test_wifi_channel_assignments_can_keep_a_uniform_second_band(self):
+        wifi = self._wifi_6g()
+        identifier = 'dut.wifi_2g.configure'
+        assignments = [dict(channel_id=1, channel='1'), dict(channel_id=2, channel='6')]
+        settings = dict(ssid='Lab_Dual', dual_band_enabled=True, peer_radio=dict(band='5G', channel='44'))
+        with self.assertRaisesRegex(CapabilityError, '统一信道和逐台信道'):
+            self.service.execute(identifier, dict(channel_ids=[1, 2], settings=settings,
+                channel_assignments=[dict(row, peer_channel='40') for row in assignments]), self.authority)
+        self.assertFalse(wifi.calls)
+
+        result = self.result(identifier, channel_ids=[1, 2], settings=settings, channel_assignments=assignments)
+        self.assertEqual(result['state'], 'succeeded', result['result'])
+        self.assertEqual(wifi.events.count(('wait', 'batch', 60)), 1)
+        for row in result['result']['items']:
+            self.assertEqual(row['readback_peer_channel'], '44')
+            self.assertEqual(row['readback_channel'], assignments[row['channel'] - 1]['channel'])
+            self.assertEqual(row['ssid'], 'Lab_Dual')
+
     def test_6g_new_password_never_enters_chat_approval_or_remote_receipt(self):
         from src.services.ai_capability_adapter import AiCapabilityAdapter
         owner = SimpleNamespace(store=Mock(), actions=Mock())

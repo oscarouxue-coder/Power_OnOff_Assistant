@@ -273,7 +273,7 @@ class ServiceAgingTests(unittest.TestCase):
             self.assertEqual(child.stdout.strip(),'shared-dut-busy')
             self.assertEqual(jobs.start(CAPABILITY,arguments,authority,self.plan['resources'],lambda _:None)['job_id'],
                              receipt['job_id'])
-            self.assertEqual(len(list((self.ctx.root/'runs').glob('*/run.json'))),1)
+            self.assertEqual(len(list(self.ctx.runs.glob('*/run.json'))),1)
         finally:
             jobs.cancel(receipt['job_id'],authority)
             deadline = time.monotonic()+4

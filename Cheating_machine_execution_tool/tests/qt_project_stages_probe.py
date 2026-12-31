@@ -3,6 +3,7 @@ from dataclasses import replace
 import os
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from PySide6.QtTest import QTest
 from qt_test_guard import install_qt_test_scope
@@ -94,22 +95,25 @@ class ProjectStageTests(unittest.TestCase):
         window.select_project(finished.project_id)
         self.assertEqual(d.phase_tabs.currentIndex(), MONITOR)
         actions = d.results.menu().actions()
-        self.assertEqual([a.text() for a in actions], ['任务历史…', '原始日志…', '复制交接摘要', '导出交接摘要…'])
+        self.assertEqual([a.text() for a in actions], ['挂测历史…', '任务与日志…', '复制交接摘要', '导出交接摘要…'])
         self.assertTrue(actions[1].isEnabled())
         requests = []
         d.shortcut_requested.connect(lambda *args: requests.append(args))
         actions[0].trigger()
         actions[1].trigger()
-        self.assertEqual(requests, [('history', finished, None, None), ('logs', finished, None, None)])
+        self.assertEqual(requests, [('power_history', finished, None, None), ('project_history', finished, None, None)])
+        with patch('src.ui.qt.project_detail.QApplication.clipboard') as clipboard:
+            actions[2].trigger()
+            self.assertIn(finished.name, clipboard.return_value.setText.call_args.args[0])
         exports = []
         d.handover_requested.connect(lambda project, text: exports.append((project, text)))
         actions[3].trigger()
         self.assertEqual(exports[0][0], finished)
         self.assertTrue(exports[0][1])
         window.set_projects((replace(finished, state='unknown', unresolved_tasks=True, history_job=''),))
+        self.assertTrue(actions[1].isEnabled())
         self.assertTrue(d.task_notice.isVisible())
         self.assertIn('待核实', d.task_notice.text())
-        self.assertFalse(actions[1].isEnabled())
         self.assertTrue(actions[0].isEnabled())
         window.show_dashboard()
         window.select_project(finished.project_id)
@@ -161,8 +165,9 @@ class ProjectStageTests(unittest.TestCase):
         window.set_projects((finished,))
         self.assertEqual(d.phase_tabs.currentIndex(), MONITOR)
         self.assertFalse(d.task_notice.isVisible())
-        self.assertIn('通道快照', d.channel_title.text())
-        self.assertTrue(d.original_logs.isEnabled())
+        self.assertIn('通道运行状态', d.channel_title.text())
+        self.assertTrue(finished.channel_snapshot_label)
+        self.assertEqual(d.channel_title.toolTip(), finished.channel_snapshot_label)
         other = replace(self.power, run_id='check', task_operation='network.line_check')
         window.set_projects((other,))
         self.assertFalse(d.task_notice.isVisible())
@@ -171,7 +176,7 @@ class ProjectStageTests(unittest.TestCase):
         self.assertFalse(d.task_notice.isVisible())
         self.assertEqual(d.task_notice.text(), '')
         self.assertEqual(d.phase_tabs.currentIndex(), MONITOR)
-        self.assertIn('当前通道配置', d.channel_title.text())
+        self.assertIn('当前项目配置', d.channel_title.toolTip())
         data = self.aging.test_overview
         cleared = dict(data, rows=[dict(row, state='healthy') for row in data['rows']])
         self.assertTrue(aging_recovered(self.aging, replace(self.aging, test_overview=cleared)))
@@ -182,7 +187,6 @@ class ProjectStageTests(unittest.TestCase):
         window.set_projects((quick,))
         self.assertEqual(d.phase_tabs.currentIndex(), MONITOR)
         self.assertFalse(d.task_notice.isVisible())
-        self.assertTrue(d.original_logs.isEnabled())
         window.follow_admitted_run(quick.project_id, quick.run_id)
         self.assertEqual(d.phase_tabs.currentIndex(), MONITOR)
         self.assertFalse(d.task_notice.isVisible())

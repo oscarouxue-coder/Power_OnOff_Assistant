@@ -1,4 +1,5 @@
 """Voice and TR069 forms for the project-scoped DUT dialog."""
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QCheckBox, QLineEdit
 
 from src.models.dut_config_models import DutVoiceSettings
@@ -27,11 +28,14 @@ _STRIPPED_FIELDS = ('proxy_server', 'proxy_port', 'outbound_proxy', 'outbound_pr
 
 
 class DutVoiceTr069Panel(OptionalDutPanel):
+    voice_batch_requested = Signal()
+
     def __init__(self, feature, parent=None):
         super().__init__(feature, parent)
         self.codecs = []
         self._choices = voice_choice_options(DutVoiceSettings()) if feature == 'voice' else {}
         self._supported = None
+        self.voice_batch = None
         labels = VOICE_LABELS if feature == 'voice' else TR069_LABELS
         for key, title in labels.items():
             if key == 'manual_inform':
@@ -87,8 +91,27 @@ class DutVoiceTr069Panel(OptionalDutPanel):
             widget.set_options(self._choices.get('codecs', ()), codecs[index] if index < len(codecs) else '')
 
     def clear_page(self):
+        self.voice_batch = None
         self._load_values({})
+        self.feedback.clear()
         self.input_changed.emit()
+
+    def create_page_menu(self, field=None):
+        menu = super().create_page_menu(field)
+        if self.feature == 'voice':
+            menu.addAction('批量配置语音账号', self.voice_batch_requested.emit)
+            if self.voice_batch is not None:
+                menu.addAction('取消本次语音账号分配', self.clear_voice_batch)
+        return menu
+
+    def set_voice_batch(self, batch):
+        self.voice_batch = batch
+        self.feedback.setText(f"已分配 {len(batch['assignments'])} 台 DUT 的语音账号", state='completed')
+        self.input_changed.emit()
+
+    def clear_voice_batch(self):
+        self.voice_batch = None
+        self.feedback.clear()
 
     def invalidate_query(self):
         self.query_id = ''
@@ -102,6 +125,7 @@ class DutVoiceTr069Panel(OptionalDutPanel):
         if query['query_id'] == self.last_query_id:
             return
         self.last_query_id = query['query_id']
+        self.clear_voice_batch()
         if not query['all_succeeded'] or query['settings'] is None:
             self.invalidate_query()
             self.feedback.setText('查询未全部成功，已清空本页配置。可手动填写。', state='error')

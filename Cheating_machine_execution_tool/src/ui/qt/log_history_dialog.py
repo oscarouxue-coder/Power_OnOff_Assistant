@@ -2,7 +2,7 @@
 from dataclasses import replace
 from threading import Event
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QListWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
@@ -10,8 +10,8 @@ from src.ui.qt.blocker_review import FeedbackText
 from src.models.ai_session_scope import dut_label, dut_labels
 from src.models.qt_log_history import (HistoryEventFilter, HistoryMaterialBatchSummary, HistoryMaterialBatchTarget,
                                       HistoryMaterialSummary, HistoryMaterialTarget, SavedMaterialReport,
-                                      SavedMaterialReports)
-from src.services.qt_power_logs import POWER_HISTORY_CAPABILITIES
+                                      SavedMaterialReports, PowerBatchFilter)
+from src.services.qt_log_history import POWER_HISTORY_CAPABILITIES
 from src.services.workbench_status_service import TASK_NAMES
 from src.ui.qt.showcase_components import ModuleHeader
 from src.ui.qt.log_panel import LogPanel
@@ -212,6 +212,126 @@ class SavedMaterialReportsDialog(QDialog):
                                if isinstance(report, SavedMaterialReport) else '')
 
 
+class PowerBatchHistoryPage(QWidget):
+    requested = Signal(object, object)
+    logs_requested = Signal(str)
+    files_requested = Signal(str)
+    directory_requested = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.cursor = None
+        self.applied = PowerBatchFilter()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        filters = QHBoxLayout()
+        self.first_day, self.last_day = QLineEdit(), QLineEdit()
+        for name, field in (('起始日期', self.first_day), ('截止日期', self.last_day)):
+            field.setAccessibleName(name)
+            field.setPlaceholderText('YYYY-MM-DD')
+            field.setToolTip('按开测日期筛选，未启动时使用受理日期。留空不限。')
+            field.returnPressed.connect(self.load)
+            filters.addWidget(label(name))
+            filters.addWidget(field)
+        self.state = QComboBox()
+        self.state.setAccessibleName('任务状态')
+        self.state.addItem('全部状态', '')
+        for value, caption in JOB_STATES.items():
+            self.state.addItem(caption, value)
+        filters.addWidget(self.state)
+        filters.addWidget(button('查询', self.load))
+        layout.addLayout(filters)
+
+        self.table = QTableWidget(0, 5)
+        self.table.setAccessibleName('开关机挂测批次')
+        self.table.setHorizontalHeaderLabels(('开始时间', '结束时间', '任务类型', '状态', '当次 DUT'))
+        resizable_columns(self.table, 'history/power-batches',
+                          ('started', 'finished', 'operation', 'state', 'channels'),
+                          sortable=False, widths=(148, 148, 134, 100), stretch=(4,))
+        self.table.verticalHeader().hide()
+        self.table.setWordWrap(False)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._open_menu)
+        self.table.itemSelectionChanged.connect(self._update_actions)
+        self.table.itemDoubleClicked.connect(self._open_logs)
+        layout.addWidget(self.table, 1)
+
+        actions = QHBoxLayout()
+        self.operations = button('任务操作')
+        self.menu = QMenu(self.operations)
+        self.menu.addAction('查看任务日志', self._open_logs)
+        self.menu.addAction('查看批次结果文件…', self._open_files)
+        self.menu.addAction('打开结果目录', self._open_directory)
+        self.operations.setMenu(self.menu)
+        actions.addWidget(self.operations)
+        actions.addStretch()
+        self.older = button('更早批次', self._load_older)
+        actions.addWidget(self.older)
+        layout.addLayout(actions)
+        self._update_actions()
+
+    def selected_job(self):
+        rows = self.table.selectionModel().selectedRows()
+        return rows[0].data(Qt.ItemDataRole.UserRole) if rows else ''
+
+    def load(self):
+        self.applied = PowerBatchFilter(self.first_day.text().strip(), self.last_day.text().strip(),
+                                        self.state.currentData())
+        self.cursor = None
+        self.table.setRowCount(0)
+        self._update_actions()
+        self.requested.emit(None, self.applied)
+
+    def show_page(self, page):
+        self.cursor = page.next_cursor
+        self.table.setRowCount(0)
+        self.table.setRowCount(len(page.entries))
+        for row, entry in enumerate(page.entries):
+            channels = dut_labels(entry.channels) if entry.channels else '—'
+            operation = '全流程（含开关机）' if entry.capability == 'pipeline.start' else '开关机挂测'
+            values = (entry.started, entry.finished, operation, JOB_STATES[entry.state], channels)
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, entry.job_id)
+                    item.setToolTip(f'{value}\n受理时间 {entry.submitted}')
+                self.table.setItem(row, column, item)
+        if page.entries:
+            self.table.setCurrentCell(0, 0)
+        self.table.scrollToTop()
+        self._update_actions()
+
+    def _update_actions(self):
+        self.operations.setEnabled(bool(self.selected_job()))
+        self.older.setEnabled(self.cursor is not None)
+
+    def _load_older(self):
+        if self.cursor is not None:
+            self.requested.emit(self.cursor, self.applied)
+
+    def _open_menu(self, point):
+        item = self.table.itemAt(point)
+        if item is not None:
+            self.table.setCurrentItem(item)
+            self.menu.popup(self.table.viewport().mapToGlobal(point))
+
+    def _open_logs(self):
+        if self.selected_job():
+            self.logs_requested.emit(self.selected_job())
+
+    def _open_files(self):
+        if self.selected_job():
+            self.files_requested.emit(self.selected_job())
+
+    def _open_directory(self):
+        if self.selected_job():
+            self.directory_requested.emit(self.selected_job())
+
+
 class LogHistoryDialog(QDialog):
     jobs_requested = Signal(object)
     legacy_requested = Signal(object)
@@ -244,6 +364,8 @@ class LogHistoryDialog(QDialog):
         self.source.setAccessibleName('历史来源')
         self.source.addItem('业务任务', 'jobs')
         self.source.addItem('旧工作台运行记录', 'legacy')
+        if getattr(project, 'project_type', '') != 'service_aging':
+            self.source.addItem('开关机挂测批次', 'power')
         heading.addWidget(self.source)
         layout.addWidget(bar)
 
@@ -290,6 +412,8 @@ class LogHistoryDialog(QDialog):
         self.legacy_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.legacy_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.pages.addWidget(self.legacy_table)
+        self.power_page = PowerBatchHistoryPage()
+        self.pages.addWidget(self.power_page)
         footer = QHBoxLayout()
         self.feedback = FeedbackText('', 'muted')
         footer.addWidget(self.feedback, 1)
@@ -324,28 +448,36 @@ class LogHistoryDialog(QDialog):
             return True
         return super().eventFilter(watched, event)
 
-    def _select_source(self, index):
+    def _select_source(self, index, *, load=True):
         self.source_generation += 1
         self.pages.setCurrentIndex(index)
-        legacy = self.source.currentData() == 'legacy'
-        self.newest_logs.setVisible(not legacy)
-        self.older_logs.setVisible(not legacy)
-        self.latest_legacy.setVisible(legacy)
-        self.older_legacy.setVisible(legacy)
+        source = self.source.currentData()
+        self.newest_logs.setVisible(source == 'jobs')
+        self.older_logs.setVisible(source == 'jobs')
+        self.latest_legacy.setVisible(source == 'legacy')
+        self.older_legacy.setVisible(source == 'legacy')
         self.legacy_table.setRowCount(0)
         with QSignalBlocker(self.jobs):
             self.jobs.clear()
         self.logs.clear_display()
         self.jobs_cursor = self.events_cursor = self.legacy_cursor = None
         self.set_busy(self.busy, reading=True)
-        if not self.busy:
+        if load and not self.busy:
             self.load_source()
 
     def load_source(self):
-        if self.source.currentData() == 'legacy':
+        source = self.source.currentData()
+        if source == 'power':
+            self.power_page.load()
+        elif source == 'legacy':
             self.legacy_requested.emit(None)
         else:
             self.jobs_requested.emit(None)
+
+    def selected_job(self):
+        if self.source.currentData() == 'power':
+            return self.power_page.selected_job()
+        return self.jobs.currentData()
 
     def show_legacy(self, page):
         self.legacy_cursor = page.next_cursor
@@ -393,6 +525,7 @@ class LogHistoryDialog(QDialog):
                                      self.older_jobs, self.newest_logs, self.older_logs, transient=reading)
         self.busy = busy
         self.source.setEnabled((not busy or reading) and self.result_files_dialog is None)
+        self.power_page.setEnabled(not busy and self.result_files_dialog is None)
         self.latest_legacy.setEnabled(not busy)
         self.older_legacy.setEnabled(not busy and self.legacy_cursor is not None)
         has_job = bool(self.jobs.currentData())
@@ -517,26 +650,42 @@ class LogHistoryController:
     def open(self):
         self._open(self.workspace._current())
 
-    def _open(self, project, location=None):
+    def open_project_history(self, project):
+        location = (project.history_job, None, '') if project.history_job else None
+        self._open(project, location, preserve_view=True)
+
+    def open_power(self, project):
+        self._open(project, source='power')
+
+    def _open(self, project, location=None, *, source='jobs', preserve_view=False):
         if project is None or not self.workspace.ready or self.workspace.closing:
             return
         dialog = self.windows.get(project.project_id)
         if dialog is not None:
-            dialog.showNormal()
+            if preserve_view:
+                if dialog.isMinimized():
+                    dialog.setWindowState(dialog.windowState() & ~Qt.WindowState.WindowMinimized)
+                dialog.show()
+            else:
+                dialog.showNormal()
             dialog.raise_()
-            if location:
+            if preserve_view:
+                return
+            if location or (source == 'power' and dialog.source.currentData() != source) or (
+                    source == 'jobs' and dialog.source.currentData() == 'power'):
                 if dialog.busy or dialog.result_files_dialog or dialog.saved_reports_dialog:
                     self.workspace._feedback(project.project_id, '无法切换，请先完成当前历史操作')
                     return
-                with QSignalBlocker(dialog.source):
-                    dialog.source.setCurrentIndex(0)
-                dialog.pages.setCurrentIndex(0)
-                dialog.latest_legacy.hide()
-                dialog.older_legacy.hide()
-                dialog.newest_logs.show()
-                dialog.older_logs.show()
-                dialog.location = location
-                self._submit(dialog, 'history_jobs', None, location[0])
+                index = dialog.source.findData(source)
+                if index >= 0:
+                    if location:
+                        with QSignalBlocker(dialog.source):
+                            dialog.source.setCurrentIndex(index)
+                        dialog._select_source(index, load=False)
+                        dialog.location = location
+                        self._submit(dialog, 'history_jobs', None, location[0])
+                    else:
+                        dialog.source.setCurrentIndex(index)
             return
         dialog = LogHistoryDialog(project, self.workspace.window)
         self.windows[project.project_id] = dialog
@@ -545,6 +694,11 @@ class LogHistoryController:
         dialog.events_requested.connect(lambda job, before, filters: self._submit(dialog, 'history_events', before, job, filters))
         dialog.stop_requested.connect(lambda job: self._submit(dialog, 'job_stop_active', job))
         dialog.result_files_requested.connect(lambda job: self._submit(dialog, 'history_result_files', job))
+        dialog.power_page.requested.connect(lambda before, filters: self._submit(dialog, 'history_power_batches', before, filters))
+        dialog.power_page.logs_requested.connect(lambda job: self.locate(dialog.project_id, job))
+        dialog.power_page.files_requested.connect(lambda job: self._submit(dialog, 'history_result_files', job))
+        dialog.power_page.directory_requested.connect(lambda job: self._submit(dialog, 'open_history_result_directory', job))
+        dialog.power_page.table.itemSelectionChanged.connect(self._summary_context_changed)
         dialog.saved_reports_requested.connect(lambda job: self._read_saved_reports(dialog, job))
         dialog.jobs.currentIndexChanged.connect(lambda *_: self._summary_context_changed())
         dialog.source.currentIndexChanged.connect(lambda *_: self._summary_context_changed())
@@ -560,6 +714,8 @@ class LogHistoryController:
         dialog.location = location
         if location:
             self._submit(dialog, 'history_jobs', None, location[0])
+        elif source == 'power' and dialog.source.findData(source) >= 0:
+            dialog.source.setCurrentIndex(dialog.source.findData(source))
         else:
             self._submit(dialog, 'history_jobs', None)
 
@@ -569,8 +725,9 @@ class LogHistoryController:
         request = self.workspace.submit(operation, dialog.project_id, *arguments)
         if request is not None:
             self.requests[request] = (dialog, dialog.source_generation,
-                                      arguments[-1] if operation == 'history_events' else None)
-            dialog.set_busy(True, reading=operation in ('history_jobs', 'history_events', 'history_legacy_runs'))
+                                      arguments[-1] if operation in ('history_events', 'history_result_files') else None)
+            dialog.set_busy(True, reading=operation in ('history_jobs', 'history_events',
+                                                       'history_legacy_runs', 'history_power_batches'))
             dialog.logs.set_export_enabled(False)
         else:
             dialog.location = None
@@ -637,7 +794,7 @@ class LogHistoryController:
         request = self.requests.pop(result.identifier, None)
         if request is None:
             return False
-        dialog, generation, filters = request
+        dialog, generation, scope = request
         if self.workspace.closing or self.windows.get(result.project_id or dialog.project_id) is not dialog:
             return True
         if result.error or generation != dialog.source_generation:
@@ -662,22 +819,33 @@ class LogHistoryController:
             dialog.show_jobs(result.payload)
         elif result.operation == 'history_legacy_runs':
             dialog.show_legacy(result.payload)
+        elif result.operation == 'history_power_batches':
+            page = result.payload
+            dialog.power_page.show_page(page)
+            dialog.set_busy(False)
+            dialog.feedback.setText(f'本页 {len(page.entries)} 个批次' if page.entries else '没有符合条件的挂测批次')
         elif result.operation == 'history_result_files':
-            self._show_result_files(dialog, result.payload)
+            self._show_result_files(dialog, scope, result.payload)
+        elif result.operation == 'open_history_result_directory':
+            dialog.set_busy(False)
+            dialog.feedback.setText(result.payload, state='completed')
         elif result.operation == 'job_stop_active':
             dialog.show_job_state(result.payload['job_id'], result.payload['state'])
             dialog.set_busy(False)
             dialog.feedback.setText(result.payload['notice'])
         else:
-            dialog.show_logs(result.payload, filters)
+            dialog.show_logs(result.payload, scope)
         return True
 
-    def _show_result_files(self, dialog, entries):
+    def _show_result_files(self, dialog, job, entries):
+        if dialog.selected_job() != job:
+            dialog.set_busy(False)
+            dialog.feedback.setText('所选批次已变化，请重新查看结果文件', state='warning')
+            return
         if not entries:
             dialog.set_busy(False)
             dialog.feedback.setText('该批次尚无开关机结果或 WiFi 文件')
             return
-        job = dialog.jobs.currentData()
         files = HistoryResultFilesDialog(dialog, job, entries)
         dialog.result_files_dialog = files
         dialog.set_busy(False)
@@ -707,7 +875,7 @@ class LogHistoryController:
         if files is not None:
             return self._summary_matches(dialog, files, target, generation)
         return (self.workspace.window.selected_project == dialog.project_id
-                and dialog.source_generation == generation and dialog.jobs.currentData() == target)
+                and dialog.source_generation == generation and dialog.selected_job() == target)
 
     def _save_material_report(self, dialog, files, original, target):
         generation = dialog.source_generation
@@ -739,7 +907,7 @@ class LogHistoryController:
 
     def _summary_matches(self, dialog, files, target, generation):
         return (self.workspace.window.selected_project == target.project_id
-                and dialog.source_generation == generation and dialog.jobs.currentData() == target.job_id
+                and dialog.source_generation == generation and dialog.selected_job() == target.job_id
                 and dialog.result_files_dialog is files and files.summary_target() == target)
 
     def _start_summary(self, dialog, files, target):
@@ -792,7 +960,7 @@ class LogHistoryController:
         for dialog in tuple(self.windows.values()):
             view = dialog.saved_reports_dialog
             if view is not None and (self.workspace.window.selected_project != dialog.project_id
-                                     or dialog.jobs.currentData() != view.job):
+                                     or dialog.selected_job() != view.job):
                 view.close()
             files = dialog.result_files_dialog
             if files is not None and self.workspace.window.selected_project != dialog.project_id:

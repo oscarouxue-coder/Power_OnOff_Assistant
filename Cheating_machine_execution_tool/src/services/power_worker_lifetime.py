@@ -10,7 +10,7 @@ import uuid
 import psutil
 
 from src.models.capabilities import CapabilityError
-from src.models.project import PROJECT_FILE
+from src.models.project import ProjectContext, project_root_for, read_project_identity
 
 
 POWER_JOB_IDS = frozenset(('aging.start', 'aging.resume', 'pipeline.start'))
@@ -41,11 +41,14 @@ def publish_power_worker(tool_root):
     if parent is None or os.name != 'nt':
         return
     run = tool_root.parent
-    if run.parent.name != 'runs' or not (run.parent.parent / PROJECT_FILE).is_file():
+    project_root = project_root_for(run) if run.parent.name == 'runs' else None
+    if project_root is None:
         return
     record = json.loads((run / 'run.json').read_text(encoding='utf-8'))
-    descriptor = json.loads((run.parent.parent / PROJECT_FILE).read_text(encoding='utf-8'))
-    if record['run_id'] != run.name or record['project_id'] != descriptor['project_id']:
+    identity = read_project_identity(project_root)
+    context = ProjectContext(project_root, identity, tool_root)
+    if (run.parent != context.runs or run.resolve() != run or record['run_id'] != run.name
+            or record['project_id'] != identity.project_id):
         raise ValueError('项目任务快照与运行标识不一致')
     # Every original/resumed child holds its own reference until Windows closes
     # the process. Neither a crashed parent nor another project's review owns it.
@@ -74,7 +77,7 @@ def _legacy_worker_notice(context):
             if working.name.casefold() != 'auto_power_on_off_tool':
                 continue
             if (working.parent == context.working_root or
-                    working.parent.parent in (context.root / 'runs', context.root / 'revisions')):
+                    working.parent.parent in (context.runs, context.revisions)):
                 return ACTIVE + f'（PID {process.pid}）'
         except (psutil.NoSuchProcess, ProcessLookupError):
             continue

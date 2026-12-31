@@ -61,6 +61,7 @@ class CommandChecksTests(unittest.TestCase):
                 failed = run_command_checks((first, second), read, log, MagicMock(), channel=1, cycle=1,
                     interval=0, stopped=lambda: False, total_attempts=total_attempts)
                 self.assertEqual(failed['command'], 'show status')
+                self.assertEqual(failed['attempts'], total_attempts)
                 self.assertEqual([call.args[0] for call in read.call_args_list],
                                  ['show pon'] + ['show status'] * total_attempts)
                 receipt = log.getvalue().decode('utf-8')
@@ -72,6 +73,7 @@ class CommandChecksTests(unittest.TestCase):
         item = self.item(('not_contains', 'down'))
         stop = Event()
         log = io.BytesIO()
+        on_failed = MagicMock()
 
         def read(command, sent, stopped):
             sent()
@@ -79,13 +81,42 @@ class CommandChecksTests(unittest.TestCase):
             raise ReplyInterrupted('已停止等待回显', b'ONU pending')
 
         result = run_command_checks((item, item), read, log, MagicMock(),
-                                    channel=1, cycle=2, interval=0, stopped=stop.is_set)
+                                    channel=1, cycle=2, interval=0, stopped=stop.is_set, on_failed=on_failed)
         self.assertIsNone(result)
+        on_failed.assert_not_called()
         receipt = log.getvalue().decode('utf-8')
         self.assertEqual(receipt.count('下发指令：'), 1)
         self.assertIn('ONU pending', receipt)
         self.assertIn('结果未校验', receipt)
         self.assertNotIn('匹配成功', receipt)
+
+    def test_terminal_notice_classifies_real_verification_outcomes(self):
+        from src.services.feishu_notifications import checked_command_notice
+
+        command = 'ifconfig wl2'
+        item = dict(self.item(('contains', 'UP BROADCAST'), ('not_contains', '00:00:00:00:00:00')),
+                    command=command)
+        missing = f'{command}\r\nifconfig: wl2: error fetching interface information: Device not found\r\n#'
+        scenarios = (
+            ([missing] * 5, 'interface_missing', True),
+            ([missing, ReplyInterrupted('等待回显超时')], 'reply_timeout', False),
+            ([ReplyInterrupted('设备连接中断'), f'{command}\r\n#'], 'no_reply', False),
+            (['some interface information'], 'mismatch', True),
+            ([OSError('secret connection info')], 'connection', True),
+        )
+        for replies, cause, uniform in scenarios:
+            with self.subTest(cause=cause):
+                callback = MagicMock()
+                read = MagicMock(side_effect=['UP BROADCAST\r\n#', *replies])
+                failed = run_command_checks((item, item), read, io.BytesIO(), MagicMock(),
+                    channel=3, cycle=85, interval=0, stopped=lambda: False,
+                    total_attempts=len(replies), on_failed=callback)
+                callback.assert_called_once()
+                fields = checked_command_notice(*callback.call_args.args)
+                self.assertEqual(failed, dict(item, attempts=len(replies)))
+                self.assertEqual(fields, dict(command_interface='wl2', command_position=2,
+                    verification_count=len(replies), command_rule='link_up_nonzero_mac',
+                    command_cause=cause, command_cause_uniform=uniform))
 
     def test_empty_config_succeeds_without_dispatch(self):
         read = MagicMock()

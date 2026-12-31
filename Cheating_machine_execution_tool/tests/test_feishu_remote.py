@@ -408,6 +408,28 @@ class NotificationTests(unittest.TestCase):
             else:
                 self.assertIn('请查看本地主执行日志', text)
 
+    def test_command_notice_only_renders_public_fields(self):
+        self.notifier.enqueue(dict(normal=False, channel=3, cycle=85, reason='command',
+            verification_count=5, command_interface='wl2', command_rule='link_up_nonzero_mac',
+            command_cause='interface_missing', command_cause_uniform=True, output='private reply'))
+        self.send_queued()
+        text = self.sent[-1][1]
+        self.assertIn('失败项：ifconfig wl2', text)
+        self.assertIn('实际结果：5 次均返回 Device not found（找不到 wl2 接口）', text)
+        self.assertIn('通过条件：回显包含 UP BROADCAST，且不含全零 MAC', text)
+        self.assertNotIn('private reply', text)
+
+        self.notifier.enqueue(dict(normal=False, channel=3, cycle=85, reason='command',
+            verification_count=5, command_interface='wl2; echo private', command_position=2,
+            command_rule='link_up_nonzero_mac', command_cause='interface_missing',
+            command_cause_uniform=True, command_name='private name', expected='private expected'))
+        self.send_queued()
+        text = self.sent[-1][1]
+        self.assertIn('失败项：本轮第 2 项命令检测', text)
+        self.assertIn('详情：请按 DUT、轮次和发生时间查看本地命令日志', text)
+        for excluded in ('private', 'Device not found', '通过条件'):
+            self.assertNotIn(excluded, text)
+
     def test_duplicate_event_sends_once(self):
         self.assertTrue(self.notifier.enqueue(dict(id="same")))
         self.assertFalse(self.notifier.enqueue(dict(id="same")))

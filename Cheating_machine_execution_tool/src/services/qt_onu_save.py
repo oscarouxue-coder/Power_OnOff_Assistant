@@ -13,6 +13,7 @@ class OnuSaveAttempt:
     authority: CapabilityAuthority
     reviewer: str
     policy: str
+    resources: tuple
 
 
 class QtOnuSave:
@@ -26,7 +27,7 @@ class QtOnuSave:
     def arm(self, job, authority, registration, reviewer):
         self.notice = ('', '')
         self.pending = (OnuSaveAttempt(job, registration.binding, registration.save_scope,
-                                       authority, reviewer, registration.save_policy)
+                                       authority, reviewer, registration.save_policy, registration.resources)
                         if registration.save_scope else None)
 
     def cancel(self, reason):
@@ -95,9 +96,11 @@ class QtOnuSave:
         values = dict(family=family, shelf=0, slot=0, pon=0)
         try:
             self.execution._prepare_guard()
-            if self.execution.other_jobs_active():
-                raise CapabilityError('resource_busy', '其他项目正在处理设备任务')
             self.query._check_binding(attempt.binding)
+            resources = self.query.preview_resources('save', (scope,))
+            keys = tuple(key for key in attempt.resources if not key.startswith('pon:'))
+            if resources != keys:
+                raise CapabilityError('olt_configuration_changed', 'OLT 保存操作的出口已变化，请重新确认')
             self.execution._admission_binding = attempt.binding
             try:
                 _, connection, _, _ = self.service.onu.connection(values)

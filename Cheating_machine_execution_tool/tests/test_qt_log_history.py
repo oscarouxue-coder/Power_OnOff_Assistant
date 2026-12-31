@@ -1,4 +1,5 @@
 from pathlib import Path
+from datetime import datetime
 import json
 import sqlite3
 from threading import Barrier, Event, Lock, get_ident
@@ -8,10 +9,11 @@ import unittest
 from unittest.mock import patch
 
 from src.models.project import ProjectContext, ProjectIdentity
-from src.models.qt_log_history import HistoryEventFilter, HistoryMaterialBatchTarget, HistoryMaterialTarget
+from src.models.qt_log_history import HistoryEventFilter, HistoryMaterialBatchTarget, HistoryMaterialTarget, PowerBatchFilter
 from src.services.capability_jobs import CapabilityJobs
-from src.services.qt_log_history import EVENTS_PER_PAGE, JOBS_PER_PAGE, MAX_MESSAGE_CHARS, read_channel_history, read_log_history
-from src.services.qt_power_logs import (history_result_files, open_history_result_file, summarize_history_materials,
+from src.services.qt_log_history import (EVENTS_PER_PAGE, JOBS_PER_PAGE, MAX_MESSAGE_CHARS, read_channel_history,
+                                         read_log_history, read_power_batches)
+from src.services.qt_power_logs import (history_result_files, open_history_result_directory, open_history_result_file, summarize_history_materials,
                                        summarize_history_materials_batch)
 from src.services.project_status_service import ProjectStatusService
 
@@ -626,6 +628,95 @@ class QtLogHistoryTests(unittest.TestCase):
         self.assertEqual(read_channel_history(self.other, 'chosen', 7, None).entries[0].detail, '其它项目')
         with self.assertRaisesRegex(ValueError, '不属于'):
             read_channel_history(self.other, 'other-batch', 7, None)
+
+    def test_power_batches_filter_before_paging_and_keep_original_start_and_channels(self):
+        jobs = self.open_jobs(self.project)
+        status = ProjectStatusService()
+        evening = datetime(2026, 12, 22, 23, 34, 27).timestamp()
+        morning = datetime(2026, 12, 22, 9).timestamp()
+        midnight = datetime(2026, 12, 23).timestamp()
+        owner = self.project.identity.project_id
+
+        def add(job, operation, state, created, arguments, *, started=None, finished=None):
+            self.insert_job(jobs, job, created)
+            with jobs.db:
+                jobs.db.execute('UPDATE jobs SET payload=?, capability=?, state=? WHERE id=?',
+                                (json.dumps({'arguments': arguments}), operation, state, job))
+            if started is not None:
+                status.records[job] = dict(owner=job, project_id=owner, operation=operation, started_at=started,
+                                           finished_at=finished)
+
+        for index in range(JOBS_PER_PAGE + 4):
+            add(f'accepted-{index}', 'aging.start', 'failed', morning, {'channel_ids': [4]})
+        add('target', 'aging.start', 'failed', morning - 1, {'channel_ids': [6, 3, 6]},
+            started=evening, finished=midnight)
+        add('pipeline-no-power', 'pipeline.start', 'failed', evening, {'channel_ids': [3], 'tasks': ['env_check']})
+        add('pipeline-with-power', 'pipeline.start', 'failed', morning,
+            {'channel_ids': [9], 'tasks': ['legacy_power_test']}, started=evening, finished=midnight)
+        add('pre-check', 'pretest.start', 'failed', evening, {'channel_ids': [3]})
+        add('next-midnight', 'aging.start', 'failed', midnight, {'channel_ids': [3]})
+        add('inactive', 'aging.start', 'running', evening, {'channel_ids': [3]})
+        add('foreign', 'aging.start', 'stopped', morning, {'channel_ids': [5]}, started=midnight)
+        status.records['foreign']['project_id'] = self.other.identity.project_id
+
+        filters = PowerBatchFilter('2026-12-22', '2026-12-22', 'failed')
+        current = read_power_batches(self.project, status, None, filters)
+        self.assertEqual(len(current.entries), JOBS_PER_PAGE)
+        self.assertEqual([row.job_id for row in current.entries[:2]], ['pipeline-with-power', 'target'])
+        batch = current.entries[1]
+        self.assertEqual((batch.started, batch.finished, batch.channels), ('2026-12-22 23:34:27', '2026-12-23 00:00:00', (3, 6)))
+        older = read_power_batches(self.project, status, current.next_cursor, filters)
+        self.assertIsNone(older.next_cursor)
+        self.assertEqual(len(older.entries), 6)
+        all_rows = (*current.entries, *older.entries)
+        self.assertEqual(len({row.job_id for row in all_rows}), JOBS_PER_PAGE + 6)
+        self.assertEqual(older.entries[0].started, '未启动')
+        self.assertEqual(older.entries[0].submitted, '2026-12-22 09:00:00')
+        unknown = read_power_batches(self.project, status, None, PowerBatchFilter(state='unknown'))
+        self.assertEqual([row.job_id for row in unknown.entries], ['inactive'])
+        active = read_power_batches(self.project, status, None, PowerBatchFilter(state='running'), active_jobs={'inactive'})
+        self.assertEqual([row.job_id for row in active.entries], ['inactive'])
+        foreign, = read_power_batches(self.project, status, None, PowerBatchFilter(state='stopped')).entries
+        self.assertEqual(foreign.finished, '—')
+        self.assertFalse(read_power_batches(self.other, status, None, filters).entries)
+        for invalid in (PowerBatchFilter('2026-12-31', '2026-12-22'), PowerBatchFilter('20261222')):
+            with self.assertRaisesRegex(ValueError, '日期'):
+                read_power_batches(self.project, status, None, invalid)
+        cancelled = Event()
+        cancelled.set()
+        with self.assertRaises(InterruptedError):
+            read_power_batches(self.project, status, None, filters, closing_event=cancelled)
+
+    def test_power_result_directory_rechecks_exact_snapshot_and_rejects_missing_or_redirected_folder(self):
+        target, record, power, _, _ = self.material_fixture(self.project)
+        root = power.parent.parent
+        original_resolve = Path.resolve
+
+        def redirected(path, *args, **kwargs):
+            if path == root:
+                return self.other.root / '其他结果'
+            return original_resolve(path, *args, **kwargs)
+
+        resume = power.with_name('device_7_command_results_20261120220600_resume_attempt_2.log')
+        resume.touch()
+        entries = history_result_files(self.project, target.job_id, record)
+        self.assertIn('首次运行', next(file.label for file in entries if file.path == power))
+        self.assertIn('续跑 · 2026-11-20 22:06:00', next(file.label for file in entries if file.path == resume))
+        with patch('src.services.qt_power_logs.os.startfile') as shell_open:
+            self.assertEqual(open_history_result_directory(self.project, target.job_id, record), root)
+            with patch.object(Path, 'resolve', redirected):
+                with self.assertRaisesRegex(ValueError, '已重定向'):
+                    open_history_result_directory(self.project, target.job_id, record)
+            manifest = record['_path']
+            saved = json.loads(manifest.read_text(encoding='utf-8'))
+            manifest.write_text(json.dumps(dict(saved, owner='other-task')), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, '身份不符'):
+                open_history_result_directory(self.project, target.job_id, record)
+            manifest.write_text(json.dumps(saved), encoding='utf-8')
+            root.rename(root.with_name('moved-results'))
+            with self.assertRaisesRegex(ValueError, '尚未生成或已移动'):
+                open_history_result_directory(self.project, target.job_id, record)
+            shell_open.assert_called_once_with(str(root), 'explore')
 
     def test_power_results_revalidate_the_saved_run_and_original_channels(self):
         jobs = self.open_jobs(self.project)

@@ -33,6 +33,7 @@ WIFI_DUAL_BAND_PATH = f"{WIFI_ROOT}{VENDOR_PREFIX}DualBandEnable"
 WIFI_APPLY_SETTLE_SECONDS = 60.0
 WIFI_GET_RETRY_DELAY_SECONDS = 1.0
 WIFI_GET_MAX_RETRIES = 1
+_WIFI_STAGE_TIMEOUT_SECONDS = 60
 
 _SSID_FIELDS = frozenset({"enabled", "ssid"})
 _AP_FIELDS = frozenset({"max_associations", "hidden", "wmm_enabled"})
@@ -766,6 +767,78 @@ def _assert_wifi_readback(
         raise UbusError(f"{expected.band} WiFi 回读不一致：{', '.join(mismatches)}")
 
 
+def _wifi_intermediate_fields(
+    target: DutWifiSettings, current: DutWifiSettings, fields: frozenset[str],
+) -> frozenset[str]:
+    if not {"channel", "channel_bandwidth"} <= fields or all(
+        getattr(target, key) == getattr(current, key) for key in fields & _RADIO_FIELDS
+    ):
+        return frozenset()
+
+    validate = validate_6g_target if target.band == "6G" else validate_wifi_target
+    bandwidth_first = fields & _PAIR_FIELDS
+    if not validate(target, current, bandwidth_first):
+        return bandwidth_first
+    channel_first = frozenset({"channel"})
+    if not validate(target, current, channel_first):
+        return channel_first
+    raise UbusError(
+        f"{target.band} WiFi 当前信道 {current.channel} 与目标带宽 {target.channel_bandwidth}、"
+        f"目标信道 {target.channel} 与当前带宽 {current.channel_bandwidth} 均无法通过过渡校验。"
+        "本台未下发配置，请先设置一个兼容当前和目标带宽的过渡信道"
+    )
+
+
+def _send_wifi_paths(client, session_id, band, paths, on_log) -> None:
+    _emit(on_log, f"TX UBUS bbfdm.set WiFi paths={paths}")
+    response = client.call(session_id, UBUS_SERVICE_BBFDM, "set", {"paths": paths, "optional": WEB_OPTIONAL})
+    _require_rpc_ok(response, f"{band} WiFi set")
+    _emit(on_log, f"RX UBUS {band} WiFi配置结果：{response}")
+
+
+def _wait_for_wifi_intermediate(
+    client, session_id, targets, *, on_log, sleep_fn, stop_requested,
+) -> None:
+    # Refresh the Mapping as well: some firmware only reports the configured channel in the Radio list.
+    pending = targets
+    deadline = time.monotonic() + _WIFI_STAGE_TIMEOUT_SECONDS
+    for attempt in range(_WIFI_STAGE_TIMEOUT_SECONDS + 1):
+        remaining_targets = []
+        mismatches = []
+        for target, fields, paths in pending:
+            if stop_requested is not None and stop_requested():
+                raise InterruptedError("用户已请求停止")
+            try:
+                mapping = _resolve_wifi_mapping(
+                    client, session_id, target.band, target.ssid_index, on_log=on_log, sleep_fn=sleep_fn,
+                )
+                if mapping.paths != paths:
+                    raise UbusError(f"{target.band} WiFi 映射在第一阶段下发后发生变化")
+                actual = _query_wifi_status_single(
+                    client, session_id, target.band, target.ssid_index, mapping=mapping,
+                    on_log=on_log, sleep_fn=sleep_fn, read_fields=fields,
+                )
+            except UbusTransportError as exc:
+                mismatches.append(f"{target.band} WiFi 回读连接异常：{exc}")
+            else:
+                try:
+                    _assert_wifi_readback(target, actual, fields)
+                except UbusError as exc:
+                    mismatches.append(str(exc))
+                else:
+                    values = "，".join(f"{key}={getattr(actual, key)}" for key in sorted(fields))
+                    _emit(on_log, f"{target.band} WiFi 第一阶段回读确认：{values}")
+                    continue
+            remaining_targets.append((target, fields, paths))
+        if not remaining_targets:
+            return
+        remaining = deadline - time.monotonic()
+        if attempt == _WIFI_STAGE_TIMEOUT_SECONDS or remaining <= 0:
+            raise UbusError(f"第一阶段回读超时：{'；'.join(mismatches)}")
+        pending = remaining_targets
+        sleep_fn(min(1.0, remaining))
+
+
 def apply_wifi_config(
     client: UbusHttpClient,
     session_id: str,
@@ -776,13 +849,14 @@ def apply_wifi_config(
     sleep_fn: SleepCallback = time.sleep,
     stop_requested: Callable[[], bool] | None = None,
 ) -> None:
-    """下发指定频段配置；不等待Radio稳定，也不执行回读。"""
+    """下发指定频段配置，只在分阶段写入时确认中间值。最终稳定等待和回读由调用方负责。"""
+    intermediate_targets = []
     mapped_targets = []
     for target, fields in _wifi_write_targets(settings, write_fields):
         mapping = _resolve_wifi_mapping(
             client, session_id, target.band, target.ssid_index, on_log=on_log, sleep_fn=sleep_fn,
         )
-        # 只信任本次锁源会话内的实际映射和能力。各频段均通过后才组装一次 set。
+        # 只信任本次锁源会话内的实际映射和能力。各频段均通过后才下发。
         # 单项变更要核实保留的另两项，但它们不进入写入或回读字段。
         if target.band == "6G":
             read_fields = write_fields
@@ -803,6 +877,10 @@ def apply_wifi_config(
                 message = "；".join(errors)
                 _emit(on_log, f"{target.band} WiFi 目标能力复核失败，本台未下发配置：{message}")
                 raise UbusError(message)
+            intermediate = _wifi_intermediate_fields(target, current, fields)
+            if intermediate:
+                intermediate_targets.append((target, intermediate, mapping.paths))
+                fields = fields - intermediate
             _emit(on_log, f"{target.band} WiFi 映射和目标能力复核通过")
         mapped_targets.append((target, fields, mapping.paths))
     dual_value = None
@@ -815,13 +893,34 @@ def apply_wifi_config(
     paths = _wifi_set_paths(mapped_targets, dual_value)
     if not paths:
         raise UbusError("WiFi 未选择有效配置项")
-    payload = {"paths": paths, "optional": WEB_OPTIONAL}
+    for target, fields, _ in intermediate_targets:
+        order = "先信道、后带宽" if "channel" in fields else "先带宽、后信道"
+        _emit(on_log, f"{target.band} WiFi 第一阶段准备下发（{order}）")
     if stop_requested is not None and stop_requested():
         raise InterruptedError(f"用户已请求停止，未下发 {settings.band} WiFi 配置")
-    _emit(on_log, f"TX UBUS bbfdm.set WiFi paths={paths}")
-    response = client.call(session_id, UBUS_SERVICE_BBFDM, "set", payload)
-    _require_rpc_ok(response, f"{settings.band} WiFi set")
-    _emit(on_log, f"RX UBUS {settings.band} WiFi配置结果：{response}")
+    if not intermediate_targets:
+        _send_wifi_paths(client, session_id, settings.band, paths, on_log)
+        return
+
+    try:
+        _send_wifi_paths(client, session_id, settings.band, _wifi_set_paths(intermediate_targets, None), on_log)
+        _wait_for_wifi_intermediate(
+            client, session_id, intermediate_targets,
+            on_log=on_log, sleep_fn=sleep_fn, stop_requested=stop_requested,
+        )
+        _emit(on_log, f"{settings.band} WiFi 第二阶段准备下发剩余配置")
+        if stop_requested is not None and stop_requested():
+            raise InterruptedError("用户已请求停止")
+    except Exception as exc:
+        if isinstance(exc, InterruptedError) or (stop_requested is not None and stop_requested()):
+            raise InterruptedError("用户已停止。WiFi 第一阶段已尝试下发，设备可能已部分变更，第二阶段未下发") from exc
+        if isinstance(exc, UbusError):
+            raise UbusError(f"WiFi 第一阶段未确认，设备可能已部分变更，第二阶段未下发：{exc}") from exc
+        raise
+    try:
+        _send_wifi_paths(client, session_id, settings.band, paths, on_log)
+    except UbusError as exc:
+        raise UbusError(f"WiFi 第一阶段已回读确认，第二阶段下发失败，设备可能已部分变更：{exc}") from exc
 
 
 def verify_wifi_config(
